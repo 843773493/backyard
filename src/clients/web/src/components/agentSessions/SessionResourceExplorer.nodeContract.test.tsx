@@ -146,7 +146,7 @@ test("树选择与已读取会话独立，后端迟到更新不抢回高亮", as
   } finally { act(() => tree.unmount()); }
 });
 
-test("叶子会话保留缩进，名称和查看按钮都能打开会话", async () => {
+test("叶子会话显示单气泡，名称和查看按钮都能打开会话", async () => {
   const session = { session_id: "ses_threads", workspace_id: WORKSPACE_ID, thread_id: "thr_main", title: "独立会话",
     resource_identity: "session:ses_threads", uri: "boxteam://gateway-test/workspace/test/resources/session/ses_threads",
     scope: "workspace", parent_session_id: null,
@@ -173,7 +173,7 @@ test("叶子会话保留缩进，名称和查看按钮都能打开会话", async
     const label = row.findByProps({ "aria-label": session.title });
     const view = row.findByProps({ "aria-label": `查看会话 ${session.title}` });
     expect(label.props['aria-expanded']).toBeUndefined();
-    expect(label.findByProps({ className: "session-resource-node-icon" }).children).toEqual([]);
+    expect(label.findByProps({ className: "codicon codicon-comment" })).toBeDefined();
     expect(row.parent?.props.role).toBe("treeitem");
     expect(row.parent?.props['aria-expanded']).toBeUndefined();
     expect(label.parent).toBe(row);

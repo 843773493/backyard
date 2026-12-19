@@ -111,9 +111,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceDescriptor,
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
-    detail_relative_path,
-)
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
     CanonicalBlockAccumulator,
 )
@@ -145,6 +142,7 @@ from tests.support.mcp.schema_server import (
     RESULT_AUDIO_BASE64,
     RESULT_IMAGE_BASE64,
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.itemized_projection import (
     register_projection_draft,
 )
@@ -1084,7 +1082,7 @@ def test_foreign_session_plan_is_rejected_without_io(
                 ),
             ),
             (saver._storage.storage, ("read_items",)),
-            (saver._detail_store, ("read", "write", "remove")),
+            (saver._detail_store, ("read", "prepare")),
         ):
             for name in names:
                 io_patch.setattr(owner, name, reject_io)
@@ -1160,14 +1158,6 @@ async def test_chat_rejects_unknown_overlay_before_assembly_and_provider_http(
     turn_id = seed_dispatch_history(saver, session_id)
     thread = saver._storage.storage.main_thread_id(session_id)
     state, endpoint = native_http_server
-    thread_root = saver._storage.storage._path_resolver.resolve_thread_node(session_id, thread)
-    detail_dirs = (
-        thread_root / "rollout" / "context-plan-details",
-    )
-    detail_files_before = {
-        path.relative_to(thread_root): path.read_bytes()
-        for root in detail_dirs for path in root.rglob("*") if path.is_file()
-    }
     saver.register_source_overlay(
         SimpleNamespace(
             session_id=session_id, thread_id=thread, checkpoint_ns="",
@@ -1246,11 +1236,6 @@ async def test_chat_rejects_unknown_overlay_before_assembly_and_provider_http(
         assert connection.execute(
             "SELECT * FROM context_plan_details ORDER BY assembly_id, detail_id"
         ).fetchall() == details_before
-    # prepare 只冻结内存正文；投影拒绝发生在发布前，不应遗留 detail 或 tombstone。
-    assert {
-        path.relative_to(thread_root): path.read_bytes()
-        for root in detail_dirs for path in root.rglob("*") if path.is_file()
-    } == detail_files_before
 
 
 @pytest.mark.asyncio
@@ -1464,10 +1449,10 @@ async def test_restart_rejects_corrupt_detail_owner_before_native_http(
     session = get_session_path_resolver(sessions).resolve_thread_node(
         session_id, source.detail_ref.thread_id
     )
-    path = session / detail_relative_path(source.detail_ref)
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    path = DetailPayload(session, source.detail_ref)
+    payload = json.loads(path.read())
     payload["detail_ref"][owner_field] = f"wrong-{owner_field}"
-    path.write_bytes(canonical_json_bytes(payload))
+    path.replace(canonical_json_bytes(payload))
     with (
         RolloutCheckpointSaver(sessions) as restarted,
         pytest.raises(

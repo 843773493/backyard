@@ -114,7 +114,6 @@ def _activation_snapshot(
     body_ref = ResourceActivationBodyStore(saver._storage, saver._detail_store).write_resource_bodies(
         owner_session_id=binding.session_id,
         owner_thread_id=binding.thread_id,
-        activation_snapshot_id=snapshot_id,
         payloads=({'payload': 'resource-body'},),
         checkpoint_ns='',
     )[0][0]

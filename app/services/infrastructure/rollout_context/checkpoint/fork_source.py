@@ -75,8 +75,10 @@ from app.services.infrastructure.rollout_context.fork.segment_artifacts import (
 )
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     publish_captured_snapshot,
+    verify_fork_attachment_files,
 )
 from app.services.infrastructure.rollout_context.fork.source_snapshot import (
+    EXPORT_ROLLOUT_SOURCES,
     ForkRolloutSourceSnapshot,
     ForkSnapshotFile,
     ForkSourceSnapshot,
@@ -237,7 +239,8 @@ class CheckpointForkSource:
         mode: str, checkpoint_ns: str, snapshot_root: Path,
         capture_record: ForkSourceCaptureRecord, same_storage_owner: bool,
         source_gateway_id: str | None, allow_tool_item_fork: bool,
-    ) -> tuple[ForkSourceSnapshot, str]:
+        direct_target_root: Path | None = None,
+    ) -> tuple[ForkSourceSnapshot, str | None]:
         """持有 source 生命周期和共享写锁，只捕获原文件及附件 ref metadata。"""
         request = json.loads(capture_record.request_json)
         if parse_resource_uri(request["source_uri"]).gateway_authority not in {None, source_gateway_id}:
@@ -264,7 +267,7 @@ class CheckpointForkSource:
                     allow_tool_item_fork=allow_tool_item_fork,
                 )
 
-            captured_root = snapshot_root / source_session_id
+            captured_root = direct_target_root or snapshot_root / source_session_id
             prefix = mode != "full_rollout_copy"
             storage = self._storage.storage
             inherited = storage.fork_history_segments(source_session_id, source_owner.thread_id)
@@ -275,11 +278,14 @@ class CheckpointForkSource:
             ) -> tuple[RolloutForkResult, ForkRolloutSourceSnapshot]:
                 return selection.point, capture_prefix_artifact(
                     storage, live, captured_root=captured_root, snapshot_id=capture_record.snapshot_id,
-                    selection=selection, frozen_segment=frozen,
+                    selection=selection, frozen_segment=frozen, export_ranges=not same_storage_owner,
                     source_owner=(source_session_id, source_owner.thread_id),
-                    add_frozen_prefix=(lambda stage: self._capture_inherited_segments(source_session_id, preceding, stage))
+                    add_frozen_prefix=(lambda stage: self._capture_inherited_segments(
+                        source_session_id, preceding, stage, export_ranges=not same_storage_owner,
+                    ))
                     if preceding else None,
                     read_inherited_items=storage.read_shared_fork_items if preceding else None,
+                    direct_to_target=direct_target_root is not None,
                 )
 
             def freeze_inherited(view_id: str | None, anchor_id: str, logical_view: str | None
@@ -385,12 +391,10 @@ class CheckpointForkSource:
                             connection, source, target, choice=choices.get(source.resource_uri),
                         )
                         self._storage.assemblies.check_fork_target_resources(
-                            connection, source, target, choices=choices, selected_only=False,
-                            captured_node=rollout_snapshot.captured_root,
+                            connection, source, target, choices=choices,
                         )
                         self._checkpoint._activation_store().check_fork_target_resources(
                             connection, source, target, choices=choices, selected_only=False,
-                            captured_node=rollout_snapshot.captured_root,
                         )
                         activation_uris = {uri for (uri,) in connection.execute(
                             "SELECT DISTINCT display_uri FROM resource_activation_bindings WHERE display_uri IS NOT NULL",
@@ -408,10 +412,10 @@ class CheckpointForkSource:
                                 "WHERE resource_kind='attachment' ORDER BY resource_uri",
                             )))
                             self._storage.assemblies.check_fork_target_resources(
-                                connection, segment_source, target, choices=choices, selected_only=False, captured_node=node,
+                                connection, segment_source, target, choices=choices,
                             )
                             self._checkpoint._activation_store().check_fork_target_resources(
-                                connection, segment_source, target, choices=choices, selected_only=False, captured_node=node,
+                                connection, segment_source, target, choices=choices, selected_only=False,
                             )
                             activation_uris.update(uri for (uri,) in connection.execute(
                                 "SELECT DISTINCT display_uri FROM resource_activation_bindings WHERE display_uri IS NOT NULL",
@@ -442,6 +446,12 @@ class CheckpointForkSource:
 
             snapshot = await run_sync_shielded(capture_resources)
             await observe_phase(capture_record.copy_operation_id, "copy.attachments.preparing")
+            if direct_target_root is not None:
+                if snapshot.attachments:
+                    await run_sync_shielded(
+                        verify_fork_attachment_files, snapshot, captured_root=snapshot_root / source_session_id,
+                    )
+                return snapshot, None
             marker_hash = await run_sync_shielded(
                 publish_captured_snapshot, capture_record, snapshot, export=not same_storage_owner,
             )
@@ -449,7 +459,8 @@ class CheckpointForkSource:
         return snapshot, marker_hash
 
     def _capture_inherited_segments(
-        self, session_id: str, segments: tuple[SharedForkSegment, ...], stage: Path,
+        self, session_id: str, segments: tuple[SharedForkSegment, ...], stage: Path, *,
+        export_ranges: bool = False,
     ) -> tuple[ForkSnapshotFile, ...]:
         """原有物理段按冻结边界写入同一独立制品，保留每段的原始坐标。"""
         storage = self._storage.storage
@@ -474,6 +485,8 @@ class CheckpointForkSource:
                 captured = capture_frozen_segment(
                     storage, source, captured_root=node, selection=selection, segment=segment,
                     read_inherited_items=storage.read_shared_fork_items,
+                    export_source=(stage.parent / EXPORT_ROLLOUT_SOURCES / node.relative_to(stage) / "rollout/rollout.jsonl")
+                    if export_ranges else None,
                 )
                 files.extend(ForkSnapshotFile(
                     (node / file.relative_path).relative_to(stage).as_posix(), file.size_bytes, file.sha256,
@@ -1141,15 +1154,10 @@ class CheckpointForkSource:
             bindings: tuple[ToolResultBinding, ...] = ()
             missing_tool_results: tuple[MissingToolResult, ...] = ()
             if anchor_item_id is not None:
-                anchor_row = connection.execute(
-                    "SELECT item.semantic_kind,member.context_ordinal "
-                    "FROM context_view_items member JOIN item_catalog item USING(item_id) "
-                    "WHERE member.view_id=? AND member.item_id=? AND member.visible=1 AND member.context_selected=1",
-                    (source_view_id, anchor_item_id),
-                ).fetchone()
-                if anchor_row is None or anchor_row[1] is None:
+                anchor_row = find_selected_member(connection, source_view_id, anchor_item_id)
+                if anchor_row is None or anchor_row[0] is None:
                     raise ValueError("source-mismatch: 点击 item 不属于冻结 source view 的有效上下文")
-                anchor_kind, context_ordinal = anchor_row
+                context_ordinal, _, _, anchor_kind = anchor_row
                 cutoff = context_ordinal - int(anchor_mode == "before")
                 prefix_sql = EFFECTIVE_PREFIX_SQL
                 prefix_parameters = (source_view_id, cutoff)

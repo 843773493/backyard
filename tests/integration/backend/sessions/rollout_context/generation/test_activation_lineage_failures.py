@@ -24,9 +24,6 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
-    detail_relative_path,
-)
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RuntimeSourceCase,
     _job,
@@ -36,6 +33,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 — 复用按当前文件隔离的产品装具。
 )
 from tests.support.api_helpers import create_session
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.sealed_request_audit import audit_sealed_requests
 
@@ -107,8 +105,8 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
     key, manifest_digest = case.sql(session, thread,
         "SELECT lineage_detail_ref,lineage_manifest_digest FROM resource_activation_snapshot_headers WHERE activation_snapshot_id=?",
         (snapshot_id,))[0]
-    lineage_path = thread_node / detail_relative_path(detail_ref_from_key(key))
-    lineage_bytes = lineage_path.read_bytes()
+    lineage_path = DetailPayload(thread_node, detail_ref_from_key(key))
+    lineage_bytes = lineage_path.read()
     manifest = json.loads(lineage_bytes)
     assert manifest["detail"]["lineages"]
     failures = []
@@ -117,11 +115,11 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
         try:
             # 只对产品已提交数据注入故障；不由测试构造执行、activation 或 lineage。
             if fault == "missing":
-                lineage_path.unlink()
+                lineage_path.replace(None)
             elif fault == "body_hash":
                 tampered = json.loads(lineage_bytes)
                 tampered["detail"]["lineages"][0]["source_lineage_digest"] = "sha256:jcs:v1:" + "0" * 64
-                lineage_path.write_bytes(canonical_json_bytes(tampered))
+                lineage_path.replace(canonical_json_bytes(tampered))
             else:
                 with sqlite3.connect(database) as connection:
                     connection.execute("UPDATE resource_activation_snapshot_facts SET lineage_manifest_digest=? WHERE facts_id=(SELECT facts_id FROM resource_activation_snapshots WHERE activation_snapshot_id=?)",
@@ -146,7 +144,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
             failures.append({"fault": fault, "restore_code": caught.value.code, "response": failure})
         finally:
             # 恢复原件仅用于隔离故障场景，不代表产品提供自动修复能力。
-            lineage_path.write_bytes(lineage_bytes)
+            lineage_path.replace(lineage_bytes)
             with sqlite3.connect(database) as connection:
                 connection.execute("UPDATE resource_activation_snapshot_facts SET lineage_manifest_digest=? WHERE facts_id=(SELECT facts_id FROM resource_activation_snapshots WHERE activation_snapshot_id=?)",
                     (manifest_digest, snapshot_id))

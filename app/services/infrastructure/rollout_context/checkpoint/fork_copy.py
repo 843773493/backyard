@@ -13,6 +13,9 @@ from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
     CheckpointForkSource,
     RolloutForkResult,
 )
+from app.services.infrastructure.rollout_context.fork.lineage.materialization_journal import (
+    fork_installation_identity,
+)
 from app.services.infrastructure.rollout_context.fork.snapshot_copy import (
     install_captured_rollout,
 )
@@ -96,7 +99,7 @@ class CheckpointForkCopy:
                 anchor_item_id = resolved.anchor_item_id
         if source_view_id is None:
             raise RuntimeError("source-mismatch: fork 没有冻结 source view")
-        view_id = await run_sync_shielded(
+        view_id, pending_commit = await run_sync_shielded(
             install_captured_rollout, storage, source_snapshot, capture_record,
             fork_store=self._storage.forks, source_uri=source_uri, source_view_id=source_view_id,
             checkpoint_ns=checkpoint_ns, prefix=mode != "full_rollout_copy",
@@ -109,26 +112,11 @@ class CheckpointForkCopy:
             await self._source.attachment_store.reserve_copy_attachments(
                 capture_record, creation_record, source_snapshot.attachments,
             )
-        with storage._connect(target_owner.thread_id, checkpoint_ns,
-                              session_id=target_session_id, read_only=True) as connection:
-            status = connection.execute(
-                "SELECT status FROM fork_materializations WHERE materialization_id=? "
-                "AND target_session_id=? AND target_thread_id=? AND checkpoint_ns=?",
-                (materialization_id, target_session_id, target_owner.thread_id, checkpoint_ns),
-            ).fetchone()
-        if status == ("prepared",):
-            with session_thread_owner_scope(target_owner, langgraph_thread_id=target_owner.thread_id):
-                self._storage.forks.materialize_fork_checkpoint(
-                    materialization_id=materialization_id, target_session_id=target_session_id,
-                    target_thread_id=target_owner.thread_id, checkpoint_ns=checkpoint_ns, view_id=view_id,
-                )
-        self._storage.forks.commit_fork_materialization(
-            materialization_id, target_session_id=target_session_id, source_session_id=source_session_id,
-            source_checkpoint_id=source_checkpoint_id, source_view_id=source_view_id,
-            fork_mode=mode, relationship=relationship, checkpoint_ns=checkpoint_ns,
-            source_thread_id=source_owner.thread_id, target_thread_id=target_owner.thread_id,
-            source_snapshot_sha256=source_snapshot.snapshot_sha256, defer_completion=True,
-        )
+        if pending_commit:
+            await run_sync_shielded(
+                self._storage.forks.commit_fork_materialization,
+                fork_installation_identity(capture_record, source_checkpoint_id), view_id=view_id,
+            )
         self._checkpoint.reconcile_context(
             target_session_id, target_owner.thread_id, operation="fork",
             checkpoint_ns=checkpoint_ns,

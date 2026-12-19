@@ -306,15 +306,18 @@ async def runtime_case(
         request_observer: Callable[[dict[str, object]], None]
 
         async def acompletion_with_retry(self, run_manager=None, **kwargs):
-            dispatch = read_sealed_assembly_dispatch(invocation_purpose="agent")
+            dispatch = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
             assert dispatch is not None
             case.model_dispatches.append(dispatch)
             self.admission_observer(require_current_execution_admission())
             self.request_observer(deepcopy(kwargs))
             return ModelReplyStream(kwargs)
 
-    def model_from_provider(provider, runtime_config, **kwargs):
+    def model_from_provider(provider, runtime_config, *, invocation_purpose="agent", **kwargs):
         # 外部模型构造与响应受控；真实 binding、wire 参数及封存校验仍执行。
+        from app.runtime.provider_model import compaction_endpoint
+
+        endpoint = compaction_endpoint(provider, invocation_purpose=invocation_purpose)
         return RuntimeProtocolModel(
             name="BoxteamLiteLLMChatModel",
             model=provider["model"],
@@ -325,6 +328,8 @@ async def runtime_case(
             proxy_routes=provider["proxy_routes"],
             streaming=True,
             max_retries=0,
+            invocation_purpose=invocation_purpose,
+            compaction_endpoint=None if endpoint is None else endpoint.model_dump(exclude_none=True),
             admission_observer=case.model_admissions.append,
             request_observer=case.model_requests.append,
         )
@@ -969,6 +974,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
             yield event
 
     model_calls: dict[str, int] = {}
+    child_user_turn_started = False
 
     def model_reply(_payload):
         admission = case.model_admissions[-1]
@@ -987,7 +993,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
                 }}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
             ]
-        if admission.thread_id != main_thread_id and admission.execution_origin == "turn" and call == 1:
+        if child_user_turn_started and admission.thread_id != main_thread_id and call == 1:
             return [
                 {"choices": [{"index": 0, "delta": {
                     "role": "assistant", "reasoning_content": "先核对工作区文件。", "tool_calls": [{
@@ -1006,8 +1012,11 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
     monkeypatch.setattr(event_processor, "iter_agent_events", record_events)
     case.response_chunks = model_reply
     await _complete_job(case, session_id, main_thread_id, timeout_seconds=20)
-    async with case.runner.container.session_service.session_read_admission(session_id):
-        children = await case.runner.container.session_service.list_child_threads(session_id)
+    container = case.runner.container
+    children = await container.session_service.list_child_threads(
+        session_id, read_execution_states=container.rollout_checkpoint_runtime.saver.child_thread_list_states,
+        read_residency=case.tracker.snapshot,
+    )
     assert len(children.items) == 1
     thread_id = children.items[0].thread_id
     initial_job = next(job for job in case.runner.container.job_service._jobs.values() if job.thread_id == thread_id)
@@ -1015,6 +1024,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
     await asyncio.wait_for(asyncio.shield(initial_job.task), 20)
     assert initial_job.status == JobStatus.completed, initial_job.error_message
     initial_generation = case.tracker.snapshot(session_id, thread_id).generation
+    child_user_turn_started = True
     await _complete_job(case, session_id, thread_id, timeout_seconds=20)
     assert len(case.model_requests) == 5
     assert len(case.compiled) == 2
@@ -2797,6 +2807,21 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
     assert receipt["status"] == "loaded" and receipt["tracked"] is True
     assert receipt["revision"] == original_activation.revision
 
+    # 当前 V2 已封存，旧 Skill 工具结果仍在历史中，原 V1 整批激活应能回收。
+    now = datetime.now(UTC)
+    restarted.retire_settled_request_replays(session_id, thread_id, now=now)
+    restarted.retire_settled_resource_activations(session_id, thread_id)
+    restarted.gc_context_plan_details(session_id, thread_id, expired_before=now, checkpoint_ns=None)
+    with restarted._storage.storage.read_connection(session_id, thread_id) as connection:
+        assert connection.execute(
+            "SELECT payload_retired FROM resource_activation_snapshots WHERE activation_snapshot_id=?",
+            (frozen.activation_snapshot_id,),
+        ).fetchone() == (1,)
+        assert connection.execute(
+            "SELECT 1 FROM resource_activation_bindings WHERE activation_snapshot_id=?",
+            (frozen.activation_snapshot_id,),
+        ).fetchone() is None
+
     await case.tracker.close(session_id=session_id)
     assert scope.state == "closed" and publication_tasks[0].done()
     assert set(file_registry.observation_channel.subscriber_ids) == subscribers_before
@@ -3203,15 +3228,6 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
                 dispatch.snapshot.assembly_id, admission.execution_id, admission.turn_id,
             ) for dispatch in case.model_dispatches
         }
-        persisted_call_ids = {
-            row[0] for row in connection.execute(
-                "SELECT tool_call_id FROM tool_calls WHERE tool_name = 'skill_load'",
-            ).fetchall()
-        }
-    expected_persisted_ids = {
-        f"{model_call_id}:tool-call:{provider_call_id}" for model_call_id in callback_ids[:2]
-    }
-    assert expected_persisted_ids <= persisted_call_ids
     restarted = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
     for call_id, frozen, model_call_id in resolutions:
         persisted_id = f"{model_call_id}:tool-call:{call_id}"
@@ -3232,14 +3248,13 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
         assert binding.activation_revision != next(
             entry.activation_revision for entry in live_catalogs[0].entries if entry.name == skill_name
         )
-    with pytest.raises(ExtensionCatalogUnavailableError, match="缺失或歧义"):
+    with pytest.raises(ExtensionCatalogUnavailableError, match="identity 缺失"):
         restarted.load_tool_call_resource_activation(
             session_id, thread_id=thread_id, tool_call_id="missing-tool-call",
             model_call_id=callback_ids[0],
         )
 
-    # 通过正式 Saver 创建唯一 raw canonical 样本，核对真实 typed owner；
-    # 无 scope 拒绝不得依赖 raw 查询恰好未命中，也不得改写原调用数据。
+    # 唯一 raw 调用也必须显式提供 scope，拒绝路径不得改写原调用数据。
     raw_only_call_id = "call_runtime_unscoped_fixture"
     raw_message_id = "runtime-unscoped-fixture-assistant"
     with (

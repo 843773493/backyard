@@ -9,6 +9,7 @@ import {
 } from "../http";
 import type { NavigationNodeUpdateDTO, NavigationSessionInsertionDTO, NavigationSnapshotDTO, SessionCatalogPageDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
+import { workspaceRequestKey } from "../workspaceIdentity";
 
 /**
  * 会话目录异步 mutation 协议客户端（OpenSpec 8.1-H）。
@@ -238,24 +239,80 @@ export async function listSessionCatalogNavigationEvents(
   ));
 }
 
-/** 目录快照和普通创建增量共用工作区实时订阅；每次连接先发布当前快照。 */
+interface CatalogSnapshotListener {
+  onSnapshot: (snapshot: SessionCatalogSnapshot) => void;
+  onConnected?: () => void;
+  finish: (error?: unknown) => void;
+}
+interface CatalogSnapshotObservation {
+  controller: AbortController;
+  listeners: Set<CatalogSnapshotListener>;
+  connected?: boolean;
+  latest?: SessionCatalogSnapshot;
+}
+const catalogObservations = new Map<string, CatalogSnapshotObservation>();
+
+/** 目录、归档和后台标签按请求目标共用原快照订阅，各自释放。 */
 export function streamSessionCatalogSnapshots(
   port: number,
   workspaceTarget: GatewayWorkspaceRequestTarget,
   options: { signal: AbortSignal; onSnapshot: (snapshot: SessionCatalogSnapshot) => void; onConnected?: () => void },
 ): Promise<void> {
-  return consumeRealtimeSubscription(port, () => ({ path: '/api/v1/session-catalog/snapshot/events', headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
-    signal: options.signal,
-    onConnected: options.onConnected,
-    events: {
-      session_navigation: defineRealtimeEvent(
-        data => {
+  if (options.signal.aborted) return Promise.resolve();
+  const key = JSON.stringify([port, workspaceRequestKey(workspaceTarget)]);
+  const existing = catalogObservations.get(key);
+  const observation: CatalogSnapshotObservation = existing ?? { controller: new AbortController(), listeners: new Set() };
+  if (!existing) catalogObservations.set(key, observation);
+  return new Promise((resolve, reject) => {
+    const listener: CatalogSnapshotListener = { ...options, finish(error) {
+      if (!observation.listeners.delete(listener)) return;
+      options.signal.removeEventListener("abort", abort);
+      if (observation.listeners.size === 0) {
+        catalogObservations.delete(key);
+        observation.controller.abort();
+      }
+      if (error === undefined) resolve();
+      else reject(error);
+    } };
+    const abort = () => listener.finish();
+    observation.listeners.add(listener);
+    options.signal.addEventListener("abort", abort, { once: true });
+    if (existing) {
+      try {
+        if (observation.connected) listener.onConnected?.();
+        if (observation.latest && !options.signal.aborted) listener.onSnapshot(observation.latest);
+      } catch (error) { listener.finish(error); }
+      return;
+    }
+    const publish = (notify: (listener: CatalogSnapshotListener) => void) => {
+      for (const consumer of [...observation.listeners]) {
+        if (!observation.listeners.has(consumer)) continue;
+        try { notify(consumer); }
+        catch (error) { consumer.finish(error); }
+      }
+    };
+    void consumeRealtimeSubscription(port, () => ({ path: SNAPSHOT_PATH + '/events', headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
+      signal: observation.controller.signal,
+      onConnected: () => {
+        observation.connected = true;
+        publish(consumer => consumer.onConnected?.());
+      },
+      onDisconnected: () => {
+        observation.connected = false;
+        observation.latest = undefined;
+      },
+      events: {
+        session_navigation: defineRealtimeEvent(data => {
           if (!validateNavigationSnapshotDTO(data)) throw new RealtimeProtocolError("会话目录推送格式无效");
-          return data as SessionCatalogSnapshot;
-        },
-        options.onSnapshot,
-      ),
-    },
+          const snapshot = data as SessionCatalogSnapshot;
+          if (snapshot.workspace_id !== workspaceTarget.workspace_id) throw new RealtimeProtocolError("会话目录推送工作区归属无效");
+          return snapshot;
+        }, snapshot => {
+          observation.latest = snapshot;
+          publish(consumer => consumer.onSnapshot(snapshot));
+        }),
+      },
+    }).then(() => publish(consumer => consumer.finish()), error => publish(consumer => consumer.finish(error)));
   });
 }
 

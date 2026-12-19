@@ -38,6 +38,12 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
 )
 
 
+async def _listed_child_thread_ids(client: httpx.AsyncClient, session_id: str) -> list[str]:
+    response = await client.get(f"/api/v1/sessions/{session_id}/child-threads")
+    assert response.status_code == 200, response.text
+    return [item["thread_id"] for item in response.json()["data"]["items"]]
+
+
 @pytest.fixture
 async def deletion_case(navigation_api: tuple[AppContainer, httpx.AsyncClient, str]):
     container, client, _ = navigation_api
@@ -193,7 +199,7 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     assert (await read_receipt(child, overlap["operation_id"])).json()["data"] == overlap
     conflict = await client.put(f"/api/v1/sessions/{session}/threads/{sibling}/deletion", json=request)
     assert conflict.status_code == 409
-    assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
+    assert (await _listed_child_thread_ids(client, session)) == [sibling]
     new_queue = await pending()
     assert new_queue["snapshot_version"] == old_queue["snapshot_version"] + 1
     assert {entry["thread_id"] for entry in new_queue["requests"]} == {sibling}
@@ -332,7 +338,7 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
     ]
     assert await read(source, preview["operation_id"]) == preview
     assert all(path.is_dir() for path in paths.values())
-    assert {item.thread_id for item in (await sessions.list_child_threads(session)).items} == {source, dependent}
+    assert set(await _listed_child_thread_ids(client, session)) == {source, dependent}
 
     cleanup = deletion._cleanup
     child_started, release_child, root_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -363,7 +369,7 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
     monkeypatch.setattr(deletion, "_cleanup", fail_first_root)
     confirmed = await delete(source, preview_operation_id=preview["operation_id"])
     assert confirmed["state"] == "deleting"
-    assert (await sessions.list_child_threads(session)).items == []
+    assert (await _listed_child_thread_ids(client, session)) == []
     try:
         await asyncio.wait_for(child_started.wait(), 8)
         assert all(path.is_dir() for path in paths.values())
@@ -536,7 +542,7 @@ async def test_delete_completes_before_team_settles_original_member(deletion_cas
                         await asyncio.sleep(0.02)
                 current = await team.get_board(**requester, team_id=board.team_id)
                 assert any(member.thread_id == child for member in current.members)
-                assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
+                assert (await _listed_child_thread_ids(client, session)) == [sibling]
             finally:
                 if not recover:
                     resume_registration.set()
@@ -610,7 +616,7 @@ async def test_notification_failure_does_not_interrupt_committed_deletion(
             await asyncio.sleep(0.02)
     assert reason in caplog.text and operation in caplog.text
     assert not child_path.exists()
-    assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
+    assert (await _listed_child_thread_ids(client, session)) == [sibling]
 
 
 @pytest.mark.parametrize("child_first, fail_parent", [(True, False), (False, False), (True, True)],

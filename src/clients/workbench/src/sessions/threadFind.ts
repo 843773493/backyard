@@ -20,7 +20,7 @@ import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { searchThreadHistoryMessages } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import type { TurnMessageMatchDTO, TurnMessageSearchAnchor } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { ChatSurface } from './threadChatSurface.js';
+import type { ThreadEditorSurface } from './threadEditorSurface.js';
 import { ThreadInput } from './threadInput.js';
 
 const scopes = [
@@ -47,7 +47,7 @@ export class ThreadFind extends SimpleFindWidget {
   private continuation?: { direction: Direction; cursor: string };
 
   constructor(container: HTMLElement, private readonly input: ThreadInput,
-    private readonly conversation: ChatSurface,
+    private readonly conversation: ThreadEditorSurface,
     @IContextViewService private readonly contextViews: IContextViewService,
     @IContextKeyService contextKeys: IContextKeyService,
     @IHoverService hover: IHoverService,

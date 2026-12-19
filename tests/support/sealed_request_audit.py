@@ -21,14 +21,14 @@ from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.model_source import ModelSource
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.serialization import normalize_wire_request
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    ReadSharedItems,
-)
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
     read_registration,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.fork.copy_items import (
+    ReadInheritedItems,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
@@ -95,7 +95,7 @@ def logged_provider_wire(attempt: dict[str, object], *, target_format: str) -> d
 
 def audit_sealed_requests(
     index: Path, log_paths: Iterable[Path], captures: Mapping[str, dict[str, object]],
-    *, read_inherited_items: ReadSharedItems | None = None,
+    *, read_inherited_items: ReadInheritedItems | None = None,
 ) -> dict[str, object]:
     """不读当前配置、不补业务状态；输入路径由调用方的catalog resolver提供。"""
     with (

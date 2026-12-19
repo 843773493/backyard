@@ -12,7 +12,7 @@
 
 # 可修改内容
 
-- `useInlineThreadConversation.ts` 持有侧栏选中 Thread 的冷历史、报告定位和独立草稿，消息提交与回执采用精确 Thread 的既有入口。
+- `useInlineThreadConversation.ts` 持有侧栏选中 Thread、冻结的报告目标和独立草稿。历史读取交给 `hooks/sessionTurnHistory/useInlineTurnHistory.ts`，消息提交与回执采用精确 Thread 的既有入口。
 
 - 会话历史快照与实时更新；编辑器阅读位置和折叠由 Workbench 原生 view state 保存。
 - 当前 Turn 时间线与终态 Turn 加载入口。
@@ -20,7 +20,7 @@
 - 执行队列快照确认归 `useSessionExecutionSnapshot`，在初始化、重新订阅和可见性恢复时读取，与 Goal 生命周期解耦。
 - 会话生命周期动作与运行动作的聚合编排。
 - 会话消息流订阅与后台会话活动对账。
-- 子会话列表加载。
+- 子 Thread 与团队目录使用 `useSessionDirectory.ts` 处理快照与订阅终止后的重试。
 - 会话资源列表的装载、刷新和失效。
 - 会话资源浏览器的自动同步与资源树选择，以及会话信息剪贴板。
 - 与上述逻辑直接相关的纯函数测试。

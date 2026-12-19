@@ -2084,7 +2084,7 @@ async function loadPersistedEvidence(owner) {
   const items = messages?.data?.items ?? [];
   for (const message of items) assert.equal(message.thread_id, threadId, "MessageDTO 必须保留请求选定的 main owner");
   const logItems = [];
-  for (const summary of logs.data) {
+  for (const summary of logs.data.items.toReversed()) {
     const detail = await api(page, `/api/v1/sessions/${sessionId}/llm-request-logs/${encodeURIComponent(summary.file_name)}`, { headers });
     logItems.push(detail.data);
   }

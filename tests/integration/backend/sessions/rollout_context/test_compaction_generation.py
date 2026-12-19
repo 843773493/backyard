@@ -83,6 +83,7 @@ from tests.integration.backend.sessions.rollout_context.test_derived_summary_req
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 
 pytestmark = [
     pytest.mark.parametrize("registry_db", ["protected"], indirect=True),
@@ -234,7 +235,7 @@ async def test_required_summary_stays_readable_after_retention_until_original_gc
     for ref in (input_ref, result.result_ref):
         record = saver._storage.assemblies.get_context_plan_detail(session, thread, detail_ref=ref)
         assert record.status == record.availability == "unavailable"
-        assert not saver._detail_store._files.path(ref).exists()
+        assert not DetailPayload.for_owner(saver._detail_store, ref).exists()
         with pytest.raises(DetailUnavailableError, match="不可用"):
             saver._detail_store.read(session_id=session, thread_id=thread, record=record, include_sensitive=True)
 
@@ -498,19 +499,19 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
     input_ref, namespace, _deadline = handler.descriptor_input(failed.descriptor)
     frozen = handler.read_input(failed).frozen
     if not retryable and entry == "stop":
-        path = saver._detail_store._files.path(input_ref)
-        original = path.read_bytes()
-        path.unlink()
+        path = DetailPayload.for_owner(saver._detail_store, input_ref)
+        original = path.read()
+        path.replace(None)
         try:
             with pytest.raises(DetailUnavailableError, match="FileNotFoundError"):
                 await handler.abandon(failed, outcome="cancelled")
         finally:
-            path.write_bytes(original)
+            path.replace(original)
     removed = saver.gc_context_plan_details(session, thread, expired_before=datetime.now(UTC) + timedelta(days=31))
     assert (input_ref in removed) is not retryable
     record = saver._storage.assemblies.get_context_plan_detail(session, thread, detail_ref=input_ref, checkpoint_ns=namespace)
     assert record.status == ("available" if retryable else "unavailable")
-    assert saver._detail_store._files.path(input_ref).exists() is retryable
+    assert DetailPayload.for_owner(saver._detail_store, input_ref).exists() is retryable
     if not retryable and entry == "stop":
         for bad_ref, error, message in (
             (replace(input_ref, thread_id=session), ValueError, "source-mismatch"),

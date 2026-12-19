@@ -25,7 +25,6 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     DetailUnavailableError,
-    detail_relative_path,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
@@ -48,6 +47,7 @@ from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.itemized_projection import (
     register_projection_draft,
 )
@@ -791,9 +791,10 @@ async def test_context_http_reads_selection_without_request_source_body(
     thread_root = get_session_path_resolver(sessions).resolve_thread_node(
         session_id, source.detail_ref.thread_id
     )
-    path = thread_root / detail_relative_path(source.detail_ref)
+    path = DetailPayload(thread_root, source.detail_ref)
     retained = context_artifacts / f"retained-{source.detail_ref.detail_id}"
-    path.rename(retained)
+    retained.write_bytes(path.read())
+    path.replace(None)
     try:
         items, _ = await _read_pages(
             integration_client, _resource(session, snapshot), context_artifacts
@@ -805,9 +806,9 @@ async def test_context_http_reads_selection_without_request_source_body(
                 saver._storage.storage.main_thread_id(session_id),
                 snapshot.as_sealed_plan(),
             )
-        assert isinstance(failure.value.__cause__, FileNotFoundError)
+        assert "正文缺失" in str(failure.value)
     finally:
-        retained.rename(path)
+        path.replace(retained.read_bytes())
 
 
 @pytest.mark.asyncio

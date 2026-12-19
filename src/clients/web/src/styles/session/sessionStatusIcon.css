@@ -1,0 +1,68 @@
+/* 用 Codicon 的 16 × 16 视口定位主气泡边框的角点。 */
+:is(.session-status-icon, .monaco-icon-label:is(.session-status-unread, .session-status-running)) {
+  --session-status-glyph-size: 16px;
+  --session-status-glyph-start: 0px;
+  --session-status-right: .9375;
+  --session-status-bottom: .75;
+}
+
+:is(.session-status-icon:has(> .codicon-comment-discussion), .monaco-icon-label.codicon-comment-discussion) {
+  --session-status-right: .8125;
+  --session-status-bottom: .6875;
+}
+
+.session-status-icon {
+  position: relative;
+  display: inline-grid;
+  place-items: center start;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  color: var(--bt-icon-foreground);
+}
+
+:is(.session-status-icon.session-status-unread, .monaco-icon-label.session-status-unread .monaco-icon-name-container)::before,
+:is(.session-status-icon.session-status-running, .monaco-icon-label.session-status-running .monaco-icon-name-container)::after {
+  position: absolute;
+  inset-inline-start: calc(var(--session-status-glyph-start) + var(--session-status-glyph-size) * var(--session-status-right));
+  inset-block-start: calc(50% + var(--session-status-glyph-size) * (var(--session-status-corner-y) - .5));
+  translate: -50% -50%;
+  z-index: 1;
+  pointer-events: none;
+  color: var(--bt-progress-background, var(--vscode-progressBar-background));
+}
+
+:is(.session-status-icon.session-status-unread, .monaco-icon-label.session-status-unread .monaco-icon-name-container)::before {
+  --session-status-corner-y: .125;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+:is(.session-status-icon.session-status-running, .monaco-icon-label.session-status-running .monaco-icon-name-container)::after {
+  --session-status-corner-y: var(--session-status-bottom);
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  content: "";
+  animation: codicon-spin 1.5s steps(30) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.session-status-icon.session-status-running, .monaco-icon-label.session-status-running .monaco-icon-name-container)::after {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :is(.session-status-icon.session-status-unread, .monaco-icon-label.session-status-unread .monaco-icon-name-container)::before,
+  :is(.session-status-icon.session-status-running, .monaco-icon-label.session-status-running .monaco-icon-name-container)::after {
+    forced-color-adjust: none;
+    color: Highlight;
+  }
+}

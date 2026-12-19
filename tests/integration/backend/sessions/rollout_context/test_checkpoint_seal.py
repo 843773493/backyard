@@ -109,7 +109,7 @@ def test_unregistered_plan_is_rejected_without_allocating(
     registry_db, draft, monkeypatch
 ):
     saver, session, connection, accepted = registry_db
-    monkeypatch.setattr(saver._detail_store, "write", _no_allocation)
+    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     before = _state(saver, session, connection)
     with pytest.raises(KeyError, match="context plan 不存在"):
@@ -242,7 +242,7 @@ def test_seal_restart_and_retry_reuse_committed_identity(
     assert snapshot.plan_id == draft.plan_id
     before = _state(saver, session, connection)
     with RolloutCheckpointSaver(saver._detail_store.sessions_dir) as restarted:
-        monkeypatch.setattr(restarted._detail_store, "write", _no_allocation)
+        monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
         monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
         monkeypatch.setattr(
             "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.create_uuid_hex",
@@ -282,7 +282,7 @@ def test_retry_input_conflict_precedes_random_allocation(
     plan = saver.create_context_plan(session, draft).draft
     _seal(saver, session, plan, accepted)
     before = _state(saver, session, connection)
-    monkeypatch.setattr(saver._detail_store, "write", _no_allocation)
+    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(
         "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.create_uuid_hex",
@@ -299,21 +299,16 @@ def test_failure_records_control_and_keeps_draft_correctable(
     saver, session, connection, accepted = registry_db
     plan = saver.create_context_plan(session, draft).draft
     canonical = (saver._storage.storage.root(session) / "rollout.jsonl").read_bytes()
-    detail_root = saver._storage.storage.root(session)
     before_detail_rows = connection.execute(
         "SELECT * FROM context_plan_details ORDER BY detail_ref"
     ).fetchall()
 
-    def detail_files():
-        return tuple(
-            (path.relative_to(detail_root).as_posix(), path.read_bytes())
-            for path in sorted(detail_root.rglob("*"))
-            if path.is_file() and (
-                "context-plan-details" in path.parts
-            )
-        )
+    def detail_payloads():
+        return connection.execute(
+            "SELECT detail_ref,payload FROM context_plan_details ORDER BY detail_ref"
+        ).fetchall()
 
-    before_detail_files = detail_files()
+    before_detail_payloads = detail_payloads()
     original = saver._storage.assemblies.seal_context_assembly
 
     def reject(*_args, **_kwargs):
@@ -337,7 +332,7 @@ def test_failure_records_control_and_keeps_draft_correctable(
     assert connection.execute(
         "SELECT * FROM context_plan_details ORDER BY detail_ref"
     ).fetchall() == before_detail_rows
-    assert detail_files() == before_detail_files
+    assert detail_payloads() == before_detail_payloads
     assert (saver._storage.storage.root(session) / "rollout.jsonl").read_bytes() == canonical
     monkeypatch.setattr(saver._storage.assemblies, "seal_context_assembly", original)
     assert _seal(saver, session, plan, accepted).plan_id == plan.plan_id
@@ -379,7 +374,7 @@ def test_lost_response_never_removes_committed_source_detail(
         == draft.contributions[0].body
     )
     before = _state(saver, session, connection)
-    monkeypatch.setattr(saver._detail_store, "write", _no_allocation)
+    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     assert _seal(saver, session, plan, accepted).to_dict() == snapshot.to_dict()
     assert _state(saver, session, connection) == before
@@ -446,7 +441,7 @@ def test_prepare_registers_final_filter_and_restarts_without_recompose(frozen_pr
         saver._detail_store.sessions_dir,
     ) as restarted:
         monkeypatch.setattr(restarted, "compose_committed_context_plan", _no_allocation)
-        monkeypatch.setattr(restarted._detail_store, "write", _no_allocation)
+        monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
         monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
         retry = restarted.prepare_context_for_provider(
             session, restarted._storage.storage.main_thread_id(session), **options,
@@ -478,7 +473,7 @@ def test_dispatch_attempt_identity_reuses_registered_source(frozen_provider_acti
     first = saver.prepare_context_for_provider(session, thread, **options, **frozen_provider_activation(saver, plan_creation_idempotency_key=(options)['plan_creation_idempotency_key']))
     before = _state(saver, session, connection)
     monkeypatch.setattr(saver, "compose_committed_context_plan", _no_allocation)
-    monkeypatch.setattr(saver._detail_store, "write", _no_allocation)
+    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     retry = saver.prepare_context_for_provider(session, thread, **options, **frozen_provider_activation(saver, plan_creation_idempotency_key=(options)['plan_creation_idempotency_key']))
     assert retry["assembly_id"] == first["assembly_id"]
@@ -522,7 +517,7 @@ def test_low_level_header_detail_retry_does_not_allocate(registry_db, monkeypatc
         session, saver._storage.storage.main_thread_id(session), snapshot, **options
     )
     before = _state(saver, session, connection)
-    monkeypatch.setattr(saver._detail_store, "write", _no_allocation)
+    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     assert (
         saver.seal_context_assembly(
@@ -587,7 +582,7 @@ def test_prepare_rejects_different_input_without_source_side_effects(frozen_prov
         options.update(frozen_provider_wire("prepare-provider", "chat_completions"))
     before = _state(saver, session, connection)
     monkeypatch.setattr(saver, "compose_committed_context_plan", _no_allocation)
-    monkeypatch.setattr(saver._detail_store, "write", _no_allocation)
+    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     with pytest.raises(
         (RuntimeError, ValueError), match="admission|assembly-idempotency-conflict"

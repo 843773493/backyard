@@ -50,6 +50,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_manifest import 
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 
 
 @pytest.fixture
@@ -612,22 +613,22 @@ def test_cold_seal_recovers_exact_source_and_rejects_corruption(registry_db, dra
         assert snapshots and all(snapshot.closed for snapshot in snapshots)
         snapshots.clear()
         damage_ref = first_detail if locator == "typed_detail" else recovered_detail
-        target = cold._detail_store._files.path(damage_ref)
-        raw = target.read_bytes()
+        target = DetailPayload.for_owner(cold._detail_store, damage_ref)
+        raw = target.read()
         before = connection.execute("SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid").fetchall()
         try:
-            target.write_bytes(b"{}")
+            target.replace(b"{}")
             failed_plan = replace(
                 recovered_plan, plan_id="failed-recovery", refs=(replace(recovered_ref, plan_id="failed-recovery"),),
                 plan_creation_idempotency_key="failed-recovery-create",
             )
             with pytest.raises(DetailUnavailableError, match="typed v3"):
                 seal(cold, failed_plan)
-            assert target.read_bytes() == b"{}"
+            assert target.read() == b"{}"
             assert connection.execute("SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid").fetchall() == before
             assert snapshots and all(snapshot.closed for snapshot in snapshots)
         finally:
-            target.write_bytes(raw)
+            target.replace(raw)
 
 
 def test_saver_plan_body_cache_never_overwrites_another_plan(registry_db, draft):

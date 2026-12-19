@@ -38,5 +38,5 @@ session_trace/
 - 搜索续页绑定 SQLite 提交版本；追加或改写后明确失效。传输游标绑定事件逻辑字节边界和采样摘要，搜索引用校验完整正文 SHA256；正文只存一份。
 - 普通运行不为开发中间 JSONL 自动导入、修复或双读；存在旧数据而无 SQLite 时明确报错，保留原件。唯一已授权例外是固定实验来源 `bf0f2e1d9d037efcb0210c458fa157fb4d54a27a` 经停写维护入口转换；无法补齐新事实的旧 job_started／goal_cleared 丢弃并报告数量，原文留在完整备份，不增加历史运行时兼容。
 
-- Trace schema 升级必须停写后显式运行 `uv run python -m app.services.infrastructure.session_trace.trace_database <trace.sqlite>`；普通请求只核版本，不回填旧库。实时通道不保存历史；追平后直接交付已提交事件，缺口有界补读，溢出断流后按最后游标重连，空闲不扫描数据库。
+- Trace SQLite v3 由启动维护沿已登记的会话 locator 预检，停写后备份、迁移和校验。单库离线维护也可运行 `uv run python -m app.services.infrastructure.session_trace.trace_database <trace.sqlite>`。普通请求只核版本。实时通道追平后直接交付已提交事件，缺口有界补读，溢出断流后按最后游标重连，空闲不扫描数据库。
 - 工作区容器是 TraceStore 的唯一生产创建入口，向它注入原 JobEventBus 的事件服务；所有订阅共用该 Store，不维护按路径隐式选择事件 owner 的全局表。同进程多写入句柄必须显式注入同一事件服务；不支持其它进程绕过 owner 直接写库后自动通知。测试自行管理容器生命周期时也必须停止 recorder 并关闭 Store。

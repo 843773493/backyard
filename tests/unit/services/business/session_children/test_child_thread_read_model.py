@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from datetime import UTC, datetime
+from functools import partial
 
 import pytest
 
@@ -13,6 +14,7 @@ from app.core.identifier import create_prefixed_id
 from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_service import SessionService
+from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from tests.unit.services.business.session_children.helpers import (
     SUBAGENT_TYPE,
     _control_for,
@@ -22,8 +24,18 @@ from tests.unit.services.business.session_children.helpers import (
 )
 
 
+@pytest.fixture
+def list_child_threads(session_service: SessionService):
+    def read_execution_states(_session_id, children):
+        return {}, {thread_id: ("running", None) for thread_id, report_id in children.items() if report_id}
+
+    return partial(session_service.list_child_threads, read_execution_states=read_execution_states,
+                   read_residency=ThreadResidencyTracker().snapshot)
+
+
 async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publish(
     session_service: SessionService,
+    list_child_threads,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parent = await session_service.create(SessionCreateRequest(title="读取与发布交错"))
@@ -72,11 +84,7 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
         def read_child_threads() -> None:
             try:
 
-                async def read_guarded():
-                    async with session_service.session_read_admission(parent.session_id):
-                        return await session_service.list_child_threads(parent.session_id)
-
-                reader_results.append(asyncio.run(read_guarded()))
+                reader_results.append(asyncio.run(list_child_threads(parent.session_id)))
             except Exception as error:  # noqa: BLE001 - 将读取线程异常传回主测试线程。
                 reader_errors.append(error)
 
@@ -107,15 +115,13 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
         assert not publication_finished_while_reader_paused
         assert len(reader_results) == 1
         assert reader_results[0].items == []
-        async with session_service.session_read_admission(parent.session_id):
-            result_after_publish = await session_service.list_child_threads(
-                parent.session_id
-            )
+        result_after_publish = await list_child_threads(parent.session_id)
         assert result_after_publish.total == 1
 
 
 async def test_list_child_threads_projects_control_store_state(
     session_service: SessionService,
+    list_child_threads,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parent = await session_service.create(SessionCreateRequest(title="父会话"))
@@ -138,8 +144,7 @@ async def test_list_child_threads_projects_control_store_state(
         raise AssertionError("普通子 Thread 列表读取了团队账本")
 
     monkeypatch.setattr(SessionControlStore, "list_team_memberships", reject_team_read)
-    async with session_service.session_read_admission(parent.session_id):
-        result = await session_service.list_child_threads(parent.session_id)
+    result = await list_child_threads(parent.session_id)
 
     assert result.parent_session_id == parent.session_id
     assert result.total == 1
@@ -155,6 +160,7 @@ async def test_list_child_threads_projects_control_store_state(
 
 async def test_list_child_threads_derives_one_authoritative_status(
     session_service: SessionService,
+    list_child_threads,
 ) -> None:
     parent = await session_service.create(SessionCreateRequest(title="状态派生"))
     control = _control_for(session_service, parent.session_id)
@@ -207,8 +213,7 @@ async def test_list_child_threads_derives_one_authoritative_status(
     finally:
         control.close()
 
-    async with session_service.session_read_admission(parent.session_id):
-        result = await session_service.list_child_threads(parent.session_id)
+    result = await list_child_threads(parent.session_id)
 
     assert result.total == 3
     assert {item.thread_id: item.status for item in result.items} == {
@@ -220,13 +225,13 @@ async def test_list_child_threads_derives_one_authoritative_status(
     assert unmember.admission_state == "pending"
 
 
-async def test_list_child_threads_empty_without_control_database(
+async def test_list_child_threads_empty_in_new_session(
     session_service: SessionService,
+    list_child_threads,
 ) -> None:
     parent = await session_service.create(SessionCreateRequest(title="无子会话"))
 
-    async with session_service.session_read_admission(parent.session_id):
-        result = await session_service.list_child_threads(parent.session_id)
+    result = await list_child_threads(parent.session_id)
 
     assert result.parent_session_id == parent.session_id
     assert result.items == []
@@ -234,16 +239,16 @@ async def test_list_child_threads_empty_without_control_database(
 
 
 async def test_list_child_threads_parent_not_found(
-    session_service: SessionService,
+    list_child_threads,
 ) -> None:
     session_id = create_prefixed_id("ses")
     with pytest.raises(NotFoundError, match=session_id):
-        async with session_service.session_read_admission(session_id):
-            await session_service.list_child_threads(session_id)
+        await list_child_threads(session_id)
 
 
 async def test_list_child_threads_orders_by_created_at_desc(
     session_service: SessionService,
+    list_child_threads,
 ) -> None:
     parent = await session_service.create(SessionCreateRequest(title="父会话"))
     control = _control_for(session_service, parent.session_id)
@@ -270,8 +275,7 @@ async def test_list_child_threads_orders_by_created_at_desc(
     finally:
         control.close()
 
-    async with session_service.session_read_admission(parent.session_id):
-        result = await session_service.list_child_threads(parent.session_id)
+    result = await list_child_threads(parent.session_id)
 
     assert [item.thread_id for item in result.items] == [later, earlier]
     # 无 member 的 child row 仍可见，并保留 owner 创建的 pending intent。

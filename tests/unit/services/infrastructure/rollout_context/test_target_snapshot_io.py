@@ -11,7 +11,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.services.infrastructure.rollout_context.fork import snapshot_copy
+from app.services.infrastructure.rollout_context.fork import (
+    snapshot_copy,
+    source_snapshot,
+)
 
 
 @pytest.fixture
@@ -28,27 +31,25 @@ def staging_fault(monkeypatch):
     @contextmanager
     def inject(fault, stage, source=None):
         real_open, real_mkdir = Path.open, Path.mkdir
-        real_scan, real_fsync = snapshot_copy.os.scandir, snapshot_copy.os.fsync
+        real_scan = snapshot_copy.os.scandir
         real_rmtree = snapshot_copy.shutil.rmtree
-        real_file, real_dir = snapshot_copy.fsync_file, snapshot_copy.fsync_directory
+        real_file, real_dir = source_snapshot.fsync_file, snapshot_copy.fsync_directory
         opened = []
 
         def open_file(value, mode="r", *args, **kwargs):
             selected = (fault in {"read", "cleanup"} and mode == "rb" and value.is_relative_to(source)
-                        or fault in {"write", "flush", "fsync", "close"} and mode == "xb" and value.is_relative_to(stage))
+                        or fault in {"write", "close"} and mode == "xb" and value.is_relative_to(stage))
             if not selected or errors:
                 return real_open(value, mode, *args, **kwargs)
             if fault in {"read", "cleanup"}:
                 fail(value)
             stream = real_open(value, mode, *args, **kwargs)
             opened.append(stream)
-            if fault == "fsync":
-                return stream
             proxy = Mock(wraps=stream)
             proxy.__enter__ = Mock(return_value=proxy)
             proxy.__exit__ = Mock(side_effect=lambda *_: proxy.close())
-            if fault in {"write", "flush"}:
-                getattr(proxy, fault).side_effect = lambda *_: fail(value)
+            if fault == "write":
+                proxy.write.side_effect = lambda *_: fail(value)
             else:
                 def close():
                     stream.close()
@@ -60,11 +61,6 @@ def staging_fault(monkeypatch):
             if value == stage and not errors:
                 fail(value)
             return real_mkdir(value, *args, **kwargs)
-
-        def fsync(descriptor):
-            if opened and not opened[0].closed and descriptor == opened[0].fileno() and not errors:
-                fail(stage)
-            return real_fsync(descriptor)
 
         def cleanup(value, *args, **kwargs):
             if Path(value) == stage and len(errors) == 1:
@@ -85,16 +81,15 @@ def staging_fault(monkeypatch):
         with monkeypatch.context() as patch:
             if fault == "mkdir":
                 patch.setattr(Path, "mkdir", mkdir)
-            elif fault in {"read", "write", "flush", "fsync", "close", "cleanup"}:
+            elif fault in {"read", "write", "close", "cleanup"}:
                 patch.setattr(Path, "open", open_file)
-                if fault == "fsync":
-                    patch.setattr(snapshot_copy.os, "fsync", fsync)
-                elif fault == "cleanup":
+                if fault == "cleanup":
                     patch.setattr(snapshot_copy.shutil, "rmtree", cleanup)
             elif fault in {"scan", "nested_scan"}:
                 patch.setattr(snapshot_copy.os, "scandir", scan)
             else:
-                patch.setattr(snapshot_copy, "fsync_file" if fault == "file_sync" else "fsync_directory", sync)
+                owner = source_snapshot if fault == "file_sync" else snapshot_copy
+                patch.setattr(owner, "fsync_file" if fault == "file_sync" else "fsync_directory", sync)
             yield
         assert all(stream.closed for stream in opened)
 
@@ -120,7 +115,7 @@ def target_snapshot(tmp_path):
     return SimpleNamespace(source=source, body=body, snapshot=snapshot, target=target, stage=stage, copy=copy)
 
 
-@pytest.mark.parametrize("fault", ["mkdir", "read", "write", "flush", "fsync", "close", "cleanup"])
+@pytest.mark.parametrize("fault", ["mkdir", "read", "write", "close", "cleanup"])
 def test_staging_native_failure_preserves_cause_and_source(target_snapshot, staging_fault, caplog, fault):
     case = target_snapshot
     with staging_fault.inject(fault, case.stage, case.snapshot.rollout.captured_root), pytest.raises(PermissionError) as caught:
@@ -193,3 +188,30 @@ def test_preparation_sync_rejects_missing_or_linked_tree(target_snapshot, caplog
     assert "artifact=fork_target stage=preparation_sync" in str(caught.value)
     assert str(case.stage) not in str(caught.value) and str(case.stage) in caplog.text
     assert case.source.read_bytes() == case.body
+
+
+@pytest.mark.parametrize("cross_device", [False, True])
+def test_staging_syncs_copied_jsonl_and_reuses_durable_link(target_snapshot, monkeypatch, cross_device):
+    case = target_snapshot
+    entry, = case.snapshot.rollout.files
+    source = case.source.rename(case.source.parent.parent / "rollout.jsonl")
+    entry.relative_path = source.name
+    entry.sha256 = None
+    if cross_device:
+        def link(_source, _destination):
+            raise OSError(errno.EXDEV, "不同卷")
+        monkeypatch.setattr(snapshot_copy.os, "link", link)
+    synced_links = set()
+    stage = snapshot_copy.stage_captured_rollout(
+        case.snapshot, target_root=case.target, materialization_id="test", synced_links=synced_links,
+    )
+    staged = stage / entry.relative_path
+    assert staged.read_bytes() == case.body
+    assert staged.samefile(source) is not cross_device
+    assert synced_links == (set() if cross_device else {staged})
+    synced = set()
+    monkeypatch.setattr(source_snapshot, "fsync_file", synced.add)
+    snapshot_copy._fsync_tree(stage, synced_links=synced_links)
+    assert synced == ({staged} if cross_device else set())
+    source.unlink()
+    assert staged.read_bytes() == case.body

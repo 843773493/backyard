@@ -30,7 +30,7 @@ import { equals } from '../../upstream/src/vs/base/common/objects.js';
 import { threadOpenOptions, ThreadInput, UnavailableThreadInput } from './threadInput.js';
 import { threadAttention } from './threadAttention.js';
 import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
-import { ChatSurface } from './threadChatSurface.js';
+import { ThreadEditorSurface } from './threadEditorSurface.js';
 import type { DisclosureOverrides } from '../../../web/src/state/timeline/transcriptNodes.js';
 import { ThreadFind } from './threadFind.js';
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
@@ -85,7 +85,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   override get minimumWidth(): number { return 280; }
   override get minimumHeight(): number { return 220; }
   private root!: HTMLElement;
-  private conversation?: ChatSurface;
+  private conversation?: ThreadEditorSurface;
   private find?: ThreadFind;
   private current?: ThreadInput;
   private readonly selectionChanged = this._register(new Emitter<IEditorPaneSelectionChangeEvent>());
@@ -105,7 +105,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     return true;
   }
   private readonly onSelectionChange = (reason: EditorPaneSelectionChangeReason) => this.selectionChanged.fire({ reason });
-  get threadTarget(): { input: ThreadInput; conversation: ChatSurface } | undefined {
+  get threadTarget(): { input: ThreadInput; conversation: ThreadEditorSurface } | undefined {
     return this.current && this.conversation ? { input: this.current, conversation: this.conversation } : undefined;
   }
 
@@ -164,7 +164,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     input.restoreViewState({ ...input.getViewState(), ...viewState });
     this.root.dataset.threadId = input.owner.threadId; this.root.dataset.sessionId = input.owner.sessionId;
     this.root.dataset.workspaceId = input.owner.workspaceId;
-    this.conversation = new ChatSurface(this.root, input, this.editorService, this.isVisible(), request => showFileTreeMenu(request, input.owner,
+    this.conversation = new ThreadEditorSurface(this.root, input, this.editorService, this.isVisible(), request => showFileTreeMenu(request, input.owner,
       this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
       (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.boxteamSession, presentation, viewState.disclosures);
     this.applyLocation({ ...options, viewState });

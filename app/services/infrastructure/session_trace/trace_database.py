@@ -21,12 +21,22 @@ _MIGRATION_FILES: Annotated[
     "migrations/001_trace.sql",
     "migrations/002_thread_index.sql",
     "migrations/003_job_lifecycle_index.sql",
+    "migrations/v3_sqlite_to_v4_sqlite.sql",
 )
-_SCHEMA_VERSION = len(_MIGRATION_FILES)
+TRACE_SCHEMA_VERSION = len(_MIGRATION_FILES)
 
 
 def _migrations() -> tuple[str, ...]:
     return tuple(load_sql(__package__, file) for file in _MIGRATION_FILES)
+
+
+def preview_trace_schema_upgrade(path: Path) -> int | None:
+    return SQLiteStateDatabase.preview_upgrade(path, _migrations())
+
+
+def upgrade_trace_schema(path: Path) -> None:
+    with SQLiteStateDatabase(path=path, schema_version=TRACE_SCHEMA_VERSION, migrations=_migrations()):
+        pass
 
 
 class TraceDatabase:
@@ -58,7 +68,7 @@ class TraceDatabase:
                 candidate = Path(staging) / self.path.name
                 with SQLiteStateDatabase(
                     path=candidate,
-                    schema_version=_SCHEMA_VERSION,
+                    schema_version=TRACE_SCHEMA_VERSION,
                     migrations=_migrations(),
                     allow_shared_processes=True,
                 ):
@@ -83,7 +93,7 @@ class TraceDatabase:
             version = connection.execute(
                 "SELECT MAX(version) FROM schema_migrations"
             ).fetchone()[0]
-            if version != _SCHEMA_VERSION:
+            if version != TRACE_SCHEMA_VERSION:
                 raise RuntimeError(
                     f"Trace SQLite schema 不受支持: path={self.path}, version={version}; "
                     "请停写后显式执行 uv run python -m "
@@ -109,7 +119,9 @@ class TraceDatabase:
     def append(self, event: Event) -> TraceStreamRecord:
         # 提交与实时交付共用独立事件，后续调用方修改模型不会改变已提交事实。
         event = event.model_copy(deep=True)
-        raw = event.__pydantic_serializer__.to_json(event) + b"\n"
+        # 高频片段的空字段有稳定的 schema 默认值，解码时由原事件模型还原。
+        line = event.model_dump_json(exclude_none=event.type == "text_delta") + "\n"
+        raw = line.encode("utf-8")
         if self._writer is None:
             self._writer = self._connect(write=True)
         connection = self._writer
@@ -122,7 +134,7 @@ class TraceDatabase:
             start = tail[0] if tail else 0
             connection.execute(
                 "INSERT INTO trace_events(start, raw) VALUES (?, ?)",
-                (start, raw.decode("utf-8")),
+                (start, line),
             )
             thread_id = connection.execute(
                 "SELECT thread_id FROM trace_events WHERE start=?", (start,),
@@ -171,8 +183,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.database.is_file():
         parser.error(f"Trace SQLite 不存在: {args.database}")
-    with SQLiteStateDatabase(
-        path=args.database, schema_version=_SCHEMA_VERSION, migrations=_migrations(),
-    ):
-        pass
+    upgrade_trace_schema(args.database)
     print(f"Trace SQLite 已升级: {args.database}")

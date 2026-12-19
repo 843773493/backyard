@@ -14,6 +14,7 @@ import pytest
 
 from app.gateway.control.gateway_state import GatewayStateStore
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 — 复用正式构建。
 )
@@ -37,9 +38,9 @@ async def test_catalog_push_idle_and_updates(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
     catalog_push_port: int,
-    web_workbench_assets: Path,
 ) -> None:
     del integration_workspace_config_path
+    workbench_assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     if not chromium:
         pytest.fail("目录推送验收需要 Chromium")
@@ -63,7 +64,7 @@ async def test_catalog_push_idle_and_updates(
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None,
         port=catalog_push_port, boxteam_home=home,
         artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        extra_env={"BOXTEAM_WEB_ASSETS": str(workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
         command = ["bun", "tests/integration/clients/web/session_catalog_push.mjs"]

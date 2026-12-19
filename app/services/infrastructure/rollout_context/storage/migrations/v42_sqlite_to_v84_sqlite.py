@@ -1,4 +1,4 @@
-"""在同一个未发布 SQLite 候选内完成 rollout v42／v43 到 v82 的升级。"""
+"""在同一个未发布 SQLite 候选内完成 rollout v42／v43 到 v84 的升级。"""
 
 import sqlite3
 from pathlib import Path
@@ -124,6 +124,12 @@ from app.services.infrastructure.rollout_context.storage.migrations.v80_sqlite_t
 from app.services.infrastructure.rollout_context.storage.migrations.v81_sqlite_to_v82_sqlite import (
     upgrade_rollout_v81,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v82_sqlite_to_v83_sqlite import (
+    upgrade_rollout_v82,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.v83_sqlite_to_v84_sqlite import (
+    upgrade_rollout_v83,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_PAGE_SIZE,
     configure_rollout_pages,
@@ -133,18 +139,18 @@ _ROLLOUT_STORAGE_V42_SOURCE = "1fc779962ab5c42223cb4572e068a35924602632"
 _ROLLOUT_STORAGE_V43_SOURCE = "730cf86886a9650ab0ab281a244dc0fb2d036fd8"
 
 
-# boxteam.migrations:rollout.schema:42:82
+# boxteam.migrations:rollout.schema:42:84
 # boxteam.plan:rollout-storage
 # boxteam.source:_ROLLOUT_STORAGE_V42_SOURCE
-def upgrade_rollout_v42_to_v82(connection: sqlite3.Connection, *, jsonl: Path) -> None:
+def upgrade_rollout_v42_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     upgrade_rollout_v42(connection, jsonl=jsonl)
-    upgrade_rollout_v43_to_v82(connection, jsonl=jsonl)
+    upgrade_rollout_v43_to_v84(connection, jsonl=jsonl)
 
 
-# boxteam.migrations:rollout.schema:43:82
+# boxteam.migrations:rollout.schema:43:84
 # boxteam.plan:rollout-storage
 # boxteam.source:_ROLLOUT_STORAGE_V43_SOURCE
-def upgrade_rollout_v43_to_v82(connection: sqlite3.Connection, *, jsonl: Path) -> None:
+def upgrade_rollout_v43_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     for upgrade in (
         upgrade_rollout_v43,
         upgrade_rollout_v44,
@@ -185,6 +191,8 @@ def upgrade_rollout_v43_to_v82(connection: sqlite3.Connection, *, jsonl: Path) -
         upgrade_rollout_v79,
         upgrade_rollout_v80,
         upgrade_rollout_v81,
+        upgrade_rollout_v82,
+        upgrade_rollout_v83,
     ):
         upgrade(connection, jsonl=jsonl)
 
@@ -204,6 +212,6 @@ def upgrade_rollout_v43_to_v82(connection: sqlite3.Connection, *, jsonl: Path) -
 
 
 ROLLOUT_STORAGE_UPGRADES = {
-    42: (_ROLLOUT_STORAGE_V42_SOURCE, upgrade_rollout_v42_to_v82),
-    43: (_ROLLOUT_STORAGE_V43_SOURCE, upgrade_rollout_v43_to_v82),
+    42: (_ROLLOUT_STORAGE_V42_SOURCE, upgrade_rollout_v42_to_v84),
+    43: (_ROLLOUT_STORAGE_V43_SOURCE, upgrade_rollout_v43_to_v84),
 }

@@ -123,9 +123,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
-    detail_relative_path,
-)
 from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
     context_notice_metadata,
 )
@@ -172,6 +169,7 @@ from tests.support.processes.workspace import (
     start_backend_process,
     terminate_process,
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.session_navigation.http_operations import (
     submit_navigation_operation,
     wait_for_navigation_operation,
@@ -4033,8 +4031,8 @@ async def test_h5_cold_refork_and_hard_exit_recovery(source_case: RuntimeSourceC
         details = case.sql(aborted_session, aborted_thread,
             "SELECT detail_ref FROM context_plan_details WHERE availability='available'")
         node = case.container.session_service.path_resolver.resolve_thread_node(aborted_session, aborted_thread)
-        paths = [node / detail_relative_path(detail_ref_from_key(row[0])) for row in details]
-        assert paths and any(path.is_file() for path in paths)
+        paths = [DetailPayload(node, detail_ref_from_key(row[0])) for row in details]
+        assert paths and any(path.exists() for path in paths)
         assert case.sql(aborted_session, aborted_thread, "SELECT status FROM fork_materializations") == [("prepared",)]
         recovered = await cold_fork_process(source_session, source_thread, aborted_session, phase="resume", mode=mode)
         assert recovered["journals"] == [["committed"]]
@@ -4370,7 +4368,6 @@ async def restart_source_case(
                 case.write_actual("h6-wire", {
                     "requests": case.requests(), "backend_pids": [handle.process.pid for handle in backends],
                 })
-
 
 
 @pytest.mark.asyncio

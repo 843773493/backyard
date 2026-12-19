@@ -679,18 +679,11 @@ class RolloutCompactionCandidates:
                 if self.read_task_input(frozen.session_id, frozen.thread_id, ref, checkpoint_ns=frozen.checkpoint_ns) != value:
                     raise ValueError("compaction-input-conflict: 同候选任务 recipe 或期限已冻结")
                 return ref
-            paths = self._details.publish(prepared)
-            try:
-                self._context.assemblies._register_context_plan_detail(
-                    connection, prepared.record, session_id=frozen.session_id,
-                    thread_id=frozen.thread_id, checkpoint_ns=frozen.checkpoint_ns,
-                )
-                self._storage._commit_connection(connection)
-            except BaseException:
-                if connection.in_transaction:
-                    connection.rollback()
-                    self._details.discard_published(paths)
-                raise
+            self._context.assemblies._register_context_plan_detail(
+                connection, prepared, session_id=frozen.session_id,
+                thread_id=frozen.thread_id, checkpoint_ns=frozen.checkpoint_ns,
+            )
+            self._storage._commit_connection(connection)
         return prepared.record.detail_ref
 
     def read_task_input(self, session_id: str, thread_id: str, ref: DetailRef, *, checkpoint_ns: str = "") -> FrozenCompactionTaskInput:
@@ -1061,26 +1054,18 @@ class RolloutCompactionCandidates:
                 detail=body, required=True, checkpoint_ns=frozen.checkpoint_ns, source_revision=revision,
                 sensitive=any(ref.protection != "public" for ref in coverage),
             )
-            paths = self._details.publish(prepared)
-            try:
-                self._context.assemblies._register_context_plan_detail(
-                    connection, prepared.record, session_id=frozen.session_id,
-                    thread_id=frozen.thread_id, checkpoint_ns=frozen.checkpoint_ns,
+            self._context.assemblies._register_context_plan_detail(
+                connection, prepared, session_id=frozen.session_id,
+                thread_id=frozen.thread_id, checkpoint_ns=frozen.checkpoint_ns,
+            )
+            if ready:
+                connection.execute(
+                    "UPDATE context_compaction_candidates SET result_detail_ref=? WHERE candidate_id=?",
+                    (detail_ref_key(prepared.record.detail_ref), frozen.candidate_id),
                 )
-                if ready:
-                    connection.execute(
-                        "UPDATE context_compaction_candidates SET result_detail_ref=? WHERE candidate_id=?",
-                        (detail_ref_key(prepared.record.detail_ref), frozen.candidate_id),
-                    )
-                if completion_deadline is not None and datetime.now(UTC) >= completion_deadline:
-                    raise TimeoutError("compaction-deadline-exceeded: 结果提交已超过绝对期限")
-                self._storage._commit_connection(connection)
-            except BaseException:
-                # 只有仍处于未提交事务时才能删除本次独占文件；提交结果不明时保留原件。
-                if connection.in_transaction:
-                    connection.rollback()
-                    self._details.discard_published(paths)
-                raise
+            if completion_deadline is not None and datetime.now(UTC) >= completion_deadline:
+                raise TimeoutError("compaction-deadline-exceeded: 结果提交已超过绝对期限")
+            self._storage._commit_connection(connection)
             return self._read_summary_result(connection, frozen, prepared.record.detail_ref, body)
 
     def _request_coverage(

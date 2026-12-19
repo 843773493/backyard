@@ -393,7 +393,7 @@ async def _assert_tool_skill_source(case: McpPluginCase, records: list[dict], *,
     assert all(item["skill_names"] == ([SKILL_NAME] if source else []) for item in tool_events)
     with RolloutCheckpointSaver(case.workspace_root / ".boxteam/sessions") as cold:
         frozen = cold.load_tool_call_extension_catalog(session, thread_id=thread,
-            tool_call_id=f"mcp-plugin-{phase}-1", model_call_id=identity["model_call_id"], tool_ids=frozenset({"mcp__probe__probe"}))
-        definition, = frozen.definitions
+            tool_call_id=f"mcp-plugin-{phase}-1", model_call_id=identity["model_call_id"])
+        definition, = (item for item in frozen.definitions if item.metadata.tool_id == "mcp__probe__probe")
         frozen_association, = definition.skill_associations
         assert frozen_association.to_dict() == association

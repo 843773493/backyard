@@ -6,8 +6,9 @@ writer（``resource_activation_store``）与 reader（``resource_activation_read
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Final, Protocol
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Final, NamedTuple, Protocol
 
 from app.domain.itemized.errors import CodeCarryingError
 from app.domain.itemized.hashing import sha256_jcs
@@ -118,14 +119,14 @@ class ResourceActivationLineageBodyStore(Protocol):
         manifest: Mapping[str, object],
     ) -> DetailRef: ...
 
-    def read_lineage_manifest(
+    def read_indexed_lineage(
         self,
         *,
         detail_ref: DetailRef,
         checkpoint_ns: str,
         storage_owner: tuple[str, str],
         snapshot: RolloutReadSnapshot | None = None,
-    ) -> tuple[Mapping[str, object], str]: ...
+    ) -> tuple[LineageIndex, str]: ...
 
 
 def _optional_detail_ref_from_key(value: object, *, field: str) -> DetailRef | None:
@@ -170,9 +171,55 @@ def lineage_manifest_digest(snapshot: ResourceActivationSnapshotRef) -> str:
     return sha256_jcs(lineage_manifest(snapshot))
 
 
-def _lineage_by_resource(
-    manifest: Mapping[str, object],
-) -> dict[str, Mapping[str, object]]:
+class LineageEntry(NamedTuple):
+    ordinal: int
+    source: SourceLineageRef
+    members: tuple[ResourceMemberBinding, ...]
+
+
+@dataclass(slots=True)
+class LineageIndex:
+    """同一已校验正文的成员只解码一次，每次仍比对 catalog 的 ordinal 和摘要。"""
+
+    entries: dict[str, Mapping[str, object]]
+    _decoded: dict[str, LineageEntry] = field(default_factory=dict, init=False)
+
+    def require_binding(self, *, resource_id: str, ordinal: int, digest: str) -> LineageEntry:
+        raw = self.entries.get(resource_id)
+        if raw is None:
+            raise ResourceActivationStoreError(
+                LINEAGE_INVALID_CODE, f"binding 缺失受保护 lineage manifest: {resource_id}",
+            )
+        entry = self._decoded.get(resource_id)
+        source_ordinal = (
+            strict_non_negative_int(raw.get("activation_ordinal"), field="lineage.activation_ordinal")
+            if entry is None else entry.ordinal
+        )
+        if source_ordinal != ordinal:
+            raise ResourceActivationStoreError(
+                LINEAGE_INVALID_CODE, f"lineage ordinal 与 binding 不一致: {resource_id}",
+            )
+        source = SourceLineageRef.from_dict(raw.get("source_lineage_ref")) if entry is None else entry.source
+        if raw.get("source_lineage_digest") != source.digest:
+            raise ResourceActivationStoreError(
+                HASH_MISMATCH_CODE, f"lineage digest 与 lineage ref 不一致: {resource_id}",
+            )
+        if digest != source.digest:
+            raise ResourceActivationStoreError(
+                HASH_MISMATCH_CODE, f"lineage digest 与 binding 列不一致: {resource_id}",
+            )
+        if entry is None:
+            entry = LineageEntry(source_ordinal, source, _decode_member_bindings(raw["members"]))
+            self._decoded[resource_id] = entry
+        return entry
+
+
+ReadIndexedLineage = Callable[[DetailRef], tuple[LineageIndex, str]]
+
+
+def index_lineage_manifest(
+    manifest: Mapping[str, object], digest: str,
+) -> tuple[LineageIndex, str]:
     if not isinstance(manifest, Mapping) or manifest.get("schema") != (
         LINEAGE_MANIFEST_SCHEMA
     ):
@@ -212,50 +259,12 @@ def _lineage_by_resource(
                 f"lineage manifest 重复 resource_id: {resource_id}",
             )
         result[resource_id] = entry
-    return result
+    return LineageIndex(result), digest
 
 
-def _source_lineage_ref_for_binding(
-    lineages: Mapping[str, Mapping[str, object]],
-    *,
-    resource_id: str,
-    expected_ordinal: int,
-    expected_digest: str,
-) -> SourceLineageRef:
-    entry = lineages.get(resource_id)
-    if entry is None:
-        raise ResourceActivationStoreError(
-            LINEAGE_INVALID_CODE,
-            f"binding 缺失受保护 lineage manifest: {resource_id}",
-        )
-    ordinal = strict_non_negative_int(
-        entry.get("activation_ordinal"), field="lineage.activation_ordinal"
-    )
-    if ordinal != expected_ordinal:
-        raise ResourceActivationStoreError(
-            LINEAGE_INVALID_CODE,
-            f"lineage ordinal 与 binding 不一致: {resource_id}",
-        )
-    lineage = SourceLineageRef.from_dict(entry.get("source_lineage_ref"))
-    if entry.get("source_lineage_digest") != lineage.digest:
-        raise ResourceActivationStoreError(
-            HASH_MISMATCH_CODE,
-            f"lineage digest 与 lineage ref 不一致: {resource_id}",
-        )
-    if lineage.digest != expected_digest:
-        raise ResourceActivationStoreError(
-            HASH_MISMATCH_CODE,
-            f"lineage digest 与 binding 列不一致: {resource_id}",
-        )
-    return lineage
-
-
-def _member_bindings_for_resource(
-    lineages: Mapping[str, Mapping[str, object]], *, resource_id: str,
-) -> tuple[ResourceMemberBinding, ...]:
+def _decode_member_bindings(raw: object) -> tuple[ResourceMemberBinding, ...]:
     """成员只从已认证的 protected manifest 恢复，不建立第二 catalog 集合。"""
 
-    raw = lineages[resource_id]["members"]
     if not isinstance(raw, list):
         raise ResourceActivationStoreError(
             LINEAGE_INVALID_CODE, "受保护 manifest members 必须是数组",

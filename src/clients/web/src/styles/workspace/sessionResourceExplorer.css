@@ -150,6 +150,11 @@
   outline-offset: -1px;
 }
 
+.session-resource-disclosure {
+  flex: none;
+  color: var(--bt-icon-foreground);
+}
+
 .session-resource-opening-icon {
   flex: 0 0 auto;
   color: var(--bt-progress-background);

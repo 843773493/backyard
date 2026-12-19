@@ -82,6 +82,9 @@ class ThreadAttentionContribution extends Disposable {
         }, message => log.warn('[Thread 正文提醒]', key, message));
         observations.set(key, { route: workspaceRequestKey(editor.owner), stop });
       }
+      threadAttention.setCatalogTargets([...open.values()].filter(editor =>
+        editor.owner.gatewayConnectionId || ready.has(gatewayWorkspaceKey(editor.owner))).map(editor => editor.owner),
+      (route, error) => log.warn('[Thread 目录状态]', route, error));
     };
     this._register(toDisposable(workspaceContext.subscribe(sync)));
     this._register(ThreadInput.onDidChangeRoute(sync));
@@ -91,6 +94,7 @@ class ThreadAttentionContribution extends Disposable {
     }));
     this._register(toDisposable(() => {
       for (const [key, { stop }] of observations) { stop(); threadAttention.acknowledge(key); }
+      threadAttention.setCatalogTargets([], () => {});
     }));
     const listen = ({ window, disposables }: IRegisteredCodeWindow) => {
       disposables.add(this._register(addDisposableListener(window.document, 'click', event => threadAttention.acknowledgeTab(event), true)));

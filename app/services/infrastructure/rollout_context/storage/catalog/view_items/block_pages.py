@@ -8,6 +8,7 @@ from hashlib import sha256
 from itertools import groupby
 from typing import Literal
 
+from app.core.sqlite_state import load_sql
 from app.domain.itemized.hashing import canonical_json_bytes
 
 BLOCKS_PER_PAGE = 8
@@ -16,6 +17,9 @@ _Database = Literal["main", "frozen"]
 
 _PAGE_FACTS = (
     "MIN(first_context_ordinal),MIN(question_ordinal),MIN(summary_ordinal),MIN(previous_reply_ordinal)"
+)
+EFFECTIVE_PREFIX_BLOCKS_SQL = load_sql(
+    "app.services.infrastructure.rollout_context.storage", "migrations/views/effective_prefix_blocks.sql",
 )
 _PAGE_COLUMNS = "page_id,first_context_ordinal,question_ordinal,summary_ordinal,previous_reply_ordinal"
 

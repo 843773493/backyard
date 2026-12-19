@@ -131,8 +131,8 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 发起组合同覆盖空组及模式转接，符号 Provider 的当前活动组与显式发起组必须不同。真实 Trace 场景关闭定位后通过原分屏命令复制 Pane 视图态，核无新增 locate 请求且不恢复已关闭的定位。
 
-大纲加载取消合同实例化真实 ChatSurface，只用子类替换渲染出口及具名阅读控制器，核临时卸下／重新挂载、立即恢复展示、恢复位置仅执行一次，以及后续接受替换旧恢复；不将宿主边界检查称作真实 Gateway 页面验收。
+大纲加载取消合同实例化真实 ThreadEditorSurface，只用子类替换渲染出口及具名阅读控制器，核临时卸下／重新挂载、立即恢复展示、恢复位置仅执行一次，以及后续接受替换旧恢复；不将宿主边界检查称作真实 Gateway 页面验收。
 
-Thread 视图态合同运行真实 Pane setInput／clearInput、ChatSurface 和原 memento；仅路由解析、工作台服务和内存 Storage 为具名依赖边界。核标签切回、关闭重开、组隔离、原 restoreViewState 开关、明确定位优先及恢复事件原因；不代替页面重载和真实 Gateway 验收。
+Thread 视图态合同运行真实 Pane setInput／clearInput、ThreadEditorSurface 和原 memento；仅路由解析、工作台服务和内存 Storage 为具名依赖边界。核标签切回、关闭重开、组隔离、原 restoreViewState 开关、明确定位优先及恢复事件原因；不代替页面重载和真实 Gateway 验收。
 
-阅读恢复合同分别核控制器已挂载和延迟挂载：PROGRAMMATIC 只恢复位置且不切换展示，NAVIGATION 才进入聊天并采用主动定位；通过真实 ChatSurface 的统一入口验证，不以具名控制器证明实际日志页或浏览器重载验收。
+阅读恢复合同分别核控制器已挂载和延迟挂载：PROGRAMMATIC 只恢复位置且不切换展示，NAVIGATION 才进入聊天并采用主动定位；通过真实 ThreadEditorSurface 的统一入口验证，不以具名控制器证明实际日志页或浏览器重载验收。

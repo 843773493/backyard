@@ -386,8 +386,9 @@ class SessionCreationService:
                         f"key={current.session_creation_idempotency_key!r}, "
                         f"reason={current.abort_reason!r}"
                     )
-                metadata = self.read_prepared_session_metadata(current)
                 prepared = self._prepared_directory(current)
+                metadata = validate_session_creation_envelope(current)
+                self._verify_session_directory(prepared, current, metadata, stage="prepared metadata 恢复")
                 if verify_workspace_copy is not None:
                     verify_workspace_copy(prepared)
                 target = self._date_bucket_dir(current.storage_relative_locator)
@@ -436,8 +437,10 @@ class SessionCreationService:
         self,
         record: SessionCreationRecord,
         reason: str,
+        *,
+        before_discard: Callable[[], Awaitable[None]] | None = None,
     ) -> SessionCreationRecord:
-        """先定点隔离 prepared 物理树，再把 preparing record 终结为 aborted。"""
+        """先定点隔离 prepared 物理树；可在资源解约后回收明确可丢弃的树。"""
         if not isinstance(record, SessionCreationRecord):
             raise TypeError(
                 f"record 必须是 SessionCreationRecord: {record!r}"
@@ -447,6 +450,14 @@ class SessionCreationService:
         if not reason:
             raise ValueError("abort reason 不能为空")
         async with self._key_lock(record.session_creation_idempotency_key):
+            if before_discard is not None:
+                current = self._require_record_capability(record)
+                if current.state == "preparing" and (
+                    self._staging_dir(current.session_id).exists()
+                    or self._date_bucket_dir(current.storage_relative_locator).exists()
+                ):
+                    await before_discard()
+
             def abort() -> SessionCreationRecord:
                 current = self._require_record_capability(record)
                 if current.state == "aborted":
@@ -457,12 +468,12 @@ class SessionCreationService:
                         f"key={current.session_creation_idempotency_key!r}"
                     )
                 self._quarantine_prepared(current)
-                if current.purpose == "workspace_copy":
-                    # 迁移副本已有独立失败回执，不保留可从源验证的整套临时正文。
+                if current.purpose == "workspace_copy" or before_discard is not None:
                     quarantined = self._orphaned_dir(current.session_id)
                     if quarantined.exists():
-                        with _creation_access(current, "回收未发布的导入目录"):
+                        with _creation_access(current, "回收未发布的副本目录"):
                             shutil.rmtree(quarantined)
+                            _fsync_directory(quarantined.parent)
                 return self._store.abort_creation_record(
                     current.session_creation_idempotency_key,
                     reason,

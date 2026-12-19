@@ -75,13 +75,13 @@ async def test_public_fork_target_failure_keeps_history_and_can_retry(
         with staging_fault.inject(fault, stage, snapshot.rollout.captured_root):
             return copy(snapshot, **kwargs)
 
-    def sync_stage(stage):
+    def sync_stage(stage, **kwargs):
         stages.append(stage)
         if fault == "directory_symlink":
             (stage / "invalid-link").symlink_to(node / "rollout", target_is_directory=True)
-            return sync(stage)
+            return sync(stage, **kwargs)
         with staging_fault.inject(fault, stage):
-            return sync(stage)
+            return sync(stage, **kwargs)
 
     publication_faults = {"install_rename", "install_sync", "recovery_exists"}
     publication_phase = "publication_recovery" if fault == "recovery_exists" else "publication"

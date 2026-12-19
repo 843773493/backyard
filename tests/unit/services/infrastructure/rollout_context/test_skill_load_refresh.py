@@ -187,6 +187,7 @@ def test_last_explicit_selection_wins_before_seal_and_after_cold_restore(source_
     manager = case.manager()
     manager.install_skill_activation_snapshot(original)
     manager.register_skill_catalog(original)
+    assert manager.pending_skill_selection_ids() == ("skill:demo",)
     manager.restore_frozen_skill_selections(original)
     tools = ToolSetSnapshot(selection_revision=sha256_jcs({"changed": True}), tools=(
         {"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}},
@@ -205,6 +206,7 @@ def test_last_explicit_selection_wins_before_seal_and_after_cold_restore(source_
     # 最新选择已封存时仍压住旧的未封存选择；不能只在 pending 之间比较序号。
     restored = case.manager()
     install_frozen_skill_catalog(restored, original, include_instructions=False, pending_catalog=original)
+    assert restored.pending_skill_selection_ids() == ()
     assert restored.prepare_pending() is None
 
 

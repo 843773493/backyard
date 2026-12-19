@@ -5,7 +5,6 @@ import json
 from datetime import UTC, datetime
 
 from app.abstractions.internal_message import PreparedInternalMessage
-from app.abstractions.session_subagent import OwnerThreadCreationFactoryProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.team import TeamStoreProtocol
 from app.core.identifier import create_prefixed_id
@@ -42,9 +41,8 @@ from .rules import (
 class TeamBoardManager:
     """串行化并持久化团队任务板；不启动 Session Job。"""
 
-    def __init__(self, *, store: TeamStoreProtocol, factory: OwnerThreadCreationFactoryProtocol) -> None:
+    def __init__(self, *, store: TeamStoreProtocol) -> None:
         self._store = store
-        self._factory = factory
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def create(self, *, session_id: str, coordinator_thread_id: str, name: str) -> TeamBoardDTO:
@@ -111,8 +109,7 @@ class TeamBoardManager:
             startup = member_startup_message(board=board, role=role, work_mode=work_mode, prompt=prompt, instructions=instructions)
             wakeup = self._wakeup(startup, target_thread_id=child_thread_id,
                                   source_id="team_member_startup", idempotency_key=operation_id)
-            with self._factory.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
-                control = owner.control_store
+            with self._store.control(session_id, read_only=True) as control, control.read_transaction():
                 original = control.collaboration_fanout_for_event(operation_id)
                 if original is not None:
                     event = json.loads(original.payload_json)["event"]
@@ -141,9 +138,9 @@ class TeamBoardManager:
         child_thread_id: str, registration_revision: int,
     ) -> tuple[TeamBoardDTO, TeamMemberDTO]:
         def read_result() -> tuple[TeamBoardDTO, TeamMemberDTO]:
-            with self._factory.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
+            with self._store.control(session_id, read_only=True) as control, control.read_transaction():
                 try:
-                    current = owner.control_store.team_member_revision(team_id, child_thread_id)
+                    current = control.team_member_revision(team_id, child_thread_id)
                 except PermissionError as error:
                     raise ClientStateConflictError("原团队成员资格已终结") from error
                 if current != registration_revision:
@@ -158,12 +155,10 @@ class TeamBoardManager:
         self, session_id: str, team_id: str, thread_id: str, operation_id: str,
     ) -> None:
         def read_board() -> TeamBoardDTO | None:
-            with self._factory.for_owner_session(session_id, read_only=True) as owner:
-                control = owner.control_store
-                with control.read_transaction() as connection:
-                    membership = control.team_membership(thread_id, connection=connection)
-                    if membership is None or membership["team_id"] != team_id:
-                        return None
+            with self._store.control(session_id, read_only=True) as control, control.read_transaction() as connection:
+                membership = control.team_membership(thread_id, connection=connection)
+                if membership is None or membership["team_id"] != team_id:
+                    return None
             return self._store.get(session_id, team_id)
 
         async with self._lock(team_id):
@@ -333,8 +328,8 @@ class TeamBoardManager:
     def require_assignment_membership(self, board: TeamBoardDTO, task: TeamTaskDTO) -> None:
         if task.assignee_thread_id == board.coordinator_thread_id:
             return
-        with self._factory.for_owner_session(board.session_id, read_only=True) as owner, owner.control_store.read_transaction():
-            if not owner.control_store.collaboration_assignment_has_membership(
+        with self._store.control(board.session_id, read_only=True) as control, control.read_transaction():
+            if not control.collaboration_assignment_has_membership(
                 board.team_id, task.task_id, task.assignee_thread_id,
             ):
                 raise ClientStateConflictError("原派发的成员资格已终结；本次回报只保留在来源执行历史")
@@ -463,8 +458,7 @@ class TeamBoardManager:
         if not boards:
             return members_by_team
 
-        with self._factory.for_owner_session(session_id, read_only=True) as thread_owner:
-            control = thread_owner.control_store
+        with self._store.control(session_id, read_only=True) as control:
             with control.read_transaction():
                 for row in control.list_team_memberships(include_instructions=True):
                     if row["team_id"] not in members_by_team:

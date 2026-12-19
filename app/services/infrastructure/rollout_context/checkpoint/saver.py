@@ -19,6 +19,10 @@ from app.abstractions.session_context import SessionContextAssemblySummary
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.history_loading import HistoryLoadingConfig
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.identity.tool_call_identity import (
+    provider_tool_call_id,
+    scoped_tool_call_id,
+)
 from app.domain.itemized.mutation_intents import (
     MutationIntentOwner,
 )
@@ -386,12 +390,18 @@ class RolloutCheckpointSaver(
         *, checkpoint_ns: str,
     ) -> dict[str, object] | None:
         """只为已提交且被实际来源 view 选中的工具 Item 发布定位。"""
-        tools = {
-            item.item_id: {"item_id": item.item_id, "tool_call_id": item.tool_call_id,
-                           "is_result": item.semantic_kind == "tool_result"}
-            for item in items
-            if item.status == "completed" and item.tool_call_id is not None
-        }
+        tools = {}
+        for item in items:
+            if item.status != "completed" or item.tool_call_id is None:
+                continue
+            identity = item.projection_identity
+            call_id = item.tool_call_id
+            if identity is not None and identity.model_call_id is not None:
+                call_id = scoped_tool_call_id(identity.model_call_id, provider_tool_call_id(identity, call_id))
+            tools[item.item_id] = {
+                "item_id": item.item_id, "tool_call_id": call_id,
+                "is_result": item.semantic_kind == "tool_result",
+            }
         if not tools:
             return None
         with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:

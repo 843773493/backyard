@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.job_service import JobServiceProtocol
-from app.abstractions.session_read import SessionReaderProtocol
 from app.abstractions.session_subagent import (
     OwnerThreadCreationFactoryProtocol,
 )
@@ -57,9 +56,11 @@ from .rules import (
     require_active_member,
     required_text,
     task_can_be_cancelled,
+    wakeup_follows_archive,
 )
 
 if TYPE_CHECKING:
+    from app.services.business.session_service import SessionService
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
     )
@@ -71,13 +72,13 @@ logger = logging.getLogger(__name__)
 class TeamCoordinationService:
     """同一 Session 的成员 publication、任务面板与精确线程通知。"""
 
-    def __init__(self, *, store: TeamStoreProtocol, session_service: SessionReaderProtocol,
+    def __init__(self, *, store: TeamStoreProtocol, session_service: SessionService,
                  fanout: TeamFanoutProtocol,
                  thread_creation_factory: OwnerThreadCreationFactoryProtocol,
                  saver: RolloutCheckpointSaver, jobs: JobServiceProtocol,
                  controls: SessionStopService) -> None:
         self._store = store
-        self._boards = TeamBoardManager(store=store, factory=thread_creation_factory)
+        self._boards = TeamBoardManager(store=store)
         self._sessions = session_service
         self._fanout = fanout
         self._factory = thread_creation_factory
@@ -108,26 +109,26 @@ class TeamCoordinationService:
     def _directory(self, session_id: str, thread_id: str, *, include_details: bool,
                    include_candidates: bool) -> SessionTeamDirectoryDTO:
         self._factory.validate_owner_thread(session_id, thread_id)
-        with self._factory.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction() as connection:
+        with self._store.control(session_id, read_only=True) as control, control.read_transaction() as connection:
             # 成员显示名和可加入的线程同团队快照一起读取，无需装载 Thread 运行态与报告。
             threads = [TeamThreadDTO(thread_id=row.thread_id, title=row.title)
-                       for row in owner.control_store.list_child_thread_rows(include_archived=False)] if include_candidates else []
+                       for row in control.list_child_thread_rows(include_archived=False)] if include_candidates else []
             boards = {}
             blocking_tasks = {}
-            for raw in owner.control_store.collaboration_board_summaries(
+            for raw in control.collaboration_board_summaries(
                 thread_id=thread_id, include_tasks=include_details,
             ):
                 summary = json.loads(raw)
                 board = TeamBoardSummaryDTO.model_validate(summary)
                 boards[board.team_id] = board
                 if include_details:
-                    blocking_tasks[board.team_id] = owner.control_store.team_departure_blockers(connection, summary)
+                    blocking_tasks[board.team_id] = control.team_departure_blockers(connection, summary)
             for board in boards.values():
                 if board.session_id != session_id:
                     raise RuntimeError("团队列表包含其它 Session 的 board")
                 board.members.append(TeamMemberSummaryDTO(thread_id=board.coordinator_thread_id, role="coordinator", work_mode="write"))
             if boards and include_details:
-                for member in owner.control_store.list_team_memberships(team_ids=tuple(boards)):
+                for member in control.list_team_memberships(team_ids=tuple(boards)):
                     board = boards[member["team_id"]]
                     if member["coordinator_thread_id"] != board.coordinator_thread_id:
                         raise RuntimeError("团队成员的冻结协调线程不一致")
@@ -184,8 +185,7 @@ class TeamCoordinationService:
     ) -> str | None:
         """领取团队工作时核对原通知和资格。"""
         def check_wakeup() -> str | None:
-            with self._factory.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
-                control = owner.control_store
+            with self._store.control(session_id, read_only=True) as control, control.read_transaction():
                 record = control.get_collaboration_fanout(revision)
                 if record.wakeup_json is None:
                     raise RuntimeError("原团队派发缺少冻结通知")
@@ -197,10 +197,7 @@ class TeamCoordinationService:
                     receipt = MessageRunAccepted.model_validate_json(record.wakeup_receipt_json)
                     if (receipt.job_id, receipt.turn_id) != (job_id, turn_id):
                         raise RuntimeError("队列中的团队工作与原派发回执不一致")
-                session_archive = self._sessions.path_resolver.catalog_store.latest_session_archive_sequence(session_id)
-                if not control.collaboration_target_follows_latest_archive(
-                    revision, thread_id, session_archive_sequence=session_archive,
-                ):
+                if not wakeup_follows_archive(control, self._sessions, session_id, revision, thread_id):
                     return "目标已归档，原团队通知不再派发"
                 team_id = metadata["team_id"]
                 if metadata["source"] == "team_member_startup":
@@ -352,10 +349,10 @@ class TeamCoordinationService:
         self, session_id: str, *, read_committed: Callable[[str, tuple[str, ...]], dict[str, str]],
     ) -> None:
         def read_departures() -> list[tuple[str, str, str]]:
-            with self._factory.for_owner_session(session_id, read_only=True) as owner:
+            with self._store.control(session_id, read_only=True) as control:
                 teams = {
                     str(member["child_thread_id"]): str(member["team_id"])
-                    for member in owner.control_store.list_team_memberships()
+                    for member in control.list_team_memberships()
                 }
             if not teams:
                 return []
@@ -375,9 +372,8 @@ class TeamCoordinationService:
                           for task in board.tasks if task_can_be_cancelled(task)]
             if not candidates:
                 return []
-            with self._factory.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
-                control = owner.control_store
-                session_archive = self._sessions.path_resolver.catalog_store.latest_session_archive_sequence(session_id)
+            with self._store.control(session_id, read_only=True) as control, control.read_transaction():
+                session_archive = self._sessions.latest_session_archive_sequence(session_id)
                 return [
                     (team_id, task.task_id) for team_id, task in candidates
                     if not control.collaboration_target_follows_latest_archive(

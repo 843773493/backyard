@@ -13,7 +13,7 @@ import { workspaceContext } from '../workspace/workspaceContext.js';
 import type { ResourcePick } from './quickAccess/quickAccessPicks.js';
 import { captureSearchOwner, type SearchInvocationOptions } from './target.js';
 import { chooseSearchOwners } from './quickAccess/quickAccessScope.js';
-import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/useSessionForkDialog.js';
+import type { SessionForkSourceSelection } from '../../../web/src/types/frontend.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 

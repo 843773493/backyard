@@ -34,12 +34,12 @@ import type { ICommandService } from '../../upstream/src/vs/platform/commands/co
 import { IMcpService } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { WorkspaceMcpService } from '../mcp/service.js';
 
-import { ChatView, type SearchNavigation, type ThreadViewportController } from './chatView.js';
+import { ThreadEditorView, type SearchNavigation, type ThreadViewportController } from './threadEditorView.js';
 
 const composerInterruptPreference = 'boxteam.composer.interruptByDefault';
 const composerSteerPreference = 'boxteam.composer.steerOnEnter';
 
-export class ChatSurface {
+export class ThreadEditorSurface {
   private readonly log: ILogService;
   private readonly mcp: WorkspaceMcpService;
   private readonly storage: IStorageService;
@@ -248,7 +248,7 @@ export class ChatSurface {
       setDefaultStopAction: this.setDefaultStopAction,
       setDefaultEnterAction: this.setDefaultEnterAction,
     }}>
-      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><OpenModelRequestContext.Provider value={this.openModelRequest}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ChatView input={this.input} initialDisclosures={this.initialDisclosures} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} notifications={this.notifications} mcp={this.mcp} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} showFileTreeMenu={this.showFileTreeMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={navigation} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} onCloseItemMenu={this.closeItemMenu} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></OpenModelRequestContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
+      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><OpenModelRequestContext.Provider value={this.openModelRequest}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ThreadEditorView input={this.input} initialDisclosures={this.initialDisclosures} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} notifications={this.notifications} mcp={this.mcp} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} showFileTreeMenu={this.showFileTreeMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={navigation} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} onCloseItemMenu={this.closeItemMenu} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></OpenModelRequestContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
     </ComposerUserPreferencesContext.Provider>);
   }
 }

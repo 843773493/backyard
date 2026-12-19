@@ -19,7 +19,7 @@ import type {
 } from "../../hooks/session/sessionCatalogOutboxRuntime";
 import type { CatalogProjectedNode } from "../../state/session/sessionCatalogProjection";
 import SessionActivityIndicator from "./SessionActivityIndicator";
-import SessionStatusBadges from "./SessionStatusBadges";
+import SessionStatusIcon from "./SessionStatusIcon";
 import {
   buildSessionActivity,
   type SessionActivityBadge,
@@ -456,15 +456,6 @@ export default function SessionResourceExplorer({
     ].join('\n') : title;
   };
 
-  const renderCatalogIcon = (
-    icon: string | null,
-    loading: boolean,
-  ) => (
-    <span className="session-resource-node-icon" aria-hidden="true">
-      {loading || icon ? <span className={`codicon ${loading ? "codicon-loading codicon-modifier-spin" : icon}`} /> : null}
-    </span>
-  );
-
   const renderCatalogFreshness = (workspaceId: string, parentNodeId: string | null) => {
     const branch = catalogBranch(workspaceId, parentNodeId);
     if (!branch || branch.error || branch.sync?.source !== "gateway_mirror" || !branch.sync.stale) return null;
@@ -615,7 +606,8 @@ export default function SessionResourceExplorer({
     const loading = canExpand && expanded && isCatalogBranchLoading(workspaceId, node.node_id);
     const icon = isFolder
       ? expanded ? "codicon-folder-opened" : "codicon-folder"
-      : !canExpand ? null
+      : node.has_children ? "codicon-comment-discussion" : "codicon-comment";
+    const disclosureIcon = loading ? "codicon-loading codicon-modifier-spin"
       : expanded ? "codicon-chevron-down" : "codicon-chevron-right";
     const expandLabel = t(isFolder
       ? expanded ? 'navigation.catalog.collapseFolder' : 'navigation.catalog.expandFolder'
@@ -751,7 +743,7 @@ export default function SessionResourceExplorer({
             onClick={canExpand ? () => explorer.toggleExpanded(expansionId, workspaceId, node.node_id) : openNode}
             onDoubleClick={canExpand ? undefined : pinNode}
           >
-            {renderCatalogIcon(icon, loading)}
+            <SessionStatusIcon iconClass={isFolder && loading ? "codicon-loading codicon-modifier-spin" : icon} {...badge} />
             <span className="session-resource-label">{node.name}</span>
             {node.pending_state !== null || node.state === "deleting" ? (
               <span
@@ -763,9 +755,11 @@ export default function SessionResourceExplorer({
                 {node.pending_state === "committed" ? t('navigation.catalog.committed') : node.state === "deleting" ? t('navigation.catalog.deleting') : node.pending_state === "accepted" ? t('navigation.catalog.waitingToCommit') : t('navigation.catalog.syncing')}
               </span>
             ) : null}
+            {!isFolder && canExpand ? (
+              <span className={`codicon ${disclosureIcon} session-resource-disclosure`} aria-hidden="true" />
+            ) : null}
           </TooltipButton>
           {canExpand && expanded ? renderCatalogStatus(workspaceId, node.node_id) : null}
-          {badge ? <SessionStatusBadges {...badge} /> : null}
           {isFolder && canExpand && node.folder_id && sessionCreationReady(workspaceId)
             ? renderNewSessionButton(() => onCreateCatalogSession(workspaceId, node.name, node.node_id)) : null}
           {!isFolder && available ? (
@@ -873,14 +867,14 @@ export default function SessionResourceExplorer({
             disabled={removing}
             onClick={() => explorer.toggleExpanded(`workspace:${workspaceId}`, workspaceId, null)}
           >
-            {renderCatalogIcon(expanded ? "codicon-root-folder-opened" : "codicon-root-folder", loading)}
+            <SessionStatusIcon iconClass={loading ? "codicon-loading codicon-modifier-spin"
+              : expanded ? "codicon-root-folder-opened" : "codicon-root-folder"} {...badge} />
             <span className="session-resource-label workspace-label">{node.name}</span>
             {metaLabel ? (
               <span className="session-resource-workspace-meta" aria-hidden="true">{metaLabel}</span>
             ) : null}
           </TooltipButton>
           {!removing ? renderCatalogStatus(workspaceId, null, expanded) : null}
-          {badge ? <SessionStatusBadges {...badge} /> : null}
           {ready ? renderNewSessionButton(() => onCreateCatalogSession(workspaceId, node.name)) : null}
         </div>
         {expanded && childWorkspaces.length > 0 ? (
@@ -958,10 +952,7 @@ export default function SessionResourceExplorer({
             tooltip={tooltip}
             onClick={() => explorer.toggleExpanded(expansionId)}
           >
-            <span className="session-resource-node-icon" aria-hidden="true">
-              {/* 工作区文件夹用资料库文件夹区分于「会话目录」的普通文件夹。 */}
-              <span className={`codicon ${expanded ? "codicon-folder-opened" : "codicon-folder-library"}`} />
-            </span>
+            <SessionStatusIcon iconClass={expanded ? "codicon-folder-opened" : "codicon-folder-library"} {...badge} />
           </TooltipButton>
           {activeEditor ? (
             renderWorkspaceFolderNameInput(activeEditor)
@@ -969,7 +960,6 @@ export default function SessionResourceExplorer({
             <TooltipButton type="button" className="session-resource-label" tooltip={tooltip}
               onClick={() => explorer.toggleExpanded(expansionId)}>{node.name}</TooltipButton>
           )}
-          {badge ? <SessionStatusBadges {...badge} /> : null}
           {!activeEditor ? <TooltipButton
             type="button"
             className="session-resource-row-action session-resource-create row-end-action"

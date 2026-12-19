@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import json
 import sqlite3
 from dataclasses import replace
@@ -29,9 +28,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceDescriptor,
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
-    detail_relative_path,
-)
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     DetailUnavailableError,
 )
@@ -50,6 +46,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
     production_fork_container as production_fork_container,  # noqa: PLC0414
 )
 from tests.support.rollout.context_registry import mutate_seal_projection
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.itemized_projection import (
     _project,
     projection_draft,
@@ -68,98 +65,12 @@ __all__ = [
 ]
 
 
-@pytest.mark.parametrize("operation", ["read", "publish", "remove_paths"])
-@pytest.mark.parametrize("damage", ["symlink_leaf", "symlink_parent", "parent_file", "target_directory"])
-def test_detail_path_rejections_keep_physical_location_in_diagnostics(
-    projection_saver, projection_plan, caplog, operation, damage,
-):
-    saver, session_id, session = projection_saver
-    ref = projection_plan.selection[2].detail_ref
-    target = session / detail_relative_path(ref)
-    original = target.read_bytes()
-    canonical = (session / "rollout/rollout.jsonl").read_bytes()
-    files = saver._detail_store._files
-    node = target.parent if damage in {"symlink_parent", "parent_file"} else target
-    parked = node.with_name(node.name + ".private-original")
-    node.rename(parked)
-    if damage.startswith("symlink"):
-        node.symlink_to(parked, target_is_directory=parked.is_dir())
-    elif damage == "parent_file":
-        node.write_bytes(b"private parent sentinel")
-    else:
-        node.mkdir()
-    try:
-        with pytest.raises(DetailUnavailableError) as failure:
-            if operation == "read":
-                saver.read_context_plan_detail(session_id, projection_plan.thread_id, detail_ref=ref)
-            elif operation == "publish":
-                files.publish(ref, original)
-            else:
-                files.remove_paths(ref)
-        detail = str(failure.value)
-        assert str(node) in detail
-        assert ref.detail_id in detail and "stage=path" in detail
-        assert any(str(node) in record.getMessage() for record in caplog.records)
-        assert (session / "rollout/rollout.jsonl").read_bytes() == canonical
-        body = parked / target.name if node == target.parent else parked
-        assert body.read_bytes() == original
-    finally:
-        if damage == "target_directory":
-            node.rmdir()
-        else:
-            node.unlink()
-        parked.rename(node)
-    assert files.read(ref, session_id=session_id, thread_id=projection_plan.thread_id) == original
-    assert files.remove_paths(ref) == (target,)
-    assert (session / "rollout/rollout.jsonl").read_bytes() == canonical
-
-
-@pytest.mark.parametrize("stage", ["lstat", "mkdir", "resolve"])
-@pytest.mark.parametrize("private", ["/private/detail/body", r"C:\private\detail\body", r"\\host\private\detail\body"])
-def test_detail_path_native_failures_keep_original_cause_and_allow_retry(
-    projection_saver, projection_plan, monkeypatch, caplog, stage, private,
-):
-    saver, _session_id, session = projection_saver
-    ref = projection_plan.selection[2].detail_ref
-    if stage == "mkdir":
-        ref = replace(ref, assembly_id="new-assembly")
-    target = session / detail_relative_path(ref)
-    native_path = target.parent if stage == "mkdir" else target
-    original_error = PermissionError(errno.EACCES, f"private native failure: {private}")
-    original_method = getattr(Path, stage)
-
-    def fail(path, *args, **kwargs):
-        if path == native_path:
-            raise original_error
-        return original_method(path, *args, **kwargs)
-
-    before = (session / "rollout/rollout.jsonl").read_bytes()
-    with monkeypatch.context() as failure:
-        failure.setattr(Path, stage, fail)
-        with pytest.raises(DetailUnavailableError) as caught:
-            saver._detail_store._files.path(ref, create=stage == "mkdir")
-    detail = str(caught.value)
-    assert private in detail and str(native_path) in detail
-    assert ref.detail_id in detail and "stage=path" in detail
-    assert "PermissionError" in detail and f"errno={errno.EACCES}" in detail
-    assert caught.value.__cause__ is original_error
-    assert any(
-        "stage=path" in record.getMessage()
-        and ref.detail_id in record.getMessage()
-        and str(original_error) in record.getMessage()
-        for record in caplog.records
-    )
-    assert (session / "rollout/rollout.jsonl").read_bytes() == before
-    if stage == "mkdir":
-        assert not target.parent.exists()
-    assert saver._detail_store._files.path(ref, create=stage == "mkdir") == target
-
-
+@pytest.mark.asyncio
 async def test_product_detail_rejection_preserves_history_and_repaired_source_can_fork(
-    production_fork_container, fork_execution_message, request: pytest.FixtureRequest, caplog,
+    production_fork_container, fork_execution_message, request: pytest.FixtureRequest,
 ):
     container = production_fork_container
-    source = await container.session_service.create(SessionCreateRequest(title="历史详情文件故障恢复"))
+    source = await container.session_service.create(SessionCreateRequest(title="历史详情缺失恢复"))
     accepted = await fork_execution_message(
         container, source.session_id, content="生成用于详情冷读的历史",
     )
@@ -171,21 +82,15 @@ async def test_product_detail_rejection_preserves_history_and_repaired_source_ca
     )
     node = container.session_service.path_resolver.resolve_thread_node(source.session_id, accepted.thread_id)
     canonical = (node / "rollout/rollout.jsonl").read_bytes()
-    target = node / detail_relative_path(ref)
-    raw = target.read_bytes()
-    parked = target.with_name(target.name + ".private-original")
-    target.rename(parked)
-    target.symlink_to(parked)
+    target = DetailPayload(node, ref)
+    raw = target.read()
+    target.replace(None)
     try:
-        with pytest.raises(DetailUnavailableError) as failure:
+        with pytest.raises(DetailUnavailableError, match="正文缺失") as failure:
             saver.read_context_plan_detail(source.session_id, accepted.thread_id, detail_ref=ref, include_sensitive=True)
-        detail = str(failure.value)
-        assert str(target) in detail and "stage=path" in detail and ref.detail_id in detail
-        assert any(str(target) in record.getMessage() for record in caplog.records)
-        assert parked.read_bytes() == raw and (node / "rollout/rollout.jsonl").read_bytes() == canonical
+        assert (node / "rollout/rollout.jsonl").read_bytes() == canonical
     finally:
-        target.unlink()
-        parked.rename(target)
+        target.replace(raw)
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         assert cold.read_context_plan_detail(
             source.session_id, accepted.thread_id, detail_ref=ref, include_sensitive=True,
@@ -202,10 +107,10 @@ async def test_product_detail_rejection_preserves_history_and_repaired_source_ca
         )
         assert restored.request_hash == assembly.request_hash
         assert next(entry.detail_ref for entry in restored.selection if entry.detail_ref is not None) == ref
-    assert target.read_bytes() == raw and (node / "rollout/rollout.jsonl").read_bytes() == canonical
+    assert target.read() == raw and (node / "rollout/rollout.jsonl").read_bytes() == canonical
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).prepare().artifacts_dir
     (artifacts / "product-detail-recovery.json").write_text(json.dumps({
-        "failure": detail, "source": source.session_id, "target": copied.session.session_id,
+        "failure": str(failure.value), "source": source.session_id, "target": copied.session.session_id,
         "detail_ref": ref.to_dict(), "request_hash": assembly.request_hash,
     }, ensure_ascii=False, indent=2) + "\n")
 
@@ -301,9 +206,8 @@ def test_sealed_detail_shape_is_typed_and_not_part_of_context_ref(
         assert set(ref.to_dict()) == {
             "session_id", "thread_id", "assembly_id", "detail_id"
         }
-        path = session / detail_relative_path(ref)
-        assert path.name == ref.detail_id and path.suffix == ""
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        path = DetailPayload(session, ref)
+        payload = json.loads(path.read())
         assert payload["detail_ref"] == ref.to_dict()
         assert not {"gc_after", "content_length"} & payload.keys()
         record = saver._storage.assemblies.get_context_plan_detail(session_id, saver._storage.storage.main_thread_id(session_id), detail_ref=ref)
@@ -326,7 +230,7 @@ def test_detail_read_rejects_untyped_input_before_storage(
     detail = projection_plan.selection[1].detail_ref
     invalid = {
         "bare_id": detail.detail_id,
-        "physical_path": str(session / detail_relative_path(detail)),
+        "physical_path": str(session / "rollout/index.sqlite"),
         "dict": detail.to_dict(),
     }[shape]
     calls = []
@@ -455,10 +359,6 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
                 )),
                 tuple((key, tuple(item["assembly_id"] for item in queue))
                       for key, queue in sorted(saver._pending_sealed_dispatches.items())),
-                tuple((path.relative_to(session).as_posix(), path.read_bytes())
-                      for path in sorted(session.rglob("*")) if path.is_file() and (
-                          "context-plan-details" in path.parts
-                      )),
             )
 
     before = durable_facts()

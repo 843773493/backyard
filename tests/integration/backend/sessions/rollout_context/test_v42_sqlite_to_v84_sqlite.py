@@ -20,9 +20,11 @@ from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_PAGE_SIZE,
     ROLLOUT_SCHEMA_VERSION,
 )
+from configs.maintenance import runtime_logging_commit
 from configs.maintenance.session_history import (
     ROLLOUT_STORAGE_JOURNAL,
     UnsupportedHistorySchemaError,
+    migrate_session_history,
     preview_rollout_storage,
 )
 from configs.maintenance.startup import prepare_startup_migrations
@@ -36,7 +38,7 @@ from tests.support.rollout.context_registry import (
 
 
 @pytest.mark.parametrize("source_version", [42, 43])
-def test_upgrade_compacts_in_one_publication(registry_db, source_version):
+def test_upgrade_compacts_in_one_publication(registry_db, source_version, monkeypatch):
     saver, session, connection, accepted = registry_db
     storage = saver._storage.storage
     thread = storage.main_thread_id(session)
@@ -58,6 +60,10 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version):
         wire_profile=None, wire_params=None, seal_idempotency_key="seal",
         request_only_content={ref.ref_id: body},
     )
+    detail_ref = next(entry.detail_ref for entry in sealed.selection if entry.detail_ref is not None)
+    original_detail = saver.read_context_plan_detail(
+        session, thread, detail_ref=detail_ref, include_sensitive=True,
+    )
     original_sealed = saver.get_context_plan_registration(session, thread_id=thread, plan_id="sealed")
     draft = ContextRequestPlan(session, thread, "revised", refs=(), plan_creation_idempotency_key="draft-key")
     original_draft = saver.create_context_plan(session, draft)
@@ -75,6 +81,10 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version):
         upgrade_rollout_v42(connection, jsonl=jsonl)
     original_jsonl = jsonl.read_bytes()
     original = index.read_bytes()
+    old_details = index.with_name("context-plan-details")
+    detail_relative = Path(detail_ref.assembly_id, detail_ref.detail_id)
+    old_detail_path = old_details / detail_relative
+    detail_bytes = old_detail_path.read_bytes()
     plan = preview_rollout_storage(workspace)
     assert plan is not None and [path for path, _ in plan.databases] == [index]
     assert index.read_bytes() == original
@@ -86,10 +96,34 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version):
     }
     preview = prepare_startup_migrations(**startup, preview=True)["rollout_storage"]
     assert preview["state"] == "migration_required"
-    assert not (workspace / ".boxteam" / ROLLOUT_STORAGE_JOURNAL).exists()
+    journal_path = workspace / ".boxteam" / ROLLOUT_STORAGE_JOURNAL
+    assert not journal_path.exists()
+    assert old_detail_path.read_bytes() == detail_bytes
+    if source_version == 43:
+        rename = runtime_logging_commit.rename_entry_exclusive
+
+        def interrupt_after_move(source, target):
+            assert source == old_details
+            with closing(sqlite3.connect(index)) as published:
+                assert published.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
+            rename(source, target)
+            raise OSError("模拟目录改名后的中断")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime_logging_commit, "rename_entry_exclusive", interrupt_after_move)
+            with pytest.raises(OSError, match="模拟目录改名后的中断"):
+                prepare_startup_migrations(**startup)
+        assert json.loads(journal_path.read_bytes())["state"] == "applying"
+        assert not old_details.exists()
+
     result, = prepare_startup_migrations(**startup)["rollout_storage"]["migrations"]
     assert result["state"] == "completed"
-    asset, = json.loads(Path(str(result["journal"])).read_bytes())["assets"]
+    asset, moved = json.loads(journal_path.read_bytes())["assets"]
+    assert moved["path"] == str(old_details)
+    archived_details = Path(moved["before"])
+    assert archived_details.parent == Path(str(result["backup_root"]))
+    assert (archived_details / detail_relative).read_bytes() == detail_bytes
+    assert not old_details.exists()
     assert len(list((workspace / ".boxteam/session-history-migrations").iterdir())) == 1
     with closing(sqlite3.connect(asset["before"])) as backup:
         assert backup.execute("SELECT schema_version FROM database_meta").fetchone() == (source_version,)
@@ -97,12 +131,12 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version):
             assert backup.execute("SELECT ref_id FROM context_plan_refs").fetchall() == [(ref.ref_id,)]
             assert backup.execute("SELECT creation_json=draft_json FROM context_plans WHERE plan_id='sealed'").fetchone() == (1,)
 
-    with RolloutCheckpointSaver(storage.sessions_dir) as cold:
-        assert cold.get_context_assembly(session, thread, assembly_id=sealed.assembly_id) == sealed
-        assert cold.get_context_plan_registration(session, thread_id=thread, plan_id="sealed") == original_sealed
-        assert cold.create_context_plan(session, draft) == revised
     with closing(sqlite3.connect(index)) as new:
         assert new.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
+        assert new.execute(
+            "SELECT payload FROM context_plan_details WHERE relative_path=?",
+            ((Path("rollout", old_details.name) / detail_relative).as_posix(),),
+        ).fetchone() == (detail_bytes,)
         assert new.execute("PRAGMA page_size").fetchone() == (ROLLOUT_PAGE_SIZE,)
         assert new.execute("PRAGMA auto_vacuum").fetchone() == (2,)
         assert new.execute("SELECT projection_epoch FROM checkpoint_namespace_state").fetchone() == (prior_epoch + 1,)
@@ -134,6 +168,23 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version):
     assert jsonl.read_bytes() == original_jsonl
     assert preview_rollout_storage(workspace) is None
     assert "rollout_storage" not in prepare_startup_migrations(**startup)
+    if source_version == 43:
+        # 显式回退只接受尚未开放业务写入的冻结 SQLite。
+        restored = migrate_session_history(workspace, rollout_storage=True, restore=True)
+        assert restored is not None and restored["state"] == "restored"
+        assert not archived_details.exists()
+        assert old_detail_path.read_bytes() == detail_bytes
+        assert jsonl.read_bytes() == original_jsonl
+        with closing(sqlite3.connect(index)) as old:
+            assert old.execute("SELECT schema_version FROM database_meta").fetchone() == (source_version,)
+    else:
+        with RolloutCheckpointSaver(storage.sessions_dir) as cold:
+            assert cold.get_context_assembly(session, thread, assembly_id=sealed.assembly_id) == sealed
+            assert cold.read_context_plan_detail(
+                session, thread, detail_ref=detail_ref, include_sensitive=True,
+            ) == original_detail
+            assert cold.get_context_plan_registration(session, thread_id=thread, plan_id="sealed") == original_sealed
+            assert cold.create_context_plan(session, draft) == revised
 
 
 def test_upgrade_rejects_unpublished_intermediate_and_preserves_original(registry_db):

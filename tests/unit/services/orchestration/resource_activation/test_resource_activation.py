@@ -85,18 +85,16 @@ class _FakeBodyStore:
         *,
         owner_session_id: str,
         owner_thread_id: str,
-        activation_snapshot_id: str,
         payloads: Sequence[object],
         checkpoint_ns: str,
     ) -> tuple[tuple[DetailRef, str, int], ...]:
         assert owner_session_id
-        assert activation_snapshot_id
         assert checkpoint_ns == "" or isinstance(checkpoint_ns, str)
         bodies = []
         for payload in payloads:
             assert payload is not None
             reference = DetailRef(
-                owner_session_id, owner_thread_id, activation_snapshot_id,
+                owner_session_id, owner_thread_id, "test-resource-bodies",
                 f"body-{len(self.written)}",
             )
             self.written.append(reference)

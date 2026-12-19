@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessageChunk
 
 from app.core.phase_observer import observe_phase
 from app.domain.itemized.identity.model_source import ModelSource
+from app.domain.itemized.identity.tool_call_identity import scoped_tool_call_id
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
     CanonicalBlockAccumulator,
 )
@@ -478,10 +479,7 @@ class MessageStreamBlockAssemblyMixin:
                     "tool_call",
                     tool_index,
                 )
-                tool_call_id = self._scoped_tool_call_id(
-                    provider_tool_call_id,
-                    model_call_id=effective_model_call_id,
-                )
+                tool_call_id = scoped_tool_call_id(effective_model_call_id, provider_tool_call_id)
         if tool_call_id is None:
             raise AssertionError("tool call chunk 未解析出 canonical tool_call_id")
         tool_call_key = (effective_model_call_id, tool_index)
@@ -604,16 +602,6 @@ class MessageStreamBlockAssemblyMixin:
         scoped_model_call_id = model_call_id or "unbound-model-call"
         return f"{scoped_model_call_id}:block:{provider_block_id}"
 
-    def _scoped_tool_call_id(
-        self,
-        provider_tool_call_id: str,
-        *,
-        model_call_id: str | None,
-    ) -> str:
-        """把 provider 的单次调用 tool-call ID 提升为 Turn 内稳定身份。"""
-        scoped_model_call_id = model_call_id or "unbound-model-call"
-        return f"{scoped_model_call_id}:tool-call:{provider_tool_call_id}"
-
     def _accept_canonical_block(
         self,
         payload: Mapping[str, object],
@@ -685,11 +673,11 @@ class MessageStreamBlockAssemblyMixin:
         current_tool_call_id = self._tool_call_ids_by_provider_key.get(current_key)
         if current_tool_call_id is not None:
             return current_tool_call_id
-        for (model_call_id, provider_id), scoped_tool_call_id in reversed(
+        for (model_call_id, provider_id), stream_call_id in reversed(
             tuple(self._tool_call_ids_by_provider_key.items())
         ):
             if provider_id == tool_call_id:
-                return scoped_tool_call_id
+                return stream_call_id
         return tool_call_id
 
     def _next_local_seq(self, block_id: str) -> int:

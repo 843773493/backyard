@@ -12,13 +12,13 @@ import DiagnosticDetails from "../../feedback/DiagnosticDetails";
 import WorkspaceFileReferenceLink from "../../chat/WorkspaceFileReferenceLink";
 import TooltipButton from "../../overlays/TooltipButton";
 import { SearchDropdownField } from "../../overlays/SearchDropdownField.js";
-import type { useSessionTeams } from "../../../hooks/session/useSessionTeams";
+import type { SessionDirectorySnapshot } from "../../../hooks/session/useSessionDirectory";
 import { changeTeamMembership, cancelTeamTask, createSessionTeam } from "../../../api/session/teams";
-import type { TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "../../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionTeamDirectoryDTO, TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "../../../types/protocol_generated/boxteam/workspace/v2/public";
 
 type OpenThread = (threadId: string, title: string, turnId?: string) => void;
 
-export default function SessionTeamPanel({ workspaceId, sessionId, data, error, loading, refresh, teamId, onSelect, onOpenThread }: ReturnType<typeof useSessionTeams> & {
+export default function SessionTeamPanel({ workspaceId, sessionId, data, error, loading, refresh, teamId, onSelect, onOpenThread }: SessionDirectorySnapshot<SessionTeamDirectoryDTO> & {
   workspaceId: string;
   sessionId: string;
   teamId?: string;

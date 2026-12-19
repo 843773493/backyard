@@ -998,7 +998,7 @@ async function run() {
   await waitUntil(async () => {
     const logs = await api(page, `/api/v1/sessions/${result.sessionId}/llm-request-logs`, { headers: workspaceHeaders });
     sessionLogItems = [];
-    for (const summary of logs.data) {
+    for (const summary of logs.data.items.toReversed()) {
       const detail = await api(page, `/api/v1/sessions/${result.sessionId}/llm-request-logs/${encodeURIComponent(summary.file_name)}`, { headers: workspaceHeaders });
       sessionLogItems.push(detail.data);
     }

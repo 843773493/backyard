@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -192,6 +192,19 @@ def _normalize_skill_name(name: str) -> str:
     normalized name 只做空白归一，避免同一 registration 出现两个索引键。
     """
     return name.strip()
+
+
+def pending_skill_selections(
+    selections: Iterable[tuple[str, str, int, int]],
+) -> tuple[str, ...]:
+    """只有同名来源中最后一次显式选择还需要恢复其待封存正文。"""
+    rows = [(source_id, _normalize_skill_name(name), sequence, visible)
+            for source_id, name, sequence, visible in selections]
+    latest: dict[str, int] = {}
+    for _, name, sequence, _ in rows:
+        latest[name] = max(latest.get(name, 0), sequence)
+    return tuple(source_id for source_id, name, sequence, visible in rows
+                 if sequence == latest[name] and sequence > visible)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,13 +1,12 @@
 # 目录用途
 
-验证工具发现从真实 MCP 发布、目录冻结、结果物化到 Saver 封存和冷恢复的跨模块链路。
+验证工具发现从真实 MCP 发布、调用目录冻结到普通工具结果物化的跨模块链路。
 
 ```text
 tool_discovery/
 ├── conftest.py                # 本目录共用的发布、封存、存储与执行准入 fixture
 ├── test_search.py             # 冻结目录、策略、排名、分页、物化与错误配对
-├── test_context_recovery.py   # 发现结果经压缩、策略变化、冷读与 rewind 的恢复
-└── test_definition_batch.py   # 同批定义的归属、引用、摘要和批量读取
+└── test_context_recovery.py   # 压缩后的搜索历史、同 Turn 冻结与策略竞态
 ```
 
 # 可修改内容

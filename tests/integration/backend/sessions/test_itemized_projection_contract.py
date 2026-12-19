@@ -41,11 +41,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
-    detail_relative_path,
-)
 from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.context_registry import mutate_seal_projection
+from tests.support.rollout.detail_payloads import DetailPayload, register_detail
 from tests.support.rollout.itemized_projection import (
     _project,
     overlay_source,
@@ -296,9 +294,11 @@ def test_omission_keeps_selection_without_resolving_body_or_tools(
         assert result["native"]["request"]["tools"] == []
     if omission in {"request_only", "all"}:
         assert not any(message["type"] == "system" for message in result["messages"])
-        assert not list(
-            (session / "rollout/context-plan-details" / snapshot.assembly_id).glob("*")
-        )
+        with sqlite3.connect(session / "rollout/index.sqlite") as connection:
+            assert connection.execute(
+                "SELECT COUNT(payload) FROM context_plan_details WHERE assembly_id=?",
+                (snapshot.assembly_id,),
+            ).fetchone() == (0,)
 
 
 @pytest.mark.parametrize(
@@ -348,7 +348,6 @@ def test_persisted_manifest_mismatch_rejects_every_projection(
     "damage",
     [
         "missing",
-        "unreadable",
         "no_body",
         "body",
         "hash",
@@ -387,7 +386,7 @@ def test_missing_or_changed_sealed_detail_cannot_fall_back_to_inline_body(
         request_only_content=bodies,
     ).as_sealed_plan()
     detail = plan.selection[2].detail_ref
-    target = session / detail_relative_path(detail)
+    target = DetailPayload(session, detail)
     with sqlite3.connect(session / "rollout/index.sqlite") as connection:
         before_assemblies = connection.execute(
             "SELECT COUNT(*) FROM context_assemblies"
@@ -395,11 +394,8 @@ def test_missing_or_changed_sealed_detail_cannot_fall_back_to_inline_body(
         before_details = connection.execute(
             "SELECT detail_ref FROM context_plan_details ORDER BY detail_ref"
         ).fetchall()
-    original_mode = target.stat().st_mode & 0o777
     if damage == "missing":
-        target.unlink()
-    elif damage == "unreadable":
-        target.chmod(0)
+        target.replace(None)
     elif damage == "manifest":
         with sqlite3.connect(session / "rollout/index.sqlite") as connection:
             connection.execute(
@@ -407,7 +403,7 @@ def test_missing_or_changed_sealed_detail_cannot_fall_back_to_inline_body(
                 ("wrong-manifest-revision", detail_ref_key(detail)),
             )
     else:
-        payload = json.loads(target.read_text(encoding="utf-8"))
+        payload = json.loads(target.read())
         field, value = {
             "no_body": ("detail", None),
             "body": ("detail", "被覆盖的正文"),
@@ -420,86 +416,82 @@ def test_missing_or_changed_sealed_detail_cannot_fall_back_to_inline_body(
         payload[field] = value
         if damage == "protection":
             payload["sensitive"] = False
-        target.write_bytes(canonical_json_bytes(payload))
-    try:
-        with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
-            for projector in (
-                restarted.project_context_plan_to_messages,
-                restarted.project_context_plan_to_native,
-            ):
-                with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
-                    projector(session_id, plan.thread_id, plan)
+        target.replace(canonical_json_bytes(payload))
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
+        for projector in (
+            restarted.project_context_plan_to_messages,
+            restarted.project_context_plan_to_native,
+        ):
             with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
-                restarted.project_context_plan_to_provider(
-                    session_id, plan.thread_id, plan, target_format="chat_completions"
-                )
-            next_draft = replace(
-                draft,
-                plan_id=f"required-recovery-{damage}",
-                contributions=(),
-                tool_set_refs=(),
-                refs=(
-                    replace(
-                        plan.selection[2].ref,
-                        plan_id=f"required-recovery-{damage}",
-                        ref_id="recover-required-plain",
-                        source_ref=detail,
-                    ),
+                projector(session_id, plan.thread_id, plan)
+        with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
+            restarted.project_context_plan_to_provider(
+                session_id, plan.thread_id, plan, target_format="chat_completions"
+            )
+        next_draft = replace(
+            draft,
+            plan_id=f"required-recovery-{damage}",
+            contributions=(),
+            tool_set_refs=(),
+            refs=(
+                replace(
+                    plan.selection[2].ref,
+                    plan_id=f"required-recovery-{damage}",
+                    ref_id="recover-required-plain",
+                    source_ref=detail,
                 ),
+            ),
+        )
+        next_draft = register_projection_draft(restarted, session_id, next_draft)
+        with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
+            restarted.seal_context_plan(
+                session_id,
+                plan.thread_id,
+                next_draft,
+                wire_profile=None,
+                wire_params=None,
+                seal_idempotency_key=f"seal:{next_draft.plan_id}",
+                turn_id="turn-1",
+                execution_id=restarted.execution_for_turn(
+                    session_id, thread_id=restarted._storage.storage.main_thread_id(session_id), turn_id="turn-1"
+                ),
+                provider_version="contract-provider",
             )
-            next_draft = register_projection_draft(restarted, session_id, next_draft)
-            with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
-                restarted.seal_context_plan(
-                    session_id,
-                    plan.thread_id,
-                    next_draft,
-                    wire_profile=None,
-                    wire_params=None,
-                    seal_idempotency_key=f"seal:{next_draft.plan_id}",
-                    turn_id="turn-1",
-                    execution_id=restarted.execution_for_turn(
-                        session_id, thread_id=restarted._storage.storage.main_thread_id(session_id), turn_id="turn-1"
-                    ),
-                    provider_version="contract-provider",
-                )
+        assert (
+            restarted.get_context_plan_registration(
+                session_id, thread_id=plan.thread_id, plan_id=next_draft.plan_id,
+            ).plan_state
+            == "unsealed"
+        )
+        assert restarted._pending_sealed_dispatches == {}
+        with sqlite3.connect(session / "rollout/index.sqlite") as connection:
             assert (
-                restarted.get_context_plan_registration(
-                    session_id, thread_id=plan.thread_id, plan_id=next_draft.plan_id,
-                ).plan_state
-                == "unsealed"
+                connection.execute(
+                    "SELECT COUNT(*) FROM context_assemblies"
+                ).fetchone()
+                == before_assemblies
             )
-            assert restarted._pending_sealed_dispatches == {}
-            with sqlite3.connect(session / "rollout/index.sqlite") as connection:
-                assert (
-                    connection.execute(
-                        "SELECT COUNT(*) FROM context_assemblies"
-                    ).fetchone()
-                    == before_assemblies
-                )
-                assert (
-                    connection.execute(
-                        "SELECT detail_ref FROM context_plan_details ORDER BY detail_ref"
-                    ).fetchall()
-                    == before_details
-                )
-            # 正文损坏不影响只读 canonical history；registry manifest 损坏必须连 history 一起拒绝。
-            if damage == "manifest":
-                with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
-                    restarted.project_context_plan_to_history(
-                        session_id, plan.thread_id, plan
-                    )
-            else:
-                history = restarted.project_context_plan_to_history(
+            assert (
+                connection.execute(
+                    "SELECT detail_ref FROM context_plan_details ORDER BY detail_ref"
+                ).fetchall()
+                == before_details
+            )
+        # 正文损坏不影响只读 canonical history；registry manifest 损坏必须连 history 一起拒绝。
+        if damage == "manifest":
+            with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
+                restarted.project_context_plan_to_history(
                     session_id, plan.thread_id, plan
                 )
-                assert [message.id for message in history] == ["answer-1", "user-1"]
-    finally:
-        if damage == "unreadable":
-            target.chmod(original_mode)
+        else:
+            history = restarted.project_context_plan_to_history(
+                session_id, plan.thread_id, plan
+            )
+            assert [message.id for message in history] == ["answer-1", "user-1"]
 
 
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
-@pytest.mark.parametrize("damage", ["missing", "unreadable", "protection", "manifest"])
+@pytest.mark.parametrize("damage", ["missing", "protection", "manifest"])
 def test_required_detail_failure_blocks_prepared_dispatch(
     projection_saver,
     overlay_source,
@@ -536,8 +528,7 @@ def test_required_detail_failure_blocks_prepared_dispatch(
     entry = next(
         entry for entry in snapshot.selection if entry.ref.ref_type == "request_only"
     )
-    target = session / detail_relative_path(entry.detail_ref)
-    original_mode = target.stat().st_mode & 0o777
+    target = DetailPayload(session, entry.detail_ref)
     before_jsonl = saver._storage.storage.jsonl_path(session_id).read_bytes()
     with sqlite3.connect(session / "rollout/index.sqlite") as connection:
         before_assemblies = connection.execute(
@@ -554,9 +545,7 @@ def test_required_detail_failure_blocks_prepared_dispatch(
     )
     assert saver._pending_sealed_dispatches == {}
     if damage == "missing":
-        target.unlink()
-    elif damage == "unreadable":
-        target.chmod(0)
+        target.replace(None)
     elif damage == "manifest":
         with sqlite3.connect(session / "rollout/index.sqlite") as connection:
             connection.execute(
@@ -564,117 +553,49 @@ def test_required_detail_failure_blocks_prepared_dispatch(
                 ("wrong-manifest-revision", detail_ref_key(entry.detail_ref)),
             )
     else:
-        payload = json.loads(target.read_bytes())
+        payload = json.loads(target.read())
         payload.update(protection="protected", sensitive=True)
-        target.write_bytes(canonical_json_bytes(payload))
-    try:
-        with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
-            manager = ContextSourceManager(
-                owner=ContextSourceOwnerKey(session_id, thread),
-                control_state_port=restarted,
-            )
-            # 复用真实 wire/epoch/activation binding，拒绝必须发生在 prepare 内而非 fixture 求值。
-            with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
-                restarted.prepare_context_for_provider(
-                    session_id,
-                    thread,
-                    context_source_manager=manager,
-                    **arguments,
-                )
-            assert restarted._pending_sealed_dispatches == {}
-            assert (
-                restarted.consume_pending_sealed_dispatch(
-                    session_id,
-                    thread,
-                    execution_id=execution_id,
-                    model_call_id=arguments["model_call_id"],
-                )
-                is None
-            )
-            assert (
-                restarted._storage.storage.jsonl_path(session_id).read_bytes()
-                == before_jsonl
-            )
-            with sqlite3.connect(session / "rollout/index.sqlite") as connection:
-                assert (
-                    connection.execute(
-                        "SELECT COUNT(*) FROM context_assemblies"
-                    ).fetchone()
-                    == before_assemblies
-                )
-                assert (
-                    connection.execute(
-                        "SELECT detail_ref FROM context_plan_details ORDER BY detail_ref"
-                    ).fetchall()
-                    == before_details
-                )
-    finally:
-        if damage == "unreadable":
-            target.chmod(original_mode)
-
-
-@pytest.mark.parametrize(
-    "component", ["thread_root", "rollout", "details", "assembly", "leaf"]
-)
-def test_detail_read_rejects_each_symlink_component(
-    projection_saver,
-    projection_plan,
-    component: str,
-) -> None:
-    saver, session_id, session = projection_saver
-    entry = projection_plan.selection[2]
-    target = session / detail_relative_path(entry.detail_ref)
-    node = {
-        "thread_root": session,
-        "rollout": session / "rollout",
-        "details": session / "rollout/context-plan-details",
-        "assembly": target.parent,
-        "leaf": target,
-    }[component]
-    parked = node.with_name(f"{node.name}.contract-original")
-    outside = parked / target.relative_to(node)
-    node.rename(parked)
-    before = outside.read_bytes()
-    node.symlink_to(parked, target_is_directory=parked.is_dir())
-    try:
-        with pytest.raises((RuntimeError, ValueError)):
-            saver.read_context_plan_detail(
+        target.replace(canonical_json_bytes(payload))
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
+        manager = ContextSourceManager(
+            owner=ContextSourceOwnerKey(session_id, thread),
+            control_state_port=restarted,
+        )
+        # 复用真实 wire/epoch/activation binding，拒绝必须发生在 prepare 内而非 fixture 求值。
+        with pytest.raises((RuntimeError, ValueError), match="detail|详情"):
+            restarted.prepare_context_for_provider(
                 session_id,
-                projection_plan.thread_id,
-                detail_ref=entry.detail_ref,
+                thread,
+                context_source_manager=manager,
+                **arguments,
             )
-        assert outside.read_bytes() == before
-    finally:
-        node.unlink()
-        parked.rename(node)
-
-
-def test_detail_realpath_containment_rejects_resolved_escape(
-    projection_saver,
-    projection_plan,
-    projection_workspace_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    saver, _, session = projection_saver
-    detail = projection_plan.selection[2].detail_ref
-    target = session / detail_relative_path(detail)
-    assert {entry.name for entry in projection_workspace_root.iterdir()} == {".boxteam"}
-    outside = projection_workspace_root / "containment-outside.json"
-    outside.write_bytes(b"outside-owner-body")
-    original_resolve = Path.resolve
-
-    # 独立故障注入 realpath 结果；真实 symlink 的逐级拒绝由上面的 OS 文件测试覆盖。
-    def resolve(path: Path, *args, **kwargs) -> Path:
-        return outside if path == target else original_resolve(path, *args, **kwargs)
-
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(Path, "resolve", resolve)
-            with pytest.raises(RuntimeError, match="越出 session node"):
-                saver._detail_store._files.path(detail)
-        assert outside.read_bytes() == b"outside-owner-body"
-    finally:
-        outside.unlink()
+        assert restarted._pending_sealed_dispatches == {}
+        assert (
+            restarted.consume_pending_sealed_dispatch(
+                session_id,
+                thread,
+                execution_id=execution_id,
+                model_call_id=arguments["model_call_id"],
+            )
+            is None
+        )
+        assert (
+            restarted._storage.storage.jsonl_path(session_id).read_bytes()
+            == before_jsonl
+        )
+        with sqlite3.connect(session / "rollout/index.sqlite") as connection:
+            assert (
+                connection.execute(
+                    "SELECT COUNT(*) FROM context_assemblies"
+                ).fetchone()
+                == before_assemblies
+            )
+            assert (
+                connection.execute(
+                    "SELECT detail_ref FROM context_plan_details ORDER BY detail_ref"
+                ).fetchall()
+                == before_details
+            )
 
 
 @pytest.mark.parametrize("included", [False, True])
@@ -1067,56 +988,36 @@ def test_overlay_reuses_source_after_history_rewind_and_restart(
     ]
 
 
-def test_gc_tombstone_survives_file_delete_failure_and_restart(
-    projection_saver, monkeypatch
-) -> None:
+def test_gc_rolls_back_payload_and_tombstone_together(projection_saver) -> None:
     saver, session_id, session = projection_saver
+    thread_id = saver._storage.storage.main_thread_id(session_id)
     expired = datetime.now(UTC) + timedelta(days=1)
-    # 真实 detail writer/registry 构造 seal 前已落盘但尚未被 assembly 引用的孤立详情。
-    record = saver._detail_store.write(
-        session_id=session_id,
-        thread_id=saver._storage.storage.main_thread_id(session_id),
-        assembly_id="orphan-assembly",
-        detail_kind="assembly_snapshot",
-        retention_class="assembly_audit",
-        visibility="internal",
-        detail={"source": "orphan"},
-        required=False,
-        sensitive=False,
-        source_revision="orphan-v1",
-        retention_days=0,
+    record = register_detail(
+        saver._detail_store, session_id=session_id, thread_id=thread_id,
+        assembly_id="orphan-assembly", detail_kind="assembly_snapshot",
+        retention_class="assembly_audit", visibility="internal",
+        detail={"source": "orphan"}, retention_days=0,
     )
-    saver._storage.assemblies.register_context_plan_details((record,))
-    target = session / record.relative_path
-    original_unlink = Path.unlink
-
-    def fail_delete(path: Path, *args, **kwargs):
-        if path == target:
-            with sqlite3.connect(session / "rollout/index.sqlite") as connection:
-                row = connection.execute(
-                    "SELECT status, availability FROM context_plan_details WHERE detail_ref = ?",
-                    (detail_ref_key(record.detail_ref),),
-                ).fetchone()
-            assert row == ("unavailable", "unavailable")
-            raise OSError("injected detail deletion failure")
-        return original_unlink(path, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "unlink", fail_delete)
-        with pytest.raises(OSError, match="injected detail deletion failure"):
-            saver.gc_context_plan_details(
-                session_id,
-                saver._storage.storage.main_thread_id(session_id),
-                expired_before=expired,
-            )
-    assert target.is_file()
+    target = DetailPayload(session, record.detail_ref)
+    original = target.read()
+    with sqlite3.connect(session / "rollout/index.sqlite") as connection:
+        connection.execute(
+            "CREATE TRIGGER fail_detail_gc BEFORE UPDATE OF payload ON context_plan_details "
+            "BEGIN SELECT RAISE(ABORT,'injected detail deletion failure'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="injected detail deletion failure"):
+            saver.gc_context_plan_details(session_id, thread_id, expired_before=expired)
+        assert connection.execute(
+            "SELECT status,availability FROM context_plan_details WHERE detail_ref=?",
+            (detail_ref_key(record.detail_ref),),
+        ).fetchone() == ("available", "available")
+        connection.execute("DROP TRIGGER fail_detail_gc")
+    assert target.read() == original
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
         assert restarted.gc_context_plan_details(
-            session_id,
-            restarted._storage.storage.main_thread_id(session_id),
-            expired_before=expired,
+            session_id, thread_id, expired_before=expired,
         ) == (record.detail_ref,)
-        assert not target.exists()
+    assert not target.exists()
 
 
 def test_protected_reasoning_reports_loss_in_all_projections(projection_saver) -> None:
@@ -1324,13 +1225,13 @@ def test_sensitive_request_exact_detail_survives_restart(
     )
     assert entry.content_length == length
     assert entry.protection == "protected"
-    target = session / detail_relative_path(entry.detail_ref)
-    exact = json.loads(target.read_bytes())
+    target = DetailPayload(session, entry.detail_ref)
+    exact = json.loads(target.read())
     assert exact["format_version"] == 3
     assert exact["detail"] == body
     assert exact["detail_content_hash"] == sha256_jcs(body)
     assert exact["detail_ref"] == entry.detail_ref.to_dict()
-    assert tuple(target.parent.iterdir()) == (target,)
+    assert not (session / "rollout/context-plan-details").exists()
     assert not any(
         path.name
         in {
@@ -1344,10 +1245,6 @@ def test_sensitive_request_exact_detail_survives_restart(
     assert "protected-source-only-42" in json.dumps(before["native"]["request"])
     assert "protected-source-only-42" not in json.dumps(before["history"])
     assert len(before["history"]) == 2
-    assert (
-        b"protected-source-only-42"
-        not in (session / "rollout/index.sqlite").read_bytes()
-    )
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
         assert _project(restarted, session_id, snapshot.assembly_id) == before
         with pytest.raises(PermissionError, match="未授权读取"):
@@ -1402,9 +1299,10 @@ def test_invalid_request_body_does_not_leave_partial_seal_details(
         )
         == ()
     )
-    assert not any(
-        path.is_file() for path in (session / "rollout/context-plan-details").rglob("*")
-    )
+    with sqlite3.connect(session / "rollout/index.sqlite") as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM context_plan_details WHERE payload IS NOT NULL",
+        ).fetchone() == (0,)
 
 
 def test_native_tool_calls_and_results_keep_saver_selection_order(

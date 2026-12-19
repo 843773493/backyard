@@ -24,12 +24,13 @@ from app.services.infrastructure.session_trace.trace_page import (
 )
 
 
-@pytest.mark.parametrize("source_version", [1, 2])
+@pytest.mark.parametrize("source_version", [1, 2, 3])
 def test_offline_trace_upgrade_preserves_events_and_builds_indexes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_version: int,
 ) -> None:
     from app.core.sqlite_state import SQLiteStateDatabase
     from app.services.infrastructure.session_trace.trace_database import (
+        TRACE_SCHEMA_VERSION,
         TraceDatabase,
         _migrations,
     )
@@ -56,7 +57,7 @@ def test_offline_trace_upgrade_preserves_events_and_builds_indexes(
         assert tuple(connection.execute("SELECT start, raw, thread_id FROM trace_events").fetchone()) == (
             0, raw, "thread_trace_upgrade",
         )
-        assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 3
+        assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == TRACE_SCHEMA_VERSION
     backups = list(tmp_path.glob(f"trace.sqlite.v{source_version}-*.bak"))
     assert len(backups) == 1
     with closing(sqlite3.connect(backups[0])) as connection:

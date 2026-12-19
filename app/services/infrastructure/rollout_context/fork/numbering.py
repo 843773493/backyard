@@ -17,9 +17,14 @@ _LAST_NUMBER = "SELECT number FROM fork_number_allocations ORDER BY allocation_i
 def next_fork_number(thread_node: Path) -> int:
     path = thread_node / "fork-numbering.sqlite"
     # 首次建库被中断时可能只留下空 SQLite 文件。下次写入完成初始化。
-    if not path.exists() or SQLiteStateDatabase.preview_upgrade(path, _MIGRATIONS) == 0:
+    if not path.exists():
         return 1
     with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        version = SQLiteStateDatabase.read_registered_schema_version(connection, path=path, target=_SCHEMA_VERSION)
+        SQLiteStateDatabase.require_migrated_tables(connection, version, path=path, migrations=_MIGRATIONS)
+        if version == 0:
+            return 1
         last = connection.execute(_LAST_NUMBER).fetchone()
         return 1 if last is None else last[0] + 1
 

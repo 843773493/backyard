@@ -22,6 +22,19 @@ def software_tool_operation_id(operation: str, session_id: str, thread_id: str, 
     return "cop_" + hashlib.sha256(preimage.encode()).hexdigest()
 
 
+def scoped_tool_call_id(model_call_id: str | None, provider_call_id: str) -> str:
+    """将 provider 调用定位到 Turn 消息流中的原 ModelCall。"""
+    scope = model_call_id or "unbound-model-call"
+    return f"{scope}{_TOOL_CALL_SCOPE_SEPARATOR}{provider_call_id}"
+
+
+def split_scoped_tool_call_id(tool_call_id: str) -> tuple[str, str] | None:
+    model_call_id, _, provider_call_id = tool_call_id.partition(_TOOL_CALL_SCOPE_SEPARATOR)
+    if model_call_id and provider_call_id:
+        return model_call_id, provider_call_id
+    return None
+
+
 def provider_tool_call_id(identity: ItemProjectionIdentity | None, tool_call_id: str) -> str:
     """把 stream 的 model-call scoped ID 还原为 provider call 身份。
 

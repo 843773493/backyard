@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from stat import S_ISREG
 from typing import TYPE_CHECKING
 
-from app.core.filesystem import fsync_directory, fsync_file, native_io_path
+from app.core.filesystem import fsync_directory, native_io_path
 from app.core.identifier import create_uuid_hex
 from app.core.resource_uri import parse_resource_uri
 from app.core.sqlite_state import sqlite_file_uri, utc_now_text
@@ -22,6 +24,9 @@ from app.services.infrastructure.rollout_context.fork.lineage.materialization_jo
     fork_installation_identity,
     read_installation_journal,
     write_staged_fork_journal,
+)
+from app.services.infrastructure.rollout_context.fork.source_snapshot import (
+    sync_capture_files,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     HistoricalNamespaceBinding,
@@ -44,7 +49,7 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_lineage impo
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     require_checkpoint_state_values,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v82_sqlite import (
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v84_sqlite import (
     ROLLOUT_STORAGE_UPGRADES,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
@@ -75,24 +80,43 @@ _COPY_BUFFER_BYTES = 1024 * 1024
 
 def stage_captured_rollout(
     snapshot: ForkSourceSnapshot, *, target_root: Path, materialization_id: str,
+    synced_links: set[Path] | None = None,
 ) -> Path:
-    """逐文件验证并复制已捕获产物，内存不随文件正文长度增长。"""
+    """交接已同步的私有不可变正文，其余文件按有界缓冲复制。"""
     stage = target_root.with_name(f".fork-{materialization_id}.rollout")
     with _storage_io(stage, "source-mismatch: fork 目标暂存目录创建失败", "staging", artifact="fork_target"):
         native_io_path(stage).mkdir(mode=0o700, exist_ok=False)
     try:
         with _storage_io(stage, "source-mismatch: fork 目标暂存复制失败", "staging_copy", artifact="fork_target"):
             source_root = snapshot.rollout.captured_root / "rollout"
+            created_directories: set[Path] = set()
             for captured in snapshot.rollout.files:
                 relative = Path(captured.relative_path)
                 if relative.is_absolute() or ".." in relative.parts or not relative.parts:
                     raise ValueError("source-mismatch: captured rollout 文件 locator 非法")
                 source = native_io_path(source_root / relative)
-                if source.is_symlink() or not source.is_file():
+                if not S_ISREG(source.lstat().st_mode):
                     raise _storage_failure(source, RuntimeError("source-mismatch: captured rollout 不是普通文件"),
                         "staging_copy", artifact="fork_target")
                 destination = native_io_path(stage / relative)
-                destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if destination.parent not in created_directories:
+                    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    created_directories.add(destination.parent)
+                if captured.sha256 is None:
+                    if source.stat().st_size != captured.size_bytes:
+                        raise ValueError("source-mismatch: frozen rollout 正文长度不一致")
+                    # 只链接私有捕获的不可变文件，目标目录仍须同步新链接。
+                    try:
+                        os.link(source, destination)
+                    except OSError as error:
+                        if error.errno not in {errno.EXDEV, errno.ENOTSUP, errno.EMLINK, errno.ENOSYS}:
+                            raise
+                        shutil.copyfile(source, destination)
+                        continue
+                    else:
+                        if synced_links is not None:
+                            synced_links.add(destination)
+                        continue
                 digest = hashlib.sha256()
                 length = 0
                 with source.open("rb") as reader, destination.open("xb") as writer:
@@ -104,6 +128,11 @@ def stage_captured_rollout(
                 if (length, digest.hexdigest()) != (captured.size_bytes, captured.sha256):
                     raise _storage_failure(source, RuntimeError("source-mismatch: captured rollout 文件 hash/length 不一致"),
                         "staging_copy", artifact="fork_target")
+        for captured in snapshot.rollout.files:
+            if captured.sha256 is None and captured.relative_path != "rollout.jsonl":
+                index = stage / Path(captured.relative_path).with_name("index.sqlite")
+                with closing(sqlite3.connect(sqlite_file_uri(index) + "?mode=rw", uri=True)) as connection, connection:
+                    connection.execute("DROP TABLE IF EXISTS fork_export_extents")
         return stage
     except BaseException:
         with _storage_io(stage, "source-mismatch: fork 目标暂存清理失败", "staging_cleanup", artifact="fork_target"):
@@ -116,8 +145,8 @@ def install_captured_rollout(
     fork_store: RolloutForkStore, source_uri: str, source_view_id: str, checkpoint_ns: str,
     prefix: bool, anchor_item_id: str | None, context_cutoff: int | None,
     source_checkpoint_id: str | None,
-) -> str:
-    """在同一个目标写锁下读取恢复状态、准备暂存库并发布。"""
+) -> tuple[str, bool]:
+    """返回目标 view 及是否仍需结清 prepared journal。"""
     if snapshot.snapshot_sha256 != capture.snapshot_sha256:
         raise RuntimeError("fork 安装制品与冻结 capture 不一致")
     identity = fork_installation_identity(capture, source_checkpoint_id)
@@ -126,36 +155,49 @@ def install_captured_rollout(
     lock_scope = (session, thread, checkpoint_ns)
     with storage._lock(thread, checkpoint_ns, session_id=session):
         target = storage.root(session, checkpoint_ns, thread_id=thread)
-        recover_target_snapshot_publication(
-            storage, target_session_id=session, target_thread_id=thread,
-            checkpoint_ns=checkpoint_ns, materialization_id=materialization_id,
-        )
-        view_id, target_meta = _inspect_install_target(
-            storage, target, capture, checkpoint_ns=checkpoint_ns, identity=identity,
-        )
+        direct = capture.marker_sha256 is None
+        if direct:
+            if not snapshot.rollout.selected_prefix or snapshot.captured_root / "rollout" != target:
+                raise RuntimeError("本地前缀只允许写入本次准备的目标 rollout")
+            stage, view_id, status, target_meta = target, None, None, None
+        else:
+            recover_target_snapshot_publication(
+                storage, target_session_id=session, target_thread_id=thread,
+                checkpoint_ns=checkpoint_ns, materialization_id=materialization_id,
+            )
+            view_id, status, target_meta = _inspect_install_target(
+                storage, target, capture, checkpoint_ns=checkpoint_ns, identity=identity,
+            )
+            stage = target.with_name(f".fork-{materialization_id}.rollout")
         storage._active_fork_materializations.add(lock_scope)
         if view_id is not None:
-            return view_id
-        stage = target.with_name(f".fork-{materialization_id}.rollout")
+            return view_id, status == "prepared"
         try:
-            stage_captured_rollout(snapshot, target_root=target, materialization_id=materialization_id)
+            synced_links: set[Path] = set()
+            if not direct:
+                stage_captured_rollout(
+                    snapshot, target_root=target, materialization_id=materialization_id, synced_links=synced_links,
+                )
             view_id = prepare_target_snapshot(
                 storage, snapshot, stage=stage, fork_store=fork_store, journal_identity=identity,
                 target_meta=target_meta, target_session_id=session, target_thread_id=thread,
                 source_uri=source_uri, source_view_id=source_view_id, checkpoint_ns=checkpoint_ns,
                 materialization_id=materialization_id, prefix=prefix, anchor_item_id=anchor_item_id,
                 context_cutoff=context_cutoff,
-                source_checkpoint_id=source_checkpoint_id,
+                source_checkpoint_id=source_checkpoint_id, synced_links=synced_links,
             )
-            publish_target_snapshot(
-                storage, stage=stage, target_session_id=session, target_thread_id=thread,
-                checkpoint_ns=checkpoint_ns, materialization_id=materialization_id,
-            )
-            return view_id
+            if direct:
+                fsync_directory(target.parent)
+            else:
+                publish_target_snapshot(
+                    storage, stage=stage, target_session_id=session, target_thread_id=thread,
+                    checkpoint_ns=checkpoint_ns, materialization_id=materialization_id,
+                )
+            return view_id, bool(snapshot.attachments)
         except BaseException:
             storage._active_fork_materializations.discard(lock_scope)
             with _storage_io(stage, "source-mismatch: fork 目标暂存清理失败", "staging_cleanup", artifact="fork_target"):
-                if native_io_path(stage).exists():
+                if not direct and native_io_path(stage).exists():
                     shutil.rmtree(native_io_path(stage))
             raise
 
@@ -167,7 +209,7 @@ def prepare_target_snapshot(
     target_session_id: str, target_thread_id: str, source_uri: str,
     source_view_id: str, checkpoint_ns: str, materialization_id: str,
     prefix: bool, anchor_item_id: str | None, context_cutoff: int | None,
-    source_checkpoint_id: str | None,
+    source_checkpoint_id: str | None, synced_links: set[Path],
 ) -> str:
     """只创建目标协调事实与 view；历史业务行、封存 hash 和 bytes 不重写。"""
     parsed = parse_resource_uri(source_uri)
@@ -189,12 +231,19 @@ def prepare_target_snapshot(
                 raise ValueError(f"source-mismatch: captured SQLite schema v{version} 不受支持")
             _, upgrade = registered
             upgrade(connection, jsonl=stage / "rollout.jsonl")
+            old_details = stage / "context-plan-details"
+            if old_details.exists():
+                shutil.rmtree(old_details)
         connection.execute(HISTORY_NAMESPACE_SCHEMA_SQL)
         if prefix and not snapshot.rollout.selected_prefix:
             # 旧冻结制品可能携带整库。当前前缀由 source owner 直接捕获选集。
             # 裁剪会替换成员块；文本定位随块引用级联删除，完整闭包在提交时校验。
             connection.execute("PRAGMA foreign_keys=ON")
+        # 目录尚未发布，任何中断都可由原 capture 重建。提交后统一同步最终文件。
+        connection.execute("PRAGMA journal_mode=MEMORY")
+        connection.execute("PRAGMA synchronous=OFF")
         connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DROP TABLE IF EXISTS fork_export_extents")
         if prefix and not snapshot.rollout.selected_prefix:
             connection.execute("PRAGMA defer_foreign_keys=ON")
         ensure_fork_indexes(connection)
@@ -215,9 +264,10 @@ def prepare_target_snapshot(
         ))
         if prefix and not snapshot.rollout.selected_prefix:
             select_view_prefix(
-                storage, connection, stage=stage, source_view_id=source_view_id,
+                storage, connection, source_view_id=source_view_id,
                 anchor_item_id=anchor_item_id, context_cutoff=context_cutoff,
                 source_checkpoint_id=source_checkpoint_id, checkpoint_ns=checkpoint_ns,
+                jsonl_path=native_io_path(stage / "rollout.jsonl"),
             )
         # 候选记录属于来源 Thread 的任务，已采用记录也不能成为目标的任务。
         # 历史摘要、provenance 与封存正文仍由各自不可变引用保留。
@@ -269,7 +319,7 @@ def prepare_target_snapshot(
             target_checkpoint_id = fork_store.materialize_fork_checkpoint(
                 materialization_id=materialization_id, target_session_id=target_session_id,
                 target_thread_id=target_thread_id, checkpoint_ns=checkpoint_ns,
-                view_id=requested_view, staging_connection=connection,
+                view_id=requested_view, connection=connection, staged_prefix=True,
             )
             if snapshot.rollout.selected_prefix:
                 connection.execute("DROP TABLE fork_selected_items")
@@ -284,8 +334,10 @@ def prepare_target_snapshot(
                 # 只有在此处实际裁剪过保留根，才需要回收变成无引用的正文。
                 collect_unreferenced_content(connection)
             rebuild_checkpoint_rewind_indexes(connection)
+        if not snapshot.attachments:
+            fork_store.commit_fork_target(connection, journal_identity, view_id=requested_view)
         connection.commit()
-    _fsync_tree(stage)
+    _fsync_tree(stage, synced_links=synced_links)
     return requested_view
 
 
@@ -357,11 +409,11 @@ def _new_target_view(
 def _inspect_install_target(
     storage: RolloutStorage, target: Path, capture: ForkSourceCaptureRecord, *,
     checkpoint_ns: str, identity: tuple,
-) -> tuple[str | None, tuple[str, int] | None]:
+) -> tuple[str | None, str | None, tuple[str, int] | None]:
     """没有目标时直接装库；既有目标只允许同一 journal 或真正的空 rollout。"""
     target_path = native_io_path(target)
     if not target_path.exists() and not target_path.is_symlink():
-        return None, None
+        return None, None, None
     session, thread = capture.target_session_id, capture.target_thread_id
     with storage._connect(thread, checkpoint_ns, session_id=session, read_only=True) as connection:
         storage._require_rollout_readable(connection)
@@ -376,7 +428,7 @@ def _inspect_install_target(
         if row is not None and row[0] == "fork":
             if status is None:
                 raise RuntimeError("snapshot 恢复与冻结目标 journal 不一致")
-            return row[1], None
+            return row[1], status, None
         if status in {"target_committed", "committed"} or connection.execute(
             "SELECT 1 FROM fork_materializations WHERE target_session_id=? AND target_thread_id=? "
             "AND status IN ('prepared','target_committed') AND materialization_id<>? LIMIT 1",
@@ -390,7 +442,7 @@ def _inspect_install_target(
         created_at, offset = connection.execute(
             "SELECT created_at,committed_jsonl_offset FROM database_meta WHERE singleton_id=1",
         ).fetchone()
-        return None, (created_at, strict_non_negative_int(offset, field="database_meta.committed_jsonl_offset"))
+        return None, None, (created_at, strict_non_negative_int(offset, field="database_meta.committed_jsonl_offset"))
 
 
 def recover_target_snapshot_publication(
@@ -456,26 +508,28 @@ def finalize_target_snapshot_publication(
             fsync_directory(target.parent)
 
 
-def _fsync_tree(root: Path) -> None:
-    def fail_walk(error: OSError) -> None:
-        raise error
-
+def _fsync_tree(root: Path, *, synced_links: set[Path] | None = None) -> None:
     with _storage_io(root, "source-mismatch: fork 目标准备同步失败", "preparation_sync", artifact="fork_target"):
         root = native_io_path(root)
         if root.is_symlink() or not root.is_dir():
             raise _storage_failure(root, RuntimeError("source-mismatch: fork 目标暂存不是普通目录"),
                 "preparation_sync", artifact="fork_target")
-        for directory, directories, names in os.walk(root, topdown=False, onerror=fail_walk):
-            current = Path(directory)
-            for name in directories:
-                child = current / name
-                if child.is_symlink():
-                    raise _storage_failure(child, RuntimeError("source-mismatch: fork 目标暂存含符号链接目录"),
-                        "preparation_sync", artifact="fork_target")
-            for name in names:
-                child = current / name
-                if child.is_symlink() or not child.is_file():
-                    raise _storage_failure(child, RuntimeError("source-mismatch: fork 目标暂存含非普通文件"),
-                        "preparation_sync", artifact="fork_target")
-                fsync_file(child)
-            fsync_directory(current)
+        files: list[Path] = []
+        directories_to_sync: list[Path] = []
+        pending = [root]
+        while pending:
+            directory = pending.pop()
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    child = directory / entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(child)
+                    elif not entry.is_file(follow_symlinks=False):
+                        raise _storage_failure(child, RuntimeError("source-mismatch: fork 目标暂存含非普通文件"),
+                            "preparation_sync", artifact="fork_target")
+                    elif synced_links is None or child not in synced_links:
+                        files.append(child)
+            directories_to_sync.append(directory)
+        sync_capture_files(files)
+        for directory in reversed(directories_to_sync):
+            fsync_directory(directory)

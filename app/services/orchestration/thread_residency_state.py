@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Hashable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Generic, Literal, Protocol, TypeAlias, TypeVar
+from typing import Generic, Protocol, TypeVar
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
@@ -14,12 +14,6 @@ from app.core.thread_residency_contracts import ResidencyBlocker
 
 RuntimeValue_co = TypeVar("RuntimeValue_co", covariant=True)
 LeaseValue = TypeVar("LeaseValue")
-
-# residency 是固定闭集；scope-owning runtime 的构建/释放在快照中投影为 loading/unloading。
-ThreadResidencyStateName: TypeAlias = Literal[
-    "cold", "loading", "resident", "unloading"
-]
-
 
 class ThreadRuntimeBuilder(Protocol[RuntimeValue_co]):
     """在 owner 已持有的 scope 中构建精确 thread runtime。"""
@@ -96,33 +90,6 @@ class ThreadRuntimeLease(Generic[LeaseValue]):
         self.release()
 
 
-@dataclass(frozen=True, slots=True)
-class ThreadResidencySnapshot:
-    """只读 residency 快照（OpenSpec 2.8 字段清单）。
-
-    ``residency``：``cold``（没有 resident runtime）、``loading``（builder 在飞）、
-    ``resident``（runtime scope 可用）或 ``unloading``（scope 正在关闭或关闭失败待重试）。
-    ``cold_eligible``：当前满足卸载条件且尚未卸载（无 blocker、idle 越过阈值、
-    已登记 runtime generation）。
-    ``execution_state``：execution 概要——有 blocker 时为 blocker 类别联合
-    （如 ``node_debug_process``）；存在 runtime lease/admission 时为 ``active``，否则
-    ``idle``。
-    ``last_activity_at``/``idle_deadline``：墙钟展示值；阻断期间 ``idle_deadline``
-    为 ``None``（idle 不累计，无 deadline 可言）。
-    """
-
-    session_id: str
-    thread_id: str
-    residency: ThreadResidencyStateName
-    cold_eligible: bool
-    execution_state: str
-    last_activity_at: datetime | None
-    idle_deadline: datetime | None
-    idle_seconds: float | None
-    blockers: tuple[ResidencyBlocker, ...]
-    generation: int
-
-
 @dataclass(slots=True)
 class _ThreadResidencyState:
     """tracker 内部的 per-thread 记账状态（不对外发布）。"""
@@ -152,7 +119,6 @@ class _ThreadResidencyState:
 
 
 __all__ = [
-    "ThreadResidencySnapshot",
     "ThreadRuntimeBuilder",
     "ThreadRuntimeLease",
 ]

@@ -19,6 +19,7 @@ from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.infrastructure.rollout_context.fork.source_capture import (
+    capture_directory,
     read_captured_snapshot,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -67,6 +68,7 @@ def _record(case: RestartRuntimeSourceCase, session: str, key: str, child: bool)
 
 @pytest.mark.parametrize("child,phase,anchor_mode", [
     (True, "copy.source.before_captured_cas", "inclusive"),
+    (False, "fork.target_committed", "inclusive"),
     (False, "copy.target.published", "before"),
 ])
 async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
@@ -74,6 +76,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
     child: bool, phase: str, anchor_mode: str,
 ) -> None:
     case = restart_source_case
+    aborts_on_restart = phase == "fork.target_committed"
     session = await create_session(case.client, "公开前缀硬重启")
     await case.plan(session, [{"content": "restart-prefix-frozen-answer"}, {"content": "restart-prefix-later-answer"}])
     accepted = await _send(case, session, "restart-prefix-frozen-question")
@@ -94,12 +97,13 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
         "source_view_revision": point["source_view_revision"], "anchor_item_id": item_id, "anchor_mode": anchor_mode,
         "creation_kind": "new_child_thread" if child else "new_session_main",
+        "relationship": "detached",
         "target_container_uri": point["child_container_uri"] if child else point["main_container_uri"],
         "branch_context": {"instructions": "只梳理来源进度。"} if child else {},
     }
     tasks_path = "/api/v1/persistent-tasks"
     source_task = None
-    if not child:
+    if not child and not aborts_on_restart:
         created = await case.client.post(tasks_path, json={
             "idempotency_key": key + "-source-task", "enabled": False,
             "configuration": {
@@ -131,25 +135,54 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
             pytest.fail(f"Fork 到达中断边界前已返回 {early.status_code}: {early.text}")
         await deadline.wait(reached, "确认公开前缀中断边界")
         original = _record(case, session, creation_key, child)
-        assert original["state"] == ("preparing" if child else "published")
+        assert original["state"] == ("preparing" if child or aborts_on_restart else "published")
         assert json.loads(original["request_intent_json"])["source_point"] is None
         target_session = session if child else original["session_id"]
         target_thread = original["child_thread_id"] if child else original["main_thread_id"]
         resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
         capture = resolver.catalog_store.get_fork_source_capture(creation_key=creation_key)
-        assert capture.state == ("preparing" if child else "materialized")
+        expected_capture_state = "preparing" if child else "source_captured" if aborts_on_restart else "materialized"
+        assert capture.state == expected_capture_state
         if child:
             snapshot, marker_hash = read_captured_snapshot(resolver.sessions_root, capture)
             frozen = snapshot.source_point
         else:
-            # 发布已清理私有快照，实际坐标及完整性事实由原 journal 持久保存。
+            # 本地直写只保留回执。目标 Session 发布前不产生独立来源制品。
             frozen, marker_hash = capture.captured_point, capture.marker_sha256
-            assert marker_hash is not None
+            assert marker_hash is None
+            assert not capture_directory(resolver.sessions_root, capture).exists()
         assert (frozen.source_view_id, frozen.source_view_revision, frozen.anchor_item_id) == (
             point["source_view_id"], point["source_view_revision"], item_id,
         )
         visible = await case.client.get(f"/api/v1/sessions/{session}/child-threads")
         assert visible.status_code == 200 and visible.json()["data"]["items"] == [], visible.text
+        if aborts_on_restart:
+            staging = resolver.sessions_root / ".staging" / target_session
+            original_record = resolver.catalog_store.get_creation_record(creation_key)
+            final_path = resolver.catalog_store.resolve_session_locator(original_record.storage_relative_locator)
+            rollout = staging / "threads" / target_thread / "rollout"
+            assert (rollout / "index.sqlite").is_file() and (rollout / "rollout.jsonl").is_file()
+            assert not list(rollout.parent.glob(".fork-*.rollout"))
+            with pytest.raises(KeyError):
+                resolver.catalog_store.get_node(target_session)
+            await deadline.wait(case.restart(hard=True, while_stopped=lambda: case.control.release(creation_key, phase)),
+                                "硬重启回收未发布本地分支")
+            interrupted, = await asyncio.gather(operation, return_exceptions=True)
+            assert isinstance(interrupted, httpx.TransportError), interrupted
+            assert resolver.catalog_store.get_creation_record(creation_key).state == "aborted"
+            assert resolver.catalog_store.get_fork_source_capture(creation_key=creation_key).state == "aborted"
+            assert not staging.exists() and not final_path.exists()
+            assert not (case.workspace / ".boxteam/orphaned/session-creation" / target_session).exists()
+            refused = await deadline.wait(case.client.post(fork_path, json=request, headers=fork_headers), "检查原回执已中止")
+            assert "已中止" in refused.text
+            retry = await deadline.wait(case.client.post(
+                fork_path, json={**request, "idempotency_key": key + "-new"}, headers=fork_headers,
+            ), "重新发起分支")
+            assert retry.status_code == 200, retry.text
+            assert retry.json()["data"]["session"]["session_id"] != target_session
+            assert retry.json()["data"]["anchor_item_id"] == item_id
+            deadline.complete()
+            return
         # 保持 fork 屏障，让来源通过正常执行形成更新候选。
         later = await deadline.wait(_send(case, session, "restart-prefix-later-question"), "冻结后来源追加")
         await deadline.wait(_job(case, later["job_id"]), "来源后继执行完成")

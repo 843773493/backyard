@@ -107,6 +107,7 @@ from tests.support.rollout.context_registry import (
     mutate_seal_projection,
     restore_v42_plan_storage,
 )
+from tests.support.rollout.detail_payloads import register_detail
 from tests.support.rollout.view_mutations import mutate_view_members
 
 
@@ -317,7 +318,7 @@ def _candidate(
     omitted_ref_identities.append(selection_ref_identity(plan.tool_set_refs[1]))
     registered = case.saver.create_context_plan(case.session_id, plan)
     assembly_id = f"assembly-{plan_id}"
-    detail = ContextPlanDetailStore(case.sessions).write(
+    detail = register_detail(ContextPlanDetailStore(case.sessions),
         session_id=case.session_id,
         thread_id=case.thread_id,
         assembly_id=assembly_id,
@@ -327,7 +328,6 @@ def _candidate(
         detail=contributions[0].body,
         source_revision=contributions[0].source_revision,
     )
-    case.saver._storage.assemblies.register_context_plan_details((detail,))
     return ContextPlanComposer().assembly(
         plan=registered.draft,
         assembly_id=assembly_id,

@@ -1259,8 +1259,9 @@ def _build_app_container(
         result_dispatcher=runtime_source_dispatcher,
         saver=checkpointer,
     )
+    open_session_control = session_service.path_resolver.control_access.open
     delegated_result_delivery = DelegatedResultDelivery(
-        factory=thread_creation_factory, saver=checkpointer, dispatcher=runtime_source_dispatcher,
+        open_control=open_session_control, saver=checkpointer, dispatcher=runtime_source_dispatcher,
         communication=session_communication_service,
     )
     session_communication_service.bind_local_report_delivery(delegated_result_delivery.observe_report_delivery)
@@ -1282,7 +1283,7 @@ def _build_app_container(
     )
     dependency_provider.set_session_subagent_service(session_subagent_service)
     team_fanout_service = TeamFanoutService(
-        factory=thread_creation_factory, sessions=session_service,
+        sessions=session_service,
         dispatcher=runtime_source_dispatcher, publication_lock=mcp_catalog_owner.publication_lock,
     ) if team_enabled else None
 
@@ -1363,8 +1364,8 @@ def _build_app_container(
     if team_fanout_service is not None:
         team_service = TeamCoordinationService(
             store=TeamStore(
-                factory=thread_creation_factory, write_admission=session_service.session_write_admission,
-                read_session_archive=session_path_resolver.catalog_store.latest_session_archive_sequence,
+                open_control=open_session_control, write_admission=session_service.session_write_admission,
+                read_session_archive=session_service.latest_session_archive_sequence,
                 assert_new_work=session_service.assert_new_work,
             ),
             session_service=session_service,
@@ -1388,7 +1389,7 @@ def _build_app_container(
         await checkpointer.delete_thread_history(session_id, thread_id)
 
     thread_deletion = ThreadDeletionService(
-        session_service.path_resolver, thread_creation_factory.open_session_control, drain_thread_resources,
+        session_service.path_resolver, open_session_control, drain_thread_resources,
         checkpointer.execution_queue_revision, session_catalog_service.operations.covering_delete_receipt,
     )
     if team_fanout_service is not None and team_service is not None:

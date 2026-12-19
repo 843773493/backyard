@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from contextlib import ExitStack, nullcontext
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from app.domain.itemized.identity.detail_ref import DetailRef
@@ -25,6 +25,7 @@ from app.services.infrastructure.rollout_context.activation.schema import (
     require_resource_activation_schema,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
+    RESOURCE_BODY_OWNER,
     DetailRecord,
     DetailUnavailableError,
 )
@@ -59,34 +60,20 @@ class ResourceActivationBodyStore:
         *,
         owner_session_id: str,
         owner_thread_id: str,
-        activation_snapshot_id: str,
         payloads: Sequence[object],
         checkpoint_ns: str,
     ) -> tuple[tuple[DetailRef, str, int], ...]:
-        """批量发布冻结正文；同次构造的 hash/长度直接交给 activation binding。"""
-        records: list[DetailRecord] = []
-        with ExitStack() as rollback:
-            for payload in payloads:
-                prepared = self._detail_store.prepare(
-                    session_id=owner_session_id,
-                    thread_id=owner_thread_id,
-                    assembly_id=activation_snapshot_id,
-                    detail_kind=PAYLOAD_DETAIL_KIND,
-                    retention_class=PAYLOAD_RETENTION_CLASS,
-                    visibility="internal",
-                    detail=payload,
-                    required=True,
-                    sensitive=True,
-                    checkpoint_ns=checkpoint_ns,
-                )
-                paths = self._detail_store.publish(prepared)
-                rollback.callback(self._detail_store.discard_published, paths)
-                records.append(prepared.record)
-            # SQL 提交后的关闭也可能报错；进入登记后保留正文，不能因
-            # 提交结果未知而删除已经被 catalog 引用的文件。
-            rollback.pop_all()
-            self._storage.assemblies.register_context_plan_details(records)
-        return tuple((record.detail_ref, record.source_revision, record.length) for record in records)
+        """按当前 Thread、namespace 和正文摘要共享冻结正文。"""
+        prepared = tuple(
+            self._detail_store.prepare(
+                session_id=owner_session_id, thread_id=owner_thread_id, assembly_id=RESOURCE_BODY_OWNER,
+                detail_kind=PAYLOAD_DETAIL_KIND, retention_class=PAYLOAD_RETENTION_CLASS, visibility="internal",
+                detail=payload, required=True, sensitive=True, checkpoint_ns=checkpoint_ns,
+            )
+            for payload in payloads
+        )
+        self._storage.assemblies.register_context_plan_details(prepared)
+        return tuple((item.record.detail_ref, item.record.source_revision, item.record.length) for item in prepared)
 
     def read_payload(
         self,
@@ -109,8 +96,8 @@ class ResourceActivationBodyStore:
         ) as connection:
             require_resource_activation_schema(connection)
             expected_assembly_id = binding_assembly_id(
-                connection, snapshot, binding, storage_owner=storage_owner,
-                read_lineage_manifest=lambda ref: lineage_body.read_lineage_manifest(
+                connection, snapshot, binding, storage_owner=storage_owner, checkpoint_ns=checkpoint_ns,
+                read_lineage=lambda ref: lineage_body.read_indexed_lineage(
                     detail_ref=ref, checkpoint_ns=checkpoint_ns, storage_owner=storage_owner,
                     snapshot=current,
                 ),

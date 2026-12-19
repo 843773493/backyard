@@ -135,11 +135,14 @@ try {
   collectCatalogReads(observer, observerReads);
   let observerReady = false;
   const archiveEvents = [];
+  let observerCatalogSubscriptions = 0;
   observeRealtime(observer, { data(_request, frame) {
     if (frame.event === 'session_navigation') {
       observerReady = true;
       archiveEvents.push(frame.data);
     }
+  }, subscribe(request) {
+    if (new URL(request.url).pathname === '/api/v1/session-catalog/snapshot/events') observerCatalogSubscriptions++;
   } });
   await observer.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   const observedFolder = observer.getByTestId(`${catalogNodePrefix}${folderId}`);
@@ -217,6 +220,29 @@ try {
   await expect(observer.getByText('没有归档会话', { exact: true })).toBeVisible();
   result.unrelatedArchiveReads = archiveReads.length - archiveStart;
   expect(result.unrelatedArchiveReads).toBe(0);
+  expect(observerCatalogSubscriptions).toBe(1);
+
+  result.phase = 'background-tab-catalog';
+  const parentTitle = await sessionRow.locator('.session-resource-label').textContent();
+  const parentTab = page.getByRole('tab', { name: parentTitle, exact: true });
+  const parentLabel = parentTab.locator('.tab-label');
+  await expect(parentLabel).toHaveClass(/\bcodicon-comment\b/);
+  await page.getByTestId(`${catalogNodePrefix}${activeSession.data.session_id}`).locator('.session-resource-main-action').dblclick();
+  await expect(parentTab).toHaveAttribute('aria-selected', 'false');
+  const command = id => page.evaluate(commandId => globalThis.workbench.commands.executeCommand(commandId), id);
+  await command('workbench.action.toggleSidebarVisibility');
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeHidden();
+  const childBeforeMove = (await api(`/api/v1/session-catalog/breadcrumb/${nested.node_id}`)).data.items.at(-1);
+  await enqueueCatalogMutation({ kind: 'move_node', target_node_id: childBeforeMove.node_id,
+    expected_revision: childBeforeMove.node_revision, parent_node_id: sessionId });
+  await expect(parentLabel).toHaveClass(/\bcodicon-comment-discussion\b/);
+  await parentTab.click();
+  await expect(page.locator('.native-thread-picker .codicon-comment-discussion')).toBeVisible();
+  const childAfterMove = (await api(`/api/v1/session-catalog/breadcrumb/${nested.node_id}`)).data.items.at(-1);
+  await enqueueCatalogMutation({ kind: 'move_node', target_node_id: childAfterMove.node_id,
+    expected_revision: childAfterMove.node_revision, parent_node_id: null });
+  await expect(parentLabel).not.toHaveClass(/\bcodicon-comment-discussion\b/);
+  await expect(page.locator('.native-thread-picker .codicon-comment')).toBeVisible();
   result.createdSessionVisible = true;
   result.subscriptions = subscriptions;
   expect(result.retiredUserRequests).toEqual([]);

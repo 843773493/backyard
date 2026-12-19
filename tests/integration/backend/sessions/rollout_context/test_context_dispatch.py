@@ -54,6 +54,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_manifest import 
     DetailRecord,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
@@ -472,15 +473,14 @@ def test_gc_protects_sealed_selection_detail_even_with_stale_candidate( frozen_p
     entry = next(entry for entry in plan.selection if entry.contribution_id)
     detail_ref = entry.detail_ref
     assert isinstance(detail_ref, DetailRef)
-    manifest = saver._storage.assemblies.get_context_plan_detail(session_id, saver._storage.storage.main_thread_id(session_id), detail_ref=detail_ref)
     session = get_session_path_resolver(sessions).resolve_thread_node(
         session_id, saver._storage.storage.main_thread_id(session_id),
     )
-    target = session / str(manifest.relative_path)
+    target = DetailPayload(session, detail_ref)
     assert saver._storage.assemblies.context_assembly_references_detail(session_id, saver._storage.storage.main_thread_id(session_id), assembly_id=str(plan.assembly_id), detail_ref=detail_ref)
     expired = datetime.now(UTC) + timedelta(days=365)
     assert saver.gc_context_plan_details(session_id, saver._storage.storage.main_thread_id(session_id), expired_before=expired) == ()
-    assert target.is_file()
+    assert target.exists()
 
     # 模拟 GC 候选检查后发生 seal：即便候选已过时，tombstone 写锁内仍须保护引用。
     monkeypatch.setattr(
@@ -490,7 +490,7 @@ def test_gc_protects_sealed_selection_detail_even_with_stale_candidate( frozen_p
     )
     with pytest.raises(RuntimeError, match="detail-retention-protected"):
         saver.gc_context_plan_details(session_id, saver._storage.storage.main_thread_id(session_id), expired_before=expired)
-    assert target.is_file()
+    assert target.exists()
     restored = RolloutCheckpointSaver(sessions)._storage.assemblies.get_context_plan_detail(session_id, RolloutCheckpointSaver(sessions)._storage.storage.main_thread_id(session_id), detail_ref=detail_ref)
     assert restored.status == restored.availability == "available"
 

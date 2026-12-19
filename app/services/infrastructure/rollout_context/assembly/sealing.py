@@ -41,7 +41,6 @@ from app.services.infrastructure.rollout_context.assembly.validation import (
     required_text,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
-    ContextPlanDetailStore,
     PreparedDetail,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
@@ -84,7 +83,6 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
         checkpoint_ns: str = "",
         activation_binding: Callable[[sqlite3.Connection], None] | None = None,
         prepared_details: tuple[PreparedDetail, ...] = (),
-        detail_store: ContextPlanDetailStore | None = None,
         validated_predecessors: _ValidatedPredecessors | None = None,
         provider_preflight: bool = False,
         composer_supplements: tuple[CanonicalItemRecord, ...] = (),
@@ -97,8 +95,6 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
         activation 的调用方）不写 activation 行，行为与接入前一致。
         """
         detail_key = optional_detail_ref_key(detail_ref)
-        if prepared_details and detail_store is None:
-            raise ValueError("detail-unavailable: prepared detail 缺少发布 owner")
         if (snapshot.session_id, snapshot.thread_id) != (session_id, thread_id):
             raise ValueError("source-mismatch: assembly seal owner 不一致")
         if detail_ref is not None:
@@ -219,7 +215,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                     raise ValueError("source-mismatch: prepared detail identity 重复")
                 prepared_refs.add(prepared.record.detail_ref)
                 self._register_context_plan_detail(
-                    connection, prepared.record, session_id=session_id,
+                    connection, prepared, session_id=session_id,
                     thread_id=thread_id, checkpoint_ns=checkpoint_ns,
                 )
             validate_assembly_details(connection, snapshot, checkpoint_ns, detail_key)
@@ -300,21 +296,5 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 connection, snapshot, registration=registration,
                 header_detail_ref=detail_key, checkpoint_ns=checkpoint_ns,
             )
-            published = []
-            try:
-                for prepared in prepared_details:
-                    published.extend(detail_store.publish(prepared))
-                self._storage._commit_connection(connection)
-            except BaseException:
-                if connection.in_transaction:
-                    connection.rollback()
-                # commit 成功后返回路径抛错也必须保留已提交的正文。
-                committed = connection.execute(
-                    "SELECT 1 FROM context_assemblies WHERE assembly_id = ? "
-                    "AND session_id = ? AND thread_id = ?",
-                    (snapshot.assembly_id, session_id, thread_id),
-                ).fetchone()
-                if committed is None and published:
-                    detail_store.discard_published(published)
-                raise
+            self._storage._commit_connection(connection)
             return ContextAssemblySealReceipt(commit_id, seal.snapshot)

@@ -162,13 +162,6 @@ async def test_create_and_get_reads_title_and_parent_from_resolver(
     assert set(manifest) == {"session_id", "workspace_id", "created_at"}
     assert workspace.node(child.session_id).session_kind == "normal"
 
-    # child thread 列表读 owner control store：普通 Session 无控制库 →
-    # 空列表（delegated child Session manifest 不再参与投影）。
-    async with service.session_read_admission(parent.session_id):
-        threads = await service.list_child_threads(parent.session_id)
-    assert threads.total == 0
-    assert threads.items == []
-
 
 @pytest.mark.asyncio
 async def test_context_fork_creation_record_facade_is_typed_and_abortable(

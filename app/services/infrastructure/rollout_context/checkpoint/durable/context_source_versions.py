@@ -12,15 +12,13 @@ from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.prefix_epoch import EpochReason
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.mutation_intents import RebuildContextEpochIntent
+from app.services.infrastructure.mcp.tool_definitions import is_definition_resource_id
 from app.services.infrastructure.rollout_context.assembly.validation import json_text
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     _normalize_skill_name,
-)
-from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
-    is_tool_definition_source,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
@@ -535,7 +533,9 @@ class ContextSourceVersionsStorageMixin:
         selected: dict[str, str] = {}
         retained_ids: set[str] = set()
         for ref_id, (source_id, revision) in sources.items():
-            if source_id in untracked or is_tool_definition_source(source_id):
+            if is_definition_resource_id(source_id):
+                continue
+            if source_id in untracked:
                 retained_ids.add(ref_id)
             elif not include_rewind_candidates:
                 continue

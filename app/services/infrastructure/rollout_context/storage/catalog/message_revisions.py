@@ -6,7 +6,12 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
-from app.domain.itemized.identity.item_projection import ItemProjectionManifest
+from app.domain.itemized.identity.item_projection import (
+    ItemProjectionIdentity,
+    ItemProjectionManifest,
+    ItemProvenanceRelation,
+    ProjectionGroup,
+)
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
@@ -35,9 +40,20 @@ class MessageRevisionSource:
     message_group_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class MessageRevisionProjection:
+    item_id: str
+    item_sequence: int
+    turn_id: str | None
+    message_group_id: str | None
+    projection_group: ProjectionGroup | None
+    projection_identity: ItemProjectionIdentity | None
+    provenance_relations: tuple[ItemProvenanceRelation, ...]
+
+
 def validate_message_revision_source(
     connection: sqlite3.Connection,
-    item: CanonicalItemRecord,
+    item: CanonicalItemRecord | MessageRevisionProjection,
 ) -> MessageRevisionSource | None:
     """校验唯一 replaces/canonical_item 来源；普通 item 返回 None。
 

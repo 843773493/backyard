@@ -6,10 +6,8 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.core.filesystem import native_io_path
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.selection import ContextSelectionEntry
@@ -28,11 +26,14 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
 from app.services.infrastructure.rollout_context.assembly.detail_retention import (
     DetailRetentionMixin,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_files import DetailFiles
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
+    RESOURCE_BODY_OWNER,
     DetailRecord,
     detail_record_from_mapping,
     detail_relative_path,
+)
+from app.services.infrastructure.rollout_context.runtime.detail_store import (
+    PreparedDetail,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
@@ -169,40 +170,41 @@ class DetailRegistryMixin(DetailRetentionMixin):
     @staticmethod
     def check_fork_target_resources(
         connection: sqlite3.Connection, source: ResourceTargetFacts, target: ResourceTargetContext,
-        *, choices: Mapping[str, ResourceTargetAction], selected_only: bool, captured_node: Path,
+        *, choices: Mapping[str, ResourceTargetAction],
     ) -> None:
         """只处理冻结 manifest 的 backing 正文，不把历史 DetailRef 改绑到目标。"""
-        selection = " JOIN fork_selected_details selected ON selected.detail_ref=detail.detail_ref" if selected_only else ""
-        for key, session_id, thread_id, assembly_id, relative_path, revision, digest, length, availability, required in connection.execute(
+        validated_owners = set()
+        choice = choices.get(source.resource_uri)
+        for key, session_id, thread_id, assembly_id, relative_path, revision, digest, length, availability, required, has_payload in connection.execute(
             "SELECT detail.detail_ref,detail.session_id,detail.thread_id,detail.assembly_id,detail.relative_path,"
-            "detail.source_revision,detail.content_hash,detail.content_length,detail.availability,detail.required "
-            "FROM context_plan_details detail" + selection,
+            "detail.source_revision,detail.content_hash,detail.content_length,detail.availability,detail.required,typeof(detail.payload)='blob' "
+            "FROM context_plan_details detail",
         ):
             ref = detail_ref_from_key(key)
             ref.require_owner(session_id, thread_id, assembly_id)
-            require_historical_scope(connection, session_id, thread_id)
-            if relative_path != detail_relative_path(ref).as_posix():
+            owner = (session_id, thread_id)
+            if owner not in validated_owners:
+                require_historical_scope(connection, *owner)
+                validated_owners.add(owner)
+            locator = detail_relative_path(ref)
+            if relative_path != locator.as_posix():
                 raise ValueError("source-mismatch: 冻结 detail locator 不属于精确历史 owner")
             available = availability == "available"
             decision = check_resource_target(
                 replace(source, available=available, required_for_context=available or bool(required),
                         revision=revision, content_hash=digest, content_length=length),
-                target, choice=choices.get(source.resource_uri),
+                target, choice=choice,
             )
             if decision.available and decision.action != "copy_snapshot":
                 raise ValueError("detail owner 只支持冻结快照导入")
-            if decision.available:
-                path = native_io_path(captured_node / detail_relative_path(ref))
-                if path.is_symlink() or not path.is_file():
-                    raise FileNotFoundError(f"context_required_resource_unavailable: 冻结 detail 正文缺失: {ref}")
+            if decision.available and not has_payload:
+                raise FileNotFoundError(f"context_required_resource_unavailable: 冻结 detail 正文缺失: {ref}")
 
-    def register_context_plan_details(self, details: Sequence[DetailRecord]) -> None:
+    def register_context_plan_details(self, details: Sequence[PreparedDetail]) -> None:
         """同一 owner 的正文 manifest 共用一次初始化和发布事务。"""
         if not details:
             return
-        detail = details[0]
-        if not isinstance(detail, DetailRecord):
-            raise TypeError("detail registry 只接受完整 DetailRecord")
+        detail = details[0].record
         ref = detail.detail_ref
         with self._storage.write_connection(ref.session_id, ref.thread_id, detail.checkpoint_ns) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -214,26 +216,19 @@ class DetailRegistryMixin(DetailRetentionMixin):
             connection.commit()
 
     def _register_context_plan_detail(
-        self, connection: sqlite3.Connection, detail: DetailRecord, *,
+        self, connection: sqlite3.Connection, prepared: PreparedDetail, *,
         session_id: str, thread_id: str, checkpoint_ns: str,
     ) -> None:
         """唯一 manifest writer；不初始化、不另开 connection、不提交事务。"""
         if not connection.in_transaction:
             raise RuntimeError("detail manifest 登记需要调用方的活动事务")
         self._storage._require_current_rollout_format(connection)
-        if not isinstance(detail, DetailRecord):
-            raise TypeError("detail registry 只接受完整 DetailRecord")
+        detail = prepared.record
         ref = detail.detail_ref
         ref.require_owner(session_id, thread_id)
         if detail.checkpoint_ns != checkpoint_ns:
             raise ValueError("source-mismatch: detail manifest namespace 不一致")
         key = detail_ref_key(ref)
-        # 使用正文唯一 path owner 校验既存路径；尚未发布的父目录可不存在。
-        DetailFiles(self._storage._path_resolver).path(
-            ref, creation_record=(
-                target.creation_record if (target := self._storage.fork_paths.prepared_target(ref.session_id)) is not None else None
-            ),
-        )
         values = (
             key, ref.session_id, ref.thread_id, detail.checkpoint_ns, ref.assembly_id, ref.detail_id,
             detail.detail_kind, detail.retention_class, detail.visibility,
@@ -242,19 +237,26 @@ class DetailRegistryMixin(DetailRetentionMixin):
             detail.availability, int(detail.required), int(detail.sensitive),
             detail.status, datetime.now(UTC).isoformat(), detail.expires_at,
         )
+        shared_body = ref.assembly_id == RESOURCE_BODY_OWNER
+        payload_column = "typeof(payload)" if shared_body else "payload"
         existing = connection.execute(
-            f"SELECT {','.join(_COLUMNS)} FROM context_plan_details WHERE detail_ref = ?",
+            f"SELECT {','.join(_COLUMNS)}, {payload_column} FROM context_plan_details WHERE detail_ref = ?",
             (key,),
         ).fetchone()
         if existing is not None:
-            _detail_record(tuple(existing))
+            record = _detail_record(tuple(existing[:-1]))
+            if shared_body:
+                # 共享正文的 envelope 有首次写入时间；后来的 Turn 只比较不可变正文事实。
+                if replace(record, content_hash=detail.content_hash) != detail or existing[-1] != "blob":
+                    raise ValueError("source-mismatch: 共享资源正文 manifest 冲突")
+                return
             # created_at 属于首次 registry 提交；其余 manifest 均不可覆盖。
-            if tuple(existing[:18]) != values[:18] or tuple(existing[19:]) != values[19:]:
+            if tuple(existing[:18]) != values[:18] or tuple(existing[19:-1]) != values[19:] or existing[-1] != prepared.raw:
                 raise ValueError("source-mismatch: detail_ref 已存在但 manifest 冲突")
             return
         result = connection.execute(
-            f"INSERT INTO context_plan_details ({','.join(_COLUMNS)}) "
-            f"VALUES ({','.join('?' for _ in _COLUMNS)})", values,
+            f"INSERT INTO context_plan_details ({','.join(_COLUMNS)}, payload) "
+            f"VALUES ({','.join('?' for _ in _COLUMNS)}, ?)", (*values, prepared.raw),
         )
         if result.rowcount != 1:
             raise RuntimeError("context detail manifest 未写入")

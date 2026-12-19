@@ -25,10 +25,10 @@ async def test_thread_publication_and_team_membership_commit_independently(
     coordinator = await session_service.resolve_main_thread(session_id)
     factory = _owner_thread_factory(session_service)
     store = TeamStore(
-        factory=factory, write_admission=session_service.session_write_admission,
+        open_control=session_service.path_resolver.control_access.open, write_admission=session_service.session_write_admission,
         read_session_archive=session_service.path_resolver.catalog_store.latest_session_archive_sequence,
     )
-    manager = TeamBoardManager(store=store, factory=factory)
+    manager = TeamBoardManager(store=store)
     board = await manager.create(session_id=session_id, coordinator_thread_id=coordinator, name="独立团队登记")
     with factory.for_owner_session(session_id) as owner:
         task, resume, record = await _start_real_child_creation_before_publish(
@@ -58,7 +58,7 @@ async def test_thread_publication_and_team_membership_commit_independently(
         assert original.wakeup_receipt_json is None
         assert owner.control_store.get_initial_execution_intent("team-board-before-publish").state == "pending"
 
-        recovered = TeamBoardManager(store=store, factory=factory)
+        recovered = TeamBoardManager(store=store)
         assert await recovered.register_created_member(**registration) == revision
         assert owner.control_store.get_collaboration_fanout(revision) == original
         assert owner.control_store.get_collaboration_ledger_revision() == revision

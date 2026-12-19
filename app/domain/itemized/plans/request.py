@@ -212,7 +212,7 @@ class ContextRequestPlan:
                     raise ItemSchemaError("selection ToolSetRef 不在 plan registry")
                 if registered_tool_ref is not None:
                     expected_ref = registered_tool_ref if entry.included else registered_tool_ref.identity_ref()
-                    if expected_ref != ref:
+                    if expected_ref is not ref and expected_ref != ref:
                         raise ItemSchemaError(
                             "plan-order-integrity: selection ToolSetRef manifest 不一致"
                         )

@@ -79,7 +79,6 @@ from app.schemas.internal_v2.llm_request_log import (
 )
 from app.schemas.internal_v2.session import (
     ChildThreadListDTO,
-    ChildThreadRuntimeDTO,
     SessionCompactResultDTO,
     SessionControlResultDTO,
     SessionCreatedDTO,
@@ -600,30 +599,10 @@ async def list_session_child_threads(
     report_thread_id: CanonicalThreadId | None = None,
 ):
     try:
-        async with session_service.session_read_admission(session_id):
-            result = await session_service.list_child_threads(session_id, report_thread_id=report_thread_id)
-            if not result.items:
-                return APIResponse(data=result, request_id=request_id)
-            task_times, reports = await run_sync_shielded(
-                saver.child_thread_list_states, session_id,
-                {item.thread_id: item.report_execution_id if item.admission_state == "bound" else None
-                 for item in result.items},
-            )
-            result.items.sort(key=lambda item: (task_times.get(item.thread_id, item.created_at), item.thread_id), reverse=True)
-            for item in result.items:
-                snapshot = residency_tracker.snapshot(session_id, item.thread_id)
-                item.runtime = ChildThreadRuntimeDTO(
-                    residency=snapshot.residency, cold_eligible=snapshot.cold_eligible,
-                    execution_state=snapshot.execution_state, last_activity_at=snapshot.last_activity_at,
-                    idle_deadline=snapshot.idle_deadline,
-                    blockers=[{"kind": blocker.kind, "reason": blocker.reason} for blocker in snapshot.blockers],
-                )
-                if item.report_execution_id is not None and item.admission_state == "bound":
-                    item.report_status, item.report_turn_id = reports[item.thread_id]
-                    if item.report_status in {"completed", "completed_empty"}:
-                        item.status = "completed"
-                    elif item.report_status in {"failed", "cancelled", "interrupted", "execution_lost"}:
-                        item.status = "failed"
+        result = await session_service.list_child_threads(
+            session_id, report_thread_id=report_thread_id, read_execution_states=saver.child_thread_list_states,
+            read_residency=residency_tracker.snapshot,
+        )
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except (RuntimeError, TimeoutError) as error:

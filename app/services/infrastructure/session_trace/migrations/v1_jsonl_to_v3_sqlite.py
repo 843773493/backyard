@@ -10,7 +10,7 @@ from pathlib import Path
 from app.core.sqlite_state import SQLiteStateDatabase
 from app.schemas.event import BaseEvent, Event
 
-from ..trace_database import _SCHEMA_VERSION, _migrations, job_threads
+from ..trace_database import _migrations, job_threads
 from ..trace_page import parse_trace_record
 
 LEGACY_FILES = ("events.jsonl", "messages.jsonl", "turn-events.index.json", "turn-events.index.jsonl")
@@ -90,7 +90,7 @@ def convert_trace_v1(directory: Path, destination: Path, *, session_id: str, mai
         raise FileExistsError(destination)
     discarded: dict[str, int] = {}
     try:
-        with (SQLiteStateDatabase(path=destination, schema_version=_SCHEMA_VERSION, migrations=_migrations()) as database,
+        with (SQLiteStateDatabase(path=destination, schema_version=3, migrations=_migrations()[:3]) as database,
               closing(database.connection()) as connection):
             connection.execute("BEGIN IMMEDIATE")
             with connection:

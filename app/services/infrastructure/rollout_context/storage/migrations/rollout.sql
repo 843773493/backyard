@@ -358,6 +358,7 @@
             status TEXT NOT NULL,
             created_at TEXT NOT NULL,
             expires_at TEXT,
+            payload BLOB,
             UNIQUE(session_id, thread_id, assembly_id, detail_id),
             CHECK(json_valid(detail_ref)
                 AND json_type(detail_ref, '$.session_id') IS 'text'

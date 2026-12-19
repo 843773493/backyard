@@ -1,5 +1,29 @@
 {
   "contents": {
+    "vs/workbench/browser/parts/titlebar/menubarControl": {
+      "boxteamUpdate": "更新",
+      "boxteamPreparingUpdate": "正在准备更新…",
+      "boxteamCancelUpdate": "取消更新",
+      "boxteamRestartNow": "立即重启"
+    },
+    "vs/workbench/contrib/update/browser/updateTitleBarEntry": {
+      "boxteamPreparingUpdate": "正在准备更新…"
+    },
+    "vs/workbench/contrib/update/browser/update": {
+      "boxteamUpdate": "更新",
+      "boxteamPreparingUpdate": "正在准备更新…",
+      "boxteamRestartNow": "立即重启"
+    },
+    "vs/workbench/contrib/update/browser/updateTooltip": {
+      "boxteamUpdate": "更新",
+      "boxteamCancelUpdate": "取消更新",
+      "boxteamUpdateBudget": "最多下载 {0}。",
+      "boxteamUpdateTransfer": "已下载 {0} / {1} · 已复用 {2}",
+      "boxteamPreparingUpdate": "正在准备更新…",
+      "boxteamPreparingDetail": "正在校验并准备更新，你可以继续工作。",
+      "boxteamUpdateReady": "更新已准备好",
+      "boxteamRestartNow": "立即重启"
+    },
     "vs/workbench/browser/actions/windowActions": {
       "boxteamAbout": "关于 {0}",
       "miBoxteamAbout": "关于 {0}(&&A)"

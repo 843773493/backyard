@@ -11,6 +11,7 @@ import sessionTeams from '../../../web/src/styles/session/sessionTeams.css?text'
 import childThread from '../../../web/src/styles/session/childThreadPanel.css?text';
 import workspace from '../../../web/src/styles/workspace/workspaceDialogs.css?text';
 import sessions from '../../../web/src/styles/session/agentSessionsPanel.css?text';
+import sessionStatusIcon from '../../../web/src/styles/session/sessionStatusIcon.css?text';
 import explorer from '../../../web/src/styles/workspace/sessionResourceExplorer.css?text';
 import fileTree from '../../../web/src/styles/workspace/fileTree.css?text';
 import layout from '../../../web/src/styles/foundation/workbenchLayout.css?text';
@@ -30,4 +31,4 @@ import surfaces from '../../../web/src/styles/foundation/themeSurfaces.css?text'
 
 /** 原 Web 的完整产品样式，统一限制在各个 React ShadowRoot 内。 */
 export const productStyles = [product, composer, dialogs, actionButton, panel, agentState, eventQueue, requestLog, resources, tasks, childThread, sessionTeams,
-  workspace, sessions, explorer, layout, fileTree, preview, composerPickers, threadStatus, chat, diagnostics, connections, channels, gateway, surfaces, composerOrnament, contextInspection, resourceAppearance];
+  workspace, sessions, sessionStatusIcon, explorer, layout, fileTree, preview, composerPickers, threadStatus, chat, diagnostics, connections, channels, gateway, surfaces, composerOrnament, contextInspection, resourceAppearance];

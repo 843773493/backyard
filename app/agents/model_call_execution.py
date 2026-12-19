@@ -45,7 +45,6 @@ from app.agents.model_retry_policy import (
     admit_model_attempt,
     prepare_model_attempt_retry,
 )
-from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
 from app.agents.providers.request_budget import request_capacity
 from app.agents.providers.wire_finalize import (
     ChatWireProfile,
@@ -428,7 +427,6 @@ class ModelCallExecution:
         tool_set_producer: RegisteredToolSetProducer | None = None,
         resource_activation: ResourceActivationCoordinator | None = None,
         source_message_grouping_supplier: Callable[[], Literal["aggregate", "separate"]] = lambda: "aggregate",
-        extension_policy_resolver: Callable[[Sequence[ToolMetadata]], Mapping[str, ToolCapabilityPolicy]] | None = None,
         context_read_admission: Callable[[], AbstractAsyncContextManager[None]] | None = None,
         context_control_admission: Callable[[str, Mapping[str, object], str], AbstractAsyncContextManager[None]] | None = None,
         extension_call_scope: Callable[[ResourceActivationSnapshotRef, SealedContextDispatchRef], AbstractContextManager[CallRetention]] | None = None,
@@ -450,7 +448,6 @@ class ModelCallExecution:
         self._tool_set_producer = tool_set_producer
         self._resource_activation = resource_activation
         self._source_message_grouping_supplier = source_message_grouping_supplier
-        self._extension_policy_resolver = extension_policy_resolver
         self._context_read_admission = context_read_admission
         self._context_control_admission = context_control_admission
         self._extension_call_scope = extension_call_scope
@@ -1265,7 +1262,6 @@ class ModelCallExecution:
             tool_set_supplier=lambda: self._tool_set_producer.snapshot(
                 include_structured_output, tools_enabled=context.tools_enabled,
             ),
-            extension_policy_resolver=self._extension_policy_resolver,
             provider_version=context.provider_version,
             wire_profile=context.wire_profile, wire_params=context.wire_params,
             model_capacity=context.capacity,

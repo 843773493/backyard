@@ -27,7 +27,7 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "boxteam.version:rollout.schema",
     "boxteam.contract-files:schema_*.py",
     "boxteam.contract-files:migrations/*.sql",
-] = 82
+] = 84
 RETIRED_CHECKPOINT_ENVELOPE_FIELDS = load_sql(__package__, "migrations/checkpoint/retired_checkpoint_envelope_fields.sql")
 THREAD_NOTICE_SCHEMA_SQL = load_sql(__package__, "migrations/v41_sqlite_to_v42_sqlite.sql")
 BOUNDED_VIEW_TEXT_SQL = load_sql(__package__, "migrations/views/bounded_view_text.sql")
@@ -194,6 +194,7 @@ def initialize_rollout_schema(
         + load_sql(__package__, "migrations/v79_sqlite_to_v80_sqlite.sql")
         + load_sql(__package__, "migrations/v80_sqlite_to_v81_sqlite.sql")
         + load_sql(__package__, "migrations/v81_sqlite_to_v82_sqlite.sql")
+        + load_sql(__package__, "migrations/v82_sqlite_to_v83_sqlite.sql")
     )
 
     ensure_query_indexes(connection)

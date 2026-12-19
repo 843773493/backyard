@@ -286,8 +286,8 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
             restored = cold.load_tool_call_skill_catalog(new_session, thread_id=new_thread,
                 tool_call_id="call_plugin_skill", model_call_id=new_calls[0], skill_name=NAME)
             tool_catalog = cold.load_tool_call_extension_catalog(session_id, thread_id=thread_id,
-                tool_call_id="call_plugin_tool", model_call_id=calls[1], tool_ids=frozenset({"test_tool_2"}))
-            tool_definition, = tool_catalog.definitions
+                tool_call_id="call_plugin_tool", model_call_id=calls[1])
+            tool_definition, = (item for item in tool_catalog.definitions if item.metadata.tool_id == "test_tool_2")
             association, = tool_definition.skill_associations
             assert association.status == "available" and association.skill_name == NAME
             assert association.entry_identity == entry["entry_identity"]

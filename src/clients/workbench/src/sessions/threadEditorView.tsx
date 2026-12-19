@@ -16,10 +16,10 @@ import { threadHistoryAvailability, type ThreadStatusAvailability, type ThreadSy
 import type { ComposerDraftController } from '../../../web/src/hooks/composer/useComposerDraft.js';
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import TooltipButton from '../../../web/src/components/overlays/TooltipButton.js';
+import SessionStatusIcon from '../../../web/src/components/agentSessions/SessionStatusIcon.js';
 import { ComposerContext } from '../../../web/src/hooks/app/appContext.js';
 import { useThreadSessionRuntime, type ThreadSessionSeed } from '../../../web/src/hooks/session/useThreadSessionRuntime.js';
 import { useSessionTeams } from '../../../web/src/hooks/session/useSessionTeams.js';
-import { useSessionControl } from '../../../web/src/hooks/session/useSessionDirectory.js';
 import { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
 import { getSession } from '../../../web/src/api.js';
 import { getSessionTurnBootstrap } from '../../../web/src/api/session/sessionTurnHistory.js';
@@ -44,7 +44,7 @@ import type { SessionTurnTimeline } from '../../../web/src/state/session/turnTim
 import { HttpRequestError } from '../../../web/src/api/http.js';
 import { CachedThreadHistory } from './cachedThreadHistory.js';
 import ThreadStatusBar from '../../../web/src/components/composer/ThreadStatusBar.js';
-import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/useSessionForkDialog.js';
+import type { SessionForkSourceSelection } from '../../../web/src/types/frontend.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { sessionActionCommands } from '../search/sessionActions.js';
 import { taskActionCommand } from '../persistentTasks/actions.js';
@@ -192,10 +192,10 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
   const canObserveDirectory = active && !accessDenied && !timeline?.restoredFromCache && !availability.deletion;
   const showThreads = !accessDenied && threadsVisible && !archiveScope && availability.archived === null;
   const reportThread = !accessDenied && owner.threadId !== seed.session.thread_id ? owner.threadId : undefined;
-  const children = useChildThreadLoader(useSessionControl(0, requestKey, owner.sessionId,
-    canObserveDirectory && Boolean(showThreads || reportThread)), showThreads ? undefined : reportThread);
-  const teams = useSessionTeams(useSessionControl(0, requestKey, owner.sessionId,
-    canObserveDirectory && input.resourcesVisible && input.resourceTab === 'teams', 'teams'), true);
+  const directorySource = { port: 0, workspaceId: requestKey, sessionId: owner.sessionId };
+  const children = useChildThreadLoader(directorySource, canObserveDirectory && Boolean(showThreads || reportThread),
+    showThreads ? undefined : reportThread);
+  const teams = useSessionTeams(directorySource, canObserveDirectory && input.resourcesVisible && input.resourceTab === 'teams', true);
   const reportTurn = children.threads.find(item => item.thread_id === owner.threadId && item.report_status !== 'unknown')?.report_turn_id;
   const currentChildTitle = state.threadSelection?.display_title;
   useEffect(() => { if (currentChildTitle) input.refreshChildTitle(currentChildTitle); }, [input, currentChildTitle]);
@@ -377,7 +377,8 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
           updateSplitRatio(ratio);
         }, () => { stopResize.current = null; }, event.currentTarget.ownerDocument);
       }} /> : null}
-      {!accessDenied && <ResourceView input={input} runtime={runtime} editors={editors} groupId={groupId} commands={commands} notifications={notifications} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError}
+      {!accessDenied && <ResourceView input={input} state={state} availability={availability} setArchived={runtime.setArchived}
+        refreshSessionResources={content.refreshSessionResources} controlSessionResource={content.controlSessionResource} editors={editors} groupId={groupId} commands={commands} notifications={notifications} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError}
         childrenSnapshot={children} archiveScope={archiveScope} onToggleArchiveScope={() => setArchiveScope(value => !value)}
         teams={teams} teamId={teamId} onSelectTeam={setTeamId}
         taskIntent={taskIntent} onForkThread={(threadId, point) => fork({ ...point, threadId })} />}</div></div>
@@ -385,7 +386,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
     </TranscriptEditorContext.Provider></ComposerContext.Provider></ContextNoticeContinuationContext.Provider>;
 }
 
-export function ChatView({ input, initialDisclosures, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu }: { input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerDraftController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void; onCloseItemMenu: () => void }) {
+export function ThreadEditorView({ input, initialDisclosures, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu }: { input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerDraftController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void; onCloseItemMenu: () => void }) {
   const owner = input.owner;
   const requestKey = workspaceRequestKey(owner);
   const { gatewayId, workspaceId, sessionId, threadId, workspaceKey } = owner;
@@ -394,6 +395,8 @@ export function ChatView({ input, initialDisclosures, initialSession, initialWor
     return () => subscription.dispose();
   }, [input]);
   const title = useSyncExternalStore(subscribeLabel, () => input.getName());
+  const icon = useSyncExternalStore(subscribeLabel, () => input.getIcon().id);
+  const activityDescription = useSyncExternalStore(subscribeLabel, () => input.activityDescription);
   const [seed, setSeed] = useState<ThreadSessionSeed | null>(() => presentation ? {
     ...presentation,
     history: threadHistoryCache.readLoadedWindow({ gatewayId, workspaceId, sessionId, threadId },
@@ -465,16 +468,17 @@ export function ChatView({ input, initialDisclosures, initialSession, initialWor
   }, [input, owner, initialSession, initialWorkspaces, presentation, attempt, requestKey, onError, onCloseItemMenu, clearSystemNotice]);
   const retry = () => setAttempt(value => value + 1);
   const toolbar = (archived = Boolean(seed?.session.archived_at), report?: ReactNode, deleted = false) => <header className="native-thread-toolbar" role="toolbar" aria-label={t('thread.host.toolbar')}>
-    <button type="button" className="native-thread-picker button-with-icon" data-compact-label=""
-      title={archived ? `${title} · ${t('thread.archive.archived')}` : t('thread.host.selectThread')}
-      aria-label={t('thread.host.selectThread')} aria-description={archived ? t('thread.archive.archived') : undefined}
+    <TooltipButton type="button" className="native-thread-picker button-with-icon" data-compact-label=""
+      tooltip={[archived ? `${title} · ${t('thread.archive.archived')}` : t('thread.host.selectThread'), activityDescription].filter(Boolean).join(' · ')}
+      aria-label={t('thread.host.selectThread')} aria-description={[archived && t('thread.archive.archived'), activityDescription].filter(Boolean).join(' · ') || undefined}
       aria-haspopup="listbox" onClick={event => onChooseThread(event.currentTarget, () => {
         input.resourcesVisible = true; input.resourceTab = 'threads'; onUpdate();
       })}>
-      <span className="codicon codicon-comment-discussion" aria-hidden="true" /><span className="button-label">{title}</span>
+      <SessionStatusIcon iconClass={`codicon-${icon}`} {...input.activity} />
+      <span className="button-label">{title}</span>
       {archived ? <span className="codicon codicon-archive" aria-hidden="true" /> : null}
       <span className="codicon codicon-chevron-down" aria-hidden="true" />
-    </button>
+    </TooltipButton>
     {!deleted && seed && <ForkOriginActions workspaceId={requestKey} sessionId={owner.sessionId} threadId={owner.threadId} />}
     {!deleted && report}
     <button type="button" className="button-with-icon" title={t('thread.host.toggleResources')} aria-label={t('thread.host.toggleResources')} aria-expanded={input.resourcesVisible}

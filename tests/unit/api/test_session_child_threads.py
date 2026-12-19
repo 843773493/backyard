@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,6 +30,7 @@ from app.api.deps import (
     get_thread_residency_tracker,
 )
 from app.api.sessions import list_session_child_threads, router
+from app.core import session_control_store
 from app.core.path_utils import SessionCatalogComponents, workspace_context
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -196,6 +198,28 @@ async def _seed_parent_with_child_thread(
         admit_execution=admit_execution,
     )
     return parent_session.session_id, thread_id, final_dir
+
+
+async def test_child_thread_directory_does_not_take_a_sqlite_write_lock(
+    session_service: SessionService,
+    owner_thread_creation_factory: OwnerThreadCreationFactory,
+    thread_residency_tracker: ThreadResidencyTracker,
+    checkpoint_saver: RolloutCheckpointSaver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_id, thread_id, _ = await _seed_parent_with_child_thread(
+        session_service, owner_thread_creation_factory, checkpoint_saver,
+    )
+    monkeypatch.setattr(session_control_store, "SQLITE_BUSY_TIMEOUT_MS", 50)
+    database = session_service.path_resolver.resolve_session_control_path(session_id)
+    with sqlite3.connect(database) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        response = await list_session_child_threads(
+            session_id, _="local", request_id="req_child_threads_with_writer",
+            session_service=session_service, residency_tracker=thread_residency_tracker, saver=checkpoint_saver,
+        )
+        assert response.data is not None
+        assert [item.thread_id for item in response.data.items] == [thread_id]
 
 
 async def test_child_threads_api_returns_thread_payload(

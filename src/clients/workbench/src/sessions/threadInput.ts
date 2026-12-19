@@ -64,6 +64,7 @@ export class ThreadInput extends EditorInput {
     this.modelPlanObservation.clear();
     this.owner.gatewayConnectionId = connectionId;
     ThreadInput.routeChanges.fire(this);
+    this.refreshLabelState();
   }
   static readonly ID = 'boxteam.editor.thread';
   readonly resource: URI;
@@ -80,12 +81,12 @@ export class ThreadInput extends EditorInput {
   readonly onDidRefreshSession = this.sessionUpdates.event;
   private refreshedSession?: Session;
   private presentationGateway?: string;
+  private labelState: ReturnType<typeof threadAttention.labelState>;
   constructor(readonly owner: ThreadOwner) {
     super();
     this.resource = ThreadInput.resourceForOwner(owner);
-    this._register(threadAttention.onDidChange(key => {
-      if (key === this.resource.toString()) this._onDidChangeLabel.fire();
-    }));
+    this.labelState = threadAttention.labelState(this.resource.toString(), owner);
+    this._register(threadAttention.onDidChange(() => this.refreshLabelState()));
     this._register({ dispose: onGatewayTokenInvalidated(0, () => {
       this.presentationGateway = undefined;
       this.modelPlanObservation.clear();
@@ -134,16 +135,37 @@ export class ThreadInput extends EditorInput {
   get typeId(): string { return ThreadInput.ID; }
   override get editorId(): string { return ThreadInput.ID; }
   override getName(): string { return this.owner.title; }
-  override getIcon() { return Codicon.commentDiscussion; }
+  private refreshLabelState(): void {
+    const current = this.labelState;
+    const next = threadAttention.labelState(this.resource.toString(), this.owner);
+    if (current.hasChildren === next.hasChildren && current.unread === next.unread && current.running === next.running
+      && current.descendantUnread === next.descendantUnread && current.descendantRunning === next.descendantRunning) return;
+    this.labelState = next;
+    this._onDidChangeLabel.fire();
+  }
+  override getIcon() { return this.labelState.hasChildren ? Codicon.commentDiscussion : Codicon.comment; }
+  get activity() {
+    const { unread, running, descendantUnread, descendantRunning } = this.labelState;
+    return { unread: unread || descendantUnread, running: running || descendantRunning };
+  }
+  get activityDescription(): string {
+    const { unread, running, descendantUnread, descendantRunning } = this.labelState;
+    return [
+      unread && t('thread.attention.newReply'),
+      running && t('navigation.activity.running'),
+      descendantUnread && t('navigation.activity.unreadInside'),
+      descendantRunning && t('navigation.activity.runningInside'),
+    ].filter(Boolean).join(' · ');
+  }
   override getLabelExtraClasses(): string[] {
-    const key = this.resource.toString();
-    const classes = [threadAttention.tabKeyClass(key)];
-    if (threadAttention.has(key)) classes.push('boxteam-thread-unread');
+    const classes = [threadAttention.tabKeyClass(this.resource.toString())];
+    const { unread, running } = this.activity;
+    if (unread) classes.push('session-status-unread');
+    if (running) classes.push('session-status-running');
     return classes;
   }
   override getAriaLabel(): string {
-    return threadAttention.has(this.resource.toString())
-      ? `${this.getName()}, ${t('thread.attention.newReply')}` : this.getName();
+    return [this.getName(), this.activityDescription].filter(Boolean).join(', ');
   }
   get latestSession(): Session | undefined { return this.refreshedSession; }
   observeModelPlans(): void {
@@ -185,7 +207,8 @@ export class ThreadInput extends EditorInput {
   }
   override getTitle(verbosity = Verbosity.MEDIUM): string {
     if (verbosity === Verbosity.SHORT) return this.getName();
-    return [this.getName(), this.getDescription(), this.resource.toString()].filter(Boolean).join('\n');
+    const activity = verbosity === Verbosity.LONG ? this.activityDescription : undefined;
+    return [this.getName(), this.getDescription(), activity, this.resource.toString()].filter(Boolean).join('\n');
   }
   override copy(): ThreadInput {
     // 原版分屏复制输入；每个组持有自己的展示态，业务 owner 保持相同。

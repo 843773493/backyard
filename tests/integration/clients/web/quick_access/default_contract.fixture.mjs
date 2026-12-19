@@ -4,6 +4,7 @@ import { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/t
 import { ThreadPane } from '../../../../../src/clients/workbench/src/sessions/threadPane.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/storage/common/storage.js';
 import { ILogService, NullLogService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/log/common/log.js';
+import { ILayoutService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IMcpService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { WorkspaceMcpService } from '../../../../../src/clients/workbench/src/mcp/service.js';
 import { NotificationService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/services/notification/common/notificationService.js';
@@ -16,7 +17,7 @@ import { ReportedError, ReportedAggregateError } from '../../../../../src/client
 import { HttpRequestError } from '../../../../../src/clients/web/src/api/http.js';
 import { CancellationToken } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { EditorPaneSelectionChangeReason } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/common/editor.js';
-import { ChatSurface } from '../../../../../src/clients/workbench/src/sessions/chatView.js';
+import { ThreadEditorSurface } from '../../../../../src/clients/workbench/src/sessions/threadEditorSurface.js';
 import { PickerEditorState } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/browser/quickaccess.js';
 import { GotoSymbolQuickAccessProvider } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess.js';
 import { Event, Emitter } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
@@ -94,10 +95,11 @@ export async function configurationSaveFailureContract() {
   } finally { service.dispose(); storage.dispose(); }
 }
 
-function chatSurfaceServices(storage) {
+function threadEditorServices(storage) {
   const log = new NullLogService();
   const mcp = new WorkspaceMcpService({}, {}, {}, log);
-  const services = new Map([[IStorageService, storage], [ILogService, log], [IMcpService, mcp]]);
+  const layout = { getContainer: () => document.body };
+  const services = new Map([[IStorageService, storage], [ILogService, log], [IMcpService, mcp], [ILayoutService, layout]]);
   return {
     createInstance: () => ({ dispose() {}, hide() {} }),
     invokeFunction: callback => callback({ get(id) {
@@ -110,13 +112,13 @@ function chatSurfaceServices(storage) {
 
 /** 真实恢复入口与具名阅读控制器；原生恢复不得成为主动展示切换。 */
 export function viewportRestoreContract(ready) {
-  class Surface extends ChatSurface { render() {} }
+  class Surface extends ThreadEditorSurface { render() {} }
   const container = document.body.appendChild(document.createElement('div'));
   const moves = [], shows = [], reasons = [];
   const controller = { capture: () => undefined, navigate: (position, preview) => moves.push({ position, preview }),
     showConversation: preview => shows.push(preview ?? false), cancel() {} };
   const storage = new InMemoryStorageService();
-  const instantiation = chatSurfaceServices(storage);
+  const instantiation = threadEditorServices(storage);
   const surface = new Surface(container, {}, {}, true, () => {}, {}, {}, [], instantiation, 7, async () => {}, reason => reasons.push(reason));
   const location = { kind: 'viewport', position: { reading_anchor: null, follow_latest: true } };
   try {
@@ -138,7 +140,7 @@ export async function threadViewStateContract() {
     getValue: (_resource, key) => key === 'workbench.editor.restoreViewState' ? restore : false };
   const group = { id: 21, contains: () => true }, otherGroup = { id: 22, contains: () => true };
   const groups = { getGroup: id => [group, otherGroup].find(item => item.id === id) };
-  const instantiation = chatSurfaceServices(storage);
+  const instantiation = threadEditorServices(storage);
   const contextKeys = { createScoped: () => ({ createKey() {}, dispose() {} }) };
   class Input extends ThreadInput { async resolveOwner() { return { owner: this.owner, workspaces: [] }; } }
   class Pane extends ThreadPane { mount(parent) { this.createEditor(parent); } }
@@ -183,7 +185,7 @@ export async function threadViewStateContract() {
 
 /** 真实宿主的阅读控制器接线；渲染和控制器是具名边界，不代替完整页面。 */
 export function loadingPreviewRestoreContract(accept) {
-  class Surface extends ChatSurface { render() {} }
+  class Surface extends ThreadEditorSurface { render() {} }
   const container = document.body.appendChild(document.createElement('div'));
   const events = [], moves = [];
   const original = { reading_anchor: null, follow_latest: true };
@@ -191,7 +193,7 @@ export function loadingPreviewRestoreContract(accept) {
     navigate: (position, preview) => moves.push({ position, preview }), cancel: () => events.push('cancel'),
     showConversation: preview => events.push(preview ? 'preview-presentation' : 'conversation') };
   const storage = new InMemoryStorageService();
-  const instantiation = chatSurfaceServices(storage);
+  const instantiation = threadEditorServices(storage);
   const surface = new Surface(container, {}, {}, true, () => {}, {}, {}, [], instantiation, 7, async () => {}, () => events.push('selection'));
   try {
     surface.onViewportReady(controller);

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager
 from typing import Protocol, runtime_checkable
 
+from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.collaboration_fanout import (
     CollaborationFanoutRecord,
 )
@@ -25,6 +27,8 @@ from app.schemas.internal_v2.team import (
 
 @runtime_checkable
 class TeamStoreProtocol(Protocol):
+    def control(self, session_id: str, *, read_only: bool = False) -> AbstractContextManager[SessionControlStore]: ...
+
     async def commit(self, board: TeamBoardDTO, event: TeamEventDTO, *, wakeup: dict[str, object] | None = None) -> int: ...
 
     def get(self, session_id: str, team_id: str) -> TeamBoardDTO: ...

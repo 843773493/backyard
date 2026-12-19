@@ -6,6 +6,8 @@ const helpActions = 'src/vs/workbench/browser/actions/helpActions.ts';
 const windowActions = 'src/vs/workbench/browser/actions/windowActions.ts';
 const browserDialog = 'src/vs/workbench/browser/parts/dialogs/dialog.ts';
 const menubarControl = 'src/vs/workbench/browser/parts/titlebar/menubarControl.ts';
+const browserUpdateService = 'src/vs/workbench/services/update/browser/updateService.ts';
+const updateContribution = 'src/vs/workbench/contrib/update/browser/update.ts';
 const updateTitleBarEntry = 'src/vs/workbench/contrib/update/browser/updateTitleBarEntry.ts';
 const updateTooltip = 'src/vs/workbench/contrib/update/browser/updateTooltip.ts';
 const editorConfiguration = 'src/vs/workbench/browser/parts/editor/editorConfiguration.ts';
@@ -31,7 +33,7 @@ export const productSurfaceSourcePaths = [
   commonMain, webMain, helpActions, editorConfiguration, issueService, issueReporterOverlay, issueReporterModel, baseIssueReporterService,
   startupPage, gettingStarted, gettingStartedContent, gettingStartedService, layout, commandsQuickAccess, anythingQuickAccess, quickAccess,
   workbenchConfiguration, editorAccessibilityHelp, standaloneStrings, chatSessionStore, windowActions, browserDialog,
-  menubarControl, updateTitleBarEntry, updateTooltip,
+  menubarControl, browserUpdateService, updateContribution, updateTitleBarEntry, updateTooltip,
 ];
 
 function removeSection(source, from, to) {
@@ -70,6 +72,12 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
     case menubarControl: {
       const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
       source = replaceOnce(source, 'if (!isMacintosh && !isWeb) {', 'if (!isMacintosh && (!isWeb || hasInstalledUpdates())) {');
+      source = replaceOnce(source, `label: localize({ key: 'download now', comment: ['&& denotes a mnemonic'] }, "D&&ownload Update")`,
+        `label: hasInstalledUpdates() ? localize('boxteamUpdate', "Update") : localize({ key: 'download now', comment: ['&& denotes a mnemonic'] }, "D&&ownload Update")`);
+      source = replaceOnce(source, `label: localize('installingUpdate', "Installing Update...")`,
+        `label: hasInstalledUpdates() ? localize('boxteamPreparingUpdate', "Preparing Update…") : localize('installingUpdate', "Installing Update...")`);
+      source = replaceOnce(source, `label: localize({ key: 'restartToUpdate', comment: ['&& denotes a mnemonic'] }, "Restart to &&Update")`,
+        `label: hasInstalledUpdates() ? localize('boxteamRestartNow', "Restart Now") : localize({ key: 'restartToUpdate', comment: ['&& denotes a mnemonic'] }, "Restart to &&Update")`);
       source = replaceOnce(source, 'target.push(updateAction);\n\t\t\t\t\t\ttarget.push(new Separator());', `target.push(updateAction);
         if (hasInstalledUpdates() && (this.updateService.state.type === StateType.Downloading || this.updateService.state.type === StateType.CheckingForUpdates)) {
           target.push(toAction({ id: 'boxteam.update.cancel', label: localize('boxteamCancelUpdate', "Cancel Update"),
@@ -77,6 +85,16 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
         }
         target.push(new Separator());`);
       return `import { hasInstalledUpdates } from ${service};\n` + source;
+    }
+    case browserUpdateService: {
+      const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
+      source = replaceOnce(source, 'registerSingleton(IUpdateService, BrowserUpdateService, InstantiationType.Eager);',
+        `if (hasInstalledUpdates()) {
+          registerSingleton(IUpdateService, InstalledUpdateService, InstantiationType.Eager);
+        } else {
+          registerSingleton(IUpdateService, BrowserUpdateService, InstantiationType.Eager);
+        }`);
+      return `import { hasInstalledUpdates, InstalledUpdateService } from ${service};\n` + source;
     }
     case updateTitleBarEntry: {
       const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
@@ -92,6 +110,17 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
         break;
       case StateType.Downloading:
       case StateType.Updating:`);
+      source = replaceOnce(source, `label.textContent = localize('updateIndicator.installing', "Installing...");`,
+        `label.textContent = hasInstalledUpdates() ? localize('boxteamPreparingUpdate', "Preparing Update…") : localize('updateIndicator.installing', "Installing...");`);
+      return `import { hasInstalledUpdates } from ${service};\n` + source;
+    }
+    case updateContribution: {
+      const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
+      for (const [original, installed] of [
+        [`nls.localize('download update_1', "Download Update (1)")`, `nls.localize('boxteamUpdate', "Update")`],
+        [`nls.localize('installingUpdate', "Installing Update...")`, `nls.localize('boxteamPreparingUpdate', "Preparing Update…")`],
+        [`nls.localize('restartToUpdate', "Restart to Update (1)")`, `nls.localize('boxteamRestartNow', "Restart Now")`],
+      ]) source = replaceOnce(source, `title: ${original}`, `title: hasInstalledUpdates() ? ${installed} : ${original}`);
       return `import { hasInstalledUpdates } from ${service};\n` + source;
     }
     case updateTooltip: {
@@ -111,7 +140,7 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
       source = replaceOnce(source, `this.renderActionButton(localize('updateTooltip.downloadButton', "Download"), 'update.downloadNow');`,
         `const budget = installedUpdateDetails(state)?.downloadBudget;
         if (budget !== undefined) this.renderMessage(localize('boxteamUpdateBudget', "Download up to {0}.", formatBytes(budget)));
-        this.renderActionButton(localize('updateTooltip.downloadButton', "Download"), 'update.downloadNow');`);
+        this.renderActionButton(hasInstalledUpdates() ? localize('boxteamUpdate', "Update") : localize('updateTooltip.downloadButton', "Download"), 'update.downloadNow');`);
       source = replaceOnce(source, 'const { downloadedBytes, totalBytes } = state;', `const { downloadedBytes, totalBytes } = state;
         const preparation = installedUpdateDetails(state);
         if (preparation) this.renderActionButton(localize('boxteamCancelUpdate', "Cancel Update"), 'boxteam.update.cancel');`);
@@ -119,13 +148,24 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
         `this.progressSizeNode.textContent = preparation?.reused
           ? localize('boxteamUpdateTransfer', "{0} / {1} downloaded · {2} reused", formatBytes(downloadedBytes), formatBytes(totalBytes), formatBytes(preparation.reused))
           : \`\${formatBytes(downloadedBytes)} / \${formatBytes(totalBytes)}\`;`);
-      source = replaceOnce(source, 'private renderDownloaded({ update }: Downloaded) {', `private renderDownloaded(state: Downloaded) {
-        const { update } = state;`);
-      source = replaceOnce(source, `this.renderActionButton(localize('updateTooltip.installButton', "Install"), 'update.install');`,
-        `const preparation = installedUpdateDetails(state);
-        if (preparation?.error) this.renderMessage(preparation.error, Codicon.warning);
-        this.renderActionButton(preparation
-          ? localize('boxteamQuitAndInstall', "Quit and Install") : localize('updateTooltip.installButton', "Install"), 'update.install');`);
+      source = replaceOnce(source, 'private renderUpdating({ update, currentProgress, maxProgress }: Updating) {',
+        `private renderUpdating(state: Updating) {
+        const { update, currentProgress, maxProgress } = state;
+        if (installedUpdateDetails(state)?.preparing) {
+          this.renderTitleAndInfo(localize('boxteamPreparingUpdate', "Preparing Update…"), update);
+          this.renderMessage(localize('boxteamPreparingDetail', "Verifying and preparing the update. You can continue working."));
+          return;
+        }`);
+      source = replaceOnce(source, 'private renderReady({ update }: Ready) {',
+        `private renderReady(state: Ready) {
+        const { update } = state;
+        if (hasInstalledUpdates()) {
+          this.renderTitleAndInfo(localize('boxteamUpdateReady', "Update Ready"), update);
+          const error = installedUpdateDetails(state)?.error;
+          if (error) this.renderMessage(error, Codicon.warning);
+          this.renderActionButton(localize('boxteamRestartNow', "Restart Now"), 'update.restart');
+          return;
+        }`);
       return issueProductIdentity + `import { hasInstalledUpdates, installedUpdateDetails } from ${service};\n` + source;
     }
     case browserDialog: {

@@ -44,6 +44,9 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
     context_notice_metadata,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
+    current_scope,
+)
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import create_session, with_message_run_operation_id
@@ -63,6 +66,7 @@ from tests.support.processes.workspace import (
     start_backend_process,
     terminate_process,
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
@@ -196,6 +200,7 @@ def _verify_frozen_history(
     owners = {(record["identity"]["session_id"], record["identity"]["thread_id"]) for record in wire}
     calls = {record["identity"]["model_call_id"]: record for record in wire}
     with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as connection:
+        storage_owner = current_scope(connection)
         rows = connection.execute(
             "SELECT session_id,thread_id,model_call_id,snapshot_json,replay_retired_at,request_hash,assembly_id "
             "FROM context_assemblies WHERE ? IS NULL OR model_call_id=?",
@@ -209,7 +214,7 @@ def _verify_frozen_history(
             assert (record["identity"]["session_id"], record["identity"]["thread_id"]) == (session, thread)
             if retired_at is not None:
                 assert "request_hash" not in read_snapshot_manifest(raw)
-                manifest = read_committed_assembly_manifest(connection, session, thread, assembly_id=assembly_id)
+                manifest = read_committed_assembly_manifest(connection, *storage_owner, assembly_id=assembly_id)
                 assert "_replay" not in manifest and manifest["request_hash"] == request_hash
                 assert (manifest["session_id"], manifest["thread_id"]) == (session, thread)
                 continue
@@ -449,9 +454,8 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
                     "item_id": source_id, "source_id": source_id, "source_revision": source_revision,
                     "model_call_id": tool_model_call,
                 }
-            detail = saver._storage.assemblies.get_context_plan_detail(session, thread, detail_ref=source_detail)
-            detail_path = resolver.resolve_thread_node(session, thread) / detail.relative_path
-            assert detail_path.is_file()
+            detail_path = DetailPayload(resolver.resolve_thread_node(session, thread), source_detail)
+            assert detail_path.exists()
             source_adoption = saver.runtime_input_consumption(session, thread, **source_selection)
             assert source_adoption is not None and source_adoption.assembly_id == source_assembly
             consumption = saver.runtime_input_consumption(
@@ -494,6 +498,9 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
                 ).fetchone() is None
             assert saver.retire_settled_request_replays(session, thread, now=now) == 8
             assert saver.retire_settled_request_replays(session, thread, now=now) == 0
+            assert saver.load_tool_call_resource_activation(
+                session, thread_id=thread, tool_call_id="retention-read-file", model_call_id=tool_model_call,
+            )[0] == original_activation
             assert saver.runtime_input_consumption(
                 session, thread, item_id=notice.item_id, source_id=notice.source_id, model_call_id=notice.model_call_id,
             ) == consumption
@@ -502,6 +509,18 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
                 saver.read_context_contribution(session, thread, historical_owner=(session, thread),
                                                  assembly_id=source_assembly, contribution_id=contribution_id)
             assert saver.retire_settled_resource_activations(session, thread) > 0
+            with storage.read_connection(session, thread) as connection:
+                assert connection.execute(
+                    "SELECT activation_snapshot_id FROM context_assemblies WHERE model_call_id=?",
+                    (tool_model_call,),
+                ).fetchone() == (None,)
+            # 模拟正文早已退役、但旧代码仍留下的绑定。
+            with storage.write_connection(session, thread) as connection:
+                connection.execute(
+                    "UPDATE context_assemblies SET activation_snapshot_id=? WHERE model_call_id=?",
+                    (original_activation.activation_snapshot_id, tool_model_call),
+                )
+                storage._commit_connection(connection)
             assert saver.retire_settled_resource_activations(session, thread) == 0
             assert source_detail in saver.gc_context_plan_details(session, thread, expired_before=now)
             assert not detail_path.exists()
@@ -549,12 +568,11 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
                     "SELECT detail_ref FROM context_plan_details WHERE assembly_id=?",
                     (original_activation.activation_snapshot_id,),
                 ).fetchall() == lineage_keys[:1]
-                assert not connection.execute(
-                    "SELECT 1 FROM resource_activation_assembly_bindings binding "
-                    "JOIN resource_activation_snapshots activation USING(activation_snapshot_id) "
-                    "JOIN context_assemblies assembly USING(assembly_id) "
-                    "WHERE assembly.replay_retired_at IS NULL AND activation.payload_retired=1",
-                ).fetchall()
+                assert connection.execute(
+                    "SELECT 1 FROM resource_activation_assembly_bindings "
+                    "JOIN resource_activation_snapshots USING(session_id,thread_id,activation_snapshot_id) "
+                    "WHERE payload_retired=1",
+                ).fetchone() is None
         after = _storage_metrics(index)
         for name, column in (("context_assemblies", "snapshot_json"), ("context_plans", "draft_manifest")):
             assert after["tables"][name]["column_bytes"][column] < before["tables"][name]["column_bytes"][column]

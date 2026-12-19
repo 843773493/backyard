@@ -35,7 +35,7 @@ orchestration/
 ├── runtime_source_dispatcher.py           内部 runtime source/wakeup 的准入与恢复派发
 ├── mcp_wait/                              MCP 连接终态观察、原子通知与原 thread 独立执行投递
 ├── thread_residency.py                    runtime admission、generation、blocker 与 idle 回收流程
-├── thread_residency_state.py               驻留状态、runtime slot、lease 和快照的数据形状
+├── thread_residency_state.py               驻留内存状态、runtime slot 和 lease
 ├── session_subagent_service.py            Session subagent 委派
 ├── session_title_service.py               消费首次有效用户准入与快捷 Fork 发布，生成标题并交原目录提交
 ├── session_turn_replay_service.py         在精确 Thread 回退上下文并原子接收替换输入，由原队列派发

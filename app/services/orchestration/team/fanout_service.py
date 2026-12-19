@@ -43,7 +43,7 @@ from app.services.business.resource_derivations.team import (
     team_source_qualifications,
 )
 from app.services.business.session_service import SessionService
-from app.services.business.team.rules import RESOLUTION_STATUSES
+from app.services.business.team.rules import RESOLUTION_STATUSES, wakeup_follows_archive
 from app.services.infrastructure.resource_platform.derivation.graph import (
     ResourceDerivationGraph,
 )
@@ -59,9 +59,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.activat
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     ContextSourceDescriptor,
-)
-from app.services.orchestration.owner_thread_creation_factory import (
-    OwnerThreadCreationFactory,
 )
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
@@ -118,10 +115,11 @@ class _TeamAcceptedSources:
 
 
 class TeamFanoutService:
-    def __init__(self, *, factory: OwnerThreadCreationFactory, sessions: SessionService,
+    def __init__(self, *, sessions: SessionService,
                  dispatcher: RuntimeSourceDispatcher,
                  publication_lock: RLock) -> None:
-        self._factory, self._sessions, self._dispatcher = factory, sessions, dispatcher
+        self._sessions, self._dispatcher = sessions, dispatcher
+        self._control_access = sessions.path_resolver.control_access
         self._publication_lock = publication_lock
         self._holder = OperationHolderGate(sessions.path_resolver.sessions_root, namespace="collaboration")
         self._locks = KeyLockPool()
@@ -135,7 +133,7 @@ class TeamFanoutService:
         self._worker: asyncio.Task[None] | None = None
         self._finalizer: Callable[[CollaborationFanoutRecord, MessageRunAccepted], Awaitable[None]] | None = None
         self._settle_thread_lifecycle: Callable[[str], Awaitable[None]] | None = None
-        factory.bind_collaboration_publication(self.observe_commit, publication_lock)
+        self._control_access.bind_collaboration_publication(self.observe_commit, publication_lock)
 
     def bind_wakeup_finalizer(
         self, callback: Callable[[CollaborationFanoutRecord, MessageRunAccepted], Awaitable[None]],
@@ -252,14 +250,13 @@ class TeamFanoutService:
             return False
         revision = int(source_id.removeprefix("team-result:"))
         try:
-            with self._factory.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
-                control = owner.control_store
+            with self._control_access.open(session_id, read_only=True) as control, control.read_transaction():
                 record = control.get_collaboration_fanout(revision)
                 wakeup = json.loads(record.wakeup_json)
                 metadata = wakeup["metadata"]
                 if wakeup["target_thread_id"] != thread_id or metadata["source"] != "team_task_update":
                     raise RuntimeError("后台队列引用的团队结论归属不一致")
-                if record.state == "cancelled" or not self._wakeup_follows_archive(control, record, thread_id):
+                if record.state == "cancelled" or not wakeup_follows_archive(control, self._sessions, record.session_id, record.ledger_revision, thread_id):
                     return False
                 team_id, task_id, member = metadata["team_id"], metadata["team_task_id"], metadata["member_thread_id"]
                 activity = control.collaboration_task_activity(team_id, task_id)
@@ -276,8 +273,8 @@ class TeamFanoutService:
     async def _control(self, session_id: str, *, read_only: bool = False) -> AsyncIterator[SessionControlStore]:
         admission = self._sessions.session_read_admission if read_only else self._sessions.session_write_admission
         async with admission(session_id):
-            with self._factory.for_owner_session(session_id, read_only=read_only) as owner:
-                yield owner.control_store
+            with self._control_access.open(session_id, read_only=read_only) as control:
+                yield control
 
     async def _deliver(self, session_id: str) -> None:
         failures: list[Exception] = []
@@ -339,25 +336,19 @@ class TeamFanoutService:
         if control.get_fence() != ("active", lease.captured_lifecycle_generation):
             outcome = "fence_closed"
         else:
-            row = control.connection.execute("SELECT deletion_revision FROM thread_catalog WHERE thread_id=?", (thread_id,)).fetchone()
-            if row is None or row["deletion_revision"] is not None:
+            try:
+                control.require_thread_present(record.session_id, thread_id)
+            except (KeyError, SessionArchiveConflictError):
                 outcome = "recipient_deleted"
-            elif thread_id == wakeup_target:
-                self._sessions.assert_new_work(record.session_id, thread_id)
-                outcome = "delivered" if self._wakeup_follows_archive(control, record, thread_id) else "fence_closed"
             else:
-                # 归档的成员仍保留看板版本；只有显式唤醒需要目标执行准入。
+                # 归档成员保留看板版本，显式唤醒还需通过执行准入。
                 outcome = "delivered"
+                if thread_id == wakeup_target:
+                    self._sessions.assert_new_work(record.session_id, thread_id)
+                    if not wakeup_follows_archive(control, self._sessions, record.session_id, record.ledger_revision, thread_id):
+                        outcome = "fence_closed"
         control.finish_collaboration_delivery(record.ledger_revision, thread_id,
                                               fencing_token=lease.fencing_token, outcome=outcome)
-
-    def _wakeup_follows_archive(
-        self, control: SessionControlStore, record: CollaborationFanoutRecord, thread_id: str,
-    ) -> bool:
-        archive_sequence = self._sessions.path_resolver.catalog_store.latest_session_archive_sequence(record.session_id)
-        return control.collaboration_target_follows_latest_archive(
-            record.ledger_revision, thread_id, session_archive_sequence=archive_sequence,
-        )
 
     async def _publish_reconciled(self, session_id: str) -> None:
         with self._publication_lock:
@@ -406,6 +397,7 @@ class TeamFanoutService:
                 if record.wakeup_json is None:
                     return None
                 wakeup = json.loads(record.wakeup_json)
+                thread_id = wakeup["target_thread_id"]
                 source = wakeup["metadata"]["source"]
                 assignment = source == "team_task_assignment"
                 if assignment:
@@ -419,27 +411,34 @@ class TeamFanoutService:
                         return None
                 if record.state == "cancelled":
                     return None
-                if any(item.thread_id == wakeup["target_thread_id"] and item.state != "delivered" for item in record.recipients):
+                if any(item.thread_id == thread_id and item.state != "delivered" for item in record.recipients):
                     raise RuntimeError("collaboration 显式 wakeup 的原 recipient/lifecycle 已终结")
                 if record.state == "completed" and source != "team_task_update":
                     return str(json.loads(record.wakeup_receipt_json)["job_id"])
                 lease = control.get_lease(record.lease_id)
                 fencing_token = lease.fencing_token
-                source_execution_id = (
-                    control.collaboration_assignment_execution(wakeup["metadata"]["team_id"], wakeup["metadata"]["team_task_id"])
-                    if source == "team_task_update" and record.state != "completed" else None
-                )
+                source_execution_id = None
+                if source == "team_task_update" and record.state == "pending":
+                    # 已发布给成员的看板与尚未入队的唤醒分别结算。
+                    if (not wakeup_follows_archive(control, self._sessions, session_id, revision, thread_id)
+                        and self._dispatcher.background_result_receipt(
+                            session_id, thread_id, idempotency_key=wakeup["idempotency_key"],
+                        ) is None):
+                        control.finish_collaboration_fanout(revision, fencing_token=fencing_token, cancelled=True)
+                        return None
+                    source_execution_id = control.collaboration_assignment_execution(
+                        wakeup["metadata"]["team_id"], wakeup["metadata"]["team_task_id"],
+                    )
 
             def authorize_wakeup() -> None:
-                thread_id = wakeup["target_thread_id"]
                 # dispatcher 已持目标写准入；只在核验冻结选点时打开控制库。
-                with self._factory.for_owner_session(session_id, read_only=True) as owner:
-                    if not self._wakeup_follows_archive(owner.control_store, record, thread_id):
+                with self._control_access.open(session_id, read_only=True) as control:
+                    if not wakeup_follows_archive(control, self._sessions, session_id, revision, thread_id):
                         raise SessionArchiveConflictError("thread_archived", session_id, thread_id, "原团队唤醒已被目标归档结算")
 
             message = PreparedInternalMessage(wakeup["content"], wakeup["metadata"])
             if source == "team_task_update":
-                thread_id, key = wakeup["target_thread_id"], wakeup["idempotency_key"]
+                key = wakeup["idempotency_key"]
                 team_id = wakeup["metadata"]["team_id"]
                 if record.state != "completed":
                     source_id = f"team-result:{revision}"
@@ -467,7 +466,7 @@ class TeamFanoutService:
             if record.wakeup_receipt_json is None:
                 try:
                     receipt = await self._dispatcher.submit(
-                        session_id, wakeup["target_thread_id"], message,
+                        session_id, thread_id, message,
                         source_id=wakeup["source_id"], idempotency_key=wakeup["idempotency_key"],
                         task_trigger="seed" if wakeup["metadata"]["source"] == "team_member_startup" else "delegation",
                         dispatch_prerequisite=DispatchPrerequisite(TEAM_LEDGER_SOURCE_ID, revision),

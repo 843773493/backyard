@@ -276,7 +276,7 @@ function notificationRow(page) {
 }
 
 function notificationBadge(page) {
-  return notificationRow(page).locator("..").locator(".session-activity-indicator.unread");
+  return notificationRow(page).locator("..").locator(".session-status-icon.session-status-unread");
 }
 
 async function completeNotificationJob(page, content) {

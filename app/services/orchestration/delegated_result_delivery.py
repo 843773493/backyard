@@ -14,11 +14,11 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
-from app.abstractions.session_subagent import OwnerThreadCreationFactoryProtocol
 from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
 from app.core.failures import bounded_failure_text
 from app.core.job_event_bus import EventType
 from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store.access import SessionControlOpener
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
@@ -117,10 +117,10 @@ def delegated_report_obligation(
 
 
 class DelegatedResultDelivery:
-    def __init__(self, *, factory: OwnerThreadCreationFactoryProtocol,
+    def __init__(self, *, open_control: SessionControlOpener,
                  saver: RolloutCheckpointSaver, dispatcher: RuntimeSourceDispatcher,
                  communication: SessionCommunicationService) -> None:
-        self._factory = factory
+        self._open_control = open_control
         self._saver = saver
         self._dispatcher = dispatcher
         self._communication = communication
@@ -137,8 +137,8 @@ class DelegatedResultDelivery:
             self._spawn(self._settle_job(session_id, event.job_id))
 
     async def _settle_job(self, session_id: str, job_id: str) -> None:
-        with self._factory.for_owner_session(session_id, read_only=True) as owner:
-            operations = owner.control_store.local_result_operations_for_job(job_id)
+        with self._open_control(session_id, read_only=True) as control:
+            operations = control.local_result_operations_for_job(job_id)
         await self.deliver(session_id, job_id)
         for operation_id in operations:
             await self._reconsider_report(session_id, operation_id)
@@ -151,8 +151,7 @@ class DelegatedResultDelivery:
     async def _reconsider_report(self, session_id: str, operation_id: str) -> None:
         if not operation_id.startswith(_EXPLICIT_REPORT_PREFIX):
             return
-        with self._factory.for_owner_session(session_id, read_only=True) as owner:
-            control = owner.control_store
+        with self._open_control(session_id, read_only=True) as control:
             intent = control.get_initial_execution_intent(operation_id.removeprefix(_EXPLICIT_REPORT_PREFIX))
         await self.deliver(session_id, intent.job_id)
 
@@ -168,8 +167,7 @@ class DelegatedResultDelivery:
             logger.error("child initial execution 回报失败", exc_info=(type(self._error), self._error, self._error.__traceback__))
 
     async def deliver(self, session_id: str, job_id: str) -> None:
-        with self._factory.for_owner_session(session_id, read_only=True) as thread_owner:
-            control = thread_owner.control_store
+        with self._open_control(session_id, read_only=True) as control:
             intent = control.find_initial_execution_intent_by_job_id(job_id)
             if intent is None or intent.initial_state != "running":
                 return

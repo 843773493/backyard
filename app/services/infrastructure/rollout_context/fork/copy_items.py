@@ -2,29 +2,26 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import sqlite3
-from collections.abc import Callable, Mapping, Iterable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal
+from typing import TYPE_CHECKING, Literal
 
-from app.core.filesystem import native_io_path
-from app.core.sqlite_state import load_sql
-from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.core.sqlite_state import load_sql, utc_now_text
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
-from app.domain.itemized.epoch.prefix_epoch import ProviderProfileItemFrame
 from app.domain.itemized.identity.detail_ref import DetailRef
+from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.serde.assembly import parse_context_selection_entry
 from app.domain.itemized.serde.registry import parse_context_ref, parse_contribution
 from app.services.infrastructure.rollout_context.assembly.content_store import (
+    pack_retired_manifest,
+    project_retired_snapshot,
     read_snapshot_seal_lineage,
-    read_snapshot_tool_definition_frames,
-    restore_snapshot,
 )
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
@@ -32,6 +29,10 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
 )
 from app.services.infrastructure.rollout_context.assembly.reader import (
     read_committed_assembly_manifest,
+)
+from app.services.infrastructure.rollout_context.assembly.replay_retention import (
+    UNDISPATCHED_CONTROL_REQUEST,
+    replay_evidence_ordinals,
 )
 from app.services.infrastructure.rollout_context.checkpoint.codec.pending_messages import (
     MESSAGE_REFERENCE_SERIALIZER,
@@ -44,12 +45,8 @@ from app.services.infrastructure.rollout_context.checkpoint.durable.message_writ
 from app.services.infrastructure.rollout_context.checkpoint.durable.writes import (
     _pending_write_row,
 )
-from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
-    DefinitionProvenance,
-    definition_source_values_from_frames,
-)
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
-    detail_relative_path,
+    RESOURCE_BODY_OWNER,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_payload import (
     parse_detail_payload,
@@ -58,7 +55,13 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     current_scope,
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.item_reader import (
+    CATALOG_READ_COLUMNS,
+    CATALOG_READ_CONTEXT_JOINS,
+    validate_catalog_read_boundary,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.message_revisions import (
+    MessageRevisionProjection,
     validate_message_revision_source,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
@@ -70,10 +73,6 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_lineage impo
     DeltaHistoryReader,
     delta_recovery_channels,
 )
-from app.services.infrastructure.rollout_context.storage.primitives import (
-    _storage_failure,
-    _storage_io,
-)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.service import (
@@ -84,60 +83,10 @@ _BATCH_SIZE = 256
 _BUFFER_SIZE = 1024 * 1024
 
 
-def _include_discovered_definitions(
-    connection: sqlite3.Connection, frames: Iterable[ProviderProfileItemFrame],
-) -> None:
-    """定义来源的历史依赖只作为 backing 复制，不扩大可见前缀或恢复旧调用。"""
-    for value, _revision in definition_source_values_from_frames(frames):
-        discovered = value.discovered_from
-        references: list[DefinitionProvenance] = [discovered]
-        if value.definition is not None:
-            references.append(value.definition.provenance)
-        for ref in references:
-            row = connection.execute(
-                "SELECT session_id,thread_id,activation_snapshot_id FROM resource_activation_bindings "
-                "WHERE activation_snapshot_id=? AND resource_id=? AND revision=? "
-                "AND facet='definition' AND resource_kind='mcp_tool_catalog'",
-                (ref.activation_snapshot_id, ref.resource_id, ref.revision),
-            ).fetchone()
-            if row is None:
-                raise ValueError("source-mismatch: 活动定义缺少原冻结资源")
-            require_historical_scope(connection, *row[:2])
-            connection.execute(
-                "INSERT OR IGNORE INTO fork_selected_activations(session_id,thread_id,activation_snapshot_id) VALUES (?,?,?)",
-                row,
-            )
-        call = connection.execute(
-            "SELECT assembly_id FROM model_calls WHERE model_call_id=?", (discovered.model_call_id,),
-        ).fetchone()
-        if call is None or call[0] is None:
-            raise ValueError("source-mismatch: 活动定义缺少原发现请求")
-        connection.execute(
-            "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,0) "
-            "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=MAX(expand_body,0),"
-            "visited=CASE WHEN expand_body<0 THEN 0 ELSE visited END", (call[0],),
-        )
-        connection.execute(
-            "INSERT OR IGNORE INTO fork_selected_items(item_id) SELECT item_id FROM item_catalog "
-            "WHERE json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=?",
-            (discovered.model_call_id,),
-        )
-
 def _include_detail(connection: sqlite3.Connection, ref: DetailRef) -> None:
     """只消费领域 owner 已解析的 DetailRef，不解释普通 JSON 正文。"""
-    require_historical_scope(connection, ref.session_id, ref.thread_id)
-    key = detail_ref_key(ref)
-    row = connection.execute(
-        "SELECT session_id,thread_id,assembly_id FROM context_plan_details WHERE detail_ref=?", (key,),
-    ).fetchone()
-    if row != (ref.session_id, ref.thread_id, ref.assembly_id):
-        raise ValueError("detail-unavailable: typed 正文依赖缺少精确冻结 manifest")
     connection.execute(
-        "INSERT OR IGNORE INTO fork_selected_details(detail_ref) VALUES (?)", (key,),
-    )
-    connection.execute(
-        "INSERT OR IGNORE INTO fork_selected_assemblies(assembly_id) "
-        "SELECT assembly_id FROM context_assemblies WHERE assembly_id=?", (ref.assembly_id,),
+        "INSERT OR IGNORE INTO fork_selected_details(detail_ref) VALUES (?)", (detail_ref_key(ref),),
     )
 
 
@@ -170,12 +119,11 @@ def _include_context_ref(
 
 
 def select_view_prefix(
-    storage: RolloutStorage, connection: sqlite3.Connection, *, stage: Path,
+    storage: RolloutStorage, connection: sqlite3.Connection, *,
     source_view_id: str, anchor_item_id: str | None, context_cutoff: int | None,
     source_checkpoint_id: str | None, checkpoint_ns: str = "",
-    spool: BinaryIO | None = None, write_detail: Callable[[DetailRef, bytes], None] | None = None,
-    capture_tool_output: Callable[[CanonicalItemRecord], None] | None = None,
     commit_cutoff: int | None = None, read_inherited_items: ReadInheritedItems | None = None,
+    jsonl_path: Path,
 ) -> None:
     """SQLite 去重、防环；只有可见根展开 canonical 正文，封存详情留作 backing。"""
     if anchor_item_id is None:
@@ -226,6 +174,33 @@ def select_view_prefix(
             (source_view_id, anchor[0]),
         ).fetchone() is None:
             connection.execute("DELETE FROM fork_selected_items WHERE item_id=?", (notice_id,))
+    # 已结清的空 Turn 没有输出 producer，按被选根的最后一次执行保留原派发事实。
+    if anchor_item_id is not None:
+        connection.execute(
+            "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) "
+            "SELECT assembly.assembly_id,0 FROM turn_records turn "
+            "CROSS JOIN context_assemblies assembly ON assembly.execution_id=turn.last_execution_id "
+            "AND assembly.session_id=turn.session_id AND assembly.thread_id=turn.thread_id "
+            "WHERE turn.root_input_item_id=? AND turn.status='completed_empty' AND assembly.status='terminal' "
+            "AND assembly.snapshot_selection_policy<>'derived_request' "
+            "ORDER BY assembly.rowid DESC LIMIT 1",
+            (anchor_item_id,),
+        )
+    # 只从切点内实际可见的输出选前驱。后续闭包带入的 backing Item 不参与选择。
+    replay = connection.execute(
+        "WITH candidates(assembly_id) AS ("
+        "SELECT call.assembly_id FROM fork_selected_items selected "
+        "CROSS JOIN item_catalog item USING(item_id) CROSS JOIN model_calls call "
+        "ON call.model_call_id=json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
+        "WHERE item.semantic_kind<>'compaction_summary' "
+        "UNION SELECT assembly_id FROM fork_selected_assemblies"
+        ") SELECT assembly.assembly_id FROM candidates "
+        "CROSS JOIN context_assemblies assembly USING(assembly_id) "
+        "WHERE assembly.status IN ('sealed','terminal') AND assembly.replay_retired_at IS NULL "
+        "AND assembly.snapshot_selection_policy<>'derived_request' "
+        f"AND NOT ({UNDISPATCHED_CONTROL_REQUEST}) ORDER BY assembly.rowid DESC LIMIT 1",
+    ).fetchone()
+    replay_id = replay[0] if replay is not None else None
     if anchor_item_id is None and source_checkpoint_id is not None:
         binding = connection.execute(
             "SELECT json_extract(metadata_json,'$.boxteam_execution_binding') "
@@ -244,338 +219,340 @@ def select_view_prefix(
                                       "admission_idempotency_key": owner[3], "admission_payload_hash": owner[4]}:
             raise ValueError("source-mismatch: 空上下文 internal admission 与 checkpoint 不一致")
         require_historical_scope(connection, owner[0], owner[1])
-        # metadata-only seed 没有 canonical producer；只展开该冻结 execution 的真实封存正文。
-        assemblies = connection.execute(
-            "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) "
-            "SELECT assembly_id,1 FROM context_assemblies WHERE session_id=? AND thread_id=? "
-            "AND execution_id=? AND status='terminal'", (*owner[:2], frozen["execution_id"]),
-        )
-        if assemblies.rowcount < 1:
+        # metadata-only seed 没有可见输出，只从冻结的原执行中选择请求。
+        replay = connection.execute(
+            "SELECT assembly_id,replay_retired_at FROM context_assemblies assembly "
+            "WHERE session_id=? AND thread_id=? AND execution_id=? AND status='terminal' "
+            "AND snapshot_selection_policy<>'derived_request' "
+            f"AND NOT ({UNDISPATCHED_CONTROL_REQUEST}) "
+            "ORDER BY replay_retired_at IS NULL DESC, rowid DESC LIMIT 1",
+            (*owner[:2], frozen["execution_id"]),
+        ).fetchone()
+        if replay is None:
             raise ValueError("source-mismatch: 空 internal checkpoint 缺少真实完成的封存 assembly")
+        if replay[1] is None:
+            replay_id = replay[0]
+        else:
+            connection.execute(
+                "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,0)", (replay[0],),
+            )
+    if replay_id is not None:
+        connection.execute(
+            "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,1) "
+            "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=1", (replay_id,),
+        )
     connection.execute(load_sql(__package__, "migrations/fork_selected_transitions.sql"))
     checkpoints_frozen = False
     source_owner = current_scope(connection)
     validated_commits: set[int] = set()
     validated_scopes: set[tuple[str, str]] = set()
-    # 精确读取 locator 范围，避免 Python 缓冲把相邻未选中的 JSONL 正文读进来。
-    with (stage / "rollout.jsonl").open("rb", buffering=0) as stream:
-        while True:
-            items = connection.execute(
-                "SELECT item.item_id,item.item_sequence,item.jsonl_offset,item.jsonl_length,"
-                "selected.visible_ordinal FROM fork_selected_items selected "
-                "CROSS JOIN item_catalog item ON item.item_id=selected.item_id "
-                "WHERE selected.visited=0 ORDER BY item.item_sequence LIMIT ?", (_BATCH_SIZE,),
-            ).fetchall()
-            for item_id, sequence, offset, length, visible in items:
-                spool_offset = spool.tell() if spool is not None else None
-
-                item = storage._read_item_at(
-                    connection, stream, sequence=sequence, offset=offset, length=length,
-                    validated_commits=validated_commits, validated_scopes=validated_scopes,
-                    capture_bytes=spool.write if spool is not None else None,
+    while True:
+        items = connection.execute(
+            "SELECT item.item_id,item.item_sequence,item.jsonl_offset,item.jsonl_length,"
+            "item.semantic_kind,item.wire_role,item.message_group_id,item.turn_id,"
+            "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id'),"
+            "CASE WHEN EXISTS (SELECT 1 FROM canonical_item_relation_targets relation "
+            "WHERE relation.item_sequence=item.item_sequence AND relation.relation='replaces' "
+            "AND relation.target_kind='canonical_item') THEN item.projection_manifest_json END,"
+            + CATALOG_READ_COLUMNS
+            + " FROM fork_selected_items selected CROSS JOIN item_catalog item ON item.item_id=selected.item_id "
+            + CATALOG_READ_CONTEXT_JOINS
+            + "WHERE selected.visited=0 ORDER BY item.item_sequence LIMIT ?", (_BATCH_SIZE,),
+        ).fetchall()
+        for item_id, sequence, offset, length, kind, role, message_group, turn_id, call_id, revision, *boundary in items:
+            validate_catalog_read_boundary(
+                connection, boundary, item_id=item_id, offset=offset, length=length,
+                validated_commits=validated_commits, validated_scopes=validated_scopes,
+            )
+            connection.execute("UPDATE fork_selected_items SET visited=1 WHERE item_id=?", (item_id,))
+            if role == "tool":
+                # 结果的原声明也是历史配对依赖；即使已被另一 sink 替代，
+                # 仍作为 backing 保留，不能把它重新选入目标可见前缀。
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_items(item_id) "
+                    "SELECT item.item_id FROM messages result JOIN tool_calls call "
+                    "ON call.result_message_sequence=result.message_sequence "
+                    "JOIN messages assistant ON assistant.message_sequence=call.assistant_message_sequence "
+                    "JOIN item_catalog item ON item.jsonl_offset=assistant.jsonl_offset "
+                    "AND item.jsonl_length=assistant.jsonl_length "
+                    "WHERE result.jsonl_offset=? AND result.jsonl_length=?",
+                    (offset, length),
+                )
+            if revision is not None:
+                manifest = ItemProjectionManifest.from_dict(json.loads(revision))
+                original = validate_message_revision_source(connection, MessageRevisionProjection(
+                    item_id, sequence, turn_id, message_group, manifest.projection_group,
+                    manifest.projection_identity, manifest.provenance_relations,
+                ))
+                if original is not None:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO fork_selected_items(item_id) VALUES (?)", (original.item_id,),
+                    )
+            if kind == "compaction_summary":
+                # 历史范围沿摘要链继承。旧摘要只作为回读支撑，不重新成为可见消息。
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_items(item_id) "
+                    "SELECT source.item_id FROM canonical_item_relation_targets relation JOIN item_catalog source "
+                    "ON source.item_id=relation.target_id "
+                    "JOIN executions owner ON owner.execution_id=source.execution_id "
+                    "WHERE relation.item_sequence=? AND relation.relation='derived_from' "
+                    "AND relation.target_kind='canonical_item' "
+                    "AND source.semantic_kind='compaction_summary' AND source.item_sequence<? "
+                    "AND owner.session_id=relation.target_session_id "
+                    "AND owner.thread_id=relation.target_thread_id",
+                    (sequence, sequence),
+                )
+            if message_group is not None:
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_items(item_id) "
+                    "SELECT item_id FROM item_catalog WHERE message_group_id=?", (message_group,),
+                )
+            if turn_id is not None:
+                # Turn 根是历史身份依赖。最终回复只沿可见选集或实际正文引用进入制品。
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_items(item_id) "
+                    "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (turn_id,),
+                )
+            connection.execute(
+                "INSERT OR IGNORE INTO fork_selected_assemblies(assembly_id,expand_body) "
+                "SELECT assembly_id,0 FROM execution_steers WHERE item_id=? AND status='applied'",
+                (item_id,),
+            )
+            if call_id is not None:
+                assembly_id = storage._require_canonical_model_call(
+                    connection, item_id=item_id, model_call_id=call_id,
                 )
                 connection.execute(
-                    "UPDATE fork_selected_items SET visited=1,spool_offset=? WHERE item_id=?",
-                    (spool_offset, item_id),
+                    "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) VALUES (?)", (call_id,),
                 )
-                if capture_tool_output is not None and item.semantic_kind == "tool_result":
-                    capture_tool_output(item)
-                if item.wire_role == "tool":
-                    # 结果的原声明也是历史配对依赖；即使已被另一 sink 替代，
-                    # 仍作为 backing 保留，不能把它重新选入目标可见前缀。
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_items(item_id) "
-                        "SELECT item.item_id FROM messages result JOIN tool_calls call "
-                        "ON call.result_message_sequence=result.message_sequence "
-                        "JOIN messages assistant ON assistant.message_sequence=call.assistant_message_sequence "
-                        "JOIN item_catalog item ON item.jsonl_offset=assistant.jsonl_offset "
-                        "AND item.jsonl_length=assistant.jsonl_length "
-                        "WHERE result.jsonl_offset=? AND result.jsonl_length=?",
-                        (offset, length),
-                    )
-                source = validate_message_revision_source(connection, item)
-                if source is not None:
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_items(item_id) VALUES (?)", (source.item_id,),
-                    )
-                if item.semantic_kind == "compaction_summary":
-                    # 历史范围沿摘要链继承。旧摘要只作为回读支撑，不重新成为可见消息。
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_items(item_id) "
-                        "SELECT source.item_id FROM canonical_item_relation_targets relation JOIN item_catalog source "
-                        "ON source.item_id=relation.target_id "
-                        "JOIN executions owner ON owner.execution_id=source.execution_id "
-                        "WHERE relation.item_sequence=? AND relation.relation='derived_from' "
-                        "AND relation.target_kind='canonical_item' "
-                        "AND source.semantic_kind='compaction_summary' AND source.item_sequence<? "
-                        "AND owner.session_id=relation.target_session_id "
-                        "AND owner.thread_id=relation.target_thread_id",
-                        (sequence, sequence),
-                    )
-                if item.message_group_id is not None:
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_items(item_id) "
-                        "SELECT item_id FROM item_catalog WHERE message_group_id=?", (item.message_group_id,),
-                    )
-                if item.turn_id is not None:
-                    # Turn 根是历史身份依赖。最终回复只沿可见选集或实际正文引用进入制品。
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_items(item_id) "
-                        "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (item.turn_id,),
-                    )
-                connection.execute(
-                    "INSERT OR IGNORE INTO fork_selected_assemblies(assembly_id,expand_body) "
-                    "SELECT assembly_id,0 FROM execution_steers WHERE item_id=? AND status='applied'",
-                    (item_id,),
-                )
-                call_id = item.projection_identity.model_call_id if item.projection_identity is not None else None
-                if call_id is not None:
-                    assembly_id = storage._require_canonical_model_call(
-                        connection, item_id=item_id, model_call_id=call_id,
-                    )
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) VALUES (?)", (call_id,),
-                    )
-                    connection.execute(
-                        "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) "
-                        "VALUES (?,?) "
-                        "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=MAX(expand_body,excluded.expand_body),"
-                        "visited=CASE WHEN excluded.expand_body>expand_body THEN 0 ELSE visited END",
-                        # 采用的摘要需要派生请求的审计记录，摘要输入不再进入目标正文。
-                        (assembly_id, int(visible is not None and item.semantic_kind != "compaction_summary")),
-                    )
-            assemblies = connection.execute(
-                "SELECT selected.assembly_id,selected.expand_body,assembly.detail_ref "
-                "FROM fork_selected_assemblies selected LEFT JOIN context_assemblies assembly USING(assembly_id) "
-                "WHERE selected.visited=0 LIMIT ?", (_BATCH_SIZE,),
-            ).fetchall()
-            details = connection.execute(
-                "SELECT detail_ref FROM fork_selected_details WHERE visited=0 LIMIT ?", (_BATCH_SIZE,),
-            ).fetchall()
-            activations = connection.execute(
-                "SELECT session_id,thread_id,activation_snapshot_id FROM fork_selected_activations "
-                "WHERE visited=0 LIMIT ?", (_BATCH_SIZE,),
-            ).fetchall()
-            if not items and not assemblies and not details and not activations:
-                if checkpoints_frozen:
-                    if _include_runtime_states(storage, connection):
-                        continue
-                    break
-                # 先冻结原有前缀允许保留的 checkpoint，再展开 pending 正文依赖。
-                # backing item 不能反过来扩大 checkpoint 集合而递归带入锚点之后的历史。
-                for table in ("turns", "executions"):
-                    connection.execute(load_sql(__package__, f"migrations/fork_selected_{table}.sql"))
-                last_commit = connection.execute(
-                    "SELECT MAX(commit_id) FROM ("
-                    "SELECT item.commit_id FROM fork_selected_items selected CROSS JOIN item_catalog item USING(item_id) "
-                    "UNION ALL SELECT commit_id FROM checkpoints WHERE checkpoint_id=?)",
-                    (source_checkpoint_id,),
-                ).fetchone()[0]
-                connection.execute(
-                    load_sql(__package__, "migrations/fork_selected_checkpoints.sql"),
-                    (source_view_id, last_commit, checkpoint_ns),
-                )
-                connection.execute(load_sql(__package__, "migrations/drop_fork_selected_turns.sql"))
-                connection.execute(load_sql(__package__, "migrations/drop_fork_selected_executions.sql"))
-                if source_checkpoint_id is not None:
-                    connection.execute(
-                        "INSERT INTO fork_selected_checkpoints SELECT ? WHERE NOT EXISTS("
-                        "SELECT 1 FROM fork_selected_checkpoints WHERE checkpoint_id=?)",
-                        (source_checkpoint_id, source_checkpoint_id),
-                    )
-                _include_delta_history(connection)
-                _include_pending_message_references(storage, connection)
-                # 无输出的完成边界没有 ModelCall producer，由已选 checkpoint 的冻结请求引用保留事实。
                 connection.execute(
                     "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) "
-                    "SELECT DISTINCT assembly.assembly_id,1 FROM fork_selected_checkpoints selected "
-                    "JOIN checkpoint_context_source_snapshots source ON source.checkpoint_id=selected.checkpoint_id "
-                    "JOIN context_assemblies assembly ON assembly.assembly_id=source.source_assembly_id "
-                    "JOIN turn_records turn ON turn.last_execution_id=assembly.execution_id "
-                    "AND turn.session_id=assembly.session_id AND turn.thread_id=assembly.thread_id "
-                    "JOIN fork_selected_items root ON root.item_id=turn.root_input_item_id "
-                    "WHERE turn.root_input_item_id=? AND root.visible_ordinal IS NOT NULL "
-                    "AND turn.status='completed_empty' AND assembly.status='terminal' "
-                    "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=1,"
-                    "visited=CASE WHEN expand_body<1 THEN 0 ELSE visited END",
-                    (anchor_item_id,),
+                    "VALUES (?,0) "
+                    "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=0,"
+                    "visited=0 WHERE expand_body<0",
+                    (assembly_id,),
                 )
-                checkpoints_frozen = True
-                continue
-            for assembly_id, expand_body, detail_key in assemblies:
-                manifest = read_committed_assembly_manifest(connection, *source_owner, assembly_id=assembly_id)
-                owner = (manifest["session_id"], manifest["thread_id"])
-                if expand_body and "_replay" in manifest:
-                    ContextAssemblySnapshot.from_dict(restore_snapshot(connection, manifest.copy())).validate_hashes()
-                _include_discovered_definitions(connection, read_snapshot_tool_definition_frames(manifest))
-                previous, transition = read_snapshot_seal_lineage(manifest)
-                if manifest["model_call_id"] is not None:
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) VALUES (?)",
-                        (manifest["model_call_id"],),
-                    )
-                predecessor_ids = {previous}
-                if transition is not None:
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_transitions VALUES (?)",
-                        (transition.transition_id,),
-                    )
-                if transition is not None and transition.reason.value in {"rewind", "compaction"}:
-                    inherited = connection.execute(
-                        "SELECT header.checkpoint_id,header.source_assembly_id "
-                        "FROM context_epoch_transitions transition "
-                        "JOIN checkpoint_context_source_snapshots header "
-                        "ON header.checkpoint_id=transition.source_checkpoint_id "
-                        "AND header.checkpoint_ns=transition.checkpoint_ns "
-                        "WHERE transition.transition_id=? AND header.session_id=? AND header.thread_id=?",
-                        (transition.transition_id, *owner),
-                    ).fetchone()
-                    if inherited is None:
-                        raise ValueError("source-mismatch: 封存 rebuild 缺少精确 checkpoint source selection")
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_source_checkpoints(checkpoint_id) VALUES (?)", (inherited[0],),
-                    )
-                    predecessor_ids.add(inherited[1])
-                for predecessor_id in predecessor_ids - {None}:
-                    # 精确前任只作封存 header 证据；-1 不展开正文，真实 producer 可升级到 0/1。
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_assemblies(assembly_id,visited,expand_body) VALUES (?,1,-1)",
-                        (predecessor_id,),
-                    )
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) "
-                        "SELECT model_call_id FROM model_calls WHERE assembly_id=?",
-                        (predecessor_id,),
-                    )
-                activation = connection.execute(
+        assemblies = connection.execute(
+            "SELECT selected.assembly_id,selected.expand_body,assembly.detail_ref "
+            "FROM fork_selected_assemblies selected LEFT JOIN context_assemblies assembly USING(assembly_id) "
+            "WHERE selected.visited=0 LIMIT ?", (_BATCH_SIZE,),
+        ).fetchall()
+        details = connection.execute(
+            "SELECT selected.detail_ref,detail.session_id,detail.thread_id,detail.assembly_id,"
+            "detail.availability,detail.required,detail.detail_kind,detail.payload,detail.content_hash "
+            "FROM fork_selected_details selected LEFT JOIN context_plan_details detail USING(detail_ref) "
+            "WHERE selected.visited=0 LIMIT ?", (_BATCH_SIZE,),
+        ).fetchall()
+        activations = connection.execute(
+            "SELECT selected.session_id,selected.thread_id,selected.activation_snapshot_id,"
+            "snapshot.lineage_detail_ref,snapshot.parent_execution_snapshot_id,snapshot.payload_retired "
+            "FROM fork_selected_activations selected LEFT JOIN resource_activation_snapshots snapshot "
+            "USING(session_id,thread_id,activation_snapshot_id) WHERE selected.visited=0 LIMIT ?",
+            (_BATCH_SIZE,),
+        ).fetchall()
+        if not items and not assemblies and not details and not activations:
+            if checkpoints_frozen:
+                if _include_runtime_states(storage, connection):
+                    continue
+                break
+            # 先冻结原有前缀允许保留的 checkpoint，再展开 pending 正文依赖。
+            # backing item 不能反过来扩大 checkpoint 集合而递归带入锚点之后的历史。
+            for table in ("turns", "executions"):
+                connection.execute(load_sql(__package__, f"migrations/fork_selected_{table}.sql"))
+            last_commit = connection.execute(
+                "SELECT MAX(commit_id) FROM ("
+                "SELECT item.commit_id FROM fork_selected_items selected CROSS JOIN item_catalog item USING(item_id) "
+                "UNION ALL SELECT commit_id FROM checkpoints WHERE checkpoint_id=?)",
+                (source_checkpoint_id,),
+            ).fetchone()[0]
+            connection.execute(
+                load_sql(__package__, "migrations/fork_selected_checkpoints.sql"),
+                (source_view_id, last_commit, checkpoint_ns),
+            )
+            connection.execute(load_sql(__package__, "migrations/drop_fork_selected_turns.sql"))
+            connection.execute(load_sql(__package__, "migrations/drop_fork_selected_executions.sql"))
+            if source_checkpoint_id is not None:
+                connection.execute(
+                    "INSERT INTO fork_selected_checkpoints SELECT ? WHERE NOT EXISTS("
+                    "SELECT 1 FROM fork_selected_checkpoints WHERE checkpoint_id=?)",
+                    (source_checkpoint_id, source_checkpoint_id),
+                )
+            _include_delta_history(connection)
+            _include_pending_message_references(storage, connection, jsonl_path=jsonl_path)
+            # 无输出的完成边界没有 ModelCall producer，由已选 checkpoint 的冻结请求引用保留事实。
+            connection.execute(
+                "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) "
+                "SELECT DISTINCT assembly.assembly_id,0 FROM fork_selected_checkpoints selected "
+                "JOIN checkpoint_context_source_snapshots source ON source.checkpoint_id=selected.checkpoint_id "
+                "JOIN context_assemblies assembly ON assembly.assembly_id=source.source_assembly_id "
+                "JOIN turn_records turn ON turn.last_execution_id=assembly.execution_id "
+                "AND turn.session_id=assembly.session_id AND turn.thread_id=assembly.thread_id "
+                "JOIN fork_selected_items root ON root.item_id=turn.root_input_item_id "
+                "WHERE turn.root_input_item_id=? AND root.visible_ordinal IS NOT NULL "
+                "AND turn.status='completed_empty' AND assembly.status='terminal' "
+                "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=0,visited=0 WHERE expand_body<0",
+                (anchor_item_id,),
+            )
+            checkpoints_frozen = True
+            continue
+        for assembly_id, expand_body, detail_key in assemblies:
+            manifest = read_committed_assembly_manifest(
+                connection, *source_owner, assembly_id=assembly_id, validate_replay=expand_body == 1,
+            )
+            owner = (manifest["session_id"], manifest["thread_id"])
+            previous, transition = read_snapshot_seal_lineage(manifest) if expand_body >= 0 else (None, None)
+            if manifest["model_call_id"] is not None:
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) VALUES (?)",
+                    (manifest["model_call_id"],),
+                )
+            predecessor_ids = {previous}
+            if transition is not None:
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_transitions VALUES (?)",
+                    (transition.transition_id,),
+                )
+            if transition is not None and transition.reason.value in {"rewind", "compaction"}:
+                inherited = connection.execute(
+                    "SELECT header.checkpoint_id,header.source_assembly_id "
+                    "FROM context_epoch_transitions transition "
+                    "JOIN checkpoint_context_source_snapshots header "
+                    "ON header.checkpoint_id=transition.source_checkpoint_id "
+                    "AND header.checkpoint_ns=transition.checkpoint_ns "
+                    "WHERE transition.transition_id=? AND header.session_id=? AND header.thread_id=?",
+                    (transition.transition_id, *owner),
+                ).fetchone()
+                if inherited is None:
+                    raise ValueError("source-mismatch: 封存 rebuild 缺少精确 checkpoint source selection")
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_source_checkpoints(checkpoint_id) VALUES (?)", (inherited[0],),
+                )
+                predecessor_ids.add(inherited[1])
+            for predecessor_id in predecessor_ids - {None}:
+                # 精确前任只作封存 header 证据；-1 不展开正文，真实 producer 可升级到 0/1。
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,-1)",
+                    (predecessor_id,),
+                )
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) "
+                    "SELECT model_call_id FROM model_calls WHERE assembly_id=?",
+                    (predecessor_id,),
+                )
+            if expand_body == 1:
+                connection.execute(
+                    "INSERT OR IGNORE INTO fork_selected_activations(session_id,thread_id,activation_snapshot_id) "
                     "SELECT session_id,thread_id,activation_snapshot_id "
-                    "FROM resource_activation_assembly_bindings WHERE assembly_id=?", (assembly_id,),
-                ).fetchone()
-                if activation is not None:
-                    if activation[:2] != owner:
-                        raise ValueError("source-mismatch: assembly activation 的历史 owner 不一致")
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_activations "
-                        "(session_id,thread_id,activation_snapshot_id) VALUES (?,?,?)", activation,
-                    )
-                if expand_body and "_replay" not in manifest:
-                    # 本地 canonical 正文依赖由 seal 同事务写入的 selection 坐标定位。
-                    # 缺失行仍由 selected_items 的原 catalog 读取路径拒绝。
-                    rows = connection.execute(
-                        "SELECT selected.ref_id, item.item_id FROM context_assembly_selections selected "
-                        "LEFT JOIN item_catalog item ON item.item_sequence=selected.ref_item_sequence "
-                        "AND item.item_id=selected.ref_id AND item.source_revision=selected.source_revision "
-                        "AND item.payload_length=selected.content_length AND item.content_hash=selected.content_hash "
-                        "WHERE selected.assembly_id=? AND selected.ref_thread_id=? "
-                        "AND selected.ref_type='canonical_item' AND selected.included=1",
-                        (assembly_id, owner[1]),
-                    ).fetchall()
-                    if any(item_id is None for _, item_id in rows):
-                        raise ValueError("source-mismatch: 退役请求的 canonical 正文依赖缺失或定位不一致")
-                    connection.executemany(
-                        "INSERT OR IGNORE INTO fork_selected_items(item_id) VALUES (?)",
-                        ((ref_id,) for ref_id, _ in rows),
-                    )
-                included_sources = set()
-                for raw in manifest["selection"]:
-                    if not raw["included"]:
-                        continue
-                    if raw["ref"]["ref_type"] != "tool_set":
-                        entry = parse_context_selection_entry(raw)
-                        if entry.assembly_id != assembly_id:
-                            raise ValueError("source-mismatch: fork selection 不属于封存 assembly")
-                        if expand_body and isinstance(entry.ref, ContextRef):
-                            _include_context_ref(connection, entry.ref, read_inherited_items)
-                    if raw["detail_ref"] is not None:
-                        detail = DetailRef.from_dict(raw["detail_ref"])
-                        detail.require_owner(*owner, assembly_id)
-                        _include_detail(connection, detail)
-                    included_sources.add(raw["contribution_id"])
-                for raw in manifest["contributions"]:
-                    contribution = parse_contribution(raw)
-                    binding = contribution.source_binding
-                    if contribution.contribution_id in included_sources and binding is not None and binding.summary_result_ref is not None:
-                        _include_detail(connection, binding.summary_result_ref)
-                if detail_key is not None:
-                    _include_detail(connection, detail_ref_from_key(detail_key))
-                connection.execute(
-                    "UPDATE fork_selected_assemblies SET visited=1 WHERE assembly_id=?", (assembly_id,),
+                    "FROM resource_activation_assembly_bindings WHERE assembly_id=?",
+                    (assembly_id,),
                 )
-            for session_id, thread_id, snapshot_id in activations:
-                require_historical_scope(connection, session_id, thread_id)
-                activation = connection.execute(
-                    "SELECT lineage_detail_ref,parent_execution_snapshot_id,payload_retired FROM resource_activation_snapshots "
-                    "WHERE session_id=? AND thread_id=? AND activation_snapshot_id=?",
-                    (session_id, thread_id, snapshot_id),
-                ).fetchone()
-                if activation is None:
-                    raise ValueError("resource-activation-unavailable: 所需冻结 snapshot 缺失")
-                if not activation[2]:
-                    lineage = detail_ref_from_key(activation[0])
-                    lineage.require_owner(session_id, thread_id)
-                    _include_detail(connection, lineage)
-                if activation[1] is not None:
-                    connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_activations "
-                        "(session_id,thread_id,activation_snapshot_id) VALUES (?,?,?)",
-                        (session_id, thread_id, activation[1]),
-                    )
-                for (key,) in connection.execute(
-                    "SELECT detail_ref FROM resource_activation_bindings "
-                    "WHERE session_id=? AND thread_id=? AND activation_snapshot_id=? AND detail_ref IS NOT NULL",
-                    (session_id, thread_id, snapshot_id),
-                ):
-                    detail = detail_ref_from_key(key)
-                    detail.require_owner(session_id, thread_id)
+            if expand_body < 1 and "_replay" in manifest:
+                evidence = replay_evidence_ordinals(connection, assembly_id=assembly_id)
+                manifest, released = project_retired_snapshot(connection, manifest, evidence_ordinals=evidence)
+                connection.execute(
+                    "UPDATE fork_selected_assemblies SET retired_snapshot=?,evidence_ordinals=?,released_ordinals=? "
+                    "WHERE assembly_id=?",
+                    (pack_retired_manifest(manifest), json.dumps(sorted(evidence)), json.dumps(released), assembly_id),
+                )
+            included_sources = set()
+            for raw in manifest["selection"]:
+                if not raw["included"]:
+                    continue
+                if raw["ref"]["ref_type"] != "tool_set":
+                    entry = parse_context_selection_entry(raw)
+                    if entry.assembly_id != assembly_id:
+                        raise ValueError("source-mismatch: fork selection 不属于封存 assembly")
+                    if isinstance(entry.ref, ContextRef):
+                        _include_context_ref(connection, entry.ref, read_inherited_items)
+                if raw["detail_ref"] is not None:
+                    detail = DetailRef.from_dict(raw["detail_ref"])
+                    detail.require_owner(*owner, assembly_id)
                     _include_detail(connection, detail)
-                    # retry 的原正文 snapshot 是 backing；保留 lineage，不增加任何可见 item。
+                included_sources.add(raw["contribution_id"])
+            for raw in manifest["contributions"]:
+                contribution = parse_contribution(raw)
+                binding = contribution.source_binding
+                if contribution.contribution_id in included_sources and binding is not None and binding.summary_result_ref is not None:
+                    _include_detail(connection, binding.summary_result_ref)
+            if detail_key is not None:
+                _include_detail(connection, detail_ref_from_key(detail_key))
+            connection.execute(
+                "UPDATE fork_selected_assemblies SET visited=1 WHERE assembly_id=?", (assembly_id,),
+            )
+        for session_id, thread_id, snapshot_id, lineage_key, parent_id, retired in activations:
+            require_historical_scope(connection, session_id, thread_id)
+            if retired is None:
+                raise ValueError("resource-activation-unavailable: 所需冻结 snapshot 缺失")
+            detail_keys = []
+            inherited_snapshots = {parent_id} if parent_id is not None else set()
+            if not retired:
+                lineage = detail_ref_from_key(lineage_key)
+                lineage.require_owner(session_id, thread_id)
+                detail_keys.append((lineage_key,))
+            for (key,) in connection.execute(
+                "SELECT detail_ref FROM resource_activation_bindings "
+                "WHERE session_id=? AND thread_id=? AND activation_snapshot_id=? AND detail_ref IS NOT NULL",
+                (session_id, thread_id, snapshot_id),
+            ):
+                detail = detail_ref_from_key(key)
+                detail.require_owner(session_id, thread_id)
+                detail_keys.append((key,))
+                # retry 的原正文 snapshot 是 backing；保留 lineage，不增加任何可见 item。
+                if detail.assembly_id != RESOURCE_BODY_OWNER:
+                    inherited_snapshots.add(detail.assembly_id)
+            # SQLite key 已通过 canonical codec，按原键登记；同一正文来源 snapshot 只登记一次。
+            connection.executemany(
+                "INSERT OR IGNORE INTO fork_selected_details(detail_ref) VALUES (?)", detail_keys,
+            )
+            connection.executemany(
+                "INSERT OR IGNORE INTO fork_selected_activations "
+                "(session_id,thread_id,activation_snapshot_id) VALUES (?,?,?)",
+                ((session_id, thread_id, dependency) for dependency in sorted(inherited_snapshots)),
+            )
+            connection.execute(
+                "UPDATE fork_selected_activations SET visited=1 "
+                "WHERE session_id=? AND thread_id=? AND activation_snapshot_id=?",
+                (session_id, thread_id, snapshot_id),
+            )
+        detail_assemblies: set[str] = set()
+        for key, session_id, thread_id, assembly_id, availability, required, kind, raw, digest in details:
+            ref = detail_ref_from_key(key)
+            if (session_id, thread_id, assembly_id) != (ref.session_id, ref.thread_id, ref.assembly_id):
+                raise ValueError("detail-unavailable: typed 正文依赖缺少精确冻结 manifest")
+            owner = (session_id, thread_id)
+            if owner not in validated_scopes:
+                require_historical_scope(connection, *owner)
+                validated_scopes.add(owner)
+            detail_assemblies.add(assembly_id)
+            if availability == "available":
+                if not isinstance(raw, bytes):
+                    raise ValueError("detail-unavailable: 所需正文缺少 SQLite payload")
+                if "sha256:jcs:v1:" + sha256(raw).hexdigest() != digest:
+                    raise ValueError("source-mismatch: captured detail 与权威 manifest hash 不一致")
+                if kind == "compaction_result":
+                    value, _ = parse_detail_payload(raw, detail_ref=ref, committed_hash=digest)
+                    manifest = value["detail"]
+                    if not isinstance(manifest, dict):
+                        raise ValueError("source-mismatch: compaction result 必须携带冻结正文")
+                    dispatch = SealedContextDispatchRef.from_dict(manifest["dispatch_ref"])
+                    for output in manifest["output_refs"]:
+                        _include_context_ref(connection, parse_context_ref(output), read_inherited_items)
                     connection.execute(
-                        "INSERT OR IGNORE INTO fork_selected_activations "
-                        "(session_id,thread_id,activation_snapshot_id) VALUES (?,?,?)",
-                        (session_id, thread_id, detail.assembly_id),
+                        "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,0) "
+                        "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=MAX(expand_body,0),"
+                        "visited=CASE WHEN expand_body<0 THEN 0 ELSE visited END", (dispatch.assembly_id,),
                     )
-                connection.execute(
-                    "UPDATE fork_selected_activations SET visited=1 "
-                    "WHERE session_id=? AND thread_id=? AND activation_snapshot_id=?",
-                    (session_id, thread_id, snapshot_id),
-                )
-            for (key,) in details:
-                ref = detail_ref_from_key(key)
-                row = connection.execute(
-                    "SELECT availability,required,content_hash FROM context_plan_details WHERE detail_ref=?", (key,),
-                ).fetchone()
-                if row is None:
-                    raise ValueError("detail-unavailable: 所需正文缺少冻结 manifest")
-                if row[0] == "available":
-                    path = native_io_path(stage / detail_relative_path(ref).relative_to("rollout"))
-                    with _storage_io(path, "source-mismatch: fork detail 读取失败", "detail_copy", artifact="fork_source"):
-                        for candidate in (path.parent.parent, path.parent, path):
-                            if candidate.is_symlink():
-                                raise _storage_failure(
-                                    candidate, RuntimeError("source-mismatch: 冻结 detail 不能经过符号链接"),
-                                    "detail_copy", artifact="fork_source",
-                                )
-                        if not path.is_file():
-                            raise ValueError("detail-unavailable: 所需正文缺少捕获文件")
-                        raw = path.read_bytes()
-                    _value, record = parse_detail_payload(raw, detail_ref=ref)
-                    if record.content_hash != row[2]:
-                        raise ValueError("source-mismatch: captured detail 与权威 manifest hash 不一致")
-                    if write_detail is not None:
-                        write_detail(ref, raw)
-                    if record.detail_kind == "compaction_result":
-                        manifest = _value["detail"]
-                        dispatch = SealedContextDispatchRef.from_dict(manifest["dispatch_ref"])
-                        for value in manifest["output_refs"]:
-                            _include_context_ref(connection, parse_context_ref(value), read_inherited_items)
-                        connection.execute(
-                            "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,0) "
-                            "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=MAX(expand_body,0),"
-                            "visited=CASE WHEN expand_body<0 THEN 0 ELSE visited END", (dispatch.assembly_id,),
-                        )
-                elif row[1]:
-                    raise ValueError("detail-unavailable: required 正文依赖不可用")
-                connection.execute("UPDATE fork_selected_details SET visited=1 WHERE detail_ref=?", (key,))
+            elif required:
+                raise ValueError("detail-unavailable: required 正文依赖不可用")
+        if detail_assemblies:
+            connection.execute(
+                "INSERT OR IGNORE INTO fork_selected_assemblies(assembly_id) "
+                "SELECT assembly_id FROM context_assemblies WHERE assembly_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(detail_assemblies)),),
+            )
+        connection.executemany(
+            "UPDATE fork_selected_details SET visited=1 WHERE detail_ref=?", ((row[0],) for row in details),
+        )
     if connection.execute(
         "SELECT 1 FROM fork_selected_items selected LEFT JOIN item_catalog item "
         "ON item.item_id=selected.item_id WHERE item.item_id IS NULL LIMIT 1",
@@ -637,7 +614,9 @@ def _include_runtime_states(storage: RolloutStorage, connection: sqlite3.Connect
     return count
 
 
-def _include_pending_message_references(storage: RolloutStorage, connection: sqlite3.Connection) -> None:
+def _include_pending_message_references(
+    storage: RolloutStorage, connection: sqlite3.Connection, *, jsonl_path: Path,
+) -> None:
     session_id, thread_id = current_scope(connection)
     for row in connection.execute(
         "SELECT pending.task_id,pending.task_path,pending.write_index,pending.channel,pending.serializer_name,"
@@ -650,7 +629,7 @@ def _include_pending_message_references(storage: RolloutStorage, connection: sql
             continue
         references = PendingMessageReferences(
             storage, connection, session_id=session_id, thread_id=thread_id,
-            checkpoint_ns=row[10],
+            checkpoint_ns=row[10], jsonl_path=jsonl_path,
         )
 
         def include(reference, *, references=references):
@@ -669,26 +648,33 @@ def prune_view_prefix(
     """裁去必要集合之外的事实；selection 已由同一事务的 capture 内核固定。"""
     _prune_prefix_facts(connection)
     _copy_selected_jsonl(connection, stage)
-    details_root = native_io_path(stage / "context-plan-details")
-    if details_root.exists():
-        for directory, _subdirs, files in os.walk(details_root):
-            for name in files:
-                path = Path(directory) / name
-                key = detail_ref_key(DetailRef(
-                    storage_scope[0], storage_scope[1], path.parent.name, path.name,
-                )) if (storage_scope := _detail_file_owner(connection, path.parent.name, path.name)) else None
-                if key is None or connection.execute(
-                    "SELECT 1 FROM fork_selected_details WHERE detail_ref=?", (key,),
-                ).fetchone() is None:
-                    path.unlink()
 
 
-def _detail_file_owner(connection: sqlite3.Connection, assembly_id: str, detail_id: str) -> tuple[str, str] | None:
-    row = connection.execute(
-        "SELECT session_id,thread_id FROM context_plan_details WHERE assembly_id=? AND detail_id=?",
-        (assembly_id, detail_id),
-    ).fetchone()
-    return row
+def retire_prefix_replays(connection: sqlite3.Connection, *, database: Literal["main", "frozen"]) -> None:
+    """将只读来源算出的退役投影写入目标事实，同步释放草稿与失效详情引用。"""
+    assemblies = connection.execute(
+        f"SELECT assembly.assembly_id, assembly.seal_sequence, chosen.retired_snapshot, "
+        "chosen.evidence_ordinals, chosen.released_ordinals, plan.plan_creation_idempotency_key "
+        "FROM fork_selected_assemblies chosen "
+        f"CROSS JOIN {database}.context_assemblies assembly USING(assembly_id) "
+        "CROSS JOIN main.context_plans plan USING(assembly_id,session_id,thread_id,plan_id) "
+        "WHERE chosen.retired_snapshot IS NOT NULL",
+    ).fetchall()
+    retired_at = utc_now_text()
+    for assembly_id, seal, snapshot, evidence, released, plan_key in assemblies:
+        connection.execute(
+            f"UPDATE {database}.context_assemblies "
+            "SET snapshot_json=?,replay_retired_at=?,retired_plan_creation_key=? WHERE assembly_id=?",
+            (snapshot, retired_at, plan_key, assembly_id),
+        )
+        connection.execute(
+            f"DELETE FROM {database}.context_assembly_selection_uses WHERE seal_sequence=? "
+            "AND plan_ordinal NOT IN (SELECT value FROM json_each(?))", (seal, evidence),
+        )
+        connection.execute(
+            f"UPDATE {database}.context_assembly_selection_uses SET detail_ref=NULL WHERE seal_sequence=? "
+            "AND plan_ordinal IN (SELECT value FROM json_each(?))", (seal, released),
+        )
 
 
 def _prune_prefix_facts(connection: sqlite3.Connection) -> None:
@@ -733,7 +719,7 @@ def _prune_prefix_facts(connection: sqlite3.Connection) -> None:
         "DELETE FROM compaction_history_lines WHERE (checkpoint_ns,line_start) IN ("
         "SELECT checkpoint_ns,line_start FROM compaction_history_range_index WHERE item_sequence IS NULL)",
     )
-    for table in ("item_resource_references", "item_catalog", "reasoning_blocks"):
+    for table in ("item_resource_references", "item_tool_output_refs", "item_catalog", "reasoning_blocks"):
         connection.execute(
             f"DELETE FROM {table} WHERE item_id NOT IN (SELECT item_id FROM fork_selected_items)",
         )
@@ -761,6 +747,11 @@ def _prune_prefix_facts(connection: sqlite3.Connection) -> None:
     connection.execute(
         "DELETE FROM context_assemblies WHERE assembly_id NOT IN (SELECT assembly_id FROM fork_selected_assemblies)",
     )
+    retire_prefix_replays(connection, database="main")
+    connection.execute(
+        "DELETE FROM context_plans WHERE EXISTS (SELECT 1 FROM fork_selected_assemblies chosen "
+        "WHERE chosen.assembly_id=context_plans.assembly_id AND chosen.retired_snapshot IS NOT NULL)",
+    )
     for table in ("context_plan_seal_failures", "context_plans"):
         connection.execute(
             f"DELETE FROM {table} WHERE plan_id NOT IN (SELECT plan_id FROM fork_selected_plans)",
@@ -768,9 +759,8 @@ def _prune_prefix_facts(connection: sqlite3.Connection) -> None:
     connection.execute(
         "UPDATE context_assemblies AS assembly SET activation_snapshot_id=NULL "
         "WHERE activation_snapshot_id IS NOT NULL AND NOT EXISTS ("
-        "SELECT 1 FROM fork_selected_activations selected "
-        "WHERE selected.session_id=assembly.session_id AND selected.thread_id=assembly.thread_id "
-        "AND selected.activation_snapshot_id=assembly.activation_snapshot_id)",
+        "SELECT 1 FROM fork_selected_assemblies selected "
+        "WHERE selected.assembly_id=assembly.assembly_id AND selected.expand_body=1)",
     )
     for table in ("resource_activation_bindings", "resource_activation_snapshots"):
         connection.execute(
@@ -818,38 +808,39 @@ def _prune_prefix_facts(connection: sqlite3.Connection) -> None:
 
 def _copy_selected_jsonl(
     connection: sqlite3.Connection, stage: Path, *,
-    spool: BinaryIO | None = None, database: Literal["main", "frozen"] = "main",
-) -> str:
+    source: Path | None = None, database: Literal["main", "frozen"] = "main",
+    export_ranges: bool = False,
+) -> int:
     target = stage / "rollout.jsonl"
-    destination = stage / ".prefix.jsonl"
-    connection.execute(
-        load_sql(__package__, "migrations/fork_item_offsets.sql"),
-    )
+    destination = target if source is not None else stage / ".prefix.jsonl"
+    connection.execute(load_sql(__package__, "migrations/fork_item_offsets.sql"))
     cursor = connection.execute(
-        "SELECT item.jsonl_offset,item.jsonl_length," + ("selected.spool_offset" if spool is not None else "item.jsonl_offset")
-        + f" FROM {database}.item_catalog item "
-        + ("JOIN temp.fork_selected_items selected USING(item_id) " if spool is not None else "")
-        + "ORDER BY item.item_sequence",
+        f"SELECT jsonl_offset,jsonl_length FROM {database}.item_catalog ORDER BY item_sequence",
     )
-    digest = hashlib.sha256()
-    with (target.open("rb") if spool is None else nullcontext(spool)) as reader, destination.open("xb") as writer:
+    size = 0
+    with (source or target).open("rb", buffering=0) as reader, (
+        nullcontext() if export_ranges else destination.open("xb")
+    ) as writer:
         while rows := cursor.fetchmany(_BATCH_SIZE):
-            for offset, length, read_offset in rows:
-                new_offset = writer.tell()
-                reader.seek(read_offset)
-                remaining = length
-                while remaining:
-                    chunk = reader.read(min(remaining, _BUFFER_SIZE))
-                    if not chunk:
-                        raise ValueError("source-mismatch: captured canonical locator 短读")
-                    writer.write(chunk)
-                    digest.update(chunk)
-                    remaining -= len(chunk)
-                connection.execute(
-                    "INSERT INTO fork_item_offsets VALUES (?,?,?,?)",
-                    (offset, offset + length, new_offset, writer.tell()),
-                )
-        size = writer.tell()
+            offsets = []
+            for offset, length in rows:
+                new_offset = size
+                if writer is not None:
+                    reader.seek(offset)
+                    remaining = length
+                    while remaining:
+                        chunk = reader.read(min(remaining, _BUFFER_SIZE))
+                        if not chunk:
+                            raise ValueError("source-mismatch: captured canonical locator 短读")
+                        writer.write(chunk)
+                        remaining -= len(chunk)
+                size += length
+                offsets.append((offset, offset + length, new_offset, size))
+            connection.executemany("INSERT INTO fork_item_offsets VALUES (?,?,?,?)", offsets)
+    if export_ranges:
+        connection.execute(load_sql(__package__, "migrations/fork_export_extents.sql"))
+        connection.execute("INSERT INTO frozen.fork_export_extents "
+                           "SELECT new_offset,old_offset,old_end-old_offset FROM fork_item_offsets")
     # 捕获与安装均在各自的发布边界统一同步最终制品。
     for table in ("messages", "item_catalog"):
         connection.execute(
@@ -871,8 +862,9 @@ def _copy_selected_jsonl(
         f"last_message_sequence=COALESCE((SELECT MAX(message_sequence) FROM {database}.messages),0),"
         f"last_commit_id=(SELECT MAX(commit_id) FROM {database}.storage_commits) WHERE singleton_id=1", (size,),
     )
-    destination.replace(target)
-    return digest.hexdigest()
+    if not export_ranges and source is None:
+        destination.replace(target)
+    return size
 
 
 __all__ = ["prune_view_prefix", "select_view_prefix"]

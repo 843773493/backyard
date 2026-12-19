@@ -272,7 +272,11 @@ class ContextAssemblySnapshot:
                     if not entry.included and registered_tool is not None
                     else registered_tool
                 )
-                if (entry.included or registered_tool is not None) and expected_ref != entry.ref:
+                if (
+                    (entry.included or registered_tool is not None)
+                    and expected_ref is not entry.ref
+                    and expected_ref != entry.ref
+                ):
                     raise ItemSchemaError("selection ToolSetRef manifest 不一致")
                 continue
             if ref_registry.get(selection_ref_identity(entry.ref)) != entry.ref:
@@ -432,7 +436,7 @@ class ContextAssemblySnapshot:
             plan_id=self.plan_id,
             refs=self.refs,
             contributions=self.contributions,
-            tool_snapshot=self.tool_snapshot,
+            tool_snapshot=object.__getattribute__(self, "tool_snapshot"),
             history_view_revision=self.history_view_revision,
             source_overlay_epoch=self.source_overlay_epoch,
             compiler_version=self.compiler_version,
@@ -460,7 +464,7 @@ class ContextAssemblySnapshot:
             projector_id=self.projector_id,
             projector_version=self.projector_version,
             target_format=self.target_format,
-            wire_request=self.request_hash_preimage,
+            wire_request=object.__getattribute__(self, "request_hash_preimage"),
             recomputed_plan_hash=expected_plan_hash,
         ))
         if self.request_hash != expected_request_hash:

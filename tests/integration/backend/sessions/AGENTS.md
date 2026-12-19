@@ -2,7 +2,7 @@
 
 存放 Session、Job、模型协议和配置迁移之间的集成测试。
 
-`tool_discovery/` 验证发现工具在发布、冻结、封存和恢复之间的合同；完整 Agent/模型执行场景继续由 `test_tool_definition_recovery.py` 验证。
+`tool_discovery/` 验证目录发布、调用冻结和搜索结果物化；`test_tool_definition_recovery.py` 通过真实 Runner 验证压缩、旧目录回收、分支和回退。
 
 ## 可修改内容
 

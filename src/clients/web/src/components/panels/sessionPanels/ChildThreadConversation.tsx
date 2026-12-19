@@ -8,7 +8,7 @@ import type { ExecutionItemReference } from "../../../state/session/internalExec
 import type { ChildThreadHistoryPage } from "../../../state/session/childThreadHistory";
 import type { ChildThreadSummary, TurnDetail } from "../../../types/backend";
 import type { useInlineThreadConversation } from "../../../hooks/session/useInlineThreadConversation";
-import type { ChatTurnHandlers } from "../../chat/turn/types";
+import type { SessionForkSourceSelection } from "../../../types/frontend";
 import { conversationRequestUsage } from "../../../state/tokenUsage";
 import { conversationFromTurn } from "../../../state/conversations/turnProjection";
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
@@ -29,11 +29,7 @@ import { ForkOriginActions } from "../../chat/ForkOriginActions";
 import { executionStatusLabel } from "../../chat/turn/executionStatusLabel";
 
 type Conversation = ReturnType<typeof useInlineThreadConversation>;
-type ChatTurnForkPoint = Parameters<NonNullable<ChatTurnHandlers["onForkConversation"]>>[0];
-export type ChildThreadForkPoint = Partial<Pick<ChatTurnForkPoint,
-  "sourceViewId" | "sourceViewRevision" | "turnId" | "itemId" | "groupItemIds" | "quickDestination">>;
-
-type ForkPoint = (point: ChildThreadForkPoint) => void;
+type ForkPoint = (point: SessionForkSourceSelection) => void;
 
 function ChildUserMessage({ message, turn, conversation, onFork, media }: {
   message: NonNullable<TurnDetail["user_messages"]>[number]; turn: TurnDetail; conversation: ReturnType<typeof conversationFromTurn>; onFork?: ForkPoint; media: Conversation["media"];
@@ -123,14 +119,15 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
 });
 
 /** Thread 编辑器右侧资源区内嵌的精确 Thread 对话。 */
-export default function ChildThreadConversation({ thread, conversation, onFork }: { thread: ChildThreadSummary; conversation: Conversation; onFork?: ForkPoint }) {
+export default function ChildThreadConversation({ thread, conversation, onFork }: { thread: ChildThreadSummary; conversation: Conversation; onFork?: (threadId: string, point: SessionForkSourceSelection) => void }) {
+  const fork = onFork ? (point: SessionForkSourceSelection) => onFork(thread.thread_id, point) : undefined;
   const { snapshot } = conversation;
   const page = snapshot[snapshot.view];
   const showMenu = useContext(ChatItemMenuContext);
   const canReport = !!thread.report_turn_id && !!thread.report_status && thread.report_status !== "unknown";
   const secondary = [
     { id: "report", label: t("child.viewReport"), enabled: canReport, run: () => conversation.openReport() },
-    ...(onFork ? [{ id: "fork", label: t("child.fork"), enabled: true, run: () => onFork({}) }] : []),
+    ...(fork ? [{ id: "fork", label: t("child.fork"), enabled: true, run: () => fork({}) }] : []),
   ];
   const sendDisabled = conversation.submitBlocked !== null || snapshot.sending || !snapshot.draft.trim();
   return (
@@ -154,7 +151,7 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
         {page?.has_before ? <button type="button" onClick={() => void conversation.loadEarlier()} disabled={snapshot.loading}>{t("child.earlier")}</button> : null}
       </div>
       <ChatItemOwnerContext.Provider value={conversation.owner}>
-        <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={onFork}
+        <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={fork}
           media={conversation.media}
           report={snapshot.view === "report"}
           scopeKey={JSON.stringify([conversation.owner, snapshot.view])} retainBodies={conversation.retainExecutionBodies}

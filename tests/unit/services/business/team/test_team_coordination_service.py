@@ -26,6 +26,53 @@ class BoardStore:
         self.events = []
         self.commits = []
 
+    @contextmanager
+    def control(self, session_id, *, read_only=False):
+        assert session_id == "ses_owner"
+        yield self
+
+    def collaboration_fanout_for_event(self, event_id):
+        for index, event in enumerate(self.events, 1):
+            if event.event_id == event_id:
+                _, wakeup = self.commits[index - 1]
+                frozen = event.model_dump(mode="json")
+                frozen["payload"]["archive_boundary"] = [0, 0]
+                return SimpleNamespace(ledger_revision=index, payload_json=json.dumps({"event": frozen}),
+                                       wakeup_json=json.dumps(wakeup))
+        return None
+
+    def team_member_revision(self, team_id, child_thread_id):
+        for member in self.list_team_memberships():
+            if (member["team_id"], member["child_thread_id"]) == (team_id, child_thread_id):
+                return member["registered_revision"]
+        raise PermissionError(child_thread_id)
+
+    def list_team_memberships(self, *, include_instructions=False):
+        members = {}
+        for revision, event in enumerate(self.events, 1):
+            if event.type == "member.joined":
+                child = event.payload["thread_id"]
+                members[child] = {"delegation_id": None, "child_thread_id": child, "team_id": event.team_id,
+                                  "registered_revision": revision, "registered_at": event.created_at,
+                                  "role": event.payload.get("role", "member"),
+                                  "work_mode": event.payload.get("work_mode", "write"),
+                                  "instructions": event.payload.get("instructions", "")}
+            elif event.type == "member.left":
+                members.pop(event.payload["thread_id"])
+        return list(members.values())
+
+    def collaboration_assignment_revision(self, team_id, task_id):
+        return next(index for index, event in enumerate(self.events, start=1)
+                    if event.team_id == team_id and event.type == "task.assigned" and event.payload["task_id"] == task_id)
+
+    def collaboration_assignment_has_membership(self, team_id, task_id, thread_id):
+        revision = self.collaboration_assignment_revision(team_id, task_id)
+        return any(member["team_id"] == team_id and member["child_thread_id"] == thread_id
+                   and member["registered_revision"] <= revision for member in self.list_team_memberships())
+
+    def read_transaction(self):
+        return nullcontext()
+
     async def commit(self, board, event, *, wakeup=None):
         board = board.model_copy(update={"members": [], "recent_events": []})
         self.boards[(board.session_id, board.team_id)] = board
@@ -49,10 +96,8 @@ class BoardStore:
 
 
 class Factory:
-    def __init__(self, store):
-        self.store = store
+    def __init__(self):
         self.created = {}
-        self.control_store = self
 
     @contextmanager
     def for_owner_session(self, session_id, *, read_only=False):
@@ -68,47 +113,6 @@ class Factory:
         assert session_id == "ses_owner"
         assert thread_id == "thr_main" or any(row.child_thread_id == thread_id for row in self.created.values())
 
-    def collaboration_fanout_for_event(self, event_id):
-        for index, event in enumerate(self.store.events, 1):
-            if event.event_id == event_id:
-                _, wakeup = self.store.commits[index - 1]
-                frozen = event.model_dump(mode="json")
-                frozen["payload"]["archive_boundary"] = [0, 0]
-                return SimpleNamespace(ledger_revision=index, payload_json=json.dumps({"event": frozen}),
-                                       wakeup_json=json.dumps(wakeup))
-        return None
-
-    def team_member_revision(self, team_id, child_thread_id):
-        for member in self.list_team_memberships():
-            if (member["team_id"], member["child_thread_id"]) == (team_id, child_thread_id):
-                return member["registered_revision"]
-        raise PermissionError(child_thread_id)
-
-    def list_team_memberships(self, *, include_instructions=False):
-        members = {}
-        for revision, event in enumerate(self.store.events, 1):
-            if event.type == "member.joined":
-                child = event.payload["thread_id"]
-                members[child] = {"delegation_id": None, "child_thread_id": child, "team_id": event.team_id,
-                                  "registered_revision": revision, "registered_at": event.created_at,
-                                  "role": event.payload.get("role", "member"),
-                                  "work_mode": event.payload.get("work_mode", "write"),
-                                  "instructions": event.payload.get("instructions", "")}
-            elif event.type == "member.left":
-                members.pop(event.payload["thread_id"])
-        return list(members.values())
-
-    def collaboration_assignment_revision(self, team_id, task_id):
-        return next(index for index, event in enumerate(self.store.events, start=1)
-                    if event.team_id == team_id and event.type == "task.assigned" and event.payload["task_id"] == task_id)
-
-    def collaboration_assignment_has_membership(self, team_id, task_id, thread_id):
-        revision = self.collaboration_assignment_revision(team_id, task_id)
-        return any(member["team_id"] == team_id and member["child_thread_id"] == thread_id
-                   and member["registered_revision"] <= revision for member in self.list_team_memberships())
-
-    def read_transaction(self):
-        return nullcontext()
 
 class Jobs:
     async def run_session_preparation(self, _session_id, operation, **_options):
@@ -160,7 +164,7 @@ def dispatch_receipt(thread_id, job_id):
 @pytest.fixture
 def team_case():
     store = BoardStore()
-    factory = Factory(store)
+    factory = Factory()
     fanout = Fanout(store)
     service = TeamCoordinationService(store=store, session_service=Sessions(), fanout=fanout,
                                       thread_creation_factory=factory,
@@ -248,7 +252,7 @@ async def test_list_teams_reads_member_ledger_once_and_filters_other_teams(
 ):
     first_board, first_member = await create_reviewer(team_case)
     await create_reviewer(team_case)
-    list_members = team_case.factory.list_team_memberships
+    list_members = team_case.store.list_team_memberships
     list_member_calls = 0
 
     def count_member_reads(*, include_instructions=False):
@@ -256,7 +260,7 @@ async def test_list_teams_reads_member_ledger_once_and_filters_other_teams(
         list_member_calls += 1
         return list_members(include_instructions=include_instructions)
 
-    monkeypatch.setattr(team_case.factory, "list_team_memberships", count_member_reads)
+    monkeypatch.setattr(team_case.store, "list_team_memberships", count_member_reads)
 
     listed = await team_case.service.list_teams(
         requester_session_id="ses_owner",

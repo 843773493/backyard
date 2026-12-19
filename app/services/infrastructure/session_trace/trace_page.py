@@ -143,28 +143,29 @@ def read_trace_event_page(
     bytes_read = 0
     scope = " AND thread_id=?" if thread_id is not None else ""
     if connection is not None:
-        parameters = (before, thread_id, limit) if thread_id is not None else (before, limit)
-        boundaries = connection.execute(
+        scope_parameters = () if thread_id is None else (thread_id,)
+        oldest_start = None
+        for start, end in connection.execute(
             f"SELECT start,end FROM trace_events WHERE start<?{scope} ORDER BY start DESC LIMIT ?",
-            parameters,
-        )
-        for start, end in boundaries:
+            (before, *scope_parameters, limit),
+        ):
             if bytes_read + end - start > max_bytes:
-                if not selected:
+                if oldest_start is None:
                     raise TracePageBudgetExceededError(
                         f"Trace 单事件超过诊断页读取预算: max_bytes={max_bytes}"
                     )
                 break
-            raw = (
-                connection.execute(
-                    "SELECT raw FROM trace_events WHERE start=?", (start,)
+            oldest_start = start
+            bytes_read += end - start
+        if oldest_start is not None:
+            # 正文范围由前一条索引读取限定，超预算的事件不触发正文读取。
+            selected = [
+                parse_trace_record(session_id, start, end, raw)
+                for start, end, raw in connection.execute(
+                    f"SELECT start,end,CAST(raw AS BLOB) FROM trace_events WHERE start>=? AND start<?{scope} ORDER BY start",
+                    (oldest_start, before, *scope_parameters),
                 )
-                .fetchone()[0]
-                .encode("utf-8")
-            )
-            selected.append(parse_trace_record(session_id, start, end, raw))
-            bytes_read += len(raw)
-    selected.reverse()
+            ]
     oldest = selected[0] if selected else None
     has_more = bool(oldest is not None and connection is not None and connection.execute(
         f"SELECT 1 FROM trace_events WHERE start<?{scope} LIMIT 1",

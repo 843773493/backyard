@@ -44,6 +44,7 @@ from app.domain.itemized.plans.contributions import (
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.mcp.extension_catalog import MCP_GUIDANCE_SOURCE_ID
+from app.services.infrastructure.mcp.tool_definitions import is_definition_resource_id
 from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
     MEMORY_CONTEXT_SOURCE,
 )
@@ -54,9 +55,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
     ContextSourceSnapshot,
     PendingContextSourceBatch,
     source_delta_id,
-)
-from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
-    is_tool_definition_source,
 )
 from app.services.mapping.itemized.prefix_frames import project_canonical_prefix_frames
 
@@ -527,7 +525,7 @@ def compile_prefix_context(
             kept_refs, kept_blocks = [], []
             for index, ref in enumerate(frame.item_refs):
                 identity = ref.source_identity
-                if (is_tool_definition_source(identity)
+                if (is_definition_resource_id(identity)
                         or identity in deselected_source_ids
                         or identity in RETIRED_INSTRUCTION_SOURCE_IDS
                         or identity in skill_cutoffs and frame.ordinal < skill_cutoffs[identity]

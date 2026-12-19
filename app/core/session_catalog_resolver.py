@@ -53,6 +53,7 @@ from app.core.session_catalog_store.contracts import CatalogTransactionHook
 from app.core.session_catalog_store.queries import CatalogReadRange
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
+from app.core.session_control_store.access import SessionControlAccess
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import (
     NavigationTopologyGate,
@@ -163,6 +164,7 @@ class SessionCatalogPathResolver:
                 f"resolver={self.sessions_root}, store={store.sessions_root}"
             )
         self._store = store
+        self.control_access = SessionControlAccess(self.resolve_session_control_path)
         self._workspace_id = workspace_id
         self._delete_service = delete_service
         self._topology_gate = NavigationTopologyGate(self.sessions_root)

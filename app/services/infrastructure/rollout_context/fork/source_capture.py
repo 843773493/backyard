@@ -10,6 +10,7 @@ import sqlite3
 from contextlib import closing, nullcontext
 from dataclasses import asdict
 from pathlib import Path
+from stat import S_ISREG
 
 from app.core.filesystem import fsync_directory, fsync_file, native_io_path
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
@@ -20,7 +21,10 @@ from app.domain.session_catalog import (
     ForkSourceCaptureRecord,
     fork_source_capture_relative_locator,
 )
-from app.schemas.internal_v2.session_fork_transfer import ForkSourceCaptureDTO
+from app.schemas.internal_v2.session_fork_transfer import (
+    ForkSourceCaptureDTO,
+    is_fork_rollout_body,
+)
 from app.services.infrastructure.attachment_blob_catalog.blob_identity import (
     digest_for_blob_id,
 )
@@ -33,12 +37,14 @@ from app.services.infrastructure.attachment_blob_catalog.records import (
     attachment_snapshot_from_payload,
 )
 from app.services.infrastructure.rollout_context.fork.source_snapshot import (
+    EXPORT_ROLLOUT_SOURCES,
     PREFIX_CONTROL_NAME,
     ForkRolloutSourceSnapshot,
     ForkSnapshotFile,
     ForkSourceSnapshot,
     _file_sha256,
     _tree_manifest,
+    sync_capture_files,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import _storage_io
 
@@ -81,9 +87,10 @@ def publish_captured_snapshot(
     record: ForkSourceCaptureRecord, snapshot: ForkSourceSnapshot, *, export: bool,
 ) -> str:
     """source guard 内写 marker；所有快照 bytes fsync 后原子 rename 并 fsync 目录。"""
-    _verify_attachment_files(snapshot)
+    verify_fork_attachment_files(snapshot, captured_root=snapshot.captured_root)
     payload = {
-        "schema": "source-copy-snapshot:v5", "state": "captured",
+        "schema": "source-copy-snapshot:v6" if snapshot.rollout.selected_prefix else "source-copy-snapshot:v5",
+        "state": "captured",
         "source_point": snapshot.source_point.model_dump(),
         "copy_operation_id": record.copy_operation_id, "preimage_hash": record.preimage_hash,
         "source_snapshot_id": record.snapshot_id, "snapshot_sha256": snapshot.snapshot_sha256,
@@ -103,9 +110,6 @@ def publish_captured_snapshot(
     payload["claim_manifest_sha256"] = hashlib.sha256(canonical_json_bytes(payload["claim_ids"])).hexdigest()
     root = snapshot.captured_root.parent
 
-    def fail_walk(error: OSError) -> None:
-        raise error
-
     with _storage_io(root, "fork capture 发布失败", "publication", artifact="fork_capture"):
         index = native_io_path(root / TRANSFER_INDEX_NAME)
         if export:
@@ -116,31 +120,52 @@ def publish_captured_snapshot(
             if connection is not None:
                 connection.execute(load_sql(__package__, "migrations/transfer_file_index.sql"))
             ordinal = 0
-            for directory, directories, names in os.walk(native_io_path(root), onerror=fail_walk):
-                directories.sort()
-                for name in directories:
-                    if (Path(directory) / name).is_symlink():
-                        raise RuntimeError("fork captured snapshot 含符号链接目录")
-                for name in sorted(names):
-                    path = Path(directory) / name
-                    if path.parent == index.parent:
-                        # 根目录仅存发布证明。其它正文都位于被冻结的 Session 下。
-                        if not export or name not in {TRANSFER_INDEX_NAME, TRANSFER_INDEX_NAME + "-journal"}:
-                            raise RuntimeError("fork captured snapshot 根目录含未登记文件")
-                        continue
-                    if path.is_symlink() or not path.is_file():
-                        raise RuntimeError("fork captured snapshot 含非普通文件")
-                    fsync_file(path)
-                    if connection is not None:
-                        connection.execute(
-                            "INSERT INTO transfer_files VALUES (?,?,?)",
-                            (ordinal, path.relative_to(index.parent).as_posix(), path.stat().st_size),
-                        )
-                        ordinal += 1
-                # captured.json 的原子替换会同步根目录。其它目录在发布前同步。
-                if Path(directory) != index.parent:
-                    fsync_directory(Path(directory))
+            pins = native_io_path(snapshot.captured_root / EXPORT_ROLLOUT_SOURCES)
+            files_to_sync: list[Path] = []
+            directories_to_sync: list[Path] = []
+            pending = [index.parent]
+            while pending:
+                directory = pending.pop()
+                children: list[Path] = []
+                with os.scandir(directory) as entries:
+                    for entry in sorted(entries, key=lambda entry: entry.name) if export else entries:
+                        path = directory / entry.name
+                        if entry.is_dir(follow_symlinks=False):
+                            children.append(path)
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            if entry.is_symlink():
+                                raise RuntimeError("fork captured snapshot 含符号链接目录或文件")
+                            raise RuntimeError("fork captured snapshot 含非普通文件")
+                        if directory == index.parent:
+                            # 根目录仅存发布证明。正文位于冻结的 Session 下。
+                            if not export or entry.name not in {TRANSFER_INDEX_NAME, TRANSFER_INDEX_NAME + "-journal"}:
+                                raise RuntimeError("fork captured snapshot 根目录含未登记文件")
+                            continue
+                        if path.is_relative_to(pins):
+                            continue
+                        files_to_sync.append(path)
+                        if connection is not None:
+                            connection.execute(
+                                "INSERT INTO transfer_files VALUES (?,?,?)",
+                                (ordinal, path.relative_to(index.parent).as_posix(),
+                                 entry.stat(follow_symlinks=False).st_size),
+                            )
+                            ordinal += 1
+                pending.extend(reversed(children))
+                # captured.json 的原子替换会同步根目录。
+                if directory != index.parent:
+                    directories_to_sync.append(directory)
+            sync_capture_files(files_to_sync)
+            for directory in reversed(directories_to_sync):
+                fsync_directory(directory)
             if connection is not None:
+                for body in snapshot.rollout.files:
+                    if body.sha256 is None and (pins / body.relative_path).is_file():
+                        connection.execute("INSERT INTO transfer_files VALUES (?,?,?)", (
+                            ordinal, f"{record.source_session_id}/rollout/{body.relative_path}", body.size_bytes,
+                        ))
+                        ordinal += 1
                 connection.executemany(
                     "INSERT INTO transfer_files VALUES (?,?,NULL)",
                     ((ordinal, TRANSFER_INDEX_NAME), (ordinal + 1, "captured.json")),
@@ -179,7 +204,11 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
         encoded = marker.read_bytes()
     marker_hash = hashlib.sha256(encoded).hexdigest()
     raw = json.loads(encoded)
-    if canonical_json_bytes(raw) != encoded or raw["schema"] not in {"source-copy-snapshot:v2", "source-copy-snapshot:v3", "source-copy-snapshot:v4", "source-copy-snapshot:v5"} or (
+    schema = raw["schema"]
+    if canonical_json_bytes(raw) != encoded or schema not in {
+        "source-copy-snapshot:v2", "source-copy-snapshot:v3", "source-copy-snapshot:v4",
+        "source-copy-snapshot:v5", "source-copy-snapshot:v6",
+    } or (
         raw["state"], raw["copy_operation_id"], raw["preimage_hash"], raw["source_snapshot_id"],
     ) != ("captured", record.copy_operation_id, record.preimage_hash, record.snapshot_id):
         raise RuntimeError("fork captured marker identity/preimage 冲突")
@@ -199,7 +228,22 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
     ):
         raise RuntimeError("fork captured rollout manifest/owner 不一致")
     files = tuple(ForkSnapshotFile(**item) for item in rollout["files"])
-    current_files = _tree_manifest(captured_root / "rollout")
+    if any(file.sha256 is None and (
+        schema != "source-copy-snapshot:v6" or not is_fork_rollout_body(file.relative_path)
+    ) for file in files):
+        raise RuntimeError("fork capture 含非法的无摘要文件")
+    current_files = _tree_manifest(captured_root / "rollout", size_only=frozenset(
+        file.relative_path for file in files if file.sha256 is None
+    ))
+    pins = native_io_path(captured_root / EXPORT_ROLLOUT_SOURCES)
+    if pins.exists():
+        if raw.get("transfer_index_sha256") is None or pins.is_symlink():
+            raise RuntimeError("fork captured rollout 源导出文件不合法")
+        relative = {file.relative_path: file for file in files if file.sha256 is None}
+        exported = tuple(relative[file.relative_path] for file in _tree_manifest(
+            pins, size_only=frozenset(relative),
+        ))
+        current_files = tuple(sorted((*current_files, *exported), key=lambda file: file.relative_path))
     if current_files != files:
         frozen = {item.relative_path: (item.size_bytes, item.sha256) for item in files}
         current = {item.relative_path: (item.size_bytes, item.sha256) for item in current_files}
@@ -230,7 +274,8 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
             for name in (CONTROL_DATABASE_NAME, CONTROL_DATABASE_NAME + "-wal", CONTROL_DATABASE_NAME + "-journal"):
                 path = native_io_path(captured_root / name)
                 if path.exists():
-                    if path.is_symlink() or not path.is_file():
+                    info = path.lstat()
+                    if not S_ISREG(info.st_mode):
                         raise RuntimeError("fork captured session-control 含非普通文件")
                     digest.update(name.encode())
                     with path.open("rb") as stream:
@@ -250,13 +295,13 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
         ),
         attachments=tuple(attachment_snapshot_from_payload(item) for item in raw["attachments"]),
         # 旧格式只消费显式迁移后 journal 的原冻结坐标，不读取 live source。
-        source_point=ForkCapturedPoint.model_validate(raw["source_point"]) if raw["schema"] == "source-copy-snapshot:v5" else record.captured_point,
+        source_point=ForkCapturedPoint.model_validate(raw["source_point"]) if schema in {"source-copy-snapshot:v5", "source-copy-snapshot:v6"} else record.captured_point,
     )
     if record.source_point_json is not None and record.captured_point != snapshot.source_point:
         raise RuntimeError("fork captured marker 的 source point 与 journal 不一致")
     # v2 仅保留旧封存载荷的读取，不从 live owner 补造其缺少的冻结文件。
     if raw["schema"] != "source-copy-snapshot:v2":
-        _verify_attachment_files(snapshot)
+        verify_fork_attachment_files(snapshot, captured_root=snapshot.captured_root)
     claim_ids = sorted(item.claim_id for item in snapshot.attachments if item.claim_id is not None)
     if claim_ids != raw["claim_ids"] or hashlib.sha256(canonical_json_bytes(claim_ids)).hexdigest() != raw["claim_manifest_sha256"] or (
         snapshot.snapshot_sha256 != raw["snapshot_sha256"] or record.snapshot_sha256 not in {None, snapshot.snapshot_sha256}
@@ -265,24 +310,24 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
     return snapshot, marker_hash
 
 
-def _verify_attachment_files(snapshot: ForkSourceSnapshot) -> None:
+def verify_fork_attachment_files(snapshot: ForkSourceSnapshot, *, captured_root: Path) -> None:
     """复制所需正文纳入原 capture，完整集合与原冻结 digest/length 必须一致。"""
     expected: dict[str, ForkSnapshotFile] = {}
-    root = snapshot.captured_root / "attachment-files"
+    root = captured_root / "attachment-files"
     with _storage_io(root, "fork capture 附件检查失败", "attachment_inspection", artifact="fork_capture"):
         for attachment in snapshot.attachments:
             if attachment.availability != "available" or attachment.target_action != "copy_snapshot":
                 continue
             if isinstance(attachment, ForkAttachmentDirectorySnapshot):
                 for file in attachment.files:
-                    path = resolve_captured_directory_file(snapshot.captured_root, attachment.source_attachment_id, file.relative_path)
+                    path = resolve_captured_directory_file(captured_root, attachment.source_attachment_id, file.relative_path)
                     key = path.relative_to(root).as_posix()
                     row = ForkSnapshotFile(key, file.length, file.digest.removeprefix("sha256:"))
                     if key in expected and expected[key] != row:
                         raise RuntimeError("fork 附件目录同一文件对应不同冻结版本")
                     expected[key] = row
                 continue
-            path = resolve_captured_attachment(snapshot.captured_root, attachment.blob_id)
+            path = resolve_captured_attachment(captured_root, attachment.blob_id)
             if digest_for_blob_id(attachment.blob_id) != attachment.digest:
                 raise RuntimeError("fork 附件冻结身份与 digest 不一致")
             row = ForkSnapshotFile(path.name, attachment.length, attachment.digest.removeprefix("sha256:"))

@@ -1,18 +1,16 @@
-"""真实 Runner 发现、压缩、冷读与 fork；不替产品写入关键历史。"""
+"""真实 Runner 的搜索结果、旧目录回收和独立分支。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import MessageReplayRequest
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
-)
-from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
-    definition_source_values,
 )
 from app.testing.model_stream.assets import chat_completion_frames
 from tests.integration.backend.sessions import test_thread_runtime_runner as runner
@@ -43,7 +41,7 @@ def _reply(content: str, *, tool: str | None = None, arguments: dict[str, object
     return chunks
 
 
-async def test_discovered_definition_survives_real_compaction_cold_read_and_fork(
+async def test_search_history_releases_old_catalog_and_can_fork_after_compaction(
     runtime_case, runner_compaction_gateway_context, gateway_skill_publication, fork_deadlines,
 ):
     case = runtime_case
@@ -70,38 +68,102 @@ async def test_discovered_definition_survives_real_compaction_cold_read_and_fork
         await runner._complete_job(case, session, thread, timeout_seconds=25)
     phase = "discover"
     discovery_admission = await runner._complete_job(case, session, thread, timeout_seconds=35)
-    assert not tuple(definition_source_values(case.model_dispatches[-1].snapshot))
+    assert not any(source.source_kind == "extension_tool_definition"
+                   for source in case.model_dispatches[-1].snapshot.contributions)
     result, = [message for message in case.model_requests[-1]["messages"]
                if message.get("role") == "tool" and message.get("tool_call_id") == "definition-search_tools"]
     entry, = json.loads(result["content"])["results"]
     assert entry["tool_id"] == target and entry["schema_state"] == "inline_complete"
-    original = entry["provenance"]
+    old_activation = entry["provenance"]["activation_snapshot_id"]
     phase = "history"
     for _ in range(2):
         await runner._complete_job(case, session, thread, timeout_seconds=25)
     phase = "compact"
     await runner._complete_job(case, session, thread, timeout_seconds=40)
-    snapshot = case.model_dispatches[-1].snapshot
-    assert snapshot.seal_binding.prefix.state.epoch.reason.value == "compaction"
-    restored, = [value for value, _ in definition_source_values(snapshot) if value.status == "available"]
-    assert restored.tool_id == target
-    assert restored.definition is not None
-    assert restored.definition.input_schema == entry["input_schema"]
-    assert restored.definition.provenance.model_dump() == original
-    assert restored.discovered_from.model_call_id
-    assert not any(message.get("role") == "tool" and message.get("tool_call_id") == "definition-search_tools"
-                   for message in case.model_requests[-1]["messages"])
-    cold = RolloutCheckpointSaver(case.runner.workspace / ".boxteam/sessions")
-    assert cold.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id).to_dict() == snapshot.to_dict()
+    # 压缩工具的回执表示已受理，后台写完摘要后由下一请求采用。
+    storage = case.runner.saver._storage.storage
+    async with asyncio.timeout(30):
+        while True:
+            with storage.read_connection(session, thread) as connection:
+                candidate = connection.execute(
+                    "SELECT result_detail_ref,discarded_reason FROM context_compaction_candidates "
+                    "WHERE apply_on_next_request=1",
+                ).fetchone()
+            if candidate is not None:
+                assert candidate[1] is None, candidate
+                if candidate[0] is not None:
+                    break
+            await asyncio.sleep(0.05)
     phase = "successor"
     await runner._complete_job(case, session, thread, timeout_seconds=25)
-    assert len(tuple(definition_source_values(case.model_dispatches[-1].snapshot))) == 1
+    snapshot = case.model_dispatches[-1].snapshot
+    assert snapshot.seal_binding.prefix.state.epoch.reason.value == "compaction"
+    assert not any(source.source_kind == "extension_tool_definition" for source in snapshot.contributions)
+    assert not any(message.get("role") == "tool" and message.get("tool_call_id") == "definition-search_tools"
+                   for message in case.model_requests[-1]["messages"])
+    with storage.read_connection(session, thread) as connection:
+        definition_counts = connection.execute(
+            "SELECT count(*),count(DISTINCT binding.detail_ref),count(DISTINCT detail.source_revision) "
+            "FROM resource_activation_bindings binding JOIN context_plan_details detail USING(detail_ref) "
+            "WHERE binding.facet='definition'",
+        ).fetchone()
+        assert definition_counts[0] > definition_counts[1] == definition_counts[2] > 0
+    with RolloutCheckpointSaver(case.runner.workspace / ".boxteam/sessions") as cold:
+        assert cold.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id).to_dict() == snapshot.to_dict()
+        now = datetime.now(UTC)
+        cold.retire_settled_request_replays(session, thread, now=now)
+        cold.retire_settled_resource_activations(session, thread)
+        cold.gc_context_plan_details(session, thread, expired_before=now, checkpoint_ns=None)
+        cold.load_sealed_resource_activation(
+            session, thread_id=thread, assembly_id=snapshot.assembly_id,
+            plan_hash=snapshot.plan_hash, request_hash=snapshot.request_hash,
+        )
+        with cold._storage.storage.read_connection(session, thread) as connection:
+            assert connection.execute(
+                "SELECT 1 FROM resource_activation_assembly_bindings WHERE activation_snapshot_id=?",
+                (old_activation,),
+            ).fetchone() is None
+            assert connection.execute(
+                "SELECT payload_retired FROM resource_activation_snapshots WHERE activation_snapshot_id=?",
+                (old_activation,),
+            ).fetchone() == (1,)
+            assert connection.execute(
+                "SELECT 1 FROM context_plan_details WHERE assembly_id=? AND payload IS NOT NULL",
+                (old_activation,),
+            ).fetchone() is None
+            assert connection.execute(
+                "SELECT 1 FROM resource_activation_bindings WHERE activation_snapshot_id=?", (old_activation,),
+            ).fetchone() is None
+            assert connection.execute(
+                "SELECT count(DISTINCT binding.detail_ref) FROM resource_activation_bindings binding "
+                "JOIN context_plan_details detail USING(detail_ref) "
+                "WHERE binding.facet='definition' AND detail.payload IS NOT NULL",
+            ).fetchone() == (definition_counts[1],)
+            search_result, search_model_call = connection.execute(
+                "SELECT item.item_id,json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
+                "FROM tool_calls call "
+                "JOIN messages result ON result.message_sequence=call.result_message_sequence "
+                "JOIN item_catalog item USING(jsonl_offset,jsonl_length) "
+                "WHERE call.tool_name='search_tools' AND call.tool_call_id=?",
+                ("definition-search_tools",),
+            ).fetchone()
+    # 源历史可能尚未经过本次维护。即使旧关联还在，Fork 也只复制工具结果。
+    with storage.write_connection(session, thread) as connection:
+        assert connection.execute(
+            "UPDATE context_assemblies SET activation_snapshot_id=? WHERE model_call_id=?",
+            (old_activation, search_model_call),
+        ).rowcount == 1
+        storage._commit_connection(connection)
     forks = case.runner.container.session_context_fork_service
-    point = await forks.source_point(session_id=session, thread_id=thread, mode="last_completed_turn_fork")
+    assert discovery_admission.turn_id is not None
+    point = await forks.source_point(
+        session_id=session, thread_id=thread, item_id=search_result, quick=True,
+    )
     request = SessionForkRequest(
         idempotency_key="discovered-definition-fork", source_uri=point.source_uri,
         source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
-        mode="last_completed_turn_fork", creation_kind="new_child_thread", target_container_uri=point.child_container_uri,
+        anchor_item_id=point.anchor_item_id, creation_kind="new_session_main",
+        target_container_uri=point.main_container_uri,
     )
     deadline = fork_deadlines.for_operation(
         target=f"{case.runner.container.workspace_service.workspace_id}/{request.target_container_uri}",
@@ -109,12 +171,21 @@ async def test_discovered_definition_survives_real_compaction_cold_read_and_fork
     )
     forked = await deadline.wait(forks.fork(request), "SessionContextForkService.fork")
     fork_deadlines.complete(deadline)
-    await runner._complete_job(case, session, forked.thread_id, timeout_seconds=35)
-    child, = [value for value, _ in definition_source_values(case.model_dispatches[-1].snapshot)]
-    assert child == restored
+    target_session = forked.session.session_id
+    assert target_session != session
+    with storage.read_connection(target_session, forked.thread_id) as connection:
+        assert connection.execute(
+            "SELECT result_message_sequence FROM tool_calls WHERE tool_name='search_tools'",
+        ).fetchone()[0] is not None
+        assert connection.execute(
+            "SELECT 1 FROM resource_activation_snapshots WHERE activation_snapshot_id=?",
+            (old_activation,),
+        ).fetchone() is None
+    await runner._complete_job(case, target_session, forked.thread_id, timeout_seconds=35)
+    assert not any(source.source_kind == "extension_tool_definition"
+                   for source in case.model_dispatches[-1].snapshot.contributions)
     assert case.model_dispatches[-1].snapshot.thread_id == forked.thread_id
-    # 从正式编辑入口回退到发现之前，不能让后来的活动定义重新进入请求。
-    assert discovery_admission.turn_id is not None
+    # 从正式编辑入口回退到发现之前，后来的搜索结果应从活动历史消失。
     replayed = await case.runner.container.session_turn_replay_service.replay_turn(
         session, discovery_admission.turn_id,
         MessageReplayRequest(
@@ -134,6 +205,5 @@ async def test_discovered_definition_survives_real_compaction_cold_read_and_fork
     rewound = case.model_dispatches[-1].snapshot
     assert rewound.thread_id == thread
     assert rewound.seal_binding.prefix.state.epoch.reason.value == "rewind"
-    assert not tuple(definition_source_values(rewound))
     assert not any(message.get("role") == "tool" and message.get("tool_call_id") == "definition-search_tools"
                    for message in case.model_requests[-1]["messages"])

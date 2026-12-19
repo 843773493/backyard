@@ -25,7 +25,7 @@ def insert_unreadable_layout_items(connection: sqlite3.Connection, item_ids: Ite
     connection.executemany(
         "INSERT INTO item_catalog(item_sequence,item_id,semantic_kind,payload_kind,status,producer_ref_json,"
         "content_hash,jsonl_offset,jsonl_length,created_at,projection_manifest_json) "
-        "VALUES (?,?,'assistant_output','text','completed','{}','unreadable',-1,1,'2026-01-01',?)",
+        "VALUES (?,?,'assistant_output','text','completed','{}','unreadable',-1,1,'2026-01-01T00:00:00Z',?)",
         ((first - index, item_id, projection) for index, item_id in enumerate(item_ids)),
     )
 

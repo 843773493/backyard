@@ -37,7 +37,7 @@ def catalog_workspace(request: pytest.FixtureRequest) -> Iterator[Path]:
 
 
 @pytest.fixture
-def prepare_tool_context(catalog_runtime, registry_db, frozen_provider_activation, frozen_provider_wire, extension_catalog_policy_resolver):
+def prepare_tool_context(catalog_runtime, registry_db, frozen_provider_activation, frozen_provider_wire):
     owner, _factory, registry, _scope = catalog_runtime
     saver, session, _connection, accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
@@ -63,7 +63,6 @@ def prepare_tool_context(catalog_runtime, registry_db, frozen_provider_activatio
     def prepare(
         key, *, context_owner=None, boundary: ResourceActivationBoundary = "model_call",
         checkpoint_ns: str = "", request_messages=(),
-        policies_for=extension_catalog_policy_resolver,
         context_source_manager=None,
     ):
         target = saver if context_owner is None else context_owner
@@ -87,7 +86,6 @@ def prepare_tool_context(catalog_runtime, registry_db, frozen_provider_activatio
                 session, thread, turn_id=admission.turn_id, execution_id=admission.execution_id,
                 plan_creation_idempotency_key=key, seal_idempotency_key="seal:" + key,
                 request_messages=request_messages, context_source_manager=source_manager,
-                extension_policy_resolver=policies_for,
                 tool_set_supplier=producer.snapshot,
                 checkpoint_ns=checkpoint_ns,
                 **frozen_provider_wire("fixture-model", "chat_completions"), **activation,

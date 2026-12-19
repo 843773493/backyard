@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast
 
 from langchain_core.messages import BaseMessage
 
 from app.abstractions.resource_file_content import ResourceFileContent
-from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
 from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.execution_identity import get_current_gateway_id
@@ -22,10 +20,9 @@ from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import ExecutionAdmission
-from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.tool_call_identity import (
-    matches_tool_call_id,
-    provider_tool_call_id,
+    scoped_tool_call_id,
+    split_scoped_tool_call_id,
 )
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.resource_activation import (
@@ -195,53 +192,42 @@ class ContextDispatchOwnerMixin:
     ) -> dict[str, object]:
         """沿 canonical emitting assistant 定位工具冻结身份和选择，直接读取封存清单。"""
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
+        if model_call_id is None:
+            scoped = split_scoped_tool_call_id(tool_call_id)
+            if scoped is None:
+                raise RuntimeError(
+                    "tool_call 无 model-call scope 时必须提供非空 persisted scoped ID: "
+                    f"{tool_call_id}"
+                )
+            model_call_id, raw_call_id = scoped
+        else:
+            raw_call_id = tool_call_id.removeprefix(scoped_tool_call_id(model_call_id, ""))
         with self._storage.storage._connect(
             thread_id, checkpoint_ns, session_id=session_id, read_only=True,
         ) as connection:
             self._storage.storage._require_current_rollout_format(connection)
-            # 分别使用调用 ID / model-call 索引定位候选；用 OR 合并会遍历全部 assistant 历史。
-            # 这里只缩小候选集合，下方仍逐条核对 canonical typed provenance 与 scope。
-            call_rows = connection.execute(
-                "SELECT t.tool_call_id, i.projection_manifest_json "
+            # 同一个 ModelCall 可以只保留 provider ID 载体；并行调用仍由 tool_calls 定位。
+            declaration = connection.execute(
+                "SELECT 1 "
                 "FROM tool_calls t JOIN messages m "
                 "ON m.message_sequence = t.assistant_message_sequence "
-                "JOIN item_catalog i " + (
-                    "INDEXED BY item_catalog_model_tool_index " if model_call_id is not None else ""
-                ) + "ON i.jsonl_offset = m.jsonl_offset "
+                "JOIN item_catalog i INDEXED BY item_catalog_model_tool_index ON i.jsonl_offset = m.jsonl_offset "
                 "AND i.jsonl_length = m.jsonl_length "
-                "WHERE m.role = 'assistant' AND " + (
-                    "t.tool_call_id = ?" if model_call_id is None else
-                    "json_extract(i.projection_manifest_json, '$.projection_identity.model_call_id') = ?"
-                ),
-                (tool_call_id if model_call_id is None else model_call_id,),
-            ).fetchall()
-            model_call_ids: set[str] = set()
-            for stored_call_id, raw_manifest in call_rows:
-                identity = ItemProjectionManifest.from_dict(json.loads(raw_manifest)).projection_identity
-                if identity is None or identity.model_call_id is None:
-                    if stored_call_id == tool_call_id:
-                        raise RuntimeError(f"tool_call 缺少 typed model_call provenance: {tool_call_id}")
-                    continue
-                raw_call_id = provider_tool_call_id(identity, tool_call_id)
-                if not raw_call_id or (model_call_id is None and raw_call_id == tool_call_id):
-                    raise RuntimeError(
-                        "tool_call 无 model-call scope 时必须提供与 canonical typed owner "
-                        f"一致的非空 persisted scoped ID: {tool_call_id}"
-                    )
-                if matches_tool_call_id(identity, stored_call_id, tool_call_id):
-                    model_call_ids.add(identity.model_call_id)
-            if len(model_call_ids) != 1:
-                raise RuntimeError(f"tool_call canonical assistant/model_call identity 缺失或歧义: {tool_call_id}")
-            resolved_model_call_id = model_call_ids.pop()
+                "WHERE m.role = 'assistant' AND t.tool_call_id IN (?, ?) "
+                "AND json_extract(i.projection_manifest_json, '$.projection_identity.model_call_id') = ? LIMIT 1",
+                (raw_call_id, scoped_tool_call_id(model_call_id, raw_call_id), model_call_id),
+            ).fetchone()
+            if declaration is None:
+                raise RuntimeError(f"tool_call canonical assistant/model_call identity 缺失: {tool_call_id}")
             row = connection.execute(
                 "SELECT assembly_id, session_id, thread_id FROM model_calls WHERE model_call_id = ?",
-                (resolved_model_call_id,),
+                (model_call_id,),
             ).fetchone()
             if row is None or not row[0]:
                 raise RuntimeError(f"tool_call 原 model-call 缺少 sealed assembly: {tool_call_id}")
             require_historical_scope(connection, row[1], row[2], current_owner=(session_id, thread_id))
             manifest = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=row[0])
-            if manifest["model_call_id"] != resolved_model_call_id:
+            if manifest["model_call_id"] != model_call_id:
                 raise RuntimeError("tool_call 原 assembly model-call identity 不一致")
             return manifest
 
@@ -294,7 +280,6 @@ class ContextDispatchOwnerMixin:
         request_messages: Sequence[BaseMessage] = (),
         context_source_manager: ContextSourceManager | None = None,
         tool_set_supplier: Callable[[], ToolSetSnapshot] | None = None,
-        extension_policy_resolver: Callable[[Sequence[ToolMetadata]], Mapping[str, ToolCapabilityPolicy]] | None = None,
         provider_version: str,
         wire_profile: ChatWireProfile | ResponsesWireProfile,
         wire_params: Mapping[str, object],
@@ -332,7 +317,6 @@ class ContextDispatchOwnerMixin:
                 request_messages=request_messages,
                 context_source_manager=context_source_manager,
                 tool_set_supplier=tool_set_supplier,
-                extension_policy_resolver=extension_policy_resolver,
                 provider_version=provider_version,
                 wire_profile=wire_profile,
                 wire_params=wire_params,

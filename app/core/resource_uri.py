@@ -239,6 +239,15 @@ def parse_resource_uri(
     uri: str, *, local_gateway_id: str | None = None,
 ) -> ParsedResourceUri:
     """严格解析 boxteam:// 资源 URI；任何拒绝都先于一切资源访问。"""
+    # 只复用不可变的短地址语法结果，Gateway 归一化参数也是缓存键。
+    if type(uri) is str and len(uri) <= 1024 and (
+        local_gateway_id is None or (type(local_gateway_id) is str and len(local_gateway_id) <= 128)
+    ):
+        return _parse_short_resource_uri(uri, local_gateway_id)
+    return _parse_resource_uri(uri, local_gateway_id)
+
+
+def _parse_resource_uri(uri: str, local_gateway_id: str | None) -> ParsedResourceUri:
     if not isinstance(uri, str) or not uri:
         raise ResourceUriGrammarError("empty_uri", "URI 必须是非空字符串")
     if "\\" in uri:
@@ -461,17 +470,11 @@ def file_uri_root(uri: str) -> str:
                                 tail_segments=parsed.tail_segments[:1], gateway_authority=parsed.gateway_authority)
 
 
-@lru_cache(maxsize=256)
-def _parse_parent_resource_uri(uri: str) -> ParsedResourceUri:
-    return parse_resource_uri(uri)
+_parse_short_resource_uri = lru_cache(maxsize=512)(_parse_resource_uri)
 
 
 def file_uri_child(uri: str, *parts: str) -> str:
-    parsed = (
-        _parse_parent_resource_uri(uri)
-        if isinstance(uri, str)
-        else parse_resource_uri(uri)
-    )
+    parsed = parse_resource_uri(uri)
     if parsed.kind not in {"files", "attachments"}:
         raise ValueError("文件 child 必须属于 files 或 attachments 资源")
     if any("/" in part for part in parts):

@@ -1,3 +1,5 @@
+@import '../../../web/src/styles/session/sessionStatusIcon.css';
+
 .boxteam-thread{--boxteam-thread-toolbar-height:28px;position:relative;display:flex;flex-direction:column;box-sizing:border-box;color:var(--bt-text-body);background:var(--bt-page-background);overflow:hidden}
 
 .boxteam-thread > .boxteam-react-surface {
@@ -51,37 +53,16 @@
 	--vscode-editorHoverWidget-statusBarBackground: var(--vscode-editorHoverWidget-background);
 }
 
-.monaco-workbench .monaco-icon-label.boxteam-thread-unread {
+/* 原生标签的气泡由 IconLabel 绘制，状态锚在同一图标槽。 */
+.monaco-workbench .monaco-icon-label:is(.session-status-unread, .session-status-running) {
+	--session-status-glyph-size: 13px;
+	--session-status-glyph-start: 3px;
 	position: relative;
 }
 
-.monaco-workbench .monaco-icon-label.boxteam-thread-unread::after {
-	position: absolute;
-	inset-block-start: 2px;
-	inset-inline-end: 1px;
-	display: block;
-	width: 6px;
-	height: 6px;
-	margin: 0;
-	padding: 0;
-	border-radius: 50%;
-	background: var(--vscode-textLink-foreground);
-	opacity: 1;
-	pointer-events: none;
-	content: "";
-}
-
-.monaco-workbench.file-icons-enabled :is(.tab-label, .single-tab).predefined-file-icon.boxteam-thread-unread::after {
-	inset-block-start: calc(50% - 8px);
-	inset-inline-start: 10px;
-	inset-inline-end: auto;
-}
-
-@media (forced-colors: active) {
-	.monaco-workbench .monaco-icon-label.boxteam-thread-unread::after {
-		forced-color-adjust: none;
-		background: Highlight;
-	}
+.monaco-workbench:not(.file-icons-enabled) .monaco-icon-label:is(.session-status-unread, .session-status-running),
+.monaco-workbench .monaco-icon-label:is(.session-status-unread, .session-status-running):not(.predefined-file-icon) {
+	padding-inline-start: 22px;
 }
 
 /* Composer 的菜单不为没有绑定的快捷键留空列，保留勾选与子菜单箭头的空间。 */

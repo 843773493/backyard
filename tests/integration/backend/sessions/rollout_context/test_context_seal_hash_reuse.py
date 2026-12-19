@@ -46,6 +46,7 @@ from tests.integration.backend.sessions.rollout_context.test_context_production_
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 
 pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True)
 
@@ -148,15 +149,15 @@ def test_standalone_request_ref_uses_verified_detail_digest(registry_db, body):
             session, thread, "", restored.as_sealed_plan(), None,
         ) == {ref.ref_id: body}
         detail = next(entry.detail_ref for entry in restored.selection if entry.included)
-        target = cold._detail_store._files.path(detail)
-        original = target.read_bytes()
+        target = DetailPayload.for_owner(cold._detail_store, detail)
+        original = target.read()
         try:
-            target.write_bytes(b"{}")
+            target.replace(b"{}")
             with pytest.raises(DetailUnavailableError, match="typed v3"):
                 cold._request_content_for_plan(session, thread, "", restored.as_sealed_plan(), None)
-            assert target.read_bytes() == b"{}"
+            assert target.read() == b"{}"
         finally:
-            target.write_bytes(original)
+            target.replace(original)
 
 
 @pytest.mark.parametrize("source_count", [1, 4])
@@ -311,16 +312,16 @@ def test_prepare_restores_source_details_in_one_snapshot(
     assert len(selected) == source_count
     second_bytes = canonical_json_bytes(second.to_dict())
     before = connection.execute("SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid").fetchall()
-    target = saver._detail_store._files.path(selected[-1].detail_ref)
+    target = DetailPayload.for_owner(saver._detail_store, selected[-1].detail_ref)
     assert target is not None
-    original = target.read_bytes()
+    original = target.read()
     try:
-        target.write_bytes(b"{}")
+        target.replace(b"{}")
         with pytest.raises(DetailUnavailableError, match="typed v3"):
             prepare("source-snapshot-failed")
         assert connection.execute("SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid").fetchall() == before
     finally:
-        target.write_bytes(original)
+        target.replace(original)
     recovered = prepare("source-snapshot-recovered")["snapshot"]
     recovered.validate_hashes()
     assert canonical_json_bytes(saver.get_context_assembly(session, thread, assembly_id=second.assembly_id).to_dict()) == second_bytes

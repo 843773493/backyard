@@ -124,7 +124,7 @@ with fixture_catalog_scope(),workspace_context(load_or_create_workspace_id(works
     sessions=SessionService(config_service=SessionServiceConfigStub(),trace_event_store=TraceEventStore(sessions_dir=root),
         workspace_id=resolver.workspace_id,path_resolver=resolver,creation_service=get_session_creation_service(root))
     factory=OwnerThreadCreationFactory(sessions_root=root,workspace_id=resolver.workspace_id,path_resolver=resolver)
-    fanout=TeamFanoutService(factory=factory,sessions=sessions,dispatcher=None,publication_lock=RLock())
+    fanout=TeamFanoutService(sessions=sessions,dispatcher=None,publication_lock=RLock())
     with factory.for_owner_session(session) as owner:
         record=owner.control_store.list_collaboration_fanouts(pending_only=True)[-1]
     finish=SessionControlStore.finish_collaboration_delivery
@@ -167,8 +167,8 @@ async def team_case(request):
                                   workspace_id=workspace_id, path_resolver=resolver, creation_service=get_session_creation_service(sessions_root))
         factory = OwnerThreadCreationFactory(sessions_root=sessions_root, workspace_id=workspace_id, path_resolver=resolver)
         lock = RLock()
-        fanout = TeamFanoutService(factory=factory, sessions=sessions, dispatcher=RejectDispatcher(), publication_lock=lock)
-        store = TeamStore(factory=factory, write_admission=sessions.session_write_admission,
+        fanout = TeamFanoutService(sessions=sessions, dispatcher=RejectDispatcher(), publication_lock=lock)
+        store = TeamStore(open_control=resolver.control_access.open, write_admission=sessions.session_write_admission,
                           read_session_archive=resolver.catalog_store.latest_session_archive_sequence)
         with factory.for_owner_session(SESSION) as thread_owner:
             control = thread_owner.control_store
@@ -456,7 +456,7 @@ async def test_partial_fanout_cold_restart_only_recovers_pending_and_rejects_old
     tokens = {record.ledger_revision: case.control.get_lease(record.lease_id).fencing_token for record in records}
     first_delivered = set(delivered_revisions(case, children[0]))
     monkeypatch.setattr(SessionControlStore, "finish_collaboration_delivery", original)
-    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions, dispatcher=RejectDispatcher(), publication_lock=case.lock)
+    recovered = TeamFanoutService(sessions=case.sessions, dispatcher=RejectDispatcher(), publication_lock=case.lock)
     await recovered.start()
     try:
         assert case.control.list_collaboration_fanouts(pending_only=True) == ()
@@ -827,7 +827,7 @@ async def test_process_exit_after_zero_partial_all_delivery_recovers_same_origin
         receive(control, revision, thread_id, **kwargs)
 
     monkeypatch.setattr(SessionControlStore, "finish_collaboration_delivery", observed)
-    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions, dispatcher=RejectDispatcher(), publication_lock=case.lock)
+    recovered = TeamFanoutService(sessions=case.sessions, dispatcher=RejectDispatcher(), publication_lock=case.lock)
     await recovered.start()
     try:
         assert set(counts) == pending
@@ -905,9 +905,9 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
             team_id=case.board.team_id, assignee_thread_id=case.main, title=f"无关任务{index}", description="不触发通知",
             phase="test", cycle=1, depends_on_task_ids=[], start_assignee=False)
     await case.fanout.stop()
-    recovered = TeamFanoutService(factory=case.factory, sessions=case.sessions,
+    recovered = TeamFanoutService(sessions=case.sessions,
         dispatcher=dispatcher, publication_lock=case.lock)
-    fresh_store = TeamStore(factory=case.factory, write_admission=case.sessions.session_write_admission,
+    fresh_store = TeamStore(open_control=case.sessions.path_resolver.control_access.open, write_admission=case.sessions.session_write_admission,
                             read_session_archive=case.sessions.path_resolver.catalog_store.latest_session_archive_sequence)
     fresh = TeamCoordinationService(store=fresh_store, session_service=case.sessions, fanout=recovered,
         thread_creation_factory=case.factory,

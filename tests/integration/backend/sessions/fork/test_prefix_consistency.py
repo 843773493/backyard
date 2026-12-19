@@ -8,11 +8,11 @@ import json
 import math
 import shutil
 import sqlite3
-from types import SimpleNamespace
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +24,9 @@ from app.schemas.internal_v2.session import (
     SessionForkSourcePointDTO,
 )
 from app.services.infrastructure.rollout_context.checkpoint import fork_source
+from app.services.infrastructure.rollout_context.checkpoint.fork_owner import (
+    CheckpointForkOwner,
+)
 from app.services.infrastructure.rollout_context.fork import (
     prefix_artifact,
     snapshot_copy,
@@ -59,6 +62,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 )
 from tests.support.api_helpers import create_session
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.rollout.view_mutations import insert_unreadable_layout_items
 
 
@@ -76,6 +80,8 @@ async def test_fork_first_turn_pre_dispatch_failure_replay_preserves_wire_prefix
     case = source_case
     if frozen_full:
         # 旧版冻结完整制品，仍走正式安装和前缀裁剪入口。
+        monkeypatch.setattr(CheckpointForkOwner, "writes_local_prefix_directly", lambda *_: False)
+
         def capture(storage, snapshot, *, captured_root, snapshot_id, **_selection):
             return source_snapshot.capture_fork_rollout_snapshot(
                 SimpleNamespace(storage=storage),
@@ -346,6 +352,7 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
         assert not case.sql(target_session, target_thread, "SELECT checkpoint_id FROM checkpoints WHERE checkpoint_id LIKE 'noise-%'")
         assert not case.sql(target_session, target_thread, "SELECT control_id FROM control_events WHERE control_id LIKE 'noise-%'")
         assert not case.sql(target_session, target_thread, "SELECT detail_ref FROM context_plan_details WHERE detail_id LIKE 'noise-%'")
+        assert not (storage.root(target_session, thread_id=target_thread) / "context-plan-details").exists()
     for entry in shared:
         result = entry["result"]
         assert result["anchor_item_id"] == anchor and result["session"]["session_id"] == session
@@ -402,6 +409,12 @@ async def test_prefix_fork_reads_each_checkpoint_dependency_once(
                 "idempotency_key": operation, "mode": "last_completed_turn_fork", "creation_kind": "new_child_thread",
                 "target_container_uri": point["child_container_uri"], "relationship": "detached"}
         target, measured = await _measure_shared_capture(case, session, thread, body, deadlines, monkeypatch)
+        saver = case.container.checkpointer
+        source_snapshot = read_retained_request_snapshots(saver._storage, session, thread)[-1]
+        assert read_retained_request_snapshots(saver._storage, session, target) == (source_snapshot,)
+        assert case.sql(
+            session, target, "SELECT COUNT(*) FROM context_assemblies WHERE replay_retired_at IS NOT NULL",
+        ) == [(size - 1,)]
         if size == 2:
             original_item = _first_response_item(case, session, thread)
             request = {"operation": "request", "item_id": original_item}
@@ -556,25 +569,21 @@ def _add_unrelated_history(rollout: Path, view_id: str, anchor: str, count: int)
             ((first_control + i, *((f"noise-{i}",) * 6)) for i in range(count)),
         )
         sample = connection.execute(
-            "SELECT detail_ref,relative_path FROM context_plan_details WHERE availability='available' LIMIT 1",
+            "SELECT detail_ref FROM context_plan_details WHERE availability='available' LIMIT 1",
         ).fetchone()
         assert sample is not None
-        detail_ref, relative = sample
-        detail = rollout / Path(relative).relative_to("rollout")
-        raw = detail.read_bytes()
-        # 仅复制真实 detail 的字节作 I/O 干扰。独立分支的 fixture 不参与语义读取。
+        detail_ref, = sample
+        # 扩大 SQLite 正文表，验证无关分支的正文不会进入 Fork 选集。
         columns = [row[1] for row in connection.execute("PRAGMA table_info(context_plan_details)")]
         expressions = tuple("?" if column in {"detail_ref", "detail_id", "relative_path"} else column for column in columns)
         for i in range(count):
             name = f"noise-detail-{i}"
-            clone = detail.with_name(f"{name}.json")
-            clone.write_bytes(raw)
             ref = json.loads(detail_ref)
             ref["detail_id"] = name
             connection.execute(
                 f"INSERT INTO context_plan_details({','.join(columns)}) SELECT {','.join(expressions)} "
                 "FROM context_plan_details WHERE detail_ref=?",
-                (json.dumps(ref), name, f"rollout/{clone.relative_to(rollout).as_posix()}", detail_ref),
+                (json.dumps(ref), name, f"rollout/context-plan-details/{ref['assembly_id']}/{name}", detail_ref),
             )
 
 

@@ -1,20 +1,16 @@
-"""activation source lineage 的精确 body store 适配（9.2）。
-
-lineage manifest 不属于 SQLite catalog：本适配把 manifest 正文写入既有
-``ContextPlanDetailStore``（单份精确 detail 文件）并登记其 manifest，catalog 只
-保存 typed ``DetailRef`` 与 digest。这样 catalog 不能补造 lineage 向量，
-retention 失效时也必须显式报 ``detail-unavailable``。
-"""
+"""Adapter 读取与登记冻结的 activation lineage 正文。"""
 
 from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping
-from pathlib import Path
 from typing import cast
 
-from app.core.filesystem import native_io_path
 from app.domain.itemized.identity.detail_ref import DetailRef
+from app.services.infrastructure.rollout_context.activation.common import (
+    LineageIndex,
+    index_lineage_manifest,
+)
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_key,
 )
@@ -24,13 +20,13 @@ from app.services.infrastructure.rollout_context.assembly.detail_registry import
 )
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     DetailUnavailableError,
-    detail_relative_path,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_payload import (
     parse_detail_payload,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
+    read_detail_payload,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
@@ -54,7 +50,7 @@ def _lineage_payload(value: Mapping[str, object], detail_kind: str) -> tuple[Map
 
 
 def read_captured_lineage_manifest(
-    connection: sqlite3.Connection, detail_ref: DetailRef, *, captured_node: Path,
+    connection: sqlite3.Connection, detail_ref: DetailRef,
 ) -> tuple[Mapping[str, object], str]:
     """只读 caller 捕获的 catalog 和正文，不经运行时路径解析器回读 live。"""
     require_historical_scope(connection, detail_ref.session_id, detail_ref.thread_id)
@@ -65,17 +61,16 @@ def read_captured_lineage_manifest(
     if row is None:
         raise KeyError(f"detail-unavailable: captured lineage manifest 不存在: {detail_ref}")
     record = _detail_record(tuple(row))
-    path = native_io_path(captured_node / detail_relative_path(detail_ref))
-    if path.is_symlink() or not path.is_file():
-        raise DetailUnavailableError(f"detail-unavailable: captured lineage 正文缺失: {detail_ref}")
-    value, parsed = parse_detail_payload(path.read_bytes(), detail_ref=detail_ref)
+    value, parsed = parse_detail_payload(
+        read_detail_payload(connection, detail_ref), detail_ref=detail_ref, committed_hash=record.content_hash,
+    )
     if parsed != record:
         raise DetailUnavailableError(f"source-mismatch: captured lineage manifest/hash 不一致: {detail_ref}")
     return _lineage_payload(value, record.detail_kind)
 
 
 class ActivationLineageBodyStore:
-    """以精确 detail 文件保存/读取 activation lineage manifest 的唯一适配。"""
+    """以精确 detail 保存/读取 activation lineage manifest 的唯一适配。"""
 
     def __init__(self, storage, detail_store: ContextPlanDetailStore) -> None:
         self._storage = storage
@@ -92,7 +87,7 @@ class ActivationLineageBodyStore:
     ) -> DetailRef:
         if not isinstance(manifest, Mapping):
             raise TypeError("lineage manifest 必须是 mapping")
-        record = self._detail_store.write(
+        prepared = self._detail_store.prepare(
             session_id=owner_session_id,
             thread_id=owner_thread_id,
             assembly_id=activation_snapshot_id,
@@ -104,8 +99,8 @@ class ActivationLineageBodyStore:
             sensitive=True,
             checkpoint_ns=checkpoint_ns,
         )
-        self._storage.assemblies.register_context_plan_details((record,))
-        return record.detail_ref
+        self._storage.assemblies.register_context_plan_details((prepared,))
+        return prepared.record.detail_ref
 
     def read_lineage_manifest(
         self,
@@ -132,6 +127,14 @@ class ActivationLineageBodyStore:
             snapshot=snapshot,
         )
         return _lineage_payload(payload, record.detail_kind)
+
+    def read_indexed_lineage(
+        self, *, detail_ref: DetailRef, checkpoint_ns: str, storage_owner: tuple[str, str],
+        snapshot: RolloutReadSnapshot | None = None,
+    ) -> tuple[LineageIndex, str]:
+        return index_lineage_manifest(*self.read_lineage_manifest(
+            detail_ref=detail_ref, checkpoint_ns=checkpoint_ns, storage_owner=storage_owner, snapshot=snapshot,
+        ))
 
 
 __all__ = [

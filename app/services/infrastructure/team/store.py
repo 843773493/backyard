@@ -8,11 +8,11 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
 from typing import Protocol
 
-from app.abstractions.session_subagent import OwnerThreadCreationFactoryProtocol
 from app.core.exceptions import NotFoundError
 from app.core.execution_admission_context import current_execution_admission
 from app.core.phase_observer import observe_phase_sync
 from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store.access import SessionControlOpener
 from app.schemas.internal_v2.team import TeamBoardDTO, TeamEventDTO
 
 TEAM_ID_PATTERN = re.compile(r"^team_[0-9a-f]{32}$")
@@ -28,19 +28,18 @@ def _observe_read(session_id: str) -> None:
 
 
 class TeamStore:
-    def __init__(self, *, factory: OwnerThreadCreationFactoryProtocol,
+    def __init__(self, *, open_control: SessionControlOpener,
                  write_admission: TeamWriteAdmission,
                  read_session_archive: Callable[[str], int],
                  assert_new_work: Callable[[str, str], None] | None = None) -> None:
-        self._factory = factory
+        self._open_control = open_control
         self._write_admission = write_admission
         self._read_session_archive = read_session_archive
         self._assert_new_work = assert_new_work
 
     @contextmanager
     def control(self, session_id: str, *, read_only: bool = False) -> Iterator[SessionControlStore]:
-        with self._factory.for_owner_session(session_id, read_only=read_only) as thread_owner:
-            control = thread_owner.control_store
+        with self._open_control(session_id, read_only=read_only) as control:
             if (control.database_path.parent / "teams").exists():
                 raise RuntimeError("旧团队 JSON 存储不受支持，禁止作为第二权威读取或迁移")
             yield control

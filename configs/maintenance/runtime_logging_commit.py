@@ -6,9 +6,11 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import stat
 from collections.abc import Callable
 from contextlib import ExitStack, closing
 from copy import deepcopy
+from os import stat_result
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 from uuid import uuid4
@@ -25,7 +27,7 @@ from app.core.config_sources import (
     config_revision,
     read_stable_config_file,
 )
-from app.core.filesystem import fsync_directory
+from app.core.filesystem import fsync_directory, native_io_path, rename_entry_exclusive
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.config.recovery import live_gateway_generations
@@ -89,6 +91,31 @@ def _json_bytes(value: object) -> bytes:
 
 def _digest(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def _directory_digest(path: Path) -> str | None:
+    root = native_io_path(path)
+    try:
+        root_info = root.lstat()
+    except FileNotFoundError:
+        return None
+    digest = hashlib.sha256()
+
+    def visit(entry: Path, info: stat_result) -> None:
+        relative = entry.relative_to(root).as_posix()
+        reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        if not reparse and stat.S_ISDIR(info.st_mode):
+            digest.update(_json_bytes([relative, "directory"]))
+            for child in sorted(entry.iterdir()):
+                visit(child, child.lstat())
+        elif not reparse and stat.S_ISREG(info.st_mode) and entry != root:
+            with entry.open("rb") as stream:
+                digest.update(_json_bytes([relative, hashlib.file_digest(stream, "sha256").hexdigest()]))
+        else:
+            raise ValueError(f"迁移目录含非普通目录或文件，保留原件: {entry}")
+
+    visit(root, root_info)
+    return digest.hexdigest()
 
 
 def _database_digest(connection: sqlite3.Connection) -> str:
@@ -331,7 +358,10 @@ def _publish(
 ) -> None:
     restore = restore or journal["state"] == "restoring"
     assets = journal["assets"]
-    guarded_paths = dict.fromkeys(Path(path) for path in [*journal["guards"], *(asset["path"] for asset in assets)])
+    guarded_paths = dict.fromkeys([
+        *(Path(path) for path in journal["guards"]),
+        *(Path(asset["path"]) for asset in assets if asset["kind"] != "directory_move"),
+    ])
     pointer = _json_bytes({"journal": str(journal_path)})
     for path in guarded_paths:
         marker = config_migration_marker(path)
@@ -340,6 +370,12 @@ def _publish(
     # 全部 CAS 通过后才允许写第一个资产；中断重放只接受原版或计划结果。
     for asset in assets:
         path = Path(str(asset["path"]))
+        if asset["kind"] == "directory_move":
+            original = asset["before_digest"]
+            directory_state = (_directory_digest(path), _directory_digest(Path(asset["before"])))
+            if original is None or directory_state not in ((original, None), (None, original)):
+                raise RuntimeError(f"迁移目录与冻结原件不一致，拒绝移动: {path}")
+            continue
         observed = database_digest(connections[path]) if asset["kind"] == "database" else _digest(path)
         if observed not in (asset["before_digest"], asset["after_digest"]):
             raise RuntimeError(f"迁移期间配置被外部修改，拒绝覆盖；请核对备份: {path}")
@@ -361,7 +397,15 @@ def _publish(
         path = Path(str(asset["path"]))
         content_path = Path(asset["before"] if restore else asset["after"])
         expected_digest = asset["before_digest"] if restore else asset["after_digest"]
-        if asset["kind"] == "database":
+        if asset["kind"] == "directory_move":
+            backup = Path(asset["before"])
+            source, destination = (backup, path) if restore else (path, backup)
+            if native_io_path(source).exists():
+                rename_entry_exclusive(source, destination)
+            # 重入时目录可能已移动，但两侧目录项尚未完成同步。
+            fsync_directory(destination.parent)
+            fsync_directory(source.parent)
+        elif asset["kind"] == "database":
             connection = connections[path]
             if database_digest(connection) != expected_digest:
                 with closing(_connection(content_path)) as source:

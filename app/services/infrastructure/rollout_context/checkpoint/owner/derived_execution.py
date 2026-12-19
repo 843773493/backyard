@@ -181,29 +181,22 @@ class DerivedExecutionOwnerMixin:
                     (frozen.source_assembly_id,),
                 ).fetchone() is None:
                     raise ValueError("derived-source-unavailable: 冻结派生输入的请求已退役")
-                published = self._detail_store.publish(prepared)
-                try:
-                    self._storage.assemblies._register_context_plan_detail(
-                        connection, prepared.record, session_id=session_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns,
-                    )
-                    ref = prepared.record.detail_ref
+                self._storage.assemblies._register_context_plan_detail(
+                    connection, prepared, session_id=session_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns,
+                )
+                ref = prepared.record.detail_ref
+                connection.execute(
+                    "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,owner_session_id,status,created_at) "
+                    "VALUES (?,'derived_input',?,?,?,'active',?)",
+                    (retention_id, detail_ref_key(ref), source_view_id, session_id, utc_now_text()),
+                )
+                if frozen.summary_result_ref is not None:
                     connection.execute(
                         "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,owner_session_id,status,created_at) "
-                        "VALUES (?,'derived_input',?,?,?,'active',?)",
-                        (retention_id, detail_ref_key(ref), source_view_id, session_id, utc_now_text()),
+                        "VALUES (?,'derived_summary',?,?,?,'active',?)",
+                        (f"{retention_id}:summary", detail_ref_key(frozen.summary_result_ref), source_view_id, session_id, utc_now_text()),
                     )
-                    if frozen.summary_result_ref is not None:
-                        connection.execute(
-                            "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,owner_session_id,status,created_at) "
-                            "VALUES (?,'derived_summary',?,?,?,'active',?)",
-                            (f"{retention_id}:summary", detail_ref_key(frozen.summary_result_ref), source_view_id, session_id, utc_now_text()),
-                        )
-                    self._storage.storage._commit_connection(connection)
-                except BaseException:
-                    if connection.in_transaction:
-                        connection.rollback()
-                        self._detail_store.discard_published(published)
-                    raise
+                self._storage.storage._commit_connection(connection)
         stored = self.read_derived_input(session_id, thread_id, ref, checkpoint_ns=checkpoint_ns)
         if (stored.task_id, stored.submission_hash) != (task_id, submission_hash):
             raise ValueError("derived-input-conflict: 幂等身份已绑定不同显式输入")

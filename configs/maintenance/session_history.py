@@ -186,7 +186,7 @@ from app.services.infrastructure.rollout_context.storage.migrations.v41_sqlite_t
     # boxteam.source:_THREAD_NOTICES_SOURCE
     upgrade_rollout_v41,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v82_sqlite import (
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v84_sqlite import (
     ROLLOUT_STORAGE_UPGRADES,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
@@ -202,11 +202,15 @@ from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite 
     convert_trace_v1,
     iter_v1_trace,
 )
+from app.services.infrastructure.session_trace.trace_database import (
+    upgrade_trace_schema,
+)
 from configs.installer import atomic_write
 from configs.maintenance.runtime_logging_commit import (
     MigrationAsset,
     MigrationJournal,
     _digest,
+    _directory_digest,
     _json_bytes,
     _lock_databases,
     _publish,
@@ -785,6 +789,8 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
 
     for index, (path, convert) in enumerate(plan.databases):
         _checkpoint(path)
+        old_details = path.with_name("context-plan-details")
+        details_digest = _directory_digest(old_details) if journal_name == ROLLOUT_STORAGE_JOURNAL else None
         before, after = backup_root / f"db-{index}.before.sqlite", backup_root / f"db-{index}.after.sqlite"
         atomic_write(before, path.read_bytes(), 0o600)
         atomic_write(after, before.read_bytes(), 0o600)
@@ -792,6 +798,14 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
             candidate.row_factory = sqlite3.Row
             convert(candidate)
         asset(path, before, after)
+        if details_digest is not None:
+            # 待候选通过校验并发布后，整体移动旧目录到同一迁移备份。
+            assets.append({
+                "kind": "directory_move", "path": str(old_details),
+                "before": str(backup_root / f"db-{index}.context-plan-details"),
+                "after": str(backup_root / "absent"),
+                "before_digest": details_digest, "after_digest": None,
+            })
     for index, (path, session_id, thread_id) in enumerate(plan.rollouts):
         jsonl = path.with_name("rollout.jsonl")
         index_before, index_after = backup_root / f"rollout-{index}.before.sqlite", backup_root / f"rollout-{index}.after.sqlite"
@@ -813,6 +827,7 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
                 atomic_write(before / name, path.read_bytes(), 0o600)
         after = backup_root / f"trace-{index}.after.sqlite"
         counts = convert_trace_v1(before, after, session_id=session_id, main_thread_id=thread_id)
+        upgrade_trace_schema(after)
         if counts:
             discarded.append({"session_id": session_id, "counts": counts})
         asset(directory / "trace.sqlite", backup_root / "absent", after)
@@ -836,7 +851,7 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
         _TURNLESS_EXECUTION_INDEX_SOURCE: "将 rollout SQLite v38 升至 v39 并保留原库，消息正文与提交偏移不变。",
     }.get(plan.source_commit, "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。")
     if journal_name == ROLLOUT_STORAGE_JOURNAL:
-        format_notice = "备份原始 rollout SQLite，一次发布瘦身后的候选；canonical JSONL 不改写。"
+        format_notice = "备份原始 rollout SQLite，导入已登记的冻结详情正文，并将旧详情目录移入同一备份。canonical JSONL 不改写。"
     if journal_name == PENDING_DELETE_CONTROL_JOURNAL:
         format_notice = "备份并升级待收尾删除的 control v27 至 v30。保留原删除 journal 和历史内容。"
     return {"format_version": 1, "action": "session-history",

@@ -317,7 +317,7 @@ def _reject_path_or_credential_shape(value: str, field_name: str) -> None:
 def _safe_identity(value: object, field_name: str) -> str:
     text = _non_empty_string(value, field_name)
     _reject_path_or_credential_shape(text, field_name)
-    if any(marker in text for marker in ("/", "\\", "?", "#", " ")):
+    if "/" in text or "?" in text or "#" in text or " " in text:
         raise ResourceActivationContractError(
             _CODE_PROVIDER_LOCATOR_REJECTED,
             f"{field_name} 是内部稳定 identity，不得携带路径/URI 形态",
@@ -502,10 +502,7 @@ class SourceLineageRef:
         lineage = cls(
             lineage_id=value["lineage_id"],
             derivation_version=value["derivation_version"],
-            sources=tuple(
-                (_require_pair(item)[0], _require_pair(item)[1])
-                for item in raw_sources
-            ),
+            sources=tuple(_require_pair(item) for item in raw_sources),
         )
         if value["digest"] != lineage.digest:
             raise ResourceActivationContractError(

@@ -4,7 +4,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ChildThreadSummary, TurnDetail } from "../../../types/backend";
 import type { useInlineThreadConversation } from "../../../hooks/session/useInlineThreadConversation";
-import type { ChildThreadForkPoint } from "./ChildThreadConversation";
+import type { SessionForkSourceSelection } from "../../../types/frontend";
 import {
   childThreadStatusClass,
   childThreadStatusLabel,
@@ -102,7 +102,7 @@ function openThreadMenu(renderer: ReactTestRenderer, threadId: string) {
 describe("子会话线程面板", () => {
   test("打开菜单后报告更新保持原行和 Fork 目标，关闭后恢复目录排序", async () => {
     const children = [thread(1), thread(2)];
-    const forks: { threadId: string; point: ChildThreadForkPoint }[] = [];
+    const forks: { threadId: string; point: SessionForkSourceSelection }[] = [];
     const opened: ChildThreadSummary[] = [];
     const selected: string[] = [];
     const props = panelProps();
@@ -208,7 +208,7 @@ describe("子会话线程面板", () => {
         projection_epoch: 1, items: [turn], internal_executions: [],
       } },
     };
-    const clicks: { threadId: string; point: ChildThreadForkPoint }[] = [];
+    const clicks: { threadId: string; point: SessionForkSourceSelection }[] = [];
     let renderer: ReactTestRenderer;
     let menu: ChatItemMenuRequest | undefined;
     const forkAt = (kind: string) => {

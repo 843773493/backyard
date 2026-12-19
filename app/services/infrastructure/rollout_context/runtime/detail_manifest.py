@@ -7,7 +7,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
+
+RESOURCE_BODY_OWNER = "resource-activation-bodies-v1"
+
+
+def resource_body_detail_id(checkpoint_ns: str, content_hash: str) -> str:
+    return sha256_jcs((checkpoint_ns, content_hash)).rsplit(":", 1)[-1]
 
 
 class DetailUnavailableError(RuntimeError):

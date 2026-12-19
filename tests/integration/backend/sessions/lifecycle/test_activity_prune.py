@@ -34,6 +34,7 @@ from tests.support.resource_owners.workspace_lifespan import (
 from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
+from tests.support.rollout.detail_payloads import DetailPayload, register_detail
 
 pytestmark = pytest.mark.usefixtures("maintenance_case")
 
@@ -279,15 +280,14 @@ async def test_periodic_retention_in_mounted_workspace(
         thread = resolver.main_thread_id(session.session_id)
         detail_paths = []
         for namespace, days in (("", 0), ("nested", 0), ("nested", 30)):
-            record = selected.rollout_checkpoint_runtime.context_plan_detail_store.write(
+            record = register_detail(selected.rollout_checkpoint_runtime.context_plan_detail_store,
                 session_id=session.session_id, thread_id=thread,
                 assembly_id=f"retention-{namespace}-{days}", detail_kind="assembly_snapshot",
                 retention_class="assembly_audit", visibility="internal", detail={"retention_days": days},
                 retention_days=days, checkpoint_ns=namespace,
             )
-            selected.rollout_checkpoint_runtime.storage.assemblies.register_context_plan_details((record,))
-            path = resolver.resolve_thread_node(session.session_id, thread) / record.relative_path
-            assert path.is_file()
+            path = DetailPayload(resolver.resolve_thread_node(session.session_id, thread), record.detail_ref)
+            assert path.exists()
             detail_paths.append(path)
         snapshot = await selected.html_snapshot_store.write_html_snapshot(HtmlSnapshotInput(session_id=None, html="过期快照"))
         metadata = selected.workspace_root / f".boxteam/logs/webview/{snapshot.snapshot_id}.json"
@@ -339,7 +339,7 @@ async def test_periodic_retention_in_mounted_workspace(
         async with asyncio.timeout(5):
             while any(path.exists() for path in detail_paths[:2]):
                 await asyncio.sleep(0.01)
-        assert detail_paths[-1].is_file()
+        assert detail_paths[-1].exists()
         assert not empty_rollout.exists()
     finally:
         await lifetime.__aexit__(None, None, None)

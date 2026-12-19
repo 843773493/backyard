@@ -401,6 +401,14 @@ class RolloutSchemaIntrospectionMixin:
             "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='item_catalog_created_at_seek'",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 缺少 Item 时间索引")
+        if schema_version >= 83 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='item_tool_output_refs'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少独立工具输出定位索引")
+        if schema_version >= 84 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('context_plan_details') WHERE name='payload' AND type='BLOB'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少 detail 正文列")
         if schema_version >= 46 and connection.execute(
             "SELECT 1 FROM pragma_table_info('context_assembly_selections') WHERE name='ref_item_sequence'",
         ).fetchone() is None:

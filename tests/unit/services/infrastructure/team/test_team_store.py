@@ -34,7 +34,7 @@ def team_store_case(tmp_path):
     @contextmanager
     def owner(session_id, *, read_only=False):
         assert session_id == SESSION_ID
-        yield SimpleNamespace(control_store=control)
+        yield control
 
     board = TeamBoardDTO(team_id="team_0123456789abcdef0123456789abcdef", name="测试团队",
                          session_id=SESSION_ID, coordinator_thread_id=THREAD_ID, version=1,
@@ -42,7 +42,7 @@ def team_store_case(tmp_path):
     event = TeamEventDTO(event_id="tevt_0123456789abcdef0123456789abcdef", team_id=board.team_id,
                          session_id=SESSION_ID, actor_thread_id=THREAD_ID, type="team.created",
                          created_at=CREATED, payload={"name": board.name})
-    store = TeamStore(factory=SimpleNamespace(for_owner_session=owner), write_admission=write_admission,
+    store = TeamStore(open_control=owner, write_admission=write_admission,
                       read_session_archive=lambda _: 0)
     yield SimpleNamespace(store=store, control=control, board=board, event=event, admissions=admissions)
     control.close()

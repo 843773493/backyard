@@ -21,7 +21,7 @@ from app.core.session_control_store import (
     SessionControlSchemaVersionError,
     SessionControlStore,
 )
-from app.core.sqlite_state import SQLiteProcessOwnership
+from app.core.sqlite_state import SQLiteProcessOwnership, SQLiteStateDatabase
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.hashing import sha256_jcs
 from app.gateway.control.gateway_state import (
@@ -35,6 +35,12 @@ from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_SCHEMA_VERSION,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
+from app.services.infrastructure.session_trace.trace_database import (
+    TRACE_SCHEMA_VERSION,
+)
+from app.services.infrastructure.session_trace.trace_database import (
+    _migrations as trace_migrations,
+)
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
@@ -312,6 +318,46 @@ def test_initialize_rejects_unrecognized_session_control_before_writing(
     assert {path: path.read_bytes() for path in originals} == originals
     assert not (workspace / ".boxteam" / SESSION_ARCHIVE_JOURNAL).exists()
     assert not startup_home.exists()
+
+
+def test_initialize_previews_and_upgrades_trace_indexes(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "workspace"
+    bundle = seed_catalog_session_bundle(
+        workspace / ".boxteam/sessions", session_id_at(datetime(2026, 12, 1, tzinfo=UTC)),
+    )
+    path = bundle.directory / "logs/traces/trace.sqlite"
+    raw = json.dumps({"event_id": "evt_old", "job_id": "job_old", "type": "text_delta"}) + "\n"
+    with (
+        SQLiteStateDatabase(path=path, schema_version=3, migrations=trace_migrations()[:3]) as source,
+        closing(source.connection()) as connection,
+    ):
+        connection.execute("INSERT INTO trace_events(start,raw) VALUES(0,?)", (raw,))
+    original = path.read_bytes()
+    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["session_trace"] == {
+        "state": "migration_required",
+        "databases": [{"path": str(path), "current_schema_version": 3, "target_schema_version": TRACE_SCHEMA_VERSION}],
+    }
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("trace.sqlite.v*.bak"))
+
+    monkeypatch.setattr("sys.argv", arguments)
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["session_trace"]["state"] == "completed"
+    backup, = path.parent.glob("trace.sqlite.v3-*.bak")
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (TRACE_SCHEMA_VERSION,)
+        assert connection.execute("SELECT start,end,raw FROM trace_events").fetchone() == (0, len(raw.encode()), raw)
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (3,)
+        assert connection.execute("SELECT raw FROM trace_events").fetchone() == (raw,)
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    assert list(path.parent.glob("trace.sqlite.v*.bak")) == [backup]
 
 
 def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(

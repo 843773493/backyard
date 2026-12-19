@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -31,6 +32,7 @@ from app.core.execution_identity import (
 )
 from app.core.failures import failure_detail
 from app.core.identifier import create_prefixed_id
+from app.core.in_flight_read import start_in_flight_read
 from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import (
@@ -143,6 +145,9 @@ class SessionContextForkService:
         self._startup_task_copies: list[tuple[str, str, dict]] = []
         self._resource_owners = resource_owners
         self._key_locks = KeyLockPool()
+        self._source_reads: dict[
+            tuple[str | int | None, ...], asyncio.Task[SessionForkSourcePointDTO]
+        ] = {}
         self.workspace_copy = WorkspaceSessionCopyOwner(
             session_service, thread_creation_factory, checkpointer.forks, transport,
         )
@@ -184,12 +189,40 @@ class SessionContextForkService:
             raise ValueError("空白处快捷分支必须携带实际展示的来源 Thread")
         if group_item_ids is not None and thread_id is None:
             raise ValueError("工具整组分支必须携带实际展示的来源 Thread")
+        if (
+            quick and upper_bound_item_id is not None and source_view_id is not None
+            and turn_id is None and item_id is None and group_item_ids is None
+            and mode == "view_prefix_fork" and anchor_mode == "inclusive"
+        ):
+            # 各请求仍经路由鉴权；同一精确切点的重叠读取共用临时结果，
+            # 完成后释放，提交仍重新核对来源并独立持久化。
+            key = (get_current_gateway_id(), session_id, thread_id,
+                   source_view_id, source_view_revision, upper_bound_item_id)
+            return await asyncio.shield(start_in_flight_read(
+                self._source_reads, key,
+                lambda: self._read_source_point(
+                    session_id, thread_id, None, None, upper_bound_item_id, None,
+                    source_view_id, source_view_revision, mode, anchor_mode, quick,
+                ),
+                name="fork-source-point",
+            ))
+        return await self._read_source_point(
+            session_id, thread_id, turn_id, item_id, upper_bound_item_id,
+            group_item_ids, source_view_id, source_view_revision, mode, anchor_mode, quick,
+        )
+
+    async def _read_source_point(
+        self, session_id: str, thread_id: str | None, turn_id: str | None,
+        item_id: str | None, upper_bound_item_id: str | None, group_item_ids: list[str] | None,
+        source_view_id: str | None, source_view_revision: int | None,
+        mode: SessionForkMode, anchor_mode: str, quick: bool,
+    ) -> SessionForkSourcePointDTO:
         session = await self._session_service.get(session_id)
         if thread_id is None:
             thread_id = session.thread_id
             if thread_id is None:
                 raise RuntimeError("fork 来源 Session 缺少权威 main Thread")
-        owner = self._checkpointer.forks.source.resolve_thread_owner(session_id, thread_id)
+        owner = MutationIntentOwner(session_id, thread_id)
         source_uri = thread_resource_uri(session.workspace_id, session_id, thread_id)
         point, resources, anchor_kind, anchor_preview = await self._checkpointer.forks.source.read_display_point(
             source_session_id=session_id, source_owner=owner, turn_id=turn_id, item_id=item_id,
@@ -603,7 +636,8 @@ class SessionContextForkService:
             if request.persistent_task_ids else {}
         )
         # 来源先分配，远端握手重试也消费同一份回执。目标发布失败时允许留下空号。
-        async with self._session_service.session_write_admission(source_session_id):
+        # 编号账本自行序列化分配；Session guard 只保护来源目录的生命周期。
+        async with self._session_service.session_read_admission(source_session_id):
             source_title, default_title, source_agent_id = await run_sync_shielded(
                 self._threads.branch_labels, source_session_id, source_thread_id,
                 operation_key=request.idempotency_key, reset=request.reset_fork_number,
@@ -769,6 +803,10 @@ class SessionContextForkService:
             if record.state == "published":
                 session = await self._session_service.get(record.session_id)
                 return await self._result(intent, session, record.main_thread_id, key, creation=record)
+            if resuming and self._checkpointer.forks.writes_local_prefix_directly(record):
+                reason = "本地分支在发布前中断，请重新发起分支"
+                await self._abort_if_unpublished(record, reason)
+                raise RuntimeError(reason)
             try:
                 # capture 接管物理树后，其 rollout 发布目录由原物化 owner 恢复。
                 if resuming and catalog.get_fork_source_capture(copy_operation_id=key) is None:
@@ -1113,10 +1151,16 @@ class SessionContextForkService:
             raise ValueError("fork_owner_overlap: main 清理的 creation capability 与当前原件不一致")
         if current.state != "preparing":
             return
-        await self._checkpointer.forks.abort_prepared_capture(current, reason)
-        await self._checkpointer.forks.recovery.release_prepared_fork_retentions(current)
-        await self._goals.abort_fork_goal(current)
-        await self._session_service.abort_prepared_context_fork(current, reason)
+
+        async def release_resources() -> None:
+            await self._checkpointer.forks.abort_prepared_capture(current, reason)
+            await self._goals.abort_fork_goal(current)
+
+        if self._checkpointer.forks.writes_local_prefix_directly(current):
+            await self._session_service.abort_prepared_context_fork(current, reason, before_discard=release_resources)
+        else:
+            await release_resources()
+            await self._session_service.abort_prepared_context_fork(current, reason)
 
     async def _recover_prepared_fork(
         self, record: SessionCreationRecord | ThreadCreationRecord, *, target_session_id: str,
@@ -1132,6 +1176,9 @@ class SessionContextForkService:
         try:
             with fork_delivery_context(intent, record.fork_delivery_request_id):
                 if isinstance(record, SessionCreationRecord):
+                    if self._checkpointer.forks.writes_local_prefix_directly(record):
+                        await self._abort_if_unpublished(record, "本地分支在发布前中断，请重新发起分支")
+                        return False
                     capture = self._session_service.path_resolver.catalog_store.get_fork_source_capture(copy_operation_id=key)
                     if capture is not None and capture.state == "aborted":
                         # capture 已终结时只继续原创建 owner 的清理，不能重新物化。

@@ -280,16 +280,22 @@ class ForkSourceCaptureMixin:
             )
 
     def mark_fork_source_captured(
-        self, record: ForkSourceCaptureRecord, *, snapshot_sha256: str, marker_sha256: str,
+        self, record: ForkSourceCaptureRecord, *, snapshot_sha256: str, marker_sha256: str | None,
         source_point: ForkCapturedPoint,
     ) -> ForkSourceCaptureRecord:
-        """marker durability 完成且 source guard 释放后 CAS；不得换 source revision。"""
+        """来源读 guard 释放后固定切点；跨端恢复仍要求持久 marker。"""
         with self.write_transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM fork_source_captures WHERE copy_operation_id = ?", (record.copy_operation_id,),
             ).fetchone()
             if row is None or row["preimage_hash"] != record.preimage_hash:
                 raise RuntimeError("fork source capture CAS preimage 不一致")
+            if marker_sha256 is None:
+                request = json.loads(record.request_json)
+                if (row["export_release_state"] is not None or request["creation_kind"] != "new_session_main"
+                    or request["source_storage_domain_id"] != request["target_storage_domain_id"]
+                    or request["mode"] == "full_rollout_copy"):
+                    raise RuntimeError("仅本地子会话前缀允许直接写入未发布目标")
             if row["state"] in {"source_captured", "materialized"}:
                 if (row["snapshot_sha256"], row["marker_sha256"], row["source_point_json"]) != (
                     snapshot_sha256, marker_sha256, source_point.frozen_json(

@@ -8,6 +8,7 @@ rollout/
 ├── workspace.py           按测试路径准备工作区与会话 catalog
 ├── execution.py           Runner 装配、执行准入与持久状态观察
 ├── itemized_projection.py  投影 fixture、历史快照和结果观察
+├── detail_payloads.py   隔离测试库的 detail 正文观察与故障注入
 ├── request_snapshots.py   在同一只读快照观察仍保留正文的封存
 ├── fixture_output.py      经真实执行 owner 提交静态历史输出
 ├── compaction_application.py  真实冻结、摘要生成和候选采用

@@ -11,7 +11,31 @@ export async function setDeveloperPluginBinding(requestJson, { gatewayId, worksp
   if (errors.length || !config?.settings?.workspace) {
     throw new Error(`工作区插件配置 JSONC 无效: ${JSON.stringify(errors)}`);
   }
-  const runtime = (config.settings.workspace.plugins ??= {}).runtime ??= {};
+  const workspace = config.settings.workspace;
+  if (pluginId === "browser" && enabled) {
+    // Browser 验收需要创建会话。环回占位模型方案满足创建合同，验收不发模型请求。
+    const planId = "packaging-smoke";
+    (config.profiles ??= {})[planId] = {
+      extends: "context:workspace",
+      settings: { model_options: {
+        endpoint: "http://127.0.0.1:1/v1",
+        api_key: "",
+        custom_llm_provider: "openai",
+        api_mode: { protocol: "chat_completions", model_info: { supports_function_calling: true } },
+      } },
+    };
+    const llm = workspace.llm ??= {};
+    (llm.providers ??= {})[planId] = {
+      config_ref: `#/profiles/${planId}`,
+      models: { default: { model: planId, config_ref: `context:provider/${planId}` } },
+    };
+    (llm.model_plans ??= {})[planId] = {
+      name: "Packaging Smoke",
+      primary: { provider_id: planId, model_id: "default" },
+    };
+    ((workspace.agents ??= {}).default ??= {}).model_plan_id = planId;
+  }
+  const runtime = (workspace.plugins ??= {}).runtime ??= {};
   const packageId = "boxteam.developer-tools";
   runtime.entries = (runtime.entries ?? []).filter(
     (entry) => entry.package_id !== packageId || entry.plugin_id !== pluginId,

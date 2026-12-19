@@ -15,6 +15,7 @@ infrastructure/
 ├── events/                    有界事件 channel 与 typed 事件合同
 ├── file_transfers/            私有文件字节接收、验证和传输状态
 ├── gateway_search/            复用原 Gateway 连接的发现与联邦搜索传输
+├── llm_request_logs/          Session 请求日志索引迁移
 ├── message_stream_index/      消息流身份、过程回收与失败活动分页索引
 ├── mcp/                       MCP 连接、工具目录与 Agent 工具适配
 ├── persistent_tasks/          持久任务定义版本、运行账本与轻量事件
@@ -76,7 +77,7 @@ infrastructure/
 ## 规范
 
 - 保持实现可替换，优先通过协议向上暴露能力。
-- `llm_request_log_reader.py` 只负责 Session 请求日志摘要、正文读取、有界搜索和精确定位；`list_session_log_summaries` 不读正文。日志写入和裁剪由 `app/agents/llm_logging_middleware.py` 负责，不在 Reader 中增加第二写入方。
+- `llm_request_log_reader.py` 统一发布 Session 请求日志、按 Thread 与用途轮转、提供摘要与精确定位。`list_session_log_summaries` 只读索引。Agent 中间件负责上游采集和日志序列化，写盘和回收交同一个日志 owner。
 - 失败时直接抛错，避免“看起来成功”的假默认值。
 - HTML快照按metadata创建时刻保留30天，过期读取返回不存在；工作区每小时任务在worker中删除metadata和HTML，并回收超过30天的未发布HTML。只通过catalog逐会话定位并持有原生命周期gate，不递归发现未知会话；回收不读取HTML正文、不在普通读取中扫描目录。
 - Context detail复用每小时任务，经RolloutCheckpointRuntime持原Session生命周期gate逐会话、逐已发布Thread和namespace调用原GC owner；worker只删除已过期且无封存引用的正文，不裁剪恢复依赖、不新建空rollout、不在请求路径回收。

@@ -75,7 +75,7 @@ from app.schemas.internal_v2.llm_request_log import (
     LLMRequestLogMatchDTO,
     LLMRequestLogRecordDTO,
     LLMRequestLogReferenceDTO,
-    LLMRequestLogSummaryDTO,
+    LLMRequestLogSummaryPageDTO,
 )
 from app.schemas.internal_v2.session import (
     ChildThreadListDTO,
@@ -162,6 +162,7 @@ from app.services.infrastructure.file_tree_shortcut_store import (
 )
 from app.services.infrastructure.llm_request_log_reader import (
     LLMRequestLogError,
+    LLMRequestLogUnavailable,
     LLMRequestLogReader,
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
@@ -1003,6 +1004,8 @@ async def locate_session_trace(
         raise HTTPException(status_code=400, detail={"owner": "trace_event_store", "code": "owner_mismatch", "message": "Trace 引用不属于目标 Session"})
     try:
         async with sessions.session_read_admission(session_id):
+    cursor: Annotated[str | None, Query(max_length=4096)] = None,
+    limit: Annotated[int, Query(ge=1, le=128)] = 128,
             result = await run_sync_shielded(traces.locate, reference)
     except TraceSearchError as error:
         raise HTTPException(status_code=409, detail=error.detail()) from error
@@ -1015,7 +1018,7 @@ async def locate_session_trace(
 
 @router.get(
     "/{session_id}/llm-request-logs",
-    response_model=APIResponse[list[LLMRequestLogSummaryDTO]],
+    response_model=APIResponse[LLMRequestLogSummaryPageDTO],
     summary="获取会话 LLM 请求响应日志目录摘要",
 )
 async def list_session_llm_request_logs(
@@ -1027,7 +1030,20 @@ async def list_session_llm_request_logs(
 ):
     try:
         async with sessions.session_read_admission(session_id):
-            result = await run_sync_shielded(llm_request_log_reader.list_session_log_summaries, session_id)
+            result = await run_sync_shielded(
+                llm_request_log_reader.list_session_log_summaries, session_id, cursor=cursor, limit=limit,
+                gateway_id=require_current_gateway_id("请求日志摘要"), workspace_id=sessions.workspace_id,
+            )
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -1053,6 +1069,11 @@ async def read_session_llm_request_log(
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
 
 @router.get(
     "/{session_id}/threads/{thread_id}/llm-request-logs/by-model-call/{model_call_id}",
@@ -1075,6 +1096,9 @@ async def find_thread_model_request_log(
                 thread_id=thread_id,
             )
     except (KeyError, NotFoundError) as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error

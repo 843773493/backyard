@@ -99,6 +99,15 @@
   background: color-mix(in srgb, var(--bt-hover-background) 64%, transparent);
 }
 
+.request-log-chain-action:hover:enabled {
+  background: var(--bt-toolbar-hover-background);
+}
+
+.request-log-chain-action:disabled {
+  color: var(--bt-text-disabled);
+  cursor: default;
+}
+
 .request-log-key-flow > .request-log-collapse-summary,
 .request-log-called-tools > .request-log-collapse-summary,
 .request-log-replay > .request-log-collapse-summary,
@@ -309,7 +318,7 @@
 }
 
 .request-log-legacy {
-  color: var(--bt-status-warning);
+  color: var(--bt-text-primary);
 }
 
 .request-replay-list {

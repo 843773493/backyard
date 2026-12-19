@@ -3,6 +3,14 @@
   "config_version": 7,
   "settings": {
     "workspace": {
+      "logging": {
+        "llm_requests": {
+          "retention": {
+            "max_records": 1,
+            "max_bytes": 1048576
+          }
+        }
+      },
       "plugins": {
         "runtime": {
           "entries": []

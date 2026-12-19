@@ -64,6 +64,13 @@ async def test_archive_waits_for_exact_debug_exit_and_ordinary_stop_drains_sibli
     source = store.get_thread_creation_record(intent.creation_idempotency_key)
     session_id, thread_id = intent.session_id, intent.thread_id
     sessions, debug = container.session_service, container.node_debug_service
+    container.llm_request_log_reader.append(
+        session_id, thread_id, "agent", "archival-diagnostics",
+        json.dumps({"session_id": session_id, "timestamp": 1000, "request": {}, "response": {}}).encode(),
+        logged_at=1000, model_call_ids={"archival-diagnostics"}, message_ids=set(),
+    )
+    diagnostic_route = f"/api/v1/sessions/{session_id}/llm-request-logs"
+    [diagnostic] = (await client.get(diagnostic_route)).raise_for_status().json()["data"]["items"]
     with container.thread_initial_execution_service._factory.for_owner_session(session_id) as creation:
         sibling = await creation.create(
             idempotency_key="debug-archive-sibling", session_id=session_id, thread_id=None,
@@ -143,6 +150,8 @@ async def test_archive_waits_for_exact_debug_exit_and_ordinary_stop_drains_sibli
         assert settled["operation"]["state"] == "committed"
         assert settled["operation"]["operation_id"] == original["operation"]["operation_id"]
         assert settled["selection"]["archived_at"]
+        body = (await client.get(f"{diagnostic_route}/{diagnostic['file_name']}")).raise_for_status().json()["data"]
+        assert body["timestamp"] == 1000
         assert stopped == closed == [thread_id]
         assert debug._runtimes[(session_id, sibling_id)].status == "running"
 

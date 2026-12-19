@@ -23,6 +23,7 @@ from app.api import (
 )
 from app.api.deps import (
     get_job_service,
+    get_llm_request_log_reader,
     get_message_stream_store,
     get_session_catalog_service,
     get_session_orchestrator,
@@ -76,6 +77,7 @@ async def navigation_api(
     app.dependency_overrides[get_job_service] = lambda: container.job_service
     app.dependency_overrides[get_message_stream_store] = lambda: container.message_stream_store
     app.dependency_overrides[get_session_turn_history_service] = lambda: container.session_turn_history_service
+    app.dependency_overrides[get_llm_request_log_reader] = lambda: container.llm_request_log_reader
     app.dependency_overrides[get_thread_notice_service] = lambda: container.thread_notice_service
     await catalog.operations.start()
     try:

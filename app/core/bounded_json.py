@@ -142,6 +142,21 @@ def _compact(
 
 def bound_json_value(value: Any, *, max_bytes: int) -> object:
     """返回带明确截断标记、且序列化后不超过上限的 JSON 值。"""
+    return _bound_json_value(value, max_bytes=max_bytes)
+
+
+def encode_bounded_json_value(value: Any, *, max_bytes: int) -> bytes:
+    """直接写入紧凑 JSON 时，复用字节预算检查已经生成的编码。"""
+    serialized_value = (
+        None if isinstance(value, str) and len(value) + 2 > max_bytes else _encoded(value)
+    )
+    bounded = _bound_json_value(value, max_bytes=max_bytes, serialized_value=serialized_value)
+    if serialized_value is not None and len(serialized_value) <= max_bytes:
+        return serialized_value
+    return _encoded(bounded)
+
+
+def _bound_json_value(value: Any, *, max_bytes: int, serialized_value: bytes | None = None) -> object:
     if max_bytes < 128:
         raise ValueError("JSON payload 上限至少需要 128 字节")
     if isinstance(value, str) and len(value) + 2 > max_bytes:
@@ -149,7 +164,8 @@ def bound_json_value(value: Any, *, max_bytes: int) -> object:
         if compacted_byte_count <= max_bytes:
             return compacted
         return _truncation_fallback(_encoded(value), max_bytes)
-    serialized_value = _encoded(value)
+    if serialized_value is None:
+        serialized_value = _encoded(value)
     if len(serialized_value) <= max_bytes:
         return value
     compacted, compacted_byte_count = _compact(

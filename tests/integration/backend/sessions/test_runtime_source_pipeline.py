@@ -377,6 +377,13 @@ async def source_case(
         context, port, delegated_report=options.get("delegated_report", False),
         workspace_template=options.get("workspace_template", "default_test_workspace"),
         model_protocol=options.get("model_protocol", "chat_completions"),
+    if options.get("automatic_naming"):
+        config_path = workspace / ".boxteam/workspace.jsonc"
+        config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+        config["settings"]["workspace"]["llm"]["tasks"] = {"session_naming": {
+            "mode": "automatic", "model_plan_id": "default",
+        }}
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         fallback_protocol=options.get("fallback_protocol"),
     )
     if options.get("responses_prefix_features"):
@@ -943,6 +950,31 @@ def _tool_reply(name: str, arguments: dict[str, object], call_id: str) -> dict[s
 
 def _team_tool_reply(name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
     return _tool_reply("invoke_extension_tool", {"tool_name": name, "arguments": arguments}, call_id)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "automatic_naming": True}], indirect=True)
+async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    automatic, chat = await case.plan(session, [{"content": "安排版本检查"}, {"content": "已记录。"}])
+    await _composer_job(case, await _send(case, session, "请记录版本检查安排。"))
+    catalog = case.container.session_catalog_service
+    await _wait_until(lambda: catalog.operations.node_revision(session) > 1)
+    named = (await case.client.get(f"/api/v1/sessions/{session}")).raise_for_status().json()["data"]
+    assert named["title"] == "安排版本检查"
+
+    by_call = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
+    assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 200
+    suggestion, = await case.plan(session, [{"content": "版本检查记录"}])
+    proposed = (await case.client.post(f"/api/v1/sessions/{session}/name-suggestion", json={
+        "operation_id": f"op_{uuid4().hex}", "expected_revision": catalog.operations.node_revision(session),
+    })).raise_for_status().json()["data"]
+    assert proposed["title"] == "版本检查记录"
+    assert (await case.client.get(f"{by_call}/{suggestion}")).status_code == 200
+    assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 404
+    assert (await case.client.get(f"{by_call}/{chat}")).status_code == 200
+
+
 
 
 @pytest.mark.asyncio
@@ -1182,6 +1214,13 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         assert set(evidence.values()) == {"以后请用中文写代码注释", "已记录", "这轮只是临时检查"}
         assert store.extraction_receipt(source).input_id != previous.input_id
         assert store.read_view(workspace_id) == view
+        logs_path = session_path + "/llm-request-logs"
+        main_requests = f"{session_path}/threads/{thread}/llm-request-logs/by-model-call"
+        assert (await case.client.get(f"{main_requests}/{derived}")).status_code == 404
+        memory_match = (await case.client.get(f"{main_requests}/{next_derived}")).raise_for_status().json()["data"]
+        memory_name = memory_match["reference"]["file_name"]
+        memory_log = (await case.client.get(f"{logs_path}/{memory_name}")).raise_for_status().json()["data"]
+        assert memory_log["request"]["task_type"] == "memory_extraction"
 
         session_path = f"/api/v1/sessions/{session}"
         point = (await case.client.get(
@@ -1199,7 +1238,7 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         child_path = f"{session_path}/threads/{child}"
         child_source = MemorySource(case.gateway_id, workspace_id, session, child)
         child_preference = "子 Thread 的工作约定"
-        child_extract, _, _ = await case.plan(session, [
+        child_extract, child_derived, _ = await case.plan(session, [
             _tool_reply("invoke_extension_tool", {"tool_name": "extract_thread_memory", "arguments": {}}, "child-memory"),
             {"content": json.dumps([{"key": "child", "text": child_preference, "evidence": ["user_1"]}])},
             {"content": "已登记子 Thread 约定"},
@@ -1207,6 +1246,13 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         accepted = await case.client.post(child_path + "/messages", json=with_message_run_operation_id({
             "message": {"content": child_preference}, "run": {},
         }))
+        child_match = (await case.client.get(
+            f"{child_path}/llm-request-logs/by-model-call/{child_derived}",
+        )).raise_for_status().json()["data"]
+        child_name = child_match["reference"]["file_name"]
+        child_log = (await case.client.get(f"{logs_path}/{child_name}")).raise_for_status().json()["data"]
+        assert child_log["request"]["thread_id"] == child
+        assert child_log["request"]["task_type"] == "memory_extraction"
         await _composer_job(case, accepted.raise_for_status().json()["data"])
         assert case.tool_result(child_extract + ":tool-call:child-memory")["candidate_count"] == 1
         assert {entry.text for entry in store.read_view(workspace_id).entries} == {preference, child_preference}
@@ -1243,6 +1289,8 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
                 deleted_child = response.raise_for_status().json()["data"]
                 if deleted_child["state"] != "deleting":
                     break
+        assert (await case.client.get(f"{logs_path}/{child_name}")).status_code == 404
+        assert (await case.client.get(f"{logs_path}/{memory_name}")).status_code == 200
                 await asyncio.sleep(0.05)
         assert deleted_child["state"] == "completed", deleted_child
         assert {entry.text for entry in store.read_view(workspace_id).entries} == {preference, manual.text}

@@ -20,6 +20,19 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 class ConfigRuntimeAccessorsMixin:
     _get_effective_config: Callable[[], dict[str, Any]]
 
+    def get_llm_request_log_limits(self, task_type: str | None) -> tuple[int, int]:
+        active = self.get_active_snapshot()
+        retention = active.read_only.get("logging", {}).get("llm_requests", {}).get("retention", {})
+        limits = retention.get("by_task_type", {}).get(task_type, {}) if task_type else {}
+        records = limits.get("max_records", retention.get("max_records"))
+        size = limits.get("max_bytes", retention.get("max_bytes"))
+        if type(records) is not int or type(size) is not int or records < 1 or size < 1:
+            raise ValueError(
+                "Workspace 活动配置缺少有效的 logging.llm_requests.retention；"
+                "请在「日志与遥测 → 产品日志与保留」保存条数和字节上限"
+            )
+        return records, size
+
     def config_changes(self):
         return self._event_cursor.changes()
 

@@ -18,6 +18,7 @@ from app.abstractions.resource_file_content import ResourceFileContent
 from app.abstractions.session_context import WorkspaceSessionContextClientProtocol
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
+from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.manual_compaction_checkpoint import ManualCompactionCheckpointAdapter
 from app.agents.policy.custom_tool_spec import (
     MEMORY_TOOL_SPECS,
@@ -902,7 +903,13 @@ def _build_app_container(
         if history is not None:
             await workspace_session_context_transport.validate_history_evidence_boundary(*history)
 
+    llm_request_log_reader = LLMRequestLogReader(
+        resolved_sessions_root, path_resolver=session_path_resolver,
+        limits=config_service.get_llm_request_log_limits,
+    )
+    model_logs = LLMLoggingMiddleware(llm_request_log_reader)
     derived_handler = DerivedExecutionHandler(
+        model_logs=model_logs,
         saver=checkpointer, config=config_service, trace_sink=trace_event_store,
         workspace_id=workspace_id, workspace_root=resolved_workspace_root, session_catalog=session_catalog,
         authorize_evaluation=authorize_task_evaluation,
@@ -918,6 +925,7 @@ def _build_app_container(
         ),
     )
     compaction_handler = CompactionTaskHandler(
+        model_logs=model_logs,
         saver=checkpointer, config=config_service, trace_sink=trace_event_store,
         workspace_id=workspace_id, workspace_root=resolved_workspace_root, session_catalog=session_catalog,
         activation=ResourceActivationCoordinator(
@@ -1102,6 +1110,7 @@ def _build_app_container(
         return registry, activation, skills, start_publication
 
     agent_execution_service = AgentExecutionService(
+        model_logs=model_logs,
         workspace_id=workspace_id,
         session_catalog=session_catalog,
         config_service=config_service,
@@ -1376,6 +1385,7 @@ def _build_app_container(
         async with session_service.message_stream_retirement_holder.lock_for(session_id):
             await message_stream_store.delete_thread(session_id, thread_id)
         await checkpointer.delete_thread_history(session_id, thread_id)
+        await run_sync_shielded(llm_request_log_reader.delete_thread, session_id, thread_id)
 
     thread_deletion = ThreadDeletionService(
         session_service.path_resolver, thread_creation_factory.open_session_control, drain_thread_resources,
@@ -1441,10 +1451,6 @@ def _build_app_container(
         session_service=session_service,
         config_service=config_service,
         summarization_compactor=summarization_compactor,
-    )
-    llm_request_log_reader = LLMRequestLogReader(
-        resolved_sessions_root,
-        path_resolver=session_path_resolver,
     )
     register_llm_request_search(workspace_search_service, session_catalog_service, session_service, llm_request_log_reader)
     register_trace_search(workspace_search_service, session_catalog_service, session_service, trace_event_store)

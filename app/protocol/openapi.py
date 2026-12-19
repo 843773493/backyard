@@ -153,7 +153,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "SessionTurnBootstrapDTO", "TurnHistoryLoadRequest", "TurnHistoryPageDTO", "ThreadAttachmentListDTO", "TurnToolResultDTO", "ThreadToolResultListDTO",
         "TurnMessageSearchRequest", "TurnMessageSearchResultsDTO",
         "WorkspaceMessageSearchResultsDTO",
-        "LLMRequestLogSummaryDTO", "LLMRequestLogReferenceDTO", "LLMRequestLogLocationDTO", "WorkspaceLLMRequestLogSearchResultsDTO",
+        "LLMRequestLogSummaryDTO", "LLMRequestLogSummaryPageDTO", "LLMRequestLogReferenceDTO", "LLMRequestLogLocationDTO", "WorkspaceLLMRequestLogSearchResultsDTO",
         "TraceReferenceDTO", "TraceLocationDTO", "WorkspaceTraceSearchResultsDTO",
         "WorkspaceGitChangeDTO", "WorkspaceGitParentDTO", "WorkspaceGitRepositoryDTO", "WorkspaceGitStatusDTO",
         "WorkspaceGitUnsafeRepositoryDTO",

@@ -301,7 +301,7 @@ class AgentMemoryService:
                     idempotency_key=f"memory:{digest}", instruction=_INSTRUCTION, model_plan_id=plan_id,
                     timeout_seconds=_TIMEOUT_SECONDS, max_model_calls=1, foreground=True,
                 ),
-                bounded_text=bounded,
+                bounded_text=bounded, log_purpose="memory_extraction",
             )
             if submitted.result is None:
                 submitted = await self._derived.get(

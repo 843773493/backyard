@@ -14,6 +14,7 @@ from itertools import pairwise
 from pathlib import Path
 from uuid import uuid4
 
+import commentjson
 import httpx
 import pytest
 
@@ -89,8 +90,12 @@ def provenance_artifacts(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.fixture(scope="module")
-def e2e_backend_composition(request: pytest.FixtureRequest) -> tuple[str, dict[str, str]]:
+def e2e_backend_composition(request: pytest.FixtureRequest, e2e_workspace_config_path: str) -> tuple[str, dict[str, str]]:
     """真实工作区的 Skill 回查必须指向同一隔离 Gateway。"""
+    configuration_path = Path(e2e_workspace_config_path)
+    configuration = commentjson.loads(configuration_path.read_text(encoding="utf-8"))
+    configuration["settings"]["workspace"]["logging"] = {"llm_requests": {"retention": {"max_records": 128}}}
+    configuration_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     port = e2e_ports_for_file(Path(request.node.fspath)).port(1)
     return "app.main:app", {"BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port}"}
 
@@ -187,7 +192,7 @@ async def _audit_log_api(
     )
     assert payload["request_id"] == request_id, "Gateway 与工作区后端必须透传同一个 request_id"
     records = []
-    for summary in payload["data"]:
+    for summary in reversed(payload["data"]["items"]):
         detail = _response(
             await client.get(f"/api/v1/sessions/{session_id}/llm-request-logs/{summary['file_name']}",
                              headers={"X-Request-ID": request_id}),

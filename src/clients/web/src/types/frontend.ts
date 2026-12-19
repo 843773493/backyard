@@ -224,6 +224,7 @@ export interface AppState {
   sessionResourcesLoadedAt: string | null;
   sessionResourcesLoading: boolean;
   sessionResourcesError: string | null;
+  llmRequestLogsNextCursor: string | null;
   eventQueuesByThreadScope: Map<string, FrontendReceivedEvent[]>;
   sessionTraceHistoryByThreadScope: Map<string, SessionTraceHistoryState>;
   pendingConversations: Map<string, ConversationView[]>;

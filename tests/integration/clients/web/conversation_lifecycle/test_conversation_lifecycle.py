@@ -250,6 +250,7 @@ async def section8_product_nodes(
         # 保留协议资产的 Provider URL；精确回放 transport 隔离网络与个人凭据。
         clear_test_provider_api_keys(config)
         workspace_settings = config["settings"]["workspace"]
+        workspace_settings["logging"] = {"llm_requests": {"retention": {"max_records": 16}}}
         workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
         if node_context.workspace_root == context.workspace_root / "c/workspace":
             workspace_settings.setdefault("context", {}).setdefault("resource_activation", {}).setdefault("overrides", {}).update({

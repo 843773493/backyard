@@ -164,6 +164,11 @@ describe("会话附件文本预览按需读取", () => {
 });
 
 describe("请求日志读取必须带上限，不能无限等待", () => {
+  test("旧后端的摘要数组明确提示更新", async () => {
+    installFetchMock(() => Response.json({ data: [], request_id: "req-old-request-log" }));
+    await expect(getLLMRequestLogs(48_310, "ses_old", WORKSPACE_KEY)).rejects.toThrow("请更新后重试");
+  });
+
   test("后端一直不响应时按全局默认上限超时并响亮报错", async () => {
     const port = 48_310;
     installWindow(port);

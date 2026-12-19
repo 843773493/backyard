@@ -347,6 +347,8 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
         for value in ("第一轮", "第二轮", "第三轮", "第四轮", "第五轮", "第六轮"):
             interactions = [_interaction({"content": value + "回答"})]
             if value == "第一轮":
+        log_route = f"/api/v1/sessions/{session}/llm-request-logs"
+        lookup_route = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
                 interactions.insert(0, _interaction({"tool_calls": [{
                     "index": 0, "id": "retention-read-file", "type": "function", "function": {
                         "name": "read_file", "arguments": json.dumps({"path": "README.md"}),
@@ -366,6 +368,12 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
                 _, interrupted_call = control.plan_model_calls(session, thread, [
                     _interaction({"tool_calls": [{"index": 0, "id": "interrupted-read", "type": "function", "function": {
                         "name": "read_file", "arguments": json.dumps({"path": "README.md"}),
+            if value == "第一轮":
+                match = await client.get(f"{lookup_route}/{calls[-1]}")
+                assert match.status_code == 200, match.text
+                first_log_file = match.json()["data"]["reference"]["file_name"]
+                log = await client.get(f"{log_route}/{first_log_file}")
+                assert log.status_code == 200 and "第一轮请求" in str(log.json()["data"]["upstream"]), log.text
                     }}]}),
                     _interaction({"content": "这条响应应在用户打断时丢弃"}),
                 ])
@@ -586,12 +594,8 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
         assert target.backend is not None
         await asyncio.to_thread(terminate_process, target.backend.process, force=True)
         await asyncio.to_thread(target.restart)
-        log_route = f"/api/v1/sessions/{session}/llm-request-logs"
-        match = await client.get(f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call/{tool_model_call}")
-        assert match.status_code == 200, match.text
-        log = await client.get(f"{log_route}/{match.json()['data']['reference']['file_name']}")
-        assert log.status_code == 200, log.text
-        assert "第一轮请求" in str(log.json()["data"]["upstream"])
+        assert (await client.get(f"{lookup_route}/{tool_model_call}")).status_code == 404
+        assert (await client.get(f"{log_route}/{first_log_file}")).status_code == 404
         history = await client.post(f"/api/v1/sessions/{session}/history", json={"direction": "head", "turns": 3})
         assert history.status_code == 200, history.text
         first, *_ = history.json()["data"]["items"]
@@ -680,6 +684,24 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
                           if message["role"] == "user" and isinstance(message.get("content"), str)
                           and 'summary encoding="text" trust="untrusted_data"' in message["content"]]
             content, = candidates
+        async def set_log_limit(records: int) -> int:
+            route = f"/api/v1/workspaces/{target.mount.workspace_id}/config/sources/workspace_root_mutable_override"
+            current = (await client.get(route)).raise_for_status().json()["data"]
+            payload = commentjson.loads(current["jsonc"])
+            settings = payload["settings"]["workspace"]
+            settings.setdefault("logging", {}).setdefault("llm_requests", {})["retention"] = {"max_records": records}
+            saved = (await client.put(route, json={
+                **{key: current[key] for key in ("gateway_id", "workspace_id", "source_key")},
+                "jsonc": json.dumps(payload), "idempotency_key": f"history-log-limit-{records}",
+                "base_file_digest": current["file_digest"], "base_layer_revision": current["layer_revision"],
+                "base_layer_digest": current["layer_digest"], "expected_active_revision": current["active_revision"],
+                "expected_active_digest": current["active_digest"],
+            })).raise_for_status().json()["data"]
+            assert saved["edit"]["state"] == "active"
+            assert saved["active_revision"] > current["active_revision"]
+            return saved["active_revision"]
+
+        old_log_revision = await set_log_limit(3)
             root = ElementTree.fromstring(content)
             assert root.tag == "system_reminder" and [child.tag for child in root] == ["summary"]
             assert root.find("summary").text.strip() == summary
@@ -742,7 +764,17 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
                 "JOIN executions execution USING(execution_id) WHERE queue.job_id=?", (abandoned["job_id"],),
             ).fetchone() == ("terminal", "execution_lost")
         call, = control.plan_model_calls(session, thread, [_interaction({"content": "重启后摘要可用"})])
-        await _complete(client, session, "根据保存的摘要继续。")
+        control.arm(call, phase)
+        try:
+            continuing_job = await _submit(client, session, "根据保存的摘要继续。")
+            await asyncio.to_thread(control.acknowledged, call, phase, 35)
+            retained_before = (await client.get(logs)).raise_for_status().json()["data"]["items"]
+            assert len(retained_before) == 4  # 三条对话与一条独立压缩
+            assert await set_log_limit(1) > old_log_revision
+            assert (await client.get(logs)).raise_for_status().json()["data"]["items"] == retained_before
+        finally:
+            control.release(call, phase)
+        await wait_for_job_done(client, continuing_job["job_id"])
         wire = _wire(target, {session})
         continued, = [record for record in wire if record["identity"]["model_call_id"] == call]
         lost, = [record for record in wire if record["identity"]["model_call_id"] == crash_call]
@@ -759,6 +791,7 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
         edit = await client.post(f"/api/v1/sessions/{session}/messages/{initial[1]['message_id']}/replay", json={
             "action": "edit_and_continue", "content": "改写压缩前第二轮", "acknowledge_context_only": True,
         })
+        logs = f"/api/v1/sessions/{session}/llm-request-logs"
         assert edit.status_code == 200, edit.text
         await wait_for_job_done(client, edit.json()["data"]["job_id"])
         messages = json.loads((target.replay.artifacts / f"{edited_call}.json").read_text())["request"]["messages"]
@@ -770,6 +803,11 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
 @pytest.mark.asyncio
 async def test_same_workload_tools_restart_and_storage_measurements(
     history_target: HistoryTarget, request: pytest.FixtureRequest,
+        current = (await client.get(logs)).raise_for_status().json()["data"]["items"]
+        records = [(await client.get(f"{logs}/{item['file_name']}")).raise_for_status().json()["data"] for item in current]
+        assert sorted(record["request"]["purpose"] for record in records) == ["agent", "compaction"]
+        lookup = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
+        assert (await client.get(f"{lookup}/{continuation_call}")).status_code == 404
     fork_deadlines: ForkDeadlineRegistry,
 ) -> None:
     target = history_target

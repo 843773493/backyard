@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
-from pathlib import Path
-from threading import Lock
 from typing import Any, Literal
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -24,33 +21,23 @@ from app.agents.upstream_request_trace import (
     end_upstream_capture,
     record_upstream_error,
 )
-from app.core.bounded_json import bound_json_value
+from app.core.bounded_json import encode_bounded_json_value
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.failures import (
-    bounded_failure_text,
     execution_failure_message,
     failure_message,
     report_failure,
 )
-from app.core.filesystem import atomic_write
 from app.core.job_context import get_current_model_plan_binding
-from app.core.path_utils import get_session_path_resolver, get_sessions_dir
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
     ExecutionAdmission,
 )
-from app.schemas.internal_v2.llm_request_log import (
-    LLMRequestLogMatchDTO,
-    LLMRequestLogReferenceDTO,
-)
-from app.services.infrastructure.llm_request_log_reader import update_request_log_index
+from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
 
 _JSON_VALUE_ADAPTER = TypeAdapter(JsonValue)
 LLM_LOG_MAX_PAYLOAD_BYTES = 256 * 1024
-LLM_LOG_MAX_FILES = 128
-LLM_LOG_MAX_TOTAL_BYTES = 64 * 1024 * 1024
-_LOG_WRITE_LOCK = Lock()
 
 
 def _json_value(value: object) -> JsonValue:
@@ -125,16 +112,15 @@ class ModelCallLogRequest:
     system_message: BaseMessage | None = None
     purpose: Literal["agent", "derived", "compaction"] = "agent"
     derived_reference: DerivedExecutionReference | None = None
+    task_type: str | None = None
+    model_call_id: str | None = None
 
 
 class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
     """把每次模型调用的完整请求和响应写入当前工作区。"""
 
-    def __init__(self, *, sessions_dir: Path | None = None) -> None:
-        self._sessions_dir = sessions_dir
-        self._path_resolver = get_session_path_resolver(
-            self._sessions_dir or get_sessions_dir()
-        )
+    def __init__(self, logs: LLMRequestLogReader) -> None:
+        self._logs = logs
 
     @staticmethod
     def _execution_admission(runtime: Runtime[Any]) -> ExecutionAdmission:
@@ -143,15 +129,6 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
         if not isinstance(thread_id, str) or not thread_id:
             raise RuntimeError("模型调用 runtime 缺少真实 thread_id，无法保存 LLM 日志")
         return require_current_execution_admission(langgraph_thread_id=thread_id)
-
-    def _session_log_dir(self, session_id: str) -> Path:
-        logs_dir = (
-            self._path_resolver.resolve_session_node(session_id)
-            / "logs"
-            / "llm_requests"
-        )
-        logs_dir.mkdir(exist_ok=True, parents=True)
-        return logs_dir
 
     def _log_request(self, request: ModelRequest[Any]) -> ModelCallLogRequest:
         if request.runtime is None:
@@ -187,6 +164,7 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             "execution_id": admission.execution_id,
             "turn_id": admission.turn_id,
             "purpose": request.purpose,
+            "task_type": request.task_type,
             "model_plan": None if plan is None else {
                 key: plan[key] for key in ("model_plan_id", "model_plan_name", "config_revision")
             },
@@ -212,130 +190,93 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             "error": execution_failure_message(error) if error is not None else None,
         }
 
-        log_filename_timestamp_ns = time.time_ns()
-        log_file = (
-            self._session_log_dir(session_id)
-            / f"{log_filename_timestamp_ns}.json"
-        )
-        bounded_payload = {
+        header = {
+            "format_version": 1,
             "timestamp": logged_at_ms,
             "session_id": session_id,
             "job_id": job_id,
-            "request": bound_json_value(
-                request_log, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
-            ),
-            "response": bound_json_value(
-                response_log, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
-            ),
-            "upstream": bound_json_value(
-                {"attempts": _json_value(upstream_attempts)}, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
-            ),
         }
-        serialized_log = json.dumps(bounded_payload, ensure_ascii=False, separators=(",", ":")).encode()
+        payloads = {
+            "request": request_log,
+            "response": response_log,
+            "upstream": {"attempts": _json_value(upstream_attempts)},
+        }
+        # 根对象与保留的段正文各序列化一次，文件字节及诊断定位保持原合同。
+        serialized_log = b"".join((
+            json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode()[:-1],
+            *(
+                f',"{name}":'.encode() + encode_bounded_json_value(payload, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES)
+                for name, payload in payloads.items()
+            ),
+            b"}",
+        ))
         model_call_ids = {value for attempt in upstream_attempts
                           if isinstance((value := attempt.get("model_call_id")), str) and value}
         model_call_ids.update(value for message in response_messages
                               if isinstance((value := message.response_metadata.get("model_call_id")), str) and value)
-        # 序列化可并发，写入和轮转共用锁，避免另一 writer 删掉正在统计的文件。
-        with _LOG_WRITE_LOCK:
-            atomic_write(log_file, serialized_log)
-            removed = self._prune_session_logs(log_file.parent)
-            if model_call_ids or removed:
-                match = LLMRequestLogMatchDTO(
-                    reference=LLMRequestLogReferenceDTO(
-                        session_id=session_id, file_name=log_file.name, content_version=hashlib.sha256(serialized_log).hexdigest(),
-                        start_codepoint=0, end_codepoint=1,
-                    ),
-                    timestamp=logged_at_ms, preview="", preview_start_codepoint=0,
-                )
-                update_request_log_index(log_file.parent, model_call_ids=model_call_ids, thread_id=admission.thread_id,
-                                         reference=match, removed=removed)
-
-    @staticmethod
-    def _prune_session_logs(log_dir: Path) -> set[str]:
-        removed: set[str] = set()
-        log_files = sorted(
-            ((path, path.stat().st_size) for path in log_dir.glob("*.json")),
-            key=lambda entry: entry[0].name,
+        if request.model_call_id:
+            model_call_ids.add(request.model_call_id)
+        purpose = request.task_type if request.purpose == "derived" else request.purpose
+        if purpose is None:
+            raise ValueError("旧派生任务缺少可核实的日志用途")
+        self._logs.append(
+            session_id, admission.thread_id, purpose, job_id, serialized_log,
+            logged_at=logged_at_ms,
+            model_call_ids=model_call_ids,
+            message_ids={message.id for message in response_messages if message.id},
         )
-        total_bytes = sum(size for _, size in log_files)
-        remaining_file_count = len(log_files)
-        for stale_file, stale_size in log_files:
-            if (
-                remaining_file_count <= LLM_LOG_MAX_FILES
-                and total_bytes <= LLM_LOG_MAX_TOTAL_BYTES
-            ):
-                break
-            try:
-                stale_file.unlink()
-            except OSError as error:
-                # 诊断日志清理失败不覆盖模型调用的真实结果，但必须留痕。
-                logging.getLogger(__name__).warning(
-                    "LLM 日志轮转失败: path=%s error=%s reason=%s",
-                    bounded_failure_text(str(stale_file)),
-                    type(error).__name__,
-                    failure_message(error),
-                )
-            else:
-                remaining_file_count -= 1
-                total_bytes -= stale_size
-                removed.add(stale_file.name)
-        return removed
+
+    def _record(
+        self,
+        request: ModelRequest[Any] | ModelCallLogRequest,
+        response: ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any] | None,
+        attempts: list[dict[str, Any]],
+        error: BaseException | None = None,
+    ) -> None:
+        try:
+            log_request = request if isinstance(request, ModelCallLogRequest) else self._log_request(request)
+            self._save_log(log_request, response, attempts, error)
+        except Exception as log_error:  # noqa: BLE001 — 诊断失败不替换模型结果。
+            detail = f"LLM 请求日志写入失败: error={type(log_error).__name__}, reason={failure_message(log_error)}"
+            if error is not None:
+                error.add_note(detail)
+            report_failure(error if error is not None else log_error, detail=detail, diagnostic_logger=logging.getLogger(__name__))
 
     def wrap_model_call(
         self,
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        log_request = self._log_request(request)
         capture_token = begin_upstream_capture()
         try:
             response = handler(request)
-            upstream_attempts = end_upstream_capture(capture_token)
         except BaseException as error:
             record_upstream_error(error)
-            upstream_attempts = end_upstream_capture(capture_token)
-            try:
-                self._save_log(log_request, None, upstream_attempts, error)
-            except Exception as log_error:  # noqa: BLE001 — 日志落盘失败须透明，原模型故障仍是主因。
-                detail = f"LLM 请求日志写入失败: error={type(log_error).__name__}, reason={failure_message(log_error)}"
-                error.add_note(detail)
-                report_failure(error, detail=detail, diagnostic_logger=logging.getLogger(__name__))
+            self._record(request, None, end_upstream_capture(capture_token), error)
             raise
-        else:
-            self._save_log(log_request, response, upstream_attempts)
-            return response
+        self._record(request, response, end_upstream_capture(capture_token))
+        return response
 
     async def awrap_model_call(
         self,
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        return await self.alog_call(self._log_request(request), lambda: handler(request))
+        return await self.alog_call(request, lambda: handler(request))
 
     async def alog_call(
         self,
-        request: ModelCallLogRequest,
+        request: ModelRequest[Any] | ModelCallLogRequest,
         handler: Callable[[], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        """Graph 与独立派生请求复用同一采集、错误和受保护写盘链。"""
+        """Graph 与独立派生请求复用同一采集和受保护写盘链。"""
         capture_token = begin_upstream_capture()
         try:
             response = await handler()
-            upstream_attempts = end_upstream_capture(capture_token)
         except BaseException as error:
             record_upstream_error(error)
-            upstream_attempts = end_upstream_capture(capture_token)
-            # 原 handler 已失败，后续取消不能打断日志结算或替换它的异常。
-            try:
-                await run_cleanup_shielded(
-                    partial(run_sync_shielded, self._save_log, request, None, upstream_attempts, error)
-                )
-            except Exception as log_error:  # noqa: BLE001 — 日志落盘失败须透明，原模型故障仍是主因。
-                detail = f"LLM 请求日志写入失败: error={type(log_error).__name__}, reason={failure_message(log_error)}"
-                error.add_note(detail)
-                report_failure(error, detail=detail, diagnostic_logger=logging.getLogger(__name__))
+            attempts = end_upstream_capture(capture_token)
+            await run_cleanup_shielded(partial(run_sync_shielded, self._record, request, None, attempts, error))
             raise
-        else:
-            await run_sync_shielded(self._save_log, request, response, upstream_attempts)
-            return response
+        await run_sync_shielded(self._record, request, response, end_upstream_capture(capture_token))
+        return response

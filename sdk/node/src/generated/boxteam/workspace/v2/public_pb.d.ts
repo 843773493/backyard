@@ -20458,6 +20458,27 @@ export declare type LLMRequestLogSummaryDTO = Message<"boxteam.workspace.v2.LLMR
 export declare const LLMRequestLogSummaryDTOSchema: GenMessage<LLMRequestLogSummaryDTO>;
 
 /**
+ * @generated from message boxteam.workspace.v2.LLMRequestLogSummaryPageDTO
+ */
+export declare type LLMRequestLogSummaryPageDTO = Message<"boxteam.workspace.v2.LLMRequestLogSummaryPageDTO"> & {
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.LLMRequestLogSummaryDTO items = 1;
+   */
+  items: LLMRequestLogSummaryDTO[];
+
+  /**
+   * @generated from field: optional string next_cursor = 2;
+   */
+  nextCursor?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.LLMRequestLogSummaryPageDTO.
+ * Use `create(LLMRequestLogSummaryPageDTOSchema)` to create a new message.
+ */
+export declare const LLMRequestLogSummaryPageDTOSchema: GenMessage<LLMRequestLogSummaryPageDTO>;
+
+/**
  * 卡片操作只在用户接受后读取；execution_output 精确绑定完整执行的最终结果。
  *
  * @generated from message boxteam.workspace.v2.ContextContentReferenceDTO

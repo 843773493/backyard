@@ -47,6 +47,7 @@ from configs.maintenance.runtime_logging_storage import (
     migrated_payload,
     prepare_workspace_v7_snapshot,
     replace_configuration_rows,
+    prepare_dev_request_log_snapshot,
 )
 from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import prepare_v6_snapshot
 from configs.migrations.gateway.v6_sqlite_to_v6_sqlite import (
@@ -263,6 +264,11 @@ def _prepare(
     digests: dict[str, tuple[str | None, str | None]] = {}
     connection_entries: list[dict[str, object]] = []
     for domain, path in plan.databases:
+            if item.upgrades_dev_request_logs:
+                prepare_dev_request_log_snapshot(
+                    plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
+                )
+                continue
         if domain == "gateway" and path in connections:
             record = read_connection_identity(connections[path])
             if record is not None:

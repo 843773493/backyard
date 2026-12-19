@@ -18,6 +18,7 @@ from app.agents.checkpoint_recovery import (
     CheckpointRecoveryRejectedError,
     persisted_pending_tool_candidate,
 )
+from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     GraphBinding,
@@ -112,6 +113,7 @@ class AgentExecutionService(JobStepExecutor):
         committed_item_observer: Callable[[str, str, Sequence[CanonicalItemRecord]], None],
         completion_obligation: Callable[[str, Mapping[str, object]], CompletionObligation | None],
         # Turn 控制 inbox 状态路径解析器；None 时用 SQLite catalog 解析到会话节点。
+        model_logs: LLMLoggingMiddleware | None = None,
         control_inbox_state_path: Callable[[str, str], Path] | None = None,
         gateway_skill_sources: GatewaySkillSources | None = None,
         gateway_channel_client: GatewayChannelClient | None = None,
@@ -119,6 +121,7 @@ class AgentExecutionService(JobStepExecutor):
         # 真实 Thread 图由 tracker 的 generation scope 持有；invocation 的
         # admission 与工具调用 ContextVar 由 Runner 每轮绑定。
         self._config_service = config_service
+        self._model_logs = model_logs
         self._background_task_registry = background_task_registry
         self._background_mailbox = background_mailbox
         self._bus = job_event_bus
@@ -213,6 +216,7 @@ class AgentExecutionService(JobStepExecutor):
             agent_id=agent_id,
             tool_selection_reader=self._tool_selection_store,
             config_service=self._config_service,
+            model_logs=self._model_logs,
             background_task_registry=self._background_task_registry,
             background_mailbox=self._background_mailbox,
             job_event_bus=self._bus,

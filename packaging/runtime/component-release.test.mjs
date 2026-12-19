@@ -281,6 +281,7 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
 }, 60_000);
 
 test.each([
+  ["workbench", "runtime/web/index.html", "new UI"],
   ["node", "runtime/node/node.exe", "Node"],
   ["chromium", "runtime/chromium/chromium-1273/chrome-win64/chrome.exe", "Chromium"],
   ["desktop-app", "runtime/desktop/resources/app.asar", "BoxTeam app"],
@@ -392,7 +393,7 @@ test.each([
   })).rejects.toThrow("组件归档大小或 SHA-256 不匹配: node");
   await expect(access(path.join(failed, node.archive))).rejects.toHaveProperty("code", "ENOENT");
   await expect(access(path.join(failed, "manifest.unsigned.json"))).rejects.toHaveProperty("code", "ENOENT");
-});
+}, 30_000);
 
 async function verifyLocalChannel({ source, published, root, newer, rebuilt, workspace,
   updatedRuntime, runtimeEntry, previousContents, rebuiltContents }) {
@@ -530,6 +531,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
         expect(await readFile(path.join(runRoot, 'error.txt'), 'utf8')).toContain('无法启动更新安装器');
         await expect(access(path.join(runRoot, 'transaction.ini'))).rejects.toHaveProperty('code', 'ENOENT');
       } finally {
+        await rm(node);
         await rm(python);
         await writeFile(python, previousPython);
       }

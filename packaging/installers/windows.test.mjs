@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const wine = Bun.which('wine');
@@ -68,6 +68,13 @@ static int shortcut_arguments(const wchar_t *kind) {
   return FAILED(result) ? 22 : 0;
 }
 
+static int close_desktop(void) {
+  WCHAR desktop[MAX_PATH];
+  if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP_REJECT",NULL,0)) return 21;
+  if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP_STUCK",NULL,0)) return 23;
+  return GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) && DeleteFileW(desktop) ? 0 : 9;
+}
+
 int wmain(int argc, wchar_t **argv) {
   if (argc == 5 && wcscmp(argv[1],L"--silent-install") == 0) {
     // NSIS 要求最后的 /D 路径原样传入，包括路径中的空格。
@@ -87,9 +94,20 @@ int wmain(int argc, wchar_t **argv) {
     if (FAILED(SHGetFolderPathW(NULL,CSIDL_PROFILE,NULL,SHGFP_TYPE_CURRENT,profile))) return 23;
     wprintf(L"%ls",profile); return 0;
   }
-  if (argc == 6 && wcscmp(argv[2],L"--worker") == 0) {
+  if (argc == 4 && wcscmp(argv[1],L"--installer-launch") == 0 &&
+      wcscmp(argv[3],L"--installed-tray --show-client") == 0) {
+    WCHAR launch[MAX_PATH];
+    if (GetEnvironmentVariableW(L"BOXTEAM_TEST_RESTARTED",launch,MAX_PATH)) {
+      HANDLE marker=CreateFileW(launch,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+      if (marker==INVALID_HANDLE_VALUE) return 79;
+      CloseHandle(marker);
+    }
+    return 0;
+  }
+  if (argc == 7 && wcscmp(argv[2],L"--worker") == 0) {
     if (GetFileAttributesW(argv[1]) == INVALID_FILE_ATTRIBUTES) return 74;
     if (wcscmp(argv[3],L"accept") == 0) return 0;
+    if (wcscmp(argv[3],L"close-desktop") == 0) return close_desktop();
     if (wcscmp(argv[3],L"before-trial") == 0) {
       return GetEnvironmentVariableW(L"BOXTEAM_TEST_DURABLE_UPGRADE",NULL,0) ? 10 : 0;
     }
@@ -111,11 +129,6 @@ int wmain(int argc, wchar_t **argv) {
     }
     return 77;
   }
-  if (argc == 3 && wcscmp(argv[1],L"--installed-tray") == 0 &&
-      wcsncmp(argv[2],L"--update-quit=",14) == 0) {
-    WCHAR desktop[MAX_PATH];
-    return GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) && DeleteFileW(desktop) ? 0 : 9;
-  }
   if (argc == 3 && wcscmp(argv[1],L"--shortcut-arguments") == 0) return shortcut_arguments(argv[2]);
   if ((argc == 2 || argc == 3) && wcscmp(argv[1],L"--version-from-registry") == 0) {
     wchar_t value[128]=L""; DWORD size=sizeof(value);
@@ -131,11 +144,7 @@ int wmain(int argc, wchar_t **argv) {
     for(int n=0;n<600 && GetFileAttributesW(argv[4])==INVALID_FILE_ATTRIBUTES;n++)Sleep(50);
     CloseHandle(lock);return 0;
   }
-  if (argc == 4 && wcscmp(argv[3],L"--close-desktop") == 0) {
-    WCHAR desktop[MAX_PATH];
-    if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP_REJECT",NULL,0)) return 21;
-    return GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) && DeleteFileW(desktop) ? 0 : 9;
-  }
+  if (argc == 4 && wcscmp(argv[3],L"--close-desktop") == 0) return close_desktop();
   if (argc == 5 && wcscmp(argv[3],L"--preview-upgrade") == 0) {
     WCHAR failure[16];
     if (GetEnvironmentVariableW(L"BOXTEAM_TEST_UPGRADE_PREFLIGHT_FAILURE",failure,16)) {
@@ -160,10 +169,14 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
     const artifacts = path.join(output, 'artifacts', runId);
     const winePrefix = path.join(workspace, 'wine');
     const driveC = path.join(winePrefix, 'drive_c');
+    const customDrive = path.join(workspace, 'drive_q');
     const fixture = path.join(driveC, 'boxteam-fixture');
-    const installed = path.join(fixture, 'BoxTeam 程序');
+    const installed = path.join(customDrive, 'BoxTeam 程序');
     const home = path.join(fixture, '独立 Home');
-    const installPath = file => 'C:\\' + path.relative(driveC, file).replaceAll('/', '\\');
+    const installPath = file => (file.startsWith(customDrive + path.sep)
+      ? 'Q:\\' + path.relative(customDrive, file)
+      : 'C:\\' + path.relative(driveC, file)).replaceAll('/', '\\');
+    const customInstallPath = installPath(installed);
     const environment = { ...process.env, WINEPREFIX: winePrefix, WINEARCH: 'win64', WINEDEBUG: '-all',
       WINEDLLOVERRIDES: 'rstrtmgr=n;mscoree,mshtml=', BOXTEAM_HOME: installPath(home),
       BOXTEAM_TEST_INSTALL_WRITE_FAILURE: '0' };
@@ -197,10 +210,19 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
     const installerSource = readFileSync('packaging/installers/windows.nsi', 'utf8');
     const writeUninstaller = '  WriteUninstaller "$INSTDIR\\Uninstall.exe"';
     const successDialog = 'MessageBox MB_ICONINFORMATION|MB_OK "已更新到 BoxTeam ${VERSION}。"';
+    const tokenInformation = "System::Call 'advapi32::GetTokenInformation(p r1, i 18, *i .r0, i 4, *i .r3) i .r2'";
     // 在程序已经切换后模拟维护入口写入失败，只替换测试模板中的 I/O 边界。
     expect(installerSource).toContain(writeUninstaller);
     expect(installerSource).toContain(successDialog);
-    writeFileSync(template, installerSource.replace(writeUninstaller, [
+    expect(installerSource).toContain(tokenInformation);
+    // Wine 报告 Full，替换该 API 的回值以模拟 Windows 的当前用户和显式提权入口。
+    writeFileSync(template, installerSource.replace(tokenInformation, [
+      'ReadEnvStr $0 "BOXTEAM_TEST_ELEVATION_TYPE"',
+      '${If} $0 == ""',
+      '  StrCpy $0 3',
+      '${EndIf}',
+      'StrCpy $2 1',
+    ].join('\n  ')).replace(writeUninstaller, [
       '  ReadEnvStr $0 "BOXTEAM_TEST_INSTALL_WRITE_FAILURE"',
       '  ${If} $0 == "1"',
       '    SetErrors',
@@ -274,10 +296,16 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     }
     const profile = run(wine, [binary, '--profile'], environment, 120_000);
     expect(profile.status).toBe(0);
+    mkdirSync(customDrive);
+    symlinkSync(customDrive, path.join(winePrefix, 'dosdevices/q:'), 'dir');
     const userProfile = profile.stdout.trim();
     expect(userProfile).toMatch(/^C:\\users\\[^\\]+$/i);
     const profileRoot = path.join(driveC, ...userProfile.slice(3).split('\\'));
     const defaultInstallation = path.join(profileRoot, 'AppData/Local/Programs/BoxTeam');
+    const elevatedLog = path.join(artifacts, `${sequence}.install.log`);
+    expect(run(wine, [first, '/S'], { ...environment, BOXTEAM_TEST_ELEVATION_TYPE: '2' }).status).not.toBe(0);
+    expect(readFileSync(elevatedLog, 'utf8')).toContain('勿选择以管理员身份运行');
+    expect(existsSync(defaultInstallation)).toBe(false);
     expect(run(wine, [first, '/S'], environment, 90_000).status).toBe(0);
     expect(readFileSync(path.join(defaultInstallation, 'runtime/.boxteam-install-home'), 'utf16le'))
       .toBe(`${userProfile}\\.boxteams`);
@@ -293,12 +321,28 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     expect(version()).toBe('1.2.3');
     expect(existsSync(path.join(profileRoot, 'Desktop', 'BoxTeam.lnk'))).toBe(true);
     await uninstall(defaultInstallation);
-    const unregistered = path.join(fixture, 'unknown-installation');
+    for (const protectedDirectory of ['Program Files', 'Program Files (x86)', 'windows']) {
+      const forbidden = path.join(driveC, protectedDirectory, 'BoxTeam');
+      const directoryLog = path.join(artifacts, `${sequence}.install.log`);
+      expect(run(wine, [binary, '--silent-install', windowsPath(first), installPath(forbidden), environment.BOXTEAM_HOME])
+        .status).not.toBe(0);
+      expect(readFileSync(directoryLog, 'utf8')).toContain('系统盘只允许安装到当前用户目录');
+      expect(existsSync(forbidden)).toBe(false);
+    }
+    const legacyKey = 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BoxTeam';
+    expect(run(wine, ['reg.exe', 'add', legacyKey, '/v', 'InstallLocation', '/d', customInstallPath, '/f', '/reg:64']).status).toBe(0);
+    const legacyInstallLog = path.join(artifacts, `${sequence}.install.log`);
+    expect(run(wine, [first, '/S']).status).not.toBe(0);
+    expect(readFileSync(legacyInstallLog, 'utf8')).toContain('检测到旧的系统级安装');
+    expect(existsSync(installed)).toBe(false);
+    expect(version()).toBe('');
+    expect(run(wine, ['reg.exe', 'delete', legacyKey, '/f', '/reg:64']).status).toBe(0);
+    const unregistered = path.join(customDrive, 'unknown-installation');
     mkdirSync(path.join(unregistered, 'runtime'), { recursive: true });
     writeFileSync(path.join(unregistered, 'runtime/keep.txt'), '未登记文件');
     expect(run(wine, [first, '/S', '/D=' + installPath(unregistered)], environment, 90_000).status).not.toBe(0);
     expect(readFileSync(path.join(unregistered, 'runtime/keep.txt'), 'utf8')).toBe('未登记文件');
-    const readOnly = path.join(fixture, 'read-only');
+    const readOnly = path.join(customDrive, 'read-only');
     mkdirSync(readOnly);
     chmodSync(readOnly, 0o555);
     try {
@@ -310,7 +354,7 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
       chmodSync(readOnly, 0o755);
     }
     expect(version()).toBe('');
-    const initial = run(wine, [binary, '--silent-install', windowsPath(first), installPath(installed), environment.BOXTEAM_HOME], environment, 90_000);
+    const initial = run(wine, [binary, '--silent-install', windowsPath(first), customInstallPath, environment.BOXTEAM_HOME], environment, 90_000);
     expect(initial.status).toBe(0);
     expect(readFileSync(path.join(installed, 'runtime/.boxteam-install-home'), 'utf16le')).toBe(environment.BOXTEAM_HOME);
     for (const shortcut of ['desktop', 'start-menu']) {
@@ -401,7 +445,7 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     for (const file of [path.join(home, 'credentials.txt'), userFile, path.join(workspace, 'project/.boxteam/sessions/keep.json')]) {
       expect(readFileSync(file, 'utf8')).toBe('用户数据原字节');
     }
-    expect(run(wine, [binary, '--silent-install', windowsPath(third), installPath(installed), environment.BOXTEAM_HOME], environment, 90_000).status).toBe(0);
+    expect(run(wine, [binary, '--silent-install', windowsPath(third), customInstallPath, environment.BOXTEAM_HOME], environment, 90_000).status).toBe(0);
     const onlineVersion = '1.2.8';
     const online = build(onlineVersion, 'online');
     const updates = path.join(installed, '.boxteam-updates');
@@ -442,9 +486,29 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     expect(beforeUpdate.map(fileId)).toEqual([...originalIds.values()]);
     expect(existsSync(backup)).toBe(false);
 
+    const restarted = path.join(workspace, 'old-desktop-restarted');
+    for (const [condition, reason] of [
+      ['BOXTEAM_TEST_DESKTOP_REJECT', '工作台没有同意关闭'],
+      ['BOXTEAM_TEST_DESKTOP_STUCK', '桌面已确认接收退出请求，但仍未关闭'],
+    ]) {
+      const blocked = prepareOnline(sparseVersion, entries);
+      const blockedLog = path.join(artifacts, `${sequence}.install.log`);
+      writeFileSync(desktop, '');
+      expect(run(wine, [sparse, '/S', '/BOXTEAM_UPDATE=' + blocked.id],
+        { ...withDesktop, [condition]: '1', BOXTEAM_TEST_RESTARTED: windowsPath(restarted) }, 60_000).status).not.toBe(0);
+      expect(readFileSync(blockedLog, 'utf8')).toContain(reason);
+      expect(readFileSync(path.join(blocked.attempt, 'error.txt'), 'utf16le')).toContain(reason);
+      expect(existsSync(desktop)).toBe(true);
+      expect(existsSync(restarted)).toBe(false);
+      expect(existsSync(path.join(blocked.attempt, 'finished'))).toBe(true);
+      expect(beforeUpdate.map(fileId)).toEqual([...originalIds.values()]);
+      unlinkSync(desktop);
+    }
+
     const deferred = prepareOnline(sparseVersion, entries, true);
     expect(run(wine, [sparse, '/S', '/BOXTEAM_UPDATE=' + deferred.id],
-      { ...environment, BOXTEAM_TEST_UPDATE_BUSY: '1' }, 60_000).status).not.toBe(0);
+      { ...environment, BOXTEAM_TEST_UPDATE_BUSY: '1', BOXTEAM_TEST_RESTARTED: windowsPath(restarted) }, 60_000).status).not.toBe(0);
+    expect(existsSync(restarted)).toBe(false);
     expect(existsSync(path.join(deferred.attempt, 'finished'))).toBe(true);
     expect(beforeUpdate.map(fileId)).toEqual([...originalIds.values()]);
 
@@ -467,8 +531,10 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     const compatible = prepareOnline(onlineVersion, undefined, true);
     const trialDesktop = path.join(workspace, 'desktop-during-trial');
     expect(run(wine, [online, '/S', '/BOXTEAM_UPDATE=' + compatible.id],
-      { ...environment, BOXTEAM_TEST_DESKTOP: windowsPath(trialDesktop) }, 60_000).status).not.toBe(0);
+      { ...environment, BOXTEAM_TEST_DESKTOP: windowsPath(trialDesktop),
+        BOXTEAM_TEST_RESTARTED: windowsPath(restarted) }, 60_000).status).not.toBe(0);
     expect(existsSync(trialDesktop)).toBe(false);
+    expect(existsSync(restarted)).toBe(true);
     expect(readFileSync(path.join(installed, 'runtime/version.txt'), 'utf8')).toBe('1.2.5');
     expect(existsSync(backup)).toBe(false);
     expect(existsSync(path.join(compatible.attempt, 'finished'))).toBe(true);

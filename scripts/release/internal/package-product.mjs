@@ -14,6 +14,7 @@ export function packageProduct(product, args = process.argv.slice(2)) {
     "project-root": { type: "string" },
     "output-root": { type: "string" },
     "reuse-components-from": { type: "string" },
+    "with-runtime": { type: "boolean" },
     development: { type: "boolean" },
     insiders: { type: "boolean" },
     "insiders-update-source": { type: "string" },
@@ -26,7 +27,7 @@ export function packageProduct(product, args = process.argv.slice(2)) {
   if (values.help) {
     const description = product === "runtime"
       ? "后台运行时：npm tarball；Windows 还包含便携 ZIP 与后台安装器。构建后执行安装、迁移目录及产品验收。"
-      : "桌面客户端：Electron 便携归档；Windows 还包含 Gateway、后端与桌面的完整安装器。Linux/macOS 桌面包连接已有 Gateway。\nWindows 后台产物可另用 bun run verify:runtime:windows --output-root <桌面产物目录>/runtime 验收。";
+      : "桌面客户端：Electron 便携归档；Windows 还包含 Gateway、后端与桌面的完整安装器。Linux/macOS 桌面包连接已有 Gateway。";
     console.log(`用法：bun run package:${product} [选项]
 ${description}
 
@@ -37,7 +38,7 @@ ${description}
   --development        根/实验 checkout 定向验证；产物不能作为正式发布物
   --insiders           构建 BoxTeam Insiders；使用独立安装身份与 npm 包
 ${product === "desktop" ? "  --insiders-update-source <地址>  Windows Insiders 的目录型 HTTP/HTTPS 测试源\n" : ""}  --windows-channel-name <名称>      Windows 桌面更新渠道名称，默认 stable
-${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面：复用可信的上次构建 component-release 目录\n" : ""}  Windows 正式桌面更新默认使用 GitHub，镜像地址可在安装后通过设置指定。
+${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面：复用可信的上次构建 component-release 目录\n  --with-runtime       Windows 桌面：同时生成独立后台 npm 包、便携 ZIP 和安装器\n" : ""}  Windows 正式桌面更新默认使用 GitHub，镜像地址可在安装后通过设置指定。
   --windows-channel-public-key <文件> Windows 桌面更新渠道 Ed25519 公钥
   -h, --help           只显示帮助，不检查 Git 或创建产物
 
@@ -48,6 +49,9 @@ ${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面�
   const target = values.platform ?? host;
   if (!supported.includes(target)) throw new Error(`不支持的 ${product} 打包目标：${target}；支持 ${supported.join(" / ")}`);
   if (target !== host) throw new Error(`仅支持本机构建：目标=${target} 本机=${host}；不支持交叉构建`);
+  if (values["with-runtime"] && (product !== "desktop" || target !== "windows-x64")) {
+    throw new Error("--with-runtime 仅用于 Windows 桌面打包");
+  }
   const reuse = values["reuse-components-from"];
   if (reuse !== undefined && (!reuse || product !== "desktop" || target !== "windows-x64")) {
     throw new Error("--reuse-components-from 仅用于 Windows 桌面打包，必须指定以前构建的组件目录");
@@ -122,7 +126,8 @@ ${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面�
   try {
     if (stage) {
       const runtimeOutput = path.join(outputRoot, "runtime");
-      run("packaging/runtime/build-windows-x64.mjs", runtimeOutput, stageArgs);
+      run("packaging/runtime/build-windows-x64.mjs", runtimeOutput,
+        [...stageArgs, ...(values["with-runtime"] ? [] : ["--stage-only"])]);
       rmSync(path.join(runtimeOutput, "stage"), { recursive: true, force: true });
     }
     run("packaging/electron/build.mjs", outputRoot);

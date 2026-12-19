@@ -176,7 +176,10 @@ async function start() {
   /** @type {BrowserWindow | null} */
   let mainWindow = null;
   const tray = trayMode ? new Tray(join(rendererRoot, 'out/branding/icon.ico')) : null;
-  const updates = tray && trayOnly ? installedUpdates({ installRoot, boxteamHome, tray, dialog }) : undefined;
+  const updates = tray && trayOnly ? installedUpdates({
+    installRoot, boxteamHome, userInstall: installedHome !== null, tray, dialog,
+    getWindow: () => BrowserWindow.getFocusedWindow() ?? (mainWindow?.isVisible() ? mainWindow : null),
+  }) : undefined;
   const stopUpdateChecks = !trial ? updates?.startAutomaticChecks() : undefined;
   tray?.setToolTip('BoxTeam');
   if (tray) tray.setContextMenu(Menu.buildFromTemplate([
@@ -219,6 +222,14 @@ async function start() {
     server.closeAllConnections();
     // Node 的 closeAllConnections 只回收 HTTP，实时连接已升级为 WebSocket。
     for (const socket of upgradedSockets) socket.destroy();
+    if (trayMode) app.once('quit', () => {
+      // 窗口保存和服务清理完成后，Chromium 仍可能在退出时等待 GPU。由外部进程等待实际退出。
+      const watcher = spawn(join(installRoot, 'BoxTeam.exe'), ['--watch-desktop-exit'], {
+        detached: true, windowsHide: true, stdio: 'ignore',
+      });
+      watcher.once('error', cause => console.error('启动桌面退出监护失败', cause));
+      watcher.unref();
+    });
   });
   app.on('window-all-closed', () => {
     if (quitting || (!trayMode && process.platform !== 'darwin')) app.quit();
@@ -245,7 +256,7 @@ async function start() {
           case 'state': return updates.state;
           case 'check': return updates.check();
           case 'download': return updates.download();
-          case 'install': await updates.install(); return;
+          case 'restart': await updates.restart(); return;
           case 'cancel': return updates.cancel();
           case 'source': return updates.readSource();
           case 'set-source': return updates.setSource(value);

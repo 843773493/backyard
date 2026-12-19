@@ -106,15 +106,26 @@ for (const [product, platform, stages] of [
     expect([call.commit, call.date]).toEqual([commit, date]);
     const sharedStageArgs = shared && !call.script.endsWith("electron/build.mjs") ? ["--standalone-stage", standaloneStage] : [];
     const reuseArgs = shared && call.script.endsWith("electron/package.mjs") ? ["--reuse-components-from", reuse] : [];
+    const stageOnly = shared && call.script.endsWith("runtime/build-windows-x64.mjs") ? ["--stage-only"] : [];
     expect(call.args.slice(1)).toEqual([
       "--output-root", shared && call.script.startsWith("packaging/runtime/") ? path.join(output, "runtime") : output,
-      ...sharedStageArgs, ...reuseArgs,
+      ...sharedStageArgs, ...stageOnly, ...reuseArgs,
     ]);
     expect(call.standaloneStagePresent).toBe(sharedStageArgs.length > 0);
     expect(call.staleRelease).toBe(false);
     if (platform === "win32" && !call.script.includes("build-windows")) expect(call.stagePresent).toBe(false);
   }
   if (standaloneStage) expect(existsSync(standaloneStage)).toBe(false);
+});
+
+test("正式构建可显式同时生成独立 Windows 后台产物", () => {
+  const { result, calls } = runEntry(fixture("desktop-with-runtime"), {
+    product: "desktop", platform: "win32", args: ["--development", "--with-runtime"],
+  });
+  expect(result.status).toBe(0);
+  expect(calls[0].script).toBe("packaging/runtime/build-windows-x64.mjs");
+  expect(calls[0].args.slice(3)).toEqual(["--standalone-stage", calls[0].args[4]]);
+  expect(calls.at(-1).script).toBe("packaging/electron/package.mjs");
 });
 
 test("Windows 后台构建失败后不组装桌面也不保留旧成功清单", () => {
@@ -183,6 +194,7 @@ for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git
   expect(result.stdout).toContain(`bun run package:${product}`);
   expect(result.stdout).toContain("--platform");
   expect(result.stdout.includes("--reuse-components-from")).toBe(product === "desktop");
+  expect(result.stdout.includes("--with-runtime")).toBe(product === "desktop");
   expect(result.stdout).toContain("不支持交叉构建");
   expect(result.stdout).not.toContain("[release-source]");
   expect(calls).toEqual([]);
@@ -190,7 +202,7 @@ for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git
 });
 
 test("目标与未知参数在来源检查和写产物前拒绝", () => {
-  for (const args of [["--platform", "windows-x64"], ["--platform", "unknown"], ["--cross"], ["--output-root"], ["--reuse-components-from", "previous"]]) {
+  for (const args of [["--platform", "windows-x64"], ["--platform", "unknown"], ["--cross"], ["--output-root"], ["--reuse-components-from", "previous"], ["--with-runtime"]]) {
     const probe = fixture(`invalid-${randomUUID()}`);
     const { result, output, calls } = runEntry(probe, { product: "runtime", platform: "linux", args });
     expect(result.status).not.toBe(0);

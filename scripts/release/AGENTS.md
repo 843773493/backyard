@@ -6,6 +6,7 @@
 - `package-runtime.mjs`：npm／命令行后台运行时及安装验收。
 - `policy.mjs`：发布基线登记与检查，不构建产品。
 - `publish-components.mjs`：签署已构建的组件清单和发布指定平台产物。
+- `publish-insiders.mjs`：构建或复用本机目标，收齐同候选两平台产物后签发，再公布测试渠道。
 - `source-policy.mjs`：来源与基线的公共规则。
 - `internal/package-product.mjs`：两个产品入口共用的帮助、参数及阶段执行；不直接调用。
 
@@ -32,4 +33,4 @@
 - Electron 正式回归复用同一发布入口，通过 `--output-root` 将临时构建与归档写入正式测试镜像的 runtime，不复用开发应用 bundle。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
-- Windows 桌面与后台共用同一 runtime 构建。桌面打包结束后可用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 验收原后台产物。发布桌面安装器前应在隔离 Windows 环境检查成品安装及启动。
+- Windows 桌面与后台共用同一 runtime 构建。需要同时产出独立后台包时，给桌面打包传 `--with-runtime`，再用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 验收后台产物。发布桌面安装器前应在隔离 Windows 环境检查成品安装及启动。

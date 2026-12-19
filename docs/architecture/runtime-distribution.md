@@ -119,15 +119,15 @@ ${BOXTEAM_HOME}/
 
 Windows 完整桌面安装器提供自带后台的托盘入口。Electron 通过随包 Launcher 启动或连接同 Home 的服务，取得就绪后的 Gateway 地址，再显示工作台。关闭窗口后，托盘和后台继续运行。托盘「退出」保存并关闭窗口，再由原 Launcher 停止所属服务组。重复打开桌面时，由 Electron 的单实例机制唤起窗口。启动方式见 [Electron 主进程](../../src/clients/electron/main/main.mjs)。
 
-Windows 安装器从 64 位系统安装记录读取原目录和版本：新版替换原目录，同版本允许修复，较旧版本拒绝覆盖；首次安装不会覆盖未登记的同名程序资产。交互升级在确认后解包新资产，通过交互桌面请求旧客户端保存退出，再调用原 Launcher 停止当前 Home 的后台。退出失败时可在安装器重试或取消。替换前由 Restart Manager 核对文件占用；其它安装（含 npm）占用同一 Home，或其它 Home 仍占用该安装的文件时，保留旧程序并报告原因。
+Windows 安装器从当前用户的 64 位安装登记读取原目录和版本：新版替换原目录，同版本允许修复，较旧版本拒绝覆盖；首次安装不会覆盖未登记的同名程序资产。交互升级在确认后解包新资产，通过交互桌面请求旧客户端保存退出，再调用原 Launcher 停止当前 Home 的后台。退出失败时可在安装器重试或取消。替换前由 Restart Manager 核对文件占用；其它安装（含 npm）占用同一 Home，或其它 Home 仍占用该安装的文件时，保留旧程序并报告原因。
 
 程序替换只处理固定程序资产，先改名备份到 `.boxteam-previous`，再从 `.boxteam-incoming` 安装。跨版本升级按安装组件摘要复用仍在原目录的 Python 解释器和独立依赖、Node、Browser Manager 的 Chromium 及 Electron 运行时。桌面应用的 `resources/app.asar` 独立计算摘要，普通应用更新可复用未变的 Electron 及其内嵌 Chromium。相同组件跳过解包，停旧后通过目录内重命名进入新版。无组件摘要的旧安装和同版本修复完整解包。安装包包含完整程序资产，可离线首次安装。
 
 普通安装失败将复用组件归还后恢复旧资产，成功清除旧文件。断电等进程外中断留下的目录保留并明确报错，不猜测恢复方向。配置、密钥、会话及工作区数据不参与程序替换；`BOXTEAM_HOME` 位于 `runtime/` 或 `launcher/` 内时拒绝升级或卸载。持久化格式转换继续由各数据 owner 执行，安装器不增加数据迁移。
 
-安装结束默认勾选“启动 BoxTeam”，通过交互桌面 Shell 启动，避免继承管理员身份；静默安装不自动启动。卸载也先正常关闭桌面并停止所属后台，只删除程序资产，保留 Home、工作区和安装目录中的其它文件。安装或卸载错误显示原因，并追加到 `%TEMP%\BoxTeam-install.log`。NSIS 事务的 Wine 测试使用明确的 OS API 替身；真实 Restart Manager、UAC 和后台停机仍需 Windows 产品验收。
+安装结束默认勾选“启动 BoxTeam”，通过交互桌面 Shell 启动；静默安装不自动启动。卸载也先正常关闭桌面并停止所属后台，只删除程序资产，保留 Home、工作区和安装目录中的其它文件。安装或卸载错误显示原因，并追加到 `%TEMP%\BoxTeam-install.log`。NSIS 事务的 Wine 测试使用明确的 OS API 替身；真实 Restart Manager、UAC 和后台停机仍需 Windows 产品验收。
 
-启用在线更新的 Windows 完整安装包预置渠道地址和 Ed25519 公钥，并登记来源提交、协议及安装代次。缺少这些记录时，使用同版或新版完整 EXE 建立基线。按用户安装的默认及自定义位置都支持在线更新。机器级在线更新沿受保护的系统安装位置执行。用户可以在托盘菜单选择「检查更新」，确认下载及退出安装。下载期间原实例仍可使用。安装器在原程序关闭前核对签名、安装代次、数据兼容性及磁盘空间。新版经实际 Gateway、工作区和桌面工作台就绪确认后提交。可自动回退的失败先确认新版退出，再恢复旧程序。
+启用在线更新的 Windows 完整安装包预置渠道地址和 Ed25519 公钥，并登记来源提交、协议及安装代次。缺少这些记录时，使用同版或新版完整 EXE 建立基线。按用户安装的默认及自定义位置都支持在线更新。缺少按用户安装的 Home 登记时，桌面在检查签名渠道和下载前显示完整包安装提示。用户可以在托盘菜单选择「检查更新」，确认下载及退出安装。下载期间原实例仍可使用。安装器在原程序关闭前核对签名、安装代次、数据兼容性及磁盘空间。新版经实际 Gateway、工作区和桌面工作台就绪确认后提交。可自动回退的失败先确认新版退出，再恢复旧程序。
 
 Windows 在线更新在停旧前只读预检，停旧后复核。受支持且无需取舍的数据迁移由候选 Launcher 在试启动期间调用原数据 owner，完成备份、迁移和校验后再确认工作台就绪。若试启动失败且数据可能已迁移，安装器保留两版程序、安装事务和已有的迁移备份，待原 owner 确认恢复方向。见[在线更新预检](../../packaging/installers/windows-apply-update.mjs)和[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
 
@@ -218,11 +218,11 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 
 | 命令 | 产物和验收 |
 | --- | --- |
-| `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256。Windows 还生成包含 Gateway、后端和桌面的完整安装器。Linux/macOS 桌面连接已有 Gateway。 |
+| `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256。Windows 还生成包含 Gateway、后端和桌面的完整安装器及更新组件。Windows 发布需要附带独立后台制品时传 `--with-runtime`。Linux/macOS 桌面连接已有 Gateway。 |
 | `bun run package:runtime` | Linux x64 GNU／macOS arm64／macOS x64 生成 npm 主包、组件和待签名清单，并从另一目录执行真实 npm 安装及产品验收。Windows x64 生成后台 npm 主包、组件和待签名清单、便携 ZIP 和后台完整 EXE。 |
 | `bun run release:components` | 从固定候选打包结果以显式 Ed25519 私钥签署组件版本清单。`--npm` 生成精确依赖的 npm 平台包和组件包。Windows 桌面输出签名索引及固定附件。 |
 | `bun run release:mirror` | 从 GitHub 或本地签名产物目录提供 Windows 内网更新源和最新完整安装包。 |
-| `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中使用已经构建的 npm 与便携版归档，独立检查安装、目录迁移、Gateway、Browser 和 Debug。 |
+| `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中验证 `package:desktop --with-runtime` 生成的 npm 与便携版归档，检查安装、目录迁移、Gateway、Browser 和 Debug。 |
 
 两个打包命令的 `--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
 
@@ -246,13 +246,13 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 安装资源位于 `${BOXTEAM_HOME}/installations/`。卸载前先执行 `boxteam stop`，再执行 `boxteam installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/boxteam.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
-正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-boxteam-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建。受保护的 `boxteam-release` 环境沿用正式签名密钥，核对产物后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。Windows 目标按渠道、签名和安装协议确定是否可准备，安装前以目标版本对实际持久数据的预检结果为准。
+正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-boxteam-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过 `boxteam-release` 环境取得签名密钥。全部签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。签发失败时已上传的包仍可下载。Windows 目标按渠道、签名和安装协议确定是否可准备，安装前以目标版本对实际持久数据的预检结果为准。
 
 已安装的 Windows 桌面从「设置 → 软件更新」修改或恢复本机下载地址。本机 Home 只保存地址，应用同一安装的公钥、稳定渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
 在固定 release 的 `out/update-mirror/.env` 设置 `BOXTEAM_UPDATE_MIRROR_PORT` 和原 `BOXTEAM_COMPONENT_PUBLIC_KEY`（PEM），从 release 根目录运行 `bun --env-file=out/update-mirror/.env run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
 
-本地签发从固定 release 目录运行 `bun run release:components`。可用 Bun 的 `--env-file` 加载签发端放在 `out/` 下的独立配置，通过 `BOXTEAM_COMPONENT_SIGNING_KEY_FILE` 指定 Ed25519 私钥文件。显式提供的 `--signing-key` 优先。相对路径以命令运行目录为准。
+本地签发从固定 release 目录运行 `bun --env-file=../../../.env run release:components`。根 `.env` 的 `BOXTEAM_COMPONENT_SIGNING_KEY_FILE` 指定 Ed25519 私钥文件的绝对路径。显式提供的 `--signing-key` 优先。
 
 将 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 指向 `release:components` 的签名输出目录。先把对应版本的完整安装包及其 `.sha256` 放入该目录，再签发渠道索引。镜像使用同一公钥和渠道序号校验产物。镜像隔离验收产物时，在同一配置文件用 `BOXTEAM_UPDATE_MIRROR_CHANNEL` 指定已签发的测试渠道。
 
@@ -260,10 +260,10 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 在固定 release checkout 对同一提交做原生构建。Insiders 使用独立的 `boxteam-insiders` CLI 和 `@boxteam/insiders-runtime-*` 平台包及组件，Windows 默认安装在 `%LOCALAPPDATA%\Programs\BoxTeam Insiders`。Home 默认是 `~/.boxteams-insiders/`，Gateway 和默认 Backend 端口分别为 8114 和 8110。版本仍取根 `package.json`，两版可独立安装和运行。
 
-- Linux 执行 `bun run package:runtime --insiders`。Windows 执行 `bun run package:desktop --insiders --insiders-update-source <镜像目录 URL> --windows-channel-public-key <测试公钥 PEM>`。默认输出分别为 `out/packaging/linux-x64-insiders/` 和 `out/packaging/electron-insiders/`，原生验证仍使用各自产物。
-- 收齐两个目标的产物后运行 `bun run release:insiders --windows <桌面产物目录> --linux <后台产物目录> --destination <签名产物目录> --signing-key <测试私钥> --sequence <序号> --expires-at <UTC ISO 时间>`。可用重复的 `--from <旧提交 SHA>` 指定 Linux npm 渠道已核对兼容的在线升级来源。需要发布测试 npm 包时显式加 `--publish-npm`，安装入口为 `npm install -g boxteam-insiders`。
+- 从固定 release 目录运行 `bun --env-file=../../../.env run release:insiders --destination <签名产物目录> --sequence <序号> --expires-at <UTC ISO 时间>`，并提供另一平台的同提交产物。在 Linux 上提供 `--windows <桌面产物目录>`，入口会构建并验收本机后台包。在 Windows 上提供 `--linux <后台产物目录>` 和 `--insiders-update-source <镜像目录 URL>`，入口使用根 `.env` 中的 `BOXTEAM_COMPONENT_PUBLIC_KEY` 构建本机桌面包并验收后台包。私钥在构建后才读取。原生产物分别放在 `out/packaging/linux-x64-insiders/` 和 `out/packaging/electron-insiders/`。
+- 同时提供 `--windows` 与 `--linux` 可复用两边原生产物。签发失败时保留它们及旧渠道。全部签名完成后才可发布测试 npm 包和切换镜像来源。重复传 `--from <旧提交 SHA>` 可指定已核对兼容的 Linux 来源，`--publish-npm` 显式开启测试 npm 发布，安装入口为 `npm install -g boxteam-insiders`。
 - 将 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 指向签名产物目录，把 `BOXTEAM_UPDATE_MIRROR_CHANNEL` 设为 `insiders`，在镜像的 `.env` 中指定固定端口和匹配的测试公钥。运行 `bun --env-file=out/update-mirror-insiders/.env run release:mirror`。镜像使用单独缓存，Windows 安装版默认从打包时声明的 URL 检查更新。
 
 首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。既有安装按其版本的规则校验渠道，完整 EXE 仍可用于升级。
 
-Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\BoxTeam`，目录页可改选本机可写位置，高级设置可单独选定 Home。已有机器级安装沿原位置及系统权限升级。桌面定时准备签名更新，按用户安装可在托盘正常退出且后台空闲时应用，机器级安装从「退出并安装」确认。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。
+Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\BoxTeam`，系统盘可选当前用户的个人目录或 LocalAppData，其他本机固定磁盘可选当前用户可写的位置，高级设置可单独选定 Home。安装器拒绝 Windows、Program Files、其子目录和需要提权的目录。旧系统级安装须从 Windows 设置卸载旧程序，再按用户安装并选回原 Home。桌面更新先下载、验签、解包并运行只读升级预检，成功后提醒「立即重启」或「稍后」。帮助菜单、管理菜单、标题栏和托盘共享该状态。桌面可后台准备，也可在托盘正常退出且后台空闲时应用。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。

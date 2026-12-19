@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { processIsAlive } from "../instance-lock.mjs";
 
 export function readWindowsInstalledHome(root) {
   const file = path.join(root, "runtime", ".boxteam-install-home");
@@ -18,6 +19,12 @@ export function readWindowsInstalledHome(root) {
 
 export function windowsTrialPath(root) {
   return path.join(root, ".boxteam-updates", "active.json");
+}
+
+export async function waitForWindowsUpdateExecutor(runRoot) {
+  const pid = Number(await readFile(path.join(runRoot, 'engine.pid'), 'utf8'));
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('更新执行器未返回有效的进程身份');
+  while (processIsAlive(pid)) await delay(500, undefined, { ref: false });
 }
 
 export function readWindowsTrial(root, token) {

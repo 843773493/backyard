@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { componentChannelObject, githubReleaseAssetName } from "../../packages/launcher/src/configuration/component-manifest.mjs";
@@ -99,10 +99,15 @@ const signed = await publishComponentRelease({
   },
 });
 if (values.npm) {
-  const { platformTarball, componentTarballs } = await packRuntimeNpmPackages({
-    projectRoot: root, directory: path.join(source, "npm-stage"), signed, storage: destination, channel: values.channel,
-  }, path.join(source, "npm-tarballs"));
-  console.log(JSON.stringify({ commit: release.commit, version, platform_tarball: platformTarball, component_tarballs: componentTarballs }));
+  const directory = await mkdtemp(path.join(destination, ".npm-"));
+  try {
+    const { platformTarball, componentTarballs } = await packRuntimeNpmPackages({
+      projectRoot: root, directory, signed, storage: destination, channel: values.channel,
+    }, path.join(destination, "npm", manifest.target));
+    console.log(JSON.stringify({ commit: release.commit, version, platform_tarball: platformTarball, component_tarballs: componentTarballs }));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 } else {
   const objects = [signed.object, ...signed.manifest.components.map(component => component.archive)];
   if (signed.manifest.executor) objects.push(signed.manifest.executor.archive);

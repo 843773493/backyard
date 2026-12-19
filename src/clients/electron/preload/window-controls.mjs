@@ -14,7 +14,7 @@ if (process.isMainFrame) {
       state: () => ipcRenderer.invoke(channel, 'state'),
       check: () => ipcRenderer.invoke(channel, 'check'),
       download: () => ipcRenderer.invoke(channel, 'download'),
-      install: () => ipcRenderer.invoke(channel, 'install'),
+      restart: () => ipcRenderer.invoke(channel, 'restart'),
       cancel: () => ipcRenderer.invoke(channel, 'cancel'),
       source: () => ipcRenderer.invoke(channel, 'source'),
       /** @param {string | null} value */

@@ -1,11 +1,14 @@
 import { createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, createWriteStream } from "node:fs";
 import { copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
 import { c as createTar } from "tar";
 import { inspectComponent, sha256File, verifyComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import {
-  COMPONENT_PROTOCOL, componentChannelObject, componentObject, componentTargets, manifestObject, readComponentManifest, readSignedObject, sha256,
+  COMPONENT_PROTOCOL, componentChannelObject, componentObject, componentTargets, manifestObject, readComponentChannel, readComponentManifest,
+  readSignedObject, sha256,
 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 
 const runtimeGroups = [
@@ -92,7 +95,7 @@ export async function buildComponentRelease({ root, output, target, version, com
     ...(target === "windows-x64" ? ["electron-runtime", "desktop-app"] : [])]) {
     if (!layout.has(id)) throw new Error(`组装结果缺少组件: ${target}/${id}`);
   }
-  for (const [id, paths] of layout) {
+  async function buildArchive([id, paths]) {
     const { digest, bytes, stats } = await inspectComponent(root, paths, target);
     const reusable = previous?.components.find((component) =>
       component.id === id && component.content_sha256 === digest && component.content_bytes === bytes &&
@@ -110,26 +113,38 @@ export async function buildComponentRelease({ root, output, target, version, com
         });
       }
       console.log(`[component-archive] 复用 ${id} (${reusable.archive_bytes} bytes)`);
-      manifest.components.push(reusable);
-      continue;
+      return reusable;
     }
     const temporary = path.join(output, `${id}.${randomUUID()}.part`);
     try {
-      await createTar({
-        cwd: root, file: temporary, portable: true, noMtime: true, noDirRecurse: true, strict: true,
-        gzip: { level: 6 }, statCache: stats,
+      const tar = createTar({
+        cwd: root, portable: true, noMtime: true, noDirRecurse: true, strict: true, statCache: stats,
       }, [...stats.keys()].map((entry) => path.relative(root, entry).split(path.sep).join("/")));
+      // tar 自带的 gzip 在调用线程压缩。异步 zlib 可并行处理独立归档。
+      const gzip = createGzip({ level: 6 });
+      gzip.once("data", (header) => { header[9] = 255; }); // 保持 portable gzip 原有的 OS 标记。
+      await pipeline(tar, gzip, createWriteStream(temporary));
       const archiveSha = await sha256File(temporary);
       const archive = componentObject(archiveSha);
       const destination = path.join(output, archive);
       const { size } = await stat(temporary);
       await placeFixed(destination, archiveSha, (file) => link(temporary, file));
-      manifest.components.push({
+      return {
         id, layout: 1, paths, content_sha256: digest, content_bytes: bytes,
         archive, archive_sha256: archiveSha, archive_bytes: size,
-      });
+      };
     } finally {
       await rm(temporary, { force: true });
+    }
+  }
+  const entries = [...layout];
+  // Windows 归档独立，限制同时读取和压缩的组件数。失败后等本批完成清理，按原顺序写清单。
+  const batchSize = target.startsWith("windows-") ? 2 : 1;
+  for (let offset = 0; offset < entries.length; offset += batchSize) {
+    const results = await Promise.allSettled(entries.slice(offset, offset + batchSize).map(buildArchive));
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+      manifest.components.push(result.value);
     }
   }
   readComponentManifest(manifest, target, version);
@@ -143,6 +158,34 @@ function signedObject(document, key) {
     payload: payload.toString("base64"),
     signature: sign(null, payload, key).toString("base64"),
   }) + "\n");
+}
+
+export async function activateComponentChannel({ destination, target, channel, index, publicKey }) {
+  const { sequence } = readComponentChannel(index, { target, channel, publicKey });
+  const channelPath = path.join(destination, componentChannelObject(target, channel));
+  // 固定序号先写入，禁止发布重试用同一序号替换索引内容。
+  await placeFixed(path.join(destination, componentChannelObject(target, channel, sequence)),
+    sha256(index), (temporary) => writeFile(temporary, index, { flag: "wx" }));
+  const { Lock, openLock } = await import("@lickle/lock");
+  const guard = await openLock(channelPath + ".lock", Lock.Exclusive, { timeout: 5_000 });
+  const temporary = channelPath + "." + randomUUID();
+  try {
+    const previous = await readFile(channelPath).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (previous) {
+      const { document } = readSignedObject(previous, publicKey);
+      if (document.sequence > sequence || (document.sequence === sequence && !previous.equals(index))) {
+        throw new Error(`拒绝回退或覆盖已经公开的渠道序号: ${channel}`);
+      }
+    }
+    await writeFile(temporary, index, { flag: "wx" });
+    await rename(temporary, channelPath);
+  } finally {
+    try { await rm(temporary, { force: true }); }
+    finally { await guard.drop(); }
+  }
 }
 
 export async function publishComponentRelease({ source, destination, privateKey, channel }) {
@@ -166,7 +209,6 @@ export async function publishComponentRelease({ source, destination, privateKey,
   await placeFixed(path.join(destination, object), digest, (temporary) => writeFile(temporary, bytes, { flag: "wx" }));
   const publicKey = createPublicKey(key).export({ type: "spki", format: "pem" });
   if (channel) {
-    const channelPath = path.join(destination, componentChannelObject(manifest.target, channel.name));
     if (!(Date.parse(channel.expiresAt) > Date.now())) throw new Error("组件渠道发布有效期无效");
     const linuxChannel = manifest.target === "linux-x64";
     if (linuxChannel && (!channel.sources?.length || channel.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit)))) {
@@ -178,31 +220,7 @@ export async function publishComponentRelease({ source, destination, privateKey,
       ...(linuxChannel && { sources: channel.sources }),
       version: manifest.version, manifest_sha256: digest,
     }, key);
-    await mkdir(path.dirname(channelPath), { recursive: true });
-    // 固定序号先写入，禁止发布重试用同一序号替换索引内容。
-    await placeFixed(path.join(destination, componentChannelObject(manifest.target, channel.name, channel.sequence)),
-      sha256(index), (temporary) => writeFile(temporary, index, { flag: "wx" }));
-    const { Lock, openLock } = await import("@lickle/lock");
-    const guard = await openLock(channelPath + ".lock", Lock.Exclusive, { timeout: 5_000 });
-    const temporary = channelPath + "." + randomUUID();
-    try {
-      const previous = await readFile(channelPath).catch((error) => {
-        if (error.code !== "ENOENT") throw error;
-        return null;
-      });
-      if (previous) {
-        const { document } = readSignedObject(previous, publicKey);
-        if (document.sequence > channel.sequence ||
-            (document.sequence === channel.sequence && !previous.equals(index))) {
-          throw new Error(`拒绝回退或覆盖已经公开的渠道序号: ${channel.name}`);
-        }
-      }
-      await writeFile(temporary, index, { flag: "wx" });
-      await rename(temporary, channelPath);
-    } finally {
-      try { await rm(temporary, { force: true }); }
-      finally { await guard.drop(); }
-    }
+    await activateComponentChannel({ destination, target: manifest.target, channel: channel.name, index, publicKey });
   }
   return { object, digest, publicKey, manifest };
 }

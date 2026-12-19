@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { t as listTar } from "tar";
+import { c as createTar, t as listTar } from "tar";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { extractComponent, fetchReleaseDocument, inspectComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { componentAssetUrl, componentChannelObject, componentObject, DEFAULT_COMPONENT_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256, windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { acceptNpmUpdate, cleanRuntimeInstallations, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
 import { scheduleComponentUpdate } from "../../packages/launcher/src/configuration/component-update-schedule.mjs";
-import { checkWindowsUpdate, stageWindowsUpdate } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
+import { checkWindowsUpdate, readWindowsComponentInstallation, stageWindowsUpdate, validateWindowsUpdate } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { installedUpdates } from "../../src/clients/electron/main/installed-updates.mjs";
 import { packComponentNpmPackage, packRuntimeNpmPackages } from "./component-npm.mjs";
 import { buildComponentRelease, publishComponentRelease } from "./component-release.mjs";
@@ -308,6 +308,14 @@ test.each([
     await writeFile(file, content);
   }
   const older = await buildComponentRelease({ root, output: previous, target, version: "0.0.57", commit: previousCommit });
+  const original = older.components.find(({ id }) => id === updatedRuntime);
+  const reference = path.join(workspace, "serial-reference.tar.gz");
+  const { stats } = await inspectComponent(root, original.paths, target);
+  await createTar({
+    cwd: root, file: reference, portable: true, noMtime: true, noDirRecurse: true, strict: true,
+    gzip: { level: 6 }, statCache: stats,
+  }, [...stats.keys()].map(entry => path.relative(root, entry).split(path.sep).join("/")));
+  expect(await readFile(path.join(previous, original.archive))).toEqual(await readFile(reference));
   for (const component of older.components) {
     // 相同 tar 正文使用不同的 gzip 级别。重新压缩会生成不同的归档，不能冒充复用。
     const canonical = await readFile(path.join(previous, component.archive));
@@ -481,11 +489,86 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     expect(await readFile(path.join(root, runtimeEntry), "utf8")).toBe(previousContents);
     expect(requests.filter(file => file.startsWith("components/"))).toEqual([changed.archive, changed.archive]);
 
+    if (updatedRuntime === 'workbench' && process.platform === 'linux') {
+      const boxteamHome = path.join(workspace, 'prepare-home');
+      const prepareCache = path.join(boxteamHome, 'installations', 'windows-update');
+      const node = path.join(root, 'runtime', 'node', 'prepare-node');
+      const systemRoot = path.join(workspace, 'system');
+      const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const python = path.join(root, 'runtime', 'python', 'python.exe');
+      const previousPython = await readFile(python);
+      const application = path.join(root, 'runtime', 'application');
+      await mkdir(application, { recursive: true });
+      await mkdir(path.dirname(powershell), { recursive: true });
+      await writeFile(powershell, '#!/bin/sh\nprintf "%s" "$BOXTEAM_TEST_REGISTRATION"\n', { mode: 0o700 });
+      await writeFile(path.join(root, 'runtime', '.boxteam-install-home'), boxteamHome, 'utf16le');
+      await copyFile(Bun.which('node'), node);
+      const entry = path.resolve('packaging/installers/windows-apply-update.mjs');
+      const execute = promisify(execFile);
+      const env = { ...process.env, SystemRoot: systemRoot,
+        BOXTEAM_TEST_REGISTRATION: JSON.stringify({ location: root, version: newer.version }) };
+      try {
+        await rm(python);
+        await writeFile(python, '#!/bin/sh\necho "来源版本未知" >&2\nexit 1\n', { mode: 0o700 });
+        const rejected = await stageWindowsUpdate(plan, prepareCache);
+        const rejectedRoot = path.join(root, '.boxteam-updates', rejected.id);
+        await expect(execute(node, [entry, rejected.descriptor, '--prepare'], { env })).rejects.toThrow();
+        expect(await readFile(path.join(rejectedRoot, 'error.txt'), 'utf8')).toContain('来源版本未知');
+        await expect(access(path.join(rejectedRoot, 'receipt-plan.json'))).rejects.toHaveProperty('code', 'ENOENT');
+
+        await writeFile(python, '#!/bin/sh\necho \'{"read_only":true,"upgrade_required":false}\'\n');
+        const prepared = await stageWindowsUpdate(plan, prepareCache);
+        const runRoot = path.join(root, '.boxteam-updates', prepared.id);
+        await execute(node, [entry, prepared.descriptor, '--prepare'], { env });
+        await expect(access(rejectedRoot)).rejects.toHaveProperty('code', 'ENOENT');
+        expect(JSON.parse(await readFile(path.join(runRoot, 'receipt-plan.json'), 'utf8')))
+          .toMatchObject({ id: prepared.id, boxteamHome, to: rebuilt.version });
+        expect(await readFile(path.join(runRoot, 'payload', runtimeEntry), 'utf8')).toBe(rebuiltContents);
+        expect(await readFile(path.join(root, runtimeEntry), 'utf8')).toBe(previousContents);
+        await expect(access(path.join(runRoot, 'transaction.ini'))).rejects.toHaveProperty('code', 'ENOENT');
+        await expect(execute(node, [entry, prepared.descriptor, '--restart'], { env })).rejects.toThrow();
+        expect(await readFile(path.join(runRoot, 'error.txt'), 'utf8')).toContain('无法启动更新安装器');
+        await expect(access(path.join(runRoot, 'transaction.ini'))).rejects.toHaveProperty('code', 'ENOENT');
+      } finally {
+        await rm(python);
+        await writeFile(python, previousPython);
+      }
+    }
+
     const tooltips = [];
+    const prompts = [];
+    const actions = [];
+    const preparing = Promise.withResolvers();
+    const allowPreparation = Promise.withResolvers();
+    const legacy = installedUpdates({
+      installRoot: root, boxteamHome: path.join(workspace, "desktop-home"), userInstall: false,
+      getWindow: () => null, tray: { isDestroyed: () => true }, dialog: {},
+    });
+    const beforeLegacyCheck = requests.length;
+    await legacy.check();
+    await legacy.download();
+    expect(legacy.state).toMatchObject({ phase: "idle", error: expect.stringContaining("当前用户的安装登记") });
+    expect(requests).toHaveLength(beforeLegacyCheck);
     const updates = installedUpdates({
-      installRoot: root, boxteamHome: path.join(workspace, "desktop-home"),
+      installRoot: root, boxteamHome: path.join(workspace, "desktop-home"), userInstall: true,
+      getWindow: () => null,
       tray: { isDestroyed: () => false, setToolTip: message => tooltips.push(message) },
-      dialog: { showMessageBox: async () => ({ response: 1 }) },
+      dialog: { showMessageBox: async prompt => { prompts.push(prompt); return { response: 1 }; } },
+      executeInstaller: async (executable, [command, descriptor, mode]) => {
+        expect(executable).toBe(path.join(root, 'BoxTeam.exe'));
+        expect(command).toBe('--request-component-update');
+        expect(JSON.parse(await readFile(descriptor, 'utf8')).manifest).toBeTruthy();
+        actions.push(mode);
+        if (mode === '--prepare') {
+          preparing.resolve();
+          await allowPreparation.promise;
+          return { stdout: '', stderr: '' };
+        }
+        const runRoot = path.join(root, '.boxteam-updates', path.basename(descriptor).slice(5, -5));
+        await mkdir(runRoot, { recursive: true });
+        await writeFile(path.join(runRoot, 'error.txt'), '准备后原安装已变化');
+        throw new Error('原生引导程序拒绝切换');
+      },
     });
     const mainStates = [];
     const auxiliaryStates = [];
@@ -495,14 +578,30 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await updates.check();
     expect(updates.state.error).toContain("发行签名无效");
     await trust(published.publicKey);
+    await writeFile(record, installation.replace(`version=${newer.version}`, "version=0.0.61"));
+    const beforeOlderChannel = requests.length;
+    await updates.check();
+    expect(updates.state).toEqual({ phase: "idle", current: true });
+    expect(requests.slice(beforeOlderChannel)).toEqual(["channels/test.json"]);
+    await expect(validateWindowsUpdate(await readWindowsComponentInstallation(root), plan.indexBytes, plan.manifestBytes))
+      .rejects.toThrow("拒绝从 0.0.61 降级到 0.0.60");
+    await writeFile(record, installation);
     await updates.check();
     expect(updates.state).toMatchObject({ phase: "available", release: { bytes: plan.bytes } });
     const interrupted = updates.download();
     updates.cancel();
     await interrupted;
     expect(updates.state.phase).toBe("available");
-    await updates.download();
+    const preparingDownload = updates.download();
+    await preparing.promise;
+    expect(updates.state.phase).toBe('preparing');
+    expect(await updates.restart()).toBe(false);
+    expect(prompts).toHaveLength(0);
+    expect(actions).toEqual(['--prepare']);
+    allowPreparation.resolve();
+    await preparingDownload;
     expect(updates.state.phase).toBe("ready");
+    expect(prompts[0]).toMatchObject({ message: `BoxTeam ${rebuilt.version} 更新已准备好`, buttons: ['立即重启', '稍后'] });
     const progressStates = mainStates.filter(state => state.phase === "downloading" && state.progress);
     const bytes = changed.archive_bytes + plan.manifest.executor.archive_bytes;
     expect(progressStates.at(-1)?.progress).toEqual({ received: bytes, planned: bytes, reused: 0 });
@@ -520,10 +619,11 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await updates.check(true);
     expect(updates.state.phase).toBe("available");
     await updates.download();
-    await updates.install();
-    expect(updates.state.phase).toBe("ready");
+    await updates.restart();
+    expect(actions).toEqual(['--prepare', '--prepare', '--restart']);
+    expect(updates.state).toEqual({ phase: 'idle', error: '准备后原安装已变化' });
     const accepted = { sequence: plan.index.sequence, digest: plan.index.digest };
-    await mkdir(path.join(root, ".boxteam-updates"));
+    await mkdir(path.join(root, ".boxteam-updates"), { recursive: true });
     const acceptedFile = path.join(root, ".boxteam-updates", "accepted.json");
     await writeFile(acceptedFile, JSON.stringify(accepted));
     expect(await updates.setSource(new URL("mirror", server.url).href))

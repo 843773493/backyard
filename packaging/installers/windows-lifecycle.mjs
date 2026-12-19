@@ -16,7 +16,7 @@ const desktopQuitFailures = new Map([
   ['save-failed', { code: 22, message: '关闭前保存工作台状态失败' }],
 ]);
 
-class DesktopQuitError extends Error {
+export class DesktopQuitError extends Error {
   /** @param {number} exitCode @param {string} message */
   constructor(exitCode, message) {
     super(message);
@@ -30,9 +30,9 @@ function desktopQuitChannel(id) {
   return `\\\\.\\pipe\\BoxTeam-desktop-quit-${id}`;
 }
 
-/** @param {string} root @param {string} boxteamHome */
-export function previewWindowsStartupUpgrade(root, boxteamHome) {
-  const incoming = path.join(root, '.boxteam-incoming', 'runtime');
+/** @param {string} root @param {string} boxteamHome @param {string} [candidate] */
+export function previewWindowsStartupUpgrade(root, boxteamHome, candidate = path.join(root, '.boxteam-incoming')) {
+  const incoming = path.join(candidate, 'runtime');
   /** @param {...string} parts */
   const stagedOrRetained = (...parts) => {
     const staged = path.join(incoming, ...parts);
@@ -65,8 +65,8 @@ export async function reportWindowsDesktopQuit(transaction, status) {
   await closed;
 }
 
-/** @param {string} root @param {string} boxteamHome */
-async function closeInstalledDesktop(root, boxteamHome) {
+/** @param {string} root @param {string} boxteamHome @param {string} [updateId] */
+export async function closeInstalledDesktop(root, boxteamHome, updateId) {
   const windowsRoot = process.env.SystemRoot;
   if (!windowsRoot) throw new Error('无法确定 Windows 系统目录');
   const systemDirectory = path.join(windowsRoot, 'System32');
@@ -77,7 +77,7 @@ async function closeInstalledDesktop(root, boxteamHome) {
     throw new Error('安装事务目录不能重定向');
   }
   const active = path.join(updateRoot, 'active.json');
-  const id = randomUUID();
+  const id = updateId ?? randomUUID();
   const channel = desktopQuitChannel(id);
   const wait = new AbortController();
   const sockets = new Set();
@@ -106,7 +106,7 @@ async function closeInstalledDesktop(root, boxteamHome) {
   try {
     // TODO: 已验收升级基线均有退出回执后，去掉无回执的诊断分支。0.0.60 及以前
     // 不发送回执，但仍通过同一个事务授权关闭，并以原进程句柄退出为成功条件。
-    await writeFile(active, JSON.stringify({ id, boxteamHome, desktopQuitReceipt: true }), { flag: 'wx' });
+    if (!updateId) await writeFile(active, JSON.stringify({ id, boxteamHome, desktopQuitReceipt: true }), { flag: 'wx' });
     try {
       // NSIS 的工作目录包含原生 System.dll，不能交给 Add-Type 解析 .NET 引用。
       await promisify(execFile)(path.join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -207,7 +207,7 @@ async function closeInstalledDesktop(root, boxteamHome) {
         throw new Error(detail || (error.killed ? '等待 BoxTeam 桌面退出超时。' : `无法执行桌面退出请求（${error.code}）。`));
       });
     } finally {
-      await unlink(active);
+      if (!updateId) await unlink(active);
     }
   } finally {
     for (const socket of sockets) socket.destroy();

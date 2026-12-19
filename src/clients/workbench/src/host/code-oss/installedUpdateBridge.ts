@@ -9,7 +9,7 @@ interface InstalledUpdateBridge {
   state(): Promise<InstalledUpdateState>;
   check(): Promise<void>;
   download(): Promise<void>;
-  install(): Promise<void>;
+  restart(): Promise<void>;
   cancel(): Promise<void>;
   source(): Promise<InstalledUpdateSource>;
   setSource(value: string | null): Promise<InstalledUpdateSource>;

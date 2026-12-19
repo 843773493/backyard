@@ -85,7 +85,7 @@ jobs:
 
   publish:
     needs: [prepare, package-linux, package-windows]
-    runs-on: [self-hosted, linux, boxteam-release]
+    runs-on: ubuntu-24.04
     environment: boxteam-release
     concurrency:
       group: boxteam-public-release
@@ -125,7 +125,6 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           SIGNING_KEY: ${{ secrets.BOXTEAM_COMPONENT_SIGNING_KEY }}
           PUBLIC_KEY: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
-          PREVIOUS_COMPONENT_STORAGE: ${{ vars.BOXTEAM_COMPONENT_STORAGE }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
           CHANNEL_SEQUENCE: ${{ inputs.sequence }}
@@ -175,14 +174,6 @@ jobs:
           if [[ -n "$latest" ]]; then
             bun -e 'import { compareReleaseVersions } from "./packages/launcher/src/configuration/component-manifest.mjs"; if (compareReleaseVersions(process.argv[1].slice(1), process.argv[2].slice(1)) < 0) process.exit(1)' "$RELEASE_TAG" "$latest"
             gh release download "$latest" --pattern channels--stable.json --output "$storage/channels/stable.json"
-          fi
-          if [[ -n "$PREVIOUS_COMPONENT_STORAGE" ]]; then
-            [[ "$PREVIOUS_COMPONENT_STORAGE" == /* && -d "$PREVIOUS_COMPONENT_STORAGE" ]]
-            for object in channels/stable.json channels/linux-x64/stable.json; do
-              if [[ ! -e "$storage/$object" && -e "$PREVIOUS_COMPONENT_STORAGE/$object" ]]; then
-                cp "$PREVIOUS_COMPONENT_STORAGE/$object" "$storage/$object"
-              fi
-            done
           fi
           if npm_latest="$(npm view boxteam@latest version 2>"$staging/npm-view.log")"; then
             if [[ -n "$npm_latest" ]]; then

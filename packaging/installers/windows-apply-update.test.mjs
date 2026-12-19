@@ -8,6 +8,45 @@ import { clearCommittedWindowsDownload } from "../../packages/launcher/src/confi
 const python = path.resolve(".venv/bin/python");
 const output = path.resolve("out/tests/packaging/installers/windows-apply-update");
 
+test.skipIf(process.platform === "win32")("在线更新只读取当前用户对应该发行版的安装登记", async () => {
+  const runId = randomUUID();
+  const root = path.join(output, "workspace", runId);
+  const artifacts = path.join(output, "artifacts", runId);
+  const runtime = path.join(root, "runtime");
+  const systemRoot = path.join(root, "windows");
+  const shell = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const worker = path.join(root, "worker.mjs");
+  const captured = path.join(artifacts, "registry-command.ps1");
+  mkdirSync(runtime, { recursive: true });
+  mkdirSync(path.dirname(shell), { recursive: true });
+  mkdirSync(artifacts, { recursive: true });
+  writeFileSync(shell, '#!/bin/sh\nprintf "%s" "$4" > "$BOXTEAM_TEST_REGISTRY_COMMAND"\nprintf "%s" "$BOXTEAM_TEST_INSTALLATION"\n', { mode: 0o700 });
+  writeFileSync(path.join(runtime, ".boxteam-components.ini"),
+    `[installation]\ntarget=windows-x64\nprotocol=1\nversion=1.2.3\ncommit=${"a".repeat(40)}\ngeneration={${runId}}\n`);
+  await build({
+    entryPoints: ["packaging/installers/windows-apply-update.mjs"], outfile: worker,
+    bundle: true, platform: "node", format: "esm", target: "node22",
+    banner: { js: `Object.defineProperty(process, "execPath", { value: ${JSON.stringify(path.join(runtime, "node", "node.exe"))} });` },
+  });
+  for (const [edition, name] of [
+    ["stable", "BoxTeam"],
+    ["insiders", "BoxTeam Insiders"],
+  ]) {
+    writeFileSync(path.join(runtime, ".boxteam-update-trust.json"), JSON.stringify({
+      channel: edition, edition, protocol: 1, public_key: "unused", base_url: "https://example.test/",
+    }));
+    const result = Bun.spawnSync([process.execPath, worker, "invalid-plan", "--prepare"], {
+      cwd: root, timeout: 10_000, env: { ...process.env, SystemRoot: systemRoot,
+        BOXTEAM_TEST_REGISTRY_COMMAND: captured,
+        BOXTEAM_TEST_INSTALLATION: JSON.stringify({ location: root, version: "1.2.3" }) },
+    });
+    const command = readFileSync(captured, "utf8");
+    expect(command).toContain("OpenBaseKey('CurrentUser', 'Registry64')");
+    expect(command).toContain(`OpenSubKey('SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${name}')`);
+    expect(result.stderr.toString()).toContain("更新缓存与当前安装的 Home 不一致");
+  }
+});
+
 test.skipIf(process.platform === "win32" || !existsSync(python))(
   "在线更新预检允许受支持的升级，停写后复核并拒绝未知来源",
   async () => {
@@ -70,8 +109,10 @@ def main():
       bundle: true, platform: "node", format: "esm", target: "node22",
       banner: { js: "import { createRequire as createNativeRequire } from 'node:module'; const require = createNativeRequire(import.meta.url);" } });
 
+    mkdirSync(artifacts, { recursive: true });
     function run(label, phase) {
-      const cmd = [process.execPath, worker, "--worker", phase, root, runRoot];
+      const log = path.join(artifacts, label + ".install.log");
+      const cmd = [process.execPath, worker, "--worker", phase, root, runRoot, log];
       const result = Bun.spawnSync(cmd, { env: { ...process.env, BOXTEAM_TEST_PYTHON: python }, timeout: 15_000 });
       const stdout = result.stdout.toString();
       const stderr = result.stderr.toString();
@@ -81,7 +122,7 @@ def main():
     write(source, '"unknown"');
     const rejected = run("unknown-before-stop", "accept");
     expect(rejected.status).not.toBe(0);
-    expect(rejected.stderr).toContain("来源版本未知");
+    expect(readFileSync(path.join(artifacts, "unknown-before-stop.install.log"), "utf16le")).toContain("来源版本未知");
     expect(existsSync(active)).toBe(false);
     expect(existsSync(path.join(updates, "accepted.json"))).toBe(false);
     expect(readFileSync(source, "utf8")).toBe('"unknown"');
@@ -106,7 +147,8 @@ def main():
       error: "候选工作台未能初始化 Gateway" }));
     const failure = run("trial-reports-startup-error", "ready");
     expect(failure.status).toBe(1);
-    expect(failure.stderr).toContain("试启动桌面失败：候选工作台未能初始化 Gateway");
+    expect(readFileSync(path.join(artifacts, "trial-reports-startup-error.install.log"), "utf16le"))
+      .toContain("试启动桌面失败：候选工作台未能初始化 Gateway");
     expect(existsSync(path.join(runRoot, "ready.json"))).toBe(false);
     expect(JSON.parse(readFileSync(active, "utf8")).id).toBe(id);
 

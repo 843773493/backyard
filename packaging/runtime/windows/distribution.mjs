@@ -6,14 +6,15 @@ import { compileWindowsInstaller } from "../../installers/windows-package.mjs";
 import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
 
 export async function buildWindowsDistribution(options) {
-  const { standaloneRoot, standaloneStage, projectRoot, edition = productEdition() } = options;
+  const { standaloneRoot, standaloneStage, stageOnly, projectRoot, edition = productEdition() } = options;
   // NSIS 无法读取超过 Windows MAX_PATH 的递归输入。
   const stage = standaloneStage ?? mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"));
   const directory = `${edition.npmPackage}-runtime-windows-x64-${BOXTEAM_VERSION}`;
   const packageRoot = path.join(stage, directory);
-  const standaloneArchive = path.join(standaloneRoot, directory + ".zip");
   try {
     stageStandalonePackage({ ...options, packageRoot, edition });
+    if (stageOnly) return;
+    const standaloneArchive = path.join(standaloneRoot, directory + ".zip");
     mkdirSync(standaloneRoot, { recursive: true });
     await createZipArchive(packageRoot, standaloneArchive);
     const installerArchive = await buildWindowsInstaller({ ...options, packageRoot, edition, directory });

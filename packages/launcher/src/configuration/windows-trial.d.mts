@@ -1,4 +1,5 @@
 export function windowsTrialPath(root: string): string;
+export function waitForWindowsUpdateExecutor(runRoot: string): Promise<void>;
 export function readWindowsTrial(root: string, token?: string): {
   id: string;
   to: string;

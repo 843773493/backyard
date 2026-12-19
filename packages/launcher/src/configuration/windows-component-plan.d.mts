@@ -15,4 +15,4 @@ export function checkWindowsUpdate(root: string, settings?: { signal?: AbortSign
 export function stageWindowsUpdate(plan: AvailableUpdate, cache: string, settings?: {
   signal?: AbortSignal;
   onProgress?: (event: { received: number; planned: number; reused: number }) => void;
-}): Promise<{ folder: string; descriptor: string; received: number }>;
+}): Promise<{ id: string; folder: string; descriptor: string; received: number }>;

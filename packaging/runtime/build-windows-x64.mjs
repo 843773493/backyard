@@ -45,7 +45,8 @@ const projectRoot = path.resolve(
 );
 const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
-  "output-root": { type: "string" }, "standalone-stage": { type: "string" }, cross: { type: "boolean" },
+  "output-root": { type: "string" }, "standalone-stage": { type: "string" },
+  "stage-only": { type: "boolean" }, cross: { type: "boolean" },
 } });
 const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const downloadRoot = path.join(outputRoot, "downloads");
@@ -284,21 +285,26 @@ async function main() {
       `windows-x64 构建器不支持当前模式: host=${process.platform}-${process.arch} cross=${String(crossBuild)}`,
     );
   }
-  const startingSourceFingerprint = beginRuntimeBuild({
+  const stageOnly = values["stage-only"] === true;
+  if (stageOnly && !values["standalone-stage"]) {
+    throw new Error("--stage-only 需要桌面打包入口提供 --standalone-stage");
+  }
+  const buildResultPath = path.join(outputRoot, "build-result.json");
+  const startingSourceFingerprint = stageOnly ? null : beginRuntimeBuild({
     projectRoot,
     targetPlatform: "windows-x64",
-    buildResultPath: path.join(outputRoot, "build-result.json"),
+    buildResultPath,
   });
+  if (stageOnly) {
+    rmSync(buildResultPath, { force: true });
+    rmSync(path.join(outputRoot, "size-report.json"), { force: true });
+  }
   rmSync(stageRoot, { recursive: true, force: true });
   rmSync(tarballRoot, { recursive: true, force: true });
   rmSync(releaseAssetRoot, { recursive: true, force: true });
   rmSync(standaloneRoot, { recursive: true, force: true });
   rmSync(installerRoot, { recursive: true, force: true });
   mkdirSync(runtimePackageRoot, { recursive: true });
-  mkdirSync(tarballRoot, { recursive: true });
-  mkdirSync(releaseAssetRoot, { recursive: true });
-  mkdirSync(standaloneRoot, { recursive: true });
-  mkdirSync(installerRoot, { recursive: true });
 
   const pythonArchive = await downloadPinnedWindowsPython(pythonDownloadRoot);
   const nodeArchive = await downloadPinnedWindowsNode(nodeDownloadRoot);
@@ -364,6 +370,16 @@ async function main() {
   writeRuntimeMetadata({ chromiumExecutable, bundledPlugins });
   finalizePythonStaging(path.join(runtimePackageRoot, "python"), "windows-x64");
   stageLauncherPackage(projectRoot, launcherPackageRoot, edition);
+  const distributionOptions = {
+    projectRoot, runtimePackageRoot, launcherPackageRoot, stageRoot, standaloneRoot, installerRoot, run, edition,
+    standaloneStage: values["standalone-stage"], stageOnly,
+  };
+  if (stageOnly) {
+    await buildWindowsDistribution(distributionOptions);
+    process.stdout.write("Windows 桌面运行时已准备完成\n");
+    return;
+  }
+  mkdirSync(tarballRoot, { recursive: true });
   const launcherTarball = npmPack(launcherPackageRoot, tarballRoot);
   const release = await buildComponentRelease({
     root: runtimePackageRoot, output: releaseAssetRoot, target: "windows-npm-x64",
@@ -373,10 +389,7 @@ async function main() {
     projectRoot, source: releaseAssetRoot, stage: path.join(stageRoot, "npm"), destination: tarballRoot,
   });
   const npmTarballs = [launcherTarball, platformTarball, ...componentTarballs];
-  const { standaloneArchive, installerArchive } = await buildWindowsDistribution({
-    projectRoot, runtimePackageRoot, launcherPackageRoot, stageRoot, standaloneRoot, installerRoot, run, edition,
-    standaloneStage: values["standalone-stage"],
-  });
+  const { standaloneArchive, installerArchive } = await buildWindowsDistribution(distributionOptions);
   const releaseAssets = release.components.map(entry => ({
     filename: path.basename(entry.archive), path: path.join(releaseAssetRoot, entry.archive), sha256: entry.archive_sha256,
   }));
@@ -403,7 +416,7 @@ async function main() {
   publishRuntimeBuildResult({
     projectRoot,
     targetPlatform: "windows-x64",
-    buildResultPath: path.join(outputRoot, "build-result.json"),
+    buildResultPath,
     startingSourceFingerprint,
     metadata: {
       ...(edition.id === "insiders" && { edition: edition.id }),

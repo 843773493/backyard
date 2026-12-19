@@ -60,7 +60,12 @@ Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存�
 
 正式公开发布 SHALL 由操作者从 `main` 手动触发。工作流 MUST 核对固定候选 SHA、版本、摘要及对应原生验收，为该提交创建 `release/v<版本>`。两个原生构建、发布分支和正式 Git 标签 MUST 绑定同一提交。同一 GitHub Release SHALL 提供 Windows 桌面完整安装包、SHA-256、正式签名索引、固定清单、执行器和组件归档。只有附件和 npm 发行就绪后才设为 Latest。npm 组件包、平台包及主包 SHALL 使用 npm registry 的发布身份，组件和平台包齐备后再公布主包。隔离候选 MUST NOT 推进正式 GitHub Release、正式 npm 包或稳定更新渠道。
 
-本地受管 release checkout SHALL 能构建与发布独立 BoxTeam Insiders。其 Windows 程序目录、安装登记、快捷方式、默认 Home、默认运行端口和更新信任 MUST 与正式版隔离。Windows 组件从明确指定的 Insiders 测试源取得，npm 组件从 registry 的 `boxteam-insiders` 和 `@boxteam/insiders-runtime-*` 取得。
+本地受管 release checkout SHALL 能通过同一入口构建本机目标并签发独立 BoxTeam Insiders。另一目标 SHALL 提供同一候选的原生产物，重试可复用两个目标的产物。Insiders 的 Windows 程序目录、安装登记、快捷方式、默认 Home、默认运行端口和更新渠道 MUST 与正式版隔离。Windows 组件从明确指定的 Insiders 测试源获取并按该渠道与发行类别验签，npm 组件从 registry 的 `boxteam-insiders` 和 `@boxteam/insiders-runtime-*` 取得。
+
+#### Scenario: 打包完成后签发失败
+
+- **WHEN** GitHub 工作流或本地 Insiders 入口成功构建产物，但任一目标签发失败
+- **THEN** 保留已构建的包用于下载或重试，报告签发失败，保持已有更新渠道和 npm 发布内容
 
 #### Scenario: 重试固定候选
 

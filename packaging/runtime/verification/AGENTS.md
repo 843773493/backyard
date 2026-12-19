@@ -31,7 +31,7 @@ verification/
 
 # 规范
 
-- `package:runtime` 按本机平台构建并调用本目录对应的 verifier。Windows 桌面产物通过 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 独立执行同一个 verifier。桌面 `Setup.exe` 安装及启动检查使用成品，在隔离 Windows 环境执行。
+- `package:runtime` 按本机平台构建并调用本目录对应的 verifier。使用 `package:desktop --with-runtime` 实际生成独立后台包后，通过 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 执行同一个 verifier。桌面 `Setup.exe` 安装及启动检查使用成品，在隔离 Windows 环境执行。
 - 各平台共用 Gateway 就绪探针，平台特有的安装、Launcher 关闭和产品验收归各自入口。
 - Windows npm／便携版共用原安装验收步骤；业务和 Launcher 清理同时失败时按顺序保留两个原始错误，不能由清理异常覆盖业务失败。
 - 测试运行文件写入 `out/tests/packaging/runtime/verification/<测试名>/workspace/` 镜像目录。

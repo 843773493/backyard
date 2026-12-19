@@ -91,6 +91,9 @@ export async function checkWindowsUpdate(root, { signal, source } = {}) {
   const origin = source ?? installation.base;
   const indexBytes = await fetchReleaseDocument(origin, componentChannelObject(installed.target, trust.channel), signal);
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
+  if (compareReleaseVersions(index.version, installed.version) < 0) {
+    return { status: "current", installed };
+  }
   const base = pinnedComponentOrigin(origin, index.version);
   const manifestBytes = await fetchReleaseDocument(base, index.manifest, signal);
   const plan = await validateWindowsUpdate(installation, indexBytes, manifestBytes);
@@ -130,11 +133,12 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress } = {
     } });
   }
   signal?.throwIfAborted();
-  const temporary = path.join(folder, `plan-${randomUUID()}.part`);
+  const id = randomUUID();
+  const temporary = path.join(folder, `plan-${id}.part`);
   await writeFile(temporary, JSON.stringify({
     generation: plan.installed.generation,
     index: plan.indexBytes.toString("base64"),
     manifest: plan.manifestBytes.toString("base64"),
   }), { flag: "wx", mode: 0o600 });
-  return { folder, descriptor: temporary, received };
+  return { id, folder, descriptor: temporary, received };
 }

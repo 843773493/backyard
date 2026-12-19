@@ -18,11 +18,11 @@ from app.agents.checkpoint_recovery import (
     CheckpointRecoveryRejectedError,
     persisted_pending_tool_candidate,
 )
-from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     GraphBinding,
 )
+from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.skill_catalog import PublishedSkillCatalog
 from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import report_failure

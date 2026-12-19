@@ -61,11 +61,11 @@ from app.services.orchestration.background_work.mailbox import BackgroundMailbox
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
 
 if TYPE_CHECKING:
-    from app.agents.llm_logging_middleware import LLMLoggingMiddleware
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.agents.graph_binding import GraphBinding
     from app.agents.instruction_producers import InstructionProducerSpec
+    from app.agents.llm_logging_middleware import LLMLoggingMiddleware
     from app.agents.model_capability_routing import (
         CapabilityRoutingMiddleware,
         ProviderModelCandidate,

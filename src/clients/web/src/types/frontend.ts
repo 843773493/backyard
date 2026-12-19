@@ -218,6 +218,7 @@ export interface AppState {
   messageStreamsByTurnStream?: Map<string, MessageStreamState>;
   llmRequestLogs: LLMRequestLogSummaryDTO[];
   llmRequestLogsLoadedAt: string | null;
+  llmRequestLogsNextCursor: string | null;
   llmRequestLogsLoading: boolean;
   llmRequestLogsError: string | null;
   sessionResources: SessionResource[];

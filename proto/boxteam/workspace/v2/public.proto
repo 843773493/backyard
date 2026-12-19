@@ -4744,6 +4744,11 @@ message LLMRequestLogSummaryDTO {
   int64 size_bytes = 4;
 }
 
+message LLMRequestLogSummaryPageDTO {
+  repeated LLMRequestLogSummaryDTO items = 1;
+  optional string next_cursor = 2;
+}
+
 // 卡片操作只在用户接受后读取；execution_output 精确绑定完整执行的最终结果。
 message ContextContentReferenceDTO {
   // item、sealed_contribution 或 execution_output；引用分支由运行时业务模型校验。

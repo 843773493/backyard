@@ -89,6 +89,7 @@ interface ContentViewSlotsProps extends Pick<
   requestLogsError: string | null;
   requestLogsLoadedAt: string | null;
   onRetryRequestLogs: () => void;
+  onLoadOlderRequestLogs?: () => void;
   conversations: ConversationView[];
   activeTurnTimeline: SessionTurnTimeline | null;
   initialDisclosures?: DisclosureOverrides;
@@ -166,6 +167,7 @@ export default function ContentViewSlots({
   requestLogsError,
   requestLogsLoadedAt,
   onRetryRequestLogs,
+  onLoadOlderRequestLogs,
   conversations,
   activeTurnTimeline,
   initialDisclosures,
@@ -255,6 +257,7 @@ export default function ContentViewSlots({
           scopeKey={activeSessionCacheKey ?? ""}
           active={contentView === "requests"}
           onRetryRequestLogs={onRetryRequestLogs}
+          onLoadOlderRequestLogs={onLoadOlderRequestLogs}
         />
       </ContentViewSlot>
       <ContentViewSlot visible={conversationVisible}>

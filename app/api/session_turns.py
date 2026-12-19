@@ -71,7 +71,10 @@ from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.business.session_turn_history.workspace_search import (
     WorkspaceMessageSearchCursorError,
 )
-from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
+from app.services.infrastructure.llm_request_log_reader import (
+    LLMRequestLogReader,
+    LLMRequestLogUnavailable,
+)
 from app.services.infrastructure.rollout_history.errors import (
     InvalidTurnCursorError,
     StaleTurnCursorError,
@@ -168,6 +171,8 @@ async def inspect_thread_item(
 ):
     try:
         result = await history.inspect_item(session_id, thread_id, payload, request_logs=request_logs)
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except TimeoutError as error:

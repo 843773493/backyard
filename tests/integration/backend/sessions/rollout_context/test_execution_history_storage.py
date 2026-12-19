@@ -342,6 +342,8 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
         main = await client.get(f"/api/v1/sessions/{session}/main-thread")
         assert main.status_code == 200, main.text
         thread = main.json()["data"]["thread_id"]
+        log_route = f"/api/v1/sessions/{session}/llm-request-logs"
+        lookup_route = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
         attachment_body = b"retired request attachment"
         turns = []
         for value in ("第一轮", "第二轮", "第三轮", "第四轮", "第五轮", "第六轮"):
@@ -361,6 +363,12 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
             )
             await wait_for_job_done(client, accepted["job_id"])
             turns.append(accepted)
+            if value == "第一轮":
+                match = await client.get(f"{lookup_route}/{calls[-1]}")
+                assert match.status_code == 200, match.text
+                first_log_file = match.json()["data"]["reference"]["file_name"]
+                log = await client.get(f"{log_route}/{first_log_file}")
+                assert log.status_code == 200 and "第一轮请求" in str(log.json()["data"]["upstream"]), log.text
             if value == "第二轮":
                 control = target.replay.control
                 _, interrupted_call = control.plan_model_calls(session, thread, [
@@ -586,12 +594,8 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
         assert target.backend is not None
         await asyncio.to_thread(terminate_process, target.backend.process, force=True)
         await asyncio.to_thread(target.restart)
-        log_route = f"/api/v1/sessions/{session}/llm-request-logs"
-        match = await client.get(f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call/{tool_model_call}")
-        assert match.status_code == 200, match.text
-        log = await client.get(f"{log_route}/{match.json()['data']['reference']['file_name']}")
-        assert log.status_code == 200, log.text
-        assert "第一轮请求" in str(log.json()["data"]["upstream"])
+        assert (await client.get(f"{lookup_route}/{tool_model_call}")).status_code == 404
+        assert (await client.get(f"{log_route}/{first_log_file}")).status_code == 404
         history = await client.post(f"/api/v1/sessions/{session}/history", json={"direction": "head", "turns": 3})
         assert history.status_code == 200, history.text
         first, *_ = history.json()["data"]["items"]
@@ -662,6 +666,24 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
         base_url=f"http://127.0.0.1:{target.gateway_port}", timeout=60,
         headers={**LOCAL_TOKEN_HEADERS, "X-Workspace-ID": target.backend.workspace_id},
     ) as client:
+        async def set_log_limit(records: int) -> int:
+            route = f"/api/v1/workspaces/{target.mount.workspace_id}/config/sources/workspace_root_mutable_override"
+            current = (await client.get(route)).raise_for_status().json()["data"]
+            payload = commentjson.loads(current["jsonc"])
+            settings = payload["settings"]["workspace"]
+            settings.setdefault("logging", {}).setdefault("llm_requests", {})["retention"] = {"max_records": records}
+            saved = (await client.put(route, json={
+                **{key: current[key] for key in ("gateway_id", "workspace_id", "source_key")},
+                "jsonc": json.dumps(payload), "idempotency_key": f"history-log-limit-{records}",
+                "base_file_digest": current["file_digest"], "base_layer_revision": current["layer_revision"],
+                "base_layer_digest": current["layer_digest"], "expected_active_revision": current["active_revision"],
+                "expected_active_digest": current["active_digest"],
+            })).raise_for_status().json()["data"]
+            assert saved["edit"]["state"] == "active"
+            assert saved["active_revision"] > current["active_revision"]
+            return saved["active_revision"]
+
+        old_log_revision = await set_log_limit(3)
         session = await create_session(client, "结构化摘要恢复")
         main = await client.get(f"/api/v1/sessions/{session}/main-thread")
         assert main.status_code == 200, main.text
@@ -741,8 +763,19 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
                 "SELECT queue.phase,execution.outcome FROM execution_queue queue "
                 "JOIN executions execution USING(execution_id) WHERE queue.job_id=?", (abandoned["job_id"],),
             ).fetchone() == ("terminal", "execution_lost")
+        logs = f"/api/v1/sessions/{session}/llm-request-logs"
         call, = control.plan_model_calls(session, thread, [_interaction({"content": "重启后摘要可用"})])
-        await _complete(client, session, "根据保存的摘要继续。")
+        control.arm(call, phase)
+        try:
+            continuing_job = await _submit(client, session, "根据保存的摘要继续。")
+            await asyncio.to_thread(control.acknowledged, call, phase, 35)
+            retained_before = (await client.get(logs)).raise_for_status().json()["data"]["items"]
+            assert len(retained_before) == 4  # 三条对话与一条独立压缩
+            assert await set_log_limit(1) > old_log_revision
+            assert (await client.get(logs)).raise_for_status().json()["data"]["items"] == retained_before
+        finally:
+            control.release(call, phase)
+        await wait_for_job_done(client, continuing_job["job_id"])
         wire = _wire(target, {session})
         continued, = [record for record in wire if record["identity"]["model_call_id"] == call]
         lost, = [record for record in wire if record["identity"]["model_call_id"] == crash_call]
@@ -752,6 +785,11 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
         assert all("未提交的模型响应" not in str(message["content"]) for message in continued["request"]["messages"])
         assert summary_content(continued) == before
         _verify_frozen_history(index, [continued], model_call_id=call)
+        current = (await client.get(logs)).raise_for_status().json()["data"]["items"]
+        records = [(await client.get(f"{logs}/{item['file_name']}")).raise_for_status().json()["data"] for item in current]
+        assert sorted(record["request"]["purpose"] for record in records) == ["agent", "compaction"]
+        lookup = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
+        assert (await client.get(f"{lookup}/{continuation_call}")).status_code == 404
 
         edited_call, = target.replay.control.plan_model_calls(
             session, thread, [_interaction({"content": "从旧轮次继续"})],

@@ -33,6 +33,10 @@ from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
     _skill_groups,
     has_retired_gateway_v6_fields,
 )
+from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
+    DEV_CONFIG_SOURCE,
+    has_dev_request_log_snapshot,
+)
 
 ConfigDomain = Literal["gateway", "workspace"]
 TARGET_CONFIG_VERSIONS = {"gateway": GATEWAY_CONFIG_VERSION, "workspace": WORKSPACE_CONFIG_VERSION}
@@ -94,11 +98,16 @@ class LoggingMigrationInput:
             for detail in (self.source_baseline or {}).values()
         )
 
+    @property
+    def upgrades_dev_request_logs(self) -> bool:
+        return (self.domain == "workspace" and self.kind in ("active", "pending")
+                and self.config_version == 7 and has_dev_request_log_snapshot(self.source_baseline or {}))
+
     def settings(self, contract: RuntimeLogContract) -> dict[str, str | bool]:
         payload = self.payload or {}
         validate_retired_defaults(payload, self.domain, source=self.identity)
         if self.domain == "workspace":
-            if "logging" in payload:
+            if isinstance(workspace_logging := payload.get("logging"), dict) and "runtime" in workspace_logging:
                 raise ValueError(f"Workspace 不能包含 Gateway logging 配置: {self.identity}")
             value = payload.get("logger", {})
         else:
@@ -182,6 +191,7 @@ class RuntimeLoggingMigrationPlan:
             (item.payload is not None or item.kind == "source_layer") and (
                 item.config_version != item.target_version
                 or item.retires_gateway_defaults
+                or item.upgrades_dev_request_logs
                 or item.payload is not None and (
                     item.domain == "workspace" and "logger" in item.payload
                     or item.domain == "workspace" and isinstance(item.payload.get("runtime"), dict)
@@ -223,6 +233,7 @@ class RuntimeLoggingMigrationPlan:
                     "config_version": item.config_version,
                     "digest": item.digest, "revision": item.revision,
                     "legacy_logger": item.domain == "workspace" and "logger" in (item.payload or {}),
+                    **({"request_log_retention_source": DEV_CONFIG_SOURCE} if item.upgrades_dev_request_logs else {}),
                     "settings": item.settings(self.contract),
                 }
                 for item in self.inputs
@@ -311,12 +322,14 @@ def _read_database(
             if state not in CONFIG_LIFECYCLE_STATES:
                 raise ValueError(f"SQLite 配置候选状态非法: {path}#{candidate_id}")
             if state not in {"active", "rejected", "discarded"}:
-                unsettled.append({"source": str(path), "kind": "candidate", "id": candidate_id, "state": state})
-                inputs.append(LoggingMigrationInput(
+                item = LoggingMigrationInput(
                     domain, path, "pending", candidate_id,
                     _json_payload(content, source=f"{path}#pending:{candidate_id}"), digest, revision,
                     source_baseline=json.loads(baseline),
-                ))
+                )
+                if not (item.upgrades_dev_request_logs and state in {"candidate_validated", "restart_required"}):
+                    unsettled.append({"source": str(path), "kind": "candidate", "id": candidate_id, "state": state})
+                inputs.append(item)
         for apply_id, state in connection.execute(
             "SELECT apply_id, state FROM config_apply_journal WHERE config_domain = ? ORDER BY apply_id",
             (domain,),

@@ -16,6 +16,7 @@ export function resetSessionScopedFields(state: AppState): AppState {
     threadSelection: null,
     llmRequestLogs: [],
     llmRequestLogsLoadedAt: null,
+    llmRequestLogsNextCursor: null,
     llmRequestLogsLoading: false,
     llmRequestLogsError: null,
     sessionResources: [],

@@ -7925,6 +7925,14 @@ class LLMRequestLogSummaryDTO(_message.Message):
     size_bytes: int
     def __init__(self, session_id: _Optional[str] = ..., file_name: _Optional[str] = ..., recorded_at: _Optional[int] = ..., size_bytes: _Optional[int] = ...) -> None: ...
 
+class LLMRequestLogSummaryPageDTO(_message.Message):
+    __slots__ = ("items", "next_cursor")
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    NEXT_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    items: _containers.RepeatedCompositeFieldContainer[LLMRequestLogSummaryDTO]
+    next_cursor: str
+    def __init__(self, items: _Optional[_Iterable[_Union[LLMRequestLogSummaryDTO, _Mapping]]] = ..., next_cursor: _Optional[str] = ...) -> None: ...
+
 class ContextContentReferenceDTO(_message.Message):
     __slots__ = ("kind", "item_id", "session_id", "thread_id", "assembly_id", "contribution_id", "execution_id", "content_hash")
     KIND_FIELD_NUMBER: _ClassVar[int]

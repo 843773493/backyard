@@ -80,6 +80,9 @@ async def test_all_model_decisions_use_explicit_execution_and_only_proceed_runs_
     case = source_case
     judge_id, judge_thread, judge_uri = await _target(case)
     work_id, work_thread, work_uri = await _target(case)
+    log_path = f"/api/v1/sessions/{judge_id}/llm-request-logs"
+    lookup_path = f"/api/v1/sessions/{judge_id}/threads/{judge_thread}/llm-request-logs/by-model-call"
+    old_call = None
     for decision in ["wait", "proceed", "complete", "needs_attention"]:
         task = await _create(case, _model_configuration(work_uri, judge_uri), decision)
         run = await _begin(case, task, decision)
@@ -118,7 +121,28 @@ async def test_all_model_decisions_use_explicit_execution_and_only_proceed_runs_
         assert detail["work_target"]["session_id"] == work_id and detail["work_target"]["thread_id"] == work_thread
         assert detail["check_input"]["run_id"] == run["run_id"]
         assert (detail["consumption"] is not None) == (decision == "proceed")
+        match = (await case.client.get(f"{lookup_path}/{judge_call}")).raise_for_status().json()["data"]
+        log = (await case.client.get(f"{log_path}/{match['reference']['file_name']}")).raise_for_status().json()["data"]
+        assert log["request"]["task_type"] == "persistent_task_check"
+        if old_call is not None:
+            assert (await case.client.get(f"{lookup_path}/{old_call}")).status_code == 404
+        old_call = judge_call
     assert case.call_count(work_id, work_thread) == 1 and case.call_count(judge_id, judge_thread) == 4
+    prior = None
+    for index in range(2):
+        call, = await case.plan(judge_id, [{"content": f"通用派生回复 {index}"}])
+        receipt = (await case.client.post("/api/v1/derived-executions", json={
+            "session_id": judge_id, "thread_id": judge_thread, "idempotency_key": f"log-generic-{index}",
+            "instruction": "请给出独立结论", "max_model_calls": 1, "timeout_seconds": 30,
+        })).raise_for_status().json()["data"]
+        await _derived_receipt(case, judge_id, judge_thread, receipt["task_id"])
+        match = (await case.client.get(f"{lookup_path}/{call}")).raise_for_status().json()["data"]
+        log = (await case.client.get(f"{log_path}/{match['reference']['file_name']}")).raise_for_status().json()["data"]
+        assert log["request"]["task_type"] == "generic_derived"
+        if prior is not None:
+            assert (await case.client.get(f"{lookup_path}/{prior}")).status_code == 404
+        prior = call
+    assert (await case.client.get(f"{lookup_path}/{old_call}")).status_code == 200
 
 
 @pytest.mark.asyncio

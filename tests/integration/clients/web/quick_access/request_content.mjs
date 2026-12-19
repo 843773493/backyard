@@ -52,6 +52,7 @@ try {
   }, { timeout: 30_000 }).toBe('completed');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: '请求原文定位验收', exact: true })).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => { await globalThis.workbench.commands.executeCommand(id, ...args); }, { id, args });
   const quick = page.locator('.quick-input-widget');
   await command('workbench.action.quickOpen', 'content ' + query);

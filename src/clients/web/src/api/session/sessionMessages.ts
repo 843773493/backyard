@@ -1,3 +1,4 @@
+import { t } from "../../../../shared/core/i18n/index.js";
 import type {
   AgentStateMessages,
   APIResponse,
@@ -6,7 +7,7 @@ import type {
   ComposerInputAccepted,
   CursorPage,
   LLMRequestLogRecord,
-  LLMRequestLogSummaryDTO,
+  LLMRequestLogSummaryPageDTO,
   Message,
   MessageReplayAccepted,
   MessageReplayRequest,
@@ -258,22 +259,29 @@ export async function getAgentStateMessages(
   return unwrapApiData(data);
 }
 
+export const REQUEST_LOG_PAGE_SIZE = 32;
+
 export async function getLLMRequestLogs(
   port: number,
   sessionId: string,
   workspaceId?: string | null,
   signal?: AbortSignal,
-): Promise<LLMRequestLogSummaryDTO[]> {
-  const data = await requestJson<APIResponse<LLMRequestLogSummaryDTO[]>>(
+  cursor?: string,
+): Promise<LLMRequestLogSummaryPageDTO> {
+  const query = new URLSearchParams({ limit: String(REQUEST_LOG_PAGE_SIZE) });
+  if (cursor) query.set("cursor", cursor);
+  const data = await requestJson<APIResponse<LLMRequestLogSummaryPageDTO>>(
     port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/llm-request-logs`,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/llm-request-logs?${query}`,
     {
       headers: workspaceHeader(workspaceId),
       timeoutMs: LLM_REQUEST_LOG_TIMEOUT_MS,
       signal,
     },
   );
-  return unwrapApiData(data);
+  const page = unwrapApiData(data);
+  if (!Array.isArray(page?.items)) throw new Error(t("inspection.request.protocolRequired"));
+  return page;
 }
 
 export async function getLLMRequestLog(

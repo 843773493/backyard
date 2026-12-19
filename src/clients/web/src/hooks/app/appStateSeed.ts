@@ -27,6 +27,7 @@ export const INITIAL_APP_STATE: AppState = {
   messageStreamsByTurnStream: new Map(),
   llmRequestLogs: [],
   llmRequestLogsLoadedAt: null,
+  llmRequestLogsNextCursor: null,
   llmRequestLogsLoading: false,
   llmRequestLogsError: null,
   sessionResources: [],

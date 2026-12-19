@@ -149,6 +149,7 @@ def update_block_pages(
     connection: sqlite3.Connection, set_sequence: int, updates: Iterable[BlockReference],
 ) -> None:
     """复制发生变化的页。原冻结视图继续引用旧页。"""
+    replaced_blocks: set[int] = set()
     for page_ordinal, page_updates in groupby(updates, key=lambda row: row[0] // BLOCKS_PER_PAGE):
         rows = {row[0]: row for row in connection.execute(
             "SELECT entry.block_ordinal,entry.block_id,entry.rewind_root_headers_json,entry.rewind_root_headers_control_sequence "
@@ -156,5 +157,18 @@ def update_block_pages(
             "WHERE set_sequence=? AND page_ordinal=?",
             (set_sequence, page_ordinal),
         )}
-        rows.update((entry[0], entry) for entry in page_updates)
+        for entry in page_updates:
+            old = rows.get(entry[0])
+            if old is not None and old[1] != entry[1]:
+                replaced_blocks.add(old[1])
+            rows[entry[0]] = entry
         publish_block_pages(connection, set_sequence, sorted(rows.values()))
+    # 只以刚被替换的块为候选。冻结页仍引用的块留在原位。
+    if replaced_blocks:
+        candidates = canonical_json_bytes(sorted(replaced_blocks)).decode()
+        orphaned = (
+            "SELECT value FROM json_each(?) candidate WHERE NOT EXISTS ("
+            "SELECT 1 FROM context_block_page_entries entry WHERE entry.block_id=candidate.value)"
+        )
+        connection.execute(f"DELETE FROM context_membership_items WHERE block_id IN ({orphaned})", (candidates,))
+        connection.execute(f"DELETE FROM context_membership_blocks WHERE block_id IN ({orphaned})", (candidates,))

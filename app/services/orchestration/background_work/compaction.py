@@ -14,6 +14,7 @@ from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
 from app.abstractions.trace_event_sink import TraceEventSinkProtocol
+from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.summarization.generation import (
     MAX_DERIVED_CALLS,
     CompactionGenerator,
@@ -54,6 +55,7 @@ class CompactionTaskHandler:
                  activation: ResourceActivationCoordinator, registry: Callable[[], BackgroundTaskRegistryProtocol],
                  workspace_id: str, workspace_root: Path, session_catalog: SessionCatalogComponents,
                  trace_sink: TraceEventSinkProtocol,
+                 model_logs: LLMLoggingMiddleware | None = None,
                  generation_completed: Callable[[BackgroundTaskHandle], None] | None = None,
                  summary_dispatch: Callable[[BackgroundTaskHandle, EndpointIdentity], None] | None = None,
                  observe_output: Callable[[BackgroundTaskHandle, OutputObservation], None] | None = None) -> None:
@@ -62,6 +64,7 @@ class CompactionTaskHandler:
         self._trace_sink = trace_sink
         self._generation_completed = generation_completed
         self._summary_dispatch = summary_dispatch
+        self._model_logs = model_logs
         self._observe_output = observe_output
 
     @staticmethod
@@ -166,7 +169,7 @@ class CompactionTaskHandler:
                         self._summary_dispatch(handle, EndpointIdentity.model_validate(model.compaction_endpoint))
 
                 await CompactionGenerator(saver=self._saver, candidates=candidates, activation=self._activation, trace_sink=self._trace_sink,
-                    target_constraint=value.target_constraint,
+                    target_constraint=value.target_constraint, model_logs=self._model_logs,
                     output_policies=policies, observe_output=None if self._observe_output is None else lambda observation: self._observe_output(handle, observation),
                     observe_dispatch=observe_dispatch,
                     initial_sources=value.initial_sources, initial_tool_set=value.initial_tool_set).generate(

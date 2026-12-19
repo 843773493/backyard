@@ -4,6 +4,14 @@
   "extends": "builtin:workspace",
   "settings": {
     "workspace": {
+      "logging": {
+        "llm_requests": {
+          "retention": {
+            "max_records": 128,
+            "max_bytes": 67108864
+          }
+        }
+      },
       "plugins": {
         "runtime": {
           "entries": []

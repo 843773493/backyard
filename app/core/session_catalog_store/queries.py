@@ -337,6 +337,17 @@ class CatalogQueriesMixin:
         with self.read_transaction() as connection:
             return self._active_session_node_range(connection, after=after, limit=limit)
 
+    def diagnostic_session_range(self, *, after: str, limit: int) -> tuple[int, list[tuple[str, str | None]]]:
+        """按目录主键限制候选，沿原导航可见性返回可搜索 Session 的名称。"""
+        with self.read_transaction() as connection:
+            revision = _catalog_revision_in(connection, 0)
+            rows = connection.execute(
+                f"""SELECT node_id, CASE WHEN ({_SESSION_LIST_VISIBLE}) THEN display_name END
+                    FROM (SELECT * FROM nodes WHERE node_id>? ORDER BY node_id LIMIT ?) AS candidate
+                    ORDER BY node_id""", (after, limit),
+            ).fetchall()
+            return revision, [(row[0], row[1]) for row in rows]
+
     def history_source_node_range(self, *, after: str, limit: int) -> tuple[int, list[tuple[str, bool]]]:
         """历史来源分页把原导航 revision 和同一短快照中的节点一并交付。"""
         with self.read_transaction() as connection:

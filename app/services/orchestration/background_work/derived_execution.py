@@ -16,6 +16,7 @@ from pydantic import JsonValue
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.abstractions.trace_event_sink import TraceEventSinkProtocol
+from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecution
 from app.agents.model_call_graph import run_derived_agent
 from app.agents.model_capability_routing import RejectedModelResponse
@@ -79,6 +80,7 @@ class DerivedExecutionHandler:
                  workspace_root: Path, session_catalog: SessionCatalogComponents,
                  trace_sink: TraceEventSinkProtocol, tool_settings: Callable[[], AgentToolSettingsService],
                  tool_runtime: Callable[[FrozenDerivedInput], tuple[tuple[BaseTool, ...], tuple[AgentMiddleware, ...]]],
+                 model_logs: LLMLoggingMiddleware | None = None,
                  authorize_evaluation: Callable[[PersistentTaskEvaluationOwner, str, str], Awaitable[None]] | None = None,
                  adopt_title: Callable[[str, str, str, NamingAdoption, tuple[str, ...], bool], Awaitable[None]] | None = None) -> None:
         self._saver = saver
@@ -90,12 +92,13 @@ class DerivedExecutionHandler:
         self._tool_settings, self._tool_runtime = tool_settings, tool_runtime
         self._trace_sink = trace_sink
         self._authorize_evaluation = authorize_evaluation
+        self._model_logs = model_logs
         self._adopt_title = adopt_title
 
     @staticmethod
     def descriptor_input(descriptor: BackgroundTaskDescriptor) -> tuple[DetailRef, str, datetime]:
         payload = descriptor.payload
-        if set(payload) - {"evaluation_owner", "naming_adoption", "naming_suggestion_revision"} != {"input_ref", "checkpoint_ns", "deadline"}:
+        if set(payload) - {"evaluation_owner", "naming_adoption", "naming_suggestion_revision", "log_purpose"} != {"input_ref", "checkpoint_ns", "deadline"}:
             raise ValueError("派生 descriptor 字段无效")
         if "evaluation_owner" in payload:
             PersistentTaskEvaluationOwner.model_validate(payload["evaluation_owner"])
@@ -105,6 +108,8 @@ class DerivedExecutionHandler:
             revision = payload["naming_suggestion_revision"]
             if type(revision) is not int or revision < 1:
                 raise ValueError("命名建议缺少原会话版本")
+        if "log_purpose" in payload and payload["log_purpose"] not in ("generic_derived", "memory_extraction"):
+            raise ValueError("派生 descriptor 日志用途无效")
         namespace, deadline = payload["checkpoint_ns"], payload["deadline"]
         if not isinstance(namespace, str) or not isinstance(deadline, str):
             raise TypeError("派生 descriptor 缺少合法 namespace 或期限")
@@ -176,8 +181,13 @@ class DerivedExecutionHandler:
     async def _execute(self, handle: BackgroundTaskHandle) -> BackgroundTaskStep:
         frozen = await run_sync_shielded(self.read_input, handle)
         instruction: str | PreparedInternalMessage = frozen.instruction
+        payload = handle.descriptor.payload
+        log_purpose = cast(str | None, payload.get("log_purpose"))
+        if "naming_adoption" in payload or "naming_suggestion_revision" in payload:
+            log_purpose = "session_naming"
         if "evaluation_owner" in handle.descriptor.payload:
-            evaluation = PersistentTaskEvaluationOwner.model_validate(handle.descriptor.payload["evaluation_owner"])
+            evaluation = PersistentTaskEvaluationOwner.model_validate(payload["evaluation_owner"])
+            log_purpose = "persistent_task_history_batch" if evaluation.batch_key is not None else "persistent_task_check"
             if self._authorize_evaluation is None:
                 raise RuntimeError("派生模型判断未安装原 Run 校验")
             await observe_phase(evaluation.run_id, "task.check.before_derived_start", details={
@@ -209,7 +219,8 @@ class DerivedExecutionHandler:
             model = candidates[0].model
             resources.callback(reset_current_model_plan_binding, set_current_model_plan_binding(frozen.model_plan))
             reference = DerivedExecutionReference(frozen.task_id, frozen.plan_id)
-            owner = ModelCallExecution(checkpointer=self._saver, session_id=frozen.session_id, thread_id=frozen.thread_id)
+            owner = ModelCallExecution(checkpointer=self._saver, session_id=frozen.session_id, thread_id=frozen.thread_id,
+                                       model_logs=self._model_logs)
             items = ()
             if frozen.refs:
                 materialized = await run_sync_shielded(
@@ -246,6 +257,7 @@ class DerivedExecutionHandler:
                 await run_derived_agent(DerivedModelRequest(
                     reference, admission, frozen.checkpoint_ns, model, plan, preparation, bodies,
                     activation, str(UUID(hex=create_uuid_hex(namespace=f"model_call/{frozen.session_id}/{frozen.thread_id}"))),
+                    log_task_type=log_purpose,
                 ), execution=owner, max_model_calls=frozen.max_model_calls, candidates=candidates,
                     accept_output=_accept_history_response if frozen.bounded_text is not None and frozen.bounded_text.view_id is None else None,
                     tools=tools, middleware=middleware, allowed_tool_ids=frozen.allowed_tool_ids,

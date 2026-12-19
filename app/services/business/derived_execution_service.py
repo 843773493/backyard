@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Literal, cast
 
 from boxteam_plugin_sdk.failures import bounded_failure_text
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -108,6 +108,7 @@ class DerivedExecutionService:
         bounded_text: BoundedDerivedText | None = None,
         naming_adoption: NamingAdoption | None = None,
         naming_suggestion_revision: int | None = None,
+        log_purpose: Literal["generic_derived", "memory_extraction"] = "generic_derived",
     ) -> DerivedExecutionDTO:
         submission = request.model_dump(mode="json", exclude={"foreground"})
         if bounded_text is not None:
@@ -213,6 +214,8 @@ class DerivedExecutionService:
                     payload["naming_adoption"] = naming_adoption.model_dump(mode="json")
                 if naming_suggestion_revision is not None:
                     payload["naming_suggestion_revision"] = naming_suggestion_revision
+                if evaluation is None and naming_adoption is None and naming_suggestion_revision is None:
+                    payload["log_purpose"] = log_purpose
                 descriptor = BackgroundTaskDescriptor(kind=self._handler.kind, version=self._handler.version, payload=payload)
             try:
                 yield descriptor

@@ -17,6 +17,7 @@ import { INotificationService } from '../../../upstream/src/vs/platform/notifica
 import { ITextModelService } from '../../../upstream/src/vs/editor/common/services/resolverService.js';
 import { DefaultSettings, Settings2EditorModel, nullRange } from '../../../upstream/src/vs/workbench/services/preferences/common/preferencesModels.js';
 import type { ISetting, ISettingsGroup } from '../../../upstream/src/vs/workbench/services/preferences/common/preferences.js';
+import { createValidator } from '../../../upstream/src/vs/workbench/services/preferences/common/preferencesValidation.js';
 import { ITextFileService, type ITextFileEditorModel, type ITextFileEditorModelManager } from '../../../upstream/src/vs/workbench/services/textfile/common/textfiles.js';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
@@ -44,6 +45,11 @@ function object(value: unknown): Schema { return value && typeof value === 'obje
 function at(value: unknown, path: readonly (string | number)[]): unknown {
   for (const key of path) { if (!value || typeof value !== 'object') return undefined; value = (value as Schema)[key]; }
   return value;
+}
+function requestLogBaseLimit(path: string[]): string[] | undefined {
+  if (path[0] !== 'logging' || path[1] !== 'llm_requests' || path[2] !== 'retention') return;
+  return path[3] === 'by_task_type' && path.length === 6 ? [...path.slice(0, 3), path[5]]
+    : path.length === 4 ? path : undefined;
 }
 
 export function settingsEditorIdentity(location: TargetSettingsLocation): string {
@@ -291,10 +297,13 @@ export class SourceSettings extends Disposable {
     const local = at(payload, sourceDocumentPath(this.location, field.path)), effective = at(document.source_effective, field.path);
     let inherited = field.schema.default;
     if (!document.source_inherited) throw new Error(t('settings.editor.inheritedMissing'));
-    const inheritedValue = at(document.source_inherited, field.path);
+    const baseLimit = field.path[3] === 'by_task_type' ? requestLogBaseLimit(field.path) : undefined;
+    const inheritedValue = at(document.source_inherited, field.path)
+      ?? (baseLimit ? at(document.source_effective, baseLimit) : undefined);
     if (inheritedValue !== undefined) inherited = inheritedValue;
     return { defaultValue: inherited, userRemoteValue: local, userRemote: { value: local },
-      value: local !== undefined ? local : effective, default: { value: inherited } };
+      value: local !== undefined ? local : baseLimit && effective === undefined ? inherited : effective,
+      default: { value: inherited } };
   }
   edit(key: string, value: unknown, language?: string): void {
     if (language) throw new Error(t('settings.editor.noLanguageOverride'));
@@ -331,13 +340,13 @@ export class SourceSettings extends Disposable {
     const businessSchema = at(schema, ['$defs', this.location.workspace_id ? 'workspacePayload' : 'gatewayPayload']);
     if (!businessSchema) throw new Error(t('settings.editor.schemaMissing'));
     const root = object(businessSchema);
-    const visit = (schema: Schema, path: string[], fields: ISetting[], schemaRoot: Schema) => {
+    const visit = (schema: Schema, path: string[], fields: ISetting[], schemaRoot: Schema, groupTitle?: string) => {
       // 代理作为整体由「网络」页编辑。
       if (path.length === 2 && path[0] === 'network' && path[1] === 'proxy') return;
-      if (typeof schema.$ref === 'string' && schema.$ref.startsWith('#/')) schema = object(at(schemaRoot, schema.$ref.slice(2).split('/').map(part => part.replace(/~1/g, '/').replace(/~0/g, '~'))));
+      if (typeof schema.$ref === 'string' && schema.$ref.startsWith('#/')) schema = { ...object(at(schemaRoot, schema.$ref.slice(2).split('/').map(part => part.replace(/~1/g, '/').replace(/~0/g, '~')))), ...schema };
       const properties = object(schema.properties);
       if (schema.writeOnly !== true && Object.keys(properties).length) {
-        for (const [name, child] of Object.entries(properties)) visit(object(child), [...path, name], fields, schemaRoot);
+        for (const [name, child] of Object.entries(properties)) visit(object(child), [...path, name], fields, schemaRoot, path[0] === 'logging' && path[3] === 'by_task_type' && typeof schema.title === 'string' ? schema.title : groupTitle);
         return;
       }
       if (!path.length || schema.const !== undefined) return;
@@ -346,8 +355,22 @@ export class SourceSettings extends Disposable {
       const message = fieldMessages[key];
       const title = message ? t(message) : typeof schema.title === 'string' ? schema.title : path.at(-1);
       const description = message ? t(message + '.description') : typeof schema.description === 'string' ? schema.description : '';
-      const setting: ISetting = { key, title, value: schema.default,
-        description: [description, ...(secret ? [t('settings.editor.secretInputDescription')] : [])],
+      const descriptions = [description, ...(secret ? [t('settings.editor.secretInputDescription')] : [])];
+      const basePath = requestLogBaseLimit(path);
+      const currentDescription = () => {
+        if (!basePath) return descriptions;
+        const document = this.document;
+        if (!('active_origins' in document)) return descriptions;
+        const activePath = at(document.effective, path) === undefined ? basePath : path;
+        const source = document.active_origins.find(origin => origin.path === '/' + activePath.join('/'));
+        const value = at(document.effective, activePath);
+        return [...descriptions, t('settings.logging.activeLimit', value === undefined ? t('plugins.none') : String(value),
+          source?.source_key ?? t('plugins.none'), document.active_revision ?? t('plugins.none'))];
+      };
+      const setting: ISetting = { key, title: groupTitle && title ? `${groupTitle} · ${title}` : title, value: schema.default,
+        // 原来源事件重新渲染字段时，读取最新的活动值和来源。
+        get description() { return currentDescription(); },
+        validator: basePath ? createValidator(schema) : undefined,
         descriptionRanges: [], range: nullRange, keyRange: nullRange, valueRange: nullRange, overrides: [], scope: ConfigurationScope.MACHINE,
         type: secret ? undefined : schema.type as string | string[] | undefined, enum: schema.enum as string[] | undefined,
         enumItemLabels: Array.isArray(schema.enumItemLabels) ? schema.enumItemLabels as string[] : undefined,

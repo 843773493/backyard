@@ -135,7 +135,8 @@ def _validate_config_schema(
 
 
 def require_current_workspace_config(config: dict[str, object], *, partial: bool = False) -> None:
-    if "logger" in config or "logging" in config:
-        raise ValueError("Workspace 不允许日志配置；旧来源缺少已验收升级基线，原件保持不变")
+    logging = config.get("logging", {})
+    if "logger" in config or not isinstance(logging, dict) or logging.keys() - {"llm_requests"}:
+        raise ValueError("Workspace 不允许进程日志配置；旧来源缺少已验收升级基线，原件保持不变")
     if config.get("config_version", WORKSPACE_CONFIG_VERSION if partial else None) != WORKSPACE_CONFIG_VERSION:
         raise ValueError(f"Workspace 配置版本不受支持；当前版本为 {WORKSPACE_CONFIG_VERSION}，旧来源缺少已验收升级基线，原件保持不变")

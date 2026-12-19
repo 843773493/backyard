@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import commentjson
 import httpx
 import pytest
 
@@ -80,7 +81,10 @@ def integration_backend_process(
     integration_backend_port: int,
     deletion_control: E2ETestControlHarness,
 ):
-    assert Path(integration_workspace_config_path).is_file()
+    configuration_path = Path(integration_workspace_config_path)
+    configuration = commentjson.loads(configuration_path.read_text(encoding="utf-8"))
+    configuration["settings"]["workspace"]["logging"] = {"llm_requests": {"retention": {"max_records": 16}}}
+    configuration_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     replay_config = prepare_e2e_model_stream_config(
         Path.cwd() / "configs/tests/model_stream/model_stream_web_child_thread_delegate.jsonc",

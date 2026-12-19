@@ -174,6 +174,7 @@ function appState(): AppState {
     turnTimelinesByThreadScope: new Map([[SESSION_CACHE_KEY, turnTimeline]]),
     llmRequestLogs: [],
     llmRequestLogsLoadedAt: null,
+    llmRequestLogsNextCursor: null,
     llmRequestLogsLoading: false,
     llmRequestLogsError: null,
     sessionResources: [],

@@ -17,7 +17,7 @@ import type { ExecutionSteerReceiptDTO, LLMRequestLogReferenceDTO, LLMRequestLog
 import type { TraceEvent } from "../../types/backend";
 import { HttpRequestError } from "../http";
 import {
-  freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
+  acceptMessageSubmission, freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/boxteam/workspace/v2/public";
@@ -421,7 +421,7 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
       } else throw new MessageSubmissionUnknownError(request.operation_id, error);
     }
     // 接收已确定时，清理失败仍按原身份恢复，不能让 Composer 生成新操作重发。
-    try { await releaseMessageSubmission(record); }
+    try { await acceptMessageSubmission(record, accepted); }
     catch (error) { throw new MessageSubmissionUnknownError(request.operation_id, error); }
     return accepted;
   } finally {
@@ -444,7 +444,7 @@ export async function reconcileMessageSubmissions(port: number, owner: MessageSu
     }
     const { accepted } = await queryMessageSubmission(port, owner, record.request.operation_id, signal);
     signal?.throwIfAborted();
-    if (accepted) await releaseMessageSubmission(record);
+    if (accepted) await acceptMessageSubmission(record, accepted);
     results.push({ record, accepted: accepted ?? null });
   }
   return results;
@@ -463,6 +463,7 @@ export async function sendUserMessage(
   selectionRevision?: number,
   skillRefs: string[] = [],
   beforeWrite?: () => void,
+  composerScope?: string,
 ): Promise<ComposerInputAccepted> {
   if (!workspaceId || !threadId) throw new Error("可靠消息提交缺少固定工作区或 Thread 身份");
   // 消息提交只冻结稳定引用；本机粘贴内容和可变文件先走同一原始字节上传入口。
@@ -476,7 +477,7 @@ export async function sendUserMessage(
       queue_dispatch_policy: queueDispatchPolicy },
   };
   beforeWrite?.();
-  const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload);
+  const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload, composerScope);
   try {
     beforeWrite?.();
   } catch (error) {

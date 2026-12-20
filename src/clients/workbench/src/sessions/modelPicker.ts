@@ -65,6 +65,10 @@ export class ComposerModelPicker extends Disposable {
     await workspaceContext.ensureReady();
     const anchor = request.anchor;
     if (this._store.isDisposed || anchor && !anchor.checkVisibility()) throw new Error(t('composer.model.sourceGone'));
+    if (anchor && this.dropdown.close(anchor)) {
+      anchor.focus({ preventScroll: true });
+      return;
+    }
     this.hide();
     const key = 'boxteam.modelPlanPicker.' + JSON.stringify([gatewayId, workspaceId]);
     const agentDirectory = AgentDirectory.forWorkspace(0, {

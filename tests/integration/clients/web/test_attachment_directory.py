@@ -36,6 +36,7 @@ from tests.integration.backend.sessions.rollout_context.test_execution_history_s
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.paths import chromium_temporary_environment
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
@@ -137,6 +138,52 @@ async def test_composer_uploads_before_send_and_replaces_reference_on_replay(att
     assert "replacement.jpg" in json.dumps(media_input, ensure_ascii=False)
     wire_text = json.dumps(wire["messages"], ensure_ascii=False)
     assert "source.txt" not in wire_text and "later.txt" not in wire_text
+
+
+@pytest.mark.asyncio
+async def test_queued_attachment_edit_reuses_references_across_browsers(attachment_case, request) -> None:
+    client, context, workspace, replay = attachment_case
+    health = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]
+    active = (await client.get("/api/gateway/workspaces")).raise_for_status().json()["data"]["active_workspace"]
+    client.headers["X-BoxTeam-Target-Gateway-Id"] = health["gateway_id"]
+    client.headers["X-BoxTeam-Workspace-Id"] = active["workspace_id"]
+    session = await create_session(client, "跨端编辑排队附件")
+    thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text())
+    model = config["settings"]["workspace"]["llm"]["providers"]["primary"]["models"]["default"]["model"]
+    endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
+    queued_calls = replay.control.plan_model_calls(session, thread, [
+        build_cassette(
+            asset_id="composer-queue-edit", model=model, url=endpoint + "/chat/completions",
+            frames=chat_completion_frames(response_id=f"chatcmpl-queue-edit-{index}", model=model,
+                deltas=({"role": "assistant", "content": reply},), finish_reason="stop"),
+        ).raw["interactions"][0]
+        for index, reply in enumerate(("开始排空队列。", "已收到保留的图片。"))
+    ])
+    ports = integration_ports_for_file(Path(request.node.path))
+    chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
+    assert chromium, "排队附件跨端编辑验收需要 Chromium"
+    result_path = context.artifacts_dir / "queue-attachment-edit.json"
+    environment = {**os.environ, **replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+        "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+        "BOXTEAM_BROWSER_FIXTURE": json.dumps({"gatewayId": health["gateway_id"], "workspaceId": active["workspace_id"],
+            "sessionId": session, "threadId": thread, "queueGate": queued_calls[0]}),
+        "BOXTEAM_BROWSER_CDP_PORT": str(ports.port(22)),
+        "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
+    }
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
+               "bun", "tests/integration/clients/web/queued_attachment_edit.mjs"]
+    with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
+        process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
+            env={**environment, **temporary}, capture_output=True, text=True, check=False)
+    (context.artifacts_dir / "queue-attachment-edit.stdout.raw").write_text(process.stdout)
+    (context.artifacts_dir / "queue-attachment-edit.stderr.raw").write_text(process.stderr)
+    assert process.returncode == 0, process.stdout + process.stderr
+    result = json.loads(result_path.read_text())
+    assert result["stage"] == "completed" and result["pageErrors"] == []
+    queue_wire = json.loads((replay.artifacts / f"{queued_calls[-1]}.json").read_text())["request"]
+    queue_text = json.dumps(queue_wire["messages"], ensure_ascii=False)
+    assert "queued-image.jpg" in queue_text and "queued-drop.txt" not in queue_text
 
 
 @pytest.mark.asyncio

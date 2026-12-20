@@ -1,5 +1,5 @@
 import React from "react";
-import { getSessionAttachmentBlob } from "../../api";
+import { getSessionAttachmentBlob } from "../../api/session/sessionMessages";
 import type { MessageMediaItem } from "../../utils/media/messageMedia";
 import { errorMessage } from "../../utils/errorMessage";
 
@@ -14,7 +14,7 @@ function cachedThumbnailBlob(key: string, loader: () => Promise<Blob>): Promise<
     return cached;
   }
   const pending = loader().catch((error: unknown) => {
-    thumbnailBlobCache.delete(key);
+    if (thumbnailBlobCache.get(key) === pending) thumbnailBlobCache.delete(key);
     throw error;
   });
   thumbnailBlobCache.set(key, pending);
@@ -26,10 +26,12 @@ function cachedThumbnailBlob(key: string, loader: () => Promise<Blob>): Promise<
   return pending;
 }
 
+const emptyMedia: ReadonlyMap<string, string> = new Map();
+
 export function useMessageMediaSources(
-  items: MessageMediaItem[],
+  items: readonly Pick<MessageMediaItem, "id" | "kind" | "attachment">[],
   apiPort: number,
-  sessionId: string,
+  sessionId: string | null,
   workspaceId?: string | null,
   variant: "thumbnail" | "original" = "thumbnail",
 ): {
@@ -37,24 +39,32 @@ export function useMessageMediaSources(
   errors: ReadonlyMap<string, string>;
   reload: () => void;
 } {
-  const [sources, setSources] = React.useState<ReadonlyMap<string, string>>(new Map());
-  const [errors, setErrors] = React.useState<ReadonlyMap<string, string>>(new Map());
   const [reloadVersion, setReloadVersion] = React.useState(0);
+  const request = React.useMemo(() => ({ items, apiPort, sessionId, workspaceId, variant }),
+    [items, apiPort, sessionId, workspaceId, variant, reloadVersion]);
+  const [loaded, setLoaded] = React.useState<{ request: typeof request;
+    sources: ReadonlyMap<string, string>; errors: ReadonlyMap<string, string> }>();
 
   React.useEffect(() => {
+    const { items, apiPort, sessionId, workspaceId, variant } = request;
+    if (!sessionId || items.length === 0) return;
     let active = true;
     const controller = new AbortController();
     const objectUrls: string[] = [];
-    setSources(new Map());
-    setErrors(new Map());
+    function publish(kind: "sources" | "errors", id: string, value: string) {
+      if (!active) return;
+      setLoaded(current => {
+        const seen = current?.request === request ? current : { request, sources: emptyMedia, errors: emptyMedia };
+        return { ...seen, [kind]: new Map(seen[kind]).set(id, value) };
+      });
+    }
 
     items.forEach(async (item) => {
       if (item.kind === "file" || (variant === "thumbnail" && item.kind !== "image") || item.attachment.availability === "unavailable") {
         return;
       }
       if ((variant === "thumbnail" || !item.attachment.file_id) && item.attachment.data_url?.startsWith("data:image/")) {
-        const source = item.attachment.data_url;
-        setSources((current) => new Map(current).set(item.id, source));
+        publish("sources", item.id, item.attachment.data_url);
         return;
       }
       try {
@@ -77,9 +87,9 @@ export function useMessageMediaSources(
         if (!active) return;
         const objectUrl = URL.createObjectURL(blob);
         objectUrls.push(objectUrl);
-        setSources((current) => new Map(current).set(item.id, objectUrl));
+        publish("sources", item.id, objectUrl);
       } catch (error) {
-        if (active) setErrors((current) => new Map(current).set(item.id, errorMessage(error)));
+        publish("errors", item.id, errorMessage(error));
       }
     });
 
@@ -88,11 +98,12 @@ export function useMessageMediaSources(
       controller.abort();
       objectUrls.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [apiPort, items, reloadVersion, sessionId, variant, workspaceId]);
+  }, [request]);
 
+  // 一张卡片可能保留相同的界面身份，资源或所属 Thread 切换时旧结果立即失效。
   return {
-    sources,
-    errors,
+    sources: loaded?.request === request ? loaded.sources : emptyMedia,
+    errors: loaded?.request === request ? loaded.errors : emptyMedia,
     reload: () => setReloadVersion((version) => version + 1),
   };
 }

@@ -20,7 +20,7 @@ const DELIVERY_HINTS = {
   supplement: "composer.steer.hint",
 } as const;
 
-type QueueEditAction = { run: (message: Message) => Promise<void>; unavailable?: string };
+type QueueEditAction = { run: (message: Message, operationId?: string) => Promise<void>; unavailable?: string };
 
 const PendingQueueItem = React.memo(function PendingQueueItem({
   conversation,
@@ -203,7 +203,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
         <div className="composer-view-menu chat-pending-direction-menu chat-pending-more-menu" role="menu" aria-label={moreLabel}>
           <TooltipButton type="button" role="menuitem" aria-disabled={Boolean(editAction.unavailable)}
             aria-description={editAction.unavailable} tooltip={editAction.unavailable ?? t("chat.pending.editHint")}
-            onClick={() => { if (!editAction.unavailable) void runAction(() => editAction.run(userMessage)); }}>
+            onClick={() => { if (!editAction.unavailable) void runAction(() => editAction.run(userMessage, conversation.queueOperationId)); }}>
             <span className="codicon codicon-edit" aria-hidden="true" />
             {t("chat.pending.edit")}
           </TooltipButton>
@@ -265,7 +265,8 @@ function PendingQueueRows({ queued, onRemove, onChangePolicy, onReorder, editAct
     } : undefined}
     onRemove={onRemove}
     onChangePolicy={onChangePolicy}
-    editAction={conversation.jobId ? undefined : editAction}
+    editAction={conversation.jobId || !conversation.queueOperationId || conversation.queueReorderable === false
+      ? undefined : editAction}
     operationFeedback={feedbackByMessage?.get(conversation.userMessage!.message_id)}
   />);
 }

@@ -261,7 +261,9 @@ child thread MUST 拥有独立 Turn、item、history、active view和执行状�
 
 同一thread任意时刻至多一个active root execution，其余保持runnable/pending，按 session-fifo-message-delivery 的持久调度位置及普通用户消息优先规则准入；默认顺序沿原 admission ordinal，显式重排不改 admission identity。workspace容量调度只能延迟、不能越过合法队首。前一execution终态后，owner MUST 按 session-fifo-message-delivery 的队首策略核验合法派发边界，再在同一事务激活下一entry、推进其visibility并冻结新fence，完成后才允许before-model和seal；不得让queued root提前进入旧execution。取消/失败保留ordinal及terminal queue/Turn record，不得删除后重排；未开始即取消的已接受任务 Turn保持可审计cancelled且不调用Provider。属于现有execution的tool result、provider callback或resume signal必须绑定原execution并由generation fence提交，不能伪装成新queue entry；显式interrupt/cancel是控制操作，不是高优先级插队。不同thread拥有独立active slot，sibling child和其它Session可以并行。Session 查询只聚合已发布 Thread 的控制投影；主窗口主聊天与显式 thread 查询保持原精确范围，policy/取消继续核快照 precondition，不以 Session 聚合展示顺序改变各 Thread FIFO。fork 只保留来源历史事实，不复制或恢复来源 queue/claim/Job；目标后继输入建立自己的新 entry。
 
-独立任务入口 MUST 在返回 accepted/queued 回执前，经唯一 acceptance owner 提交 Turn、不可变 root 和 initial execution；Runner MUST 只核验并消费同一 acceptance，MUST NOT 将首次持久化延迟到执行启动。queued Turn MUST 立即可由 history API 读取，但 MUST NOT 提前占用 active slot、启动 checkpoint 或冻结资源激活 snapshot。排队消息 SHALL 只保留 policy 设置和删除；正文、附件编辑 API、DTO 和 Web 入口 MUST 物理下线，不保留兼容接口，也不新增撤回再接受链路。policy 更新 MUST 保持原 identity/ordinal；删除 MUST 保留原 Turn/root/ordinal 及 cancelled 终态，不修改已接受的正文和附件。
+独立任务入口 MUST 在返回 accepted/queued 回执前，经唯一 acceptance owner 提交 Turn、不可变 root 和 initial execution；Runner MUST 只核验并消费同一 acceptance，MUST NOT 将首次持久化延迟到执行启动。queued Turn MUST 立即可由 history API 读取，但 MUST NOT 提前占用 active slot、启动 checkpoint 或冻结资源激活 snapshot。已接受的独立执行任务 SHALL 只允许调整 policy 或取消。尚未被领取的普通 Composer 排队输入 SHALL 能通过原队列 owner 撤回并回到本端 Composer 列表。取回编辑 SHALL 先核验原附件引用；无法取回或已领取时 MUST 保留原执行路径。编辑结果 SHALL 以新的 Native 提交 identity 重新接受。policy 更新 MUST 保持原 identity/ordinal；删除 MUST 保留原 Turn/root/ordinal 及 cancelled 终态，不修改已接受的正文和附件。
+
+普通会话的 Composer SHALL 分别保存默认草稿和最近输入列表。默认草稿保存正文、附件引用和光标，列表项以稳定的前端 ID 标识，并关联 Native 输入或历史消息。取回和发送按前端 ID 更新列表尾部，连续取回按点击顺序等待撤回回执。相同正文的独立提交保持独立前端 ID。只有选中内容参与发送，接受默认草稿时仅清理本次提交版本。列表项的图片与文件复用原引用及缩略图，关闭或移除本地卡片不得删除原消息资源。Native 队列决定执行资格和顺序。
 
 pending queue 持久记录 MUST 只保必要调度字段、policy/原序号及已接受输入的引用，MUST NOT 保存 raw 正文、附件镜像或参与正文权威判定。独立任务根与业务内部准入引用在入队前由各自 owner 冻结。Runtime MUST 只核验并消费已提交输入；Runtime、恢复与公开 queued DTO MUST 经原 canonical/admission input projection 读取正文和附件，不得保 user/internal 两套正文存储。队列引用与已提交 root/admission 共同满足内容持久化合同。旧开发期未受支持的队列格式不兼容、不回填；历史 pending v5 不因保留迁移入口就成为当前目标的受支持来源。只有已登记支持来源及目标的转换，才可由显式一次性入口逐 Thread 验证原 canonical/admission identity、顺序与 hash 后幂等导入，全部验证并提交成功后才删除原 JSON；未登记到当前目标的转换必须在写入前明确拒绝并保留原件，启动检查不能隐式执行离线导入，正常 runtime 不双读。任何缺失或冲突 MUST 保留原件并明确失败，不得用 raw 请求、猜测的顺序或空正文继续执行。
 
@@ -299,10 +301,15 @@ delegated child 的初始 execution 绑定 MUST 由生产提供真实 thread bin
 - **WHEN** 真实 HTTP 消息入口在同一 child 的 active tool-loop 期间接受第二条用户消息，并返回 queued 回执
 - **THEN** 立即通过 history API 可以读取该 Turn 的原 root/initial execution；第一条 execution 的后续请求仍排除该 root，第二条只能按持久调度位置及合法派发边界取得 active slot，原 admission identity 不变。相同 key/payload 的重试复用原 acceptance，不创建第二份记录
 
-#### Scenario: 排队控制不改写已接受输入
+#### Scenario: 排队控制不改写已接受的独立任务输入
 
-- **WHEN** 用户查看 queued 消息、修改其 policy 或删除尚未消费的消息
-- **THEN** 产品不提供正文、附件编辑入口或旧编辑 API；policy 更新保持 identity/ordinal，删除留下同一 Turn/root/ordinal 的 cancelled 历史且不调用 Provider，其余消息顺序不变
+- **WHEN** 用户查看已排队的独立任务、修改其 policy 或取消尚未消费的任务
+- **THEN** 正文和附件保持原值；policy 更新保持 identity/ordinal，取消留下同一 Turn/root/ordinal 的 cancelled 历史且不调用 Provider，其余消息顺序保持原状
+
+#### Scenario: 连续取回普通排队消息后浏览最近输入
+
+- **WHEN** 默认草稿 D 包含正文、附件和光标，用户按顺序取回尚未开始的 A、B，两次撤回均已确认
+- **THEN** 本端列表尾部按 A、B 排列并打开 B；光标置于 B 末尾。正文未改动、无选区且光标在整个输入框首尾时，方向键可在 A、B、D 之间移动；回到 D 恢复原内容及光标。发送其中一项仅提交该项及其附件，其余编辑项和 D 继续可用
 
 #### Scenario: queue admission 崩溃恢复不重排
 

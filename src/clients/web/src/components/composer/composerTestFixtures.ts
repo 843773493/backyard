@@ -1,4 +1,6 @@
 import "fake-indexeddb/auto";
+import { act } from "react-test-renderer";
+import { readBrowserView } from "../../state/browserViewStore";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 
 interface ComposerTestIntervalController {
@@ -29,6 +31,16 @@ const RESTORED_GLOBALS = [
   "FileReader",
   ...OVERLAY_CONSTRUCTOR_NAMES,
 ] as const;
+
+/** 等待挂载时已经发起的草稿读取事务及其 React 更新。 */
+export async function settleComposerDraftReads(): Promise<void> {
+  await act(flushComposerPersistence);
+}
+
+export async function flushComposerPersistence(): Promise<void> {
+  // 接纳交接依次提交冻结列表、草稿版本及列表状态，等待各次 IndexedDB 事务。
+  for (let i = 0; i < 10; i++) await readBrowserView("composer-test-draft-read-barrier");
+}
 
 /** Composer hook 测试共用的最小浏览器环境；返回函数按安装前描述符逐项还原。 */
 export function installComposerTestGlobals(

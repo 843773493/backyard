@@ -471,9 +471,11 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
     def describe_reference(self, attachment: AttachmentRef, *, session_id: str | None) -> AttachmentRef:
         attachment_id, children = self._resource_id(attachment.file_id, session_id=session_id)
         with self.access_files(attachment_id):
-            self._ensure_held_directory(attachment_id)
+            directory = self._ensure_held_directory(attachment_id)
             if not children:
                 raise IsADirectoryError("附件输入必须明确指向目录内的文件")
+            if not resolve_attachment_file(directory, children).is_file():
+                raise FileNotFoundError(f"附件文件不存在：{attachment.file_id}")
             directory_uri = self.directory_uri(attachment_id)
             if attachment.directory_uri is not None and parse_resource_uri(attachment.directory_uri, local_gateway_id=get_current_gateway_id()).display_uri != parse_resource_uri(directory_uri, local_gateway_id=get_current_gateway_id()).display_uri:
                 raise ValueError("附件 directory_uri 与原件身份不一致")

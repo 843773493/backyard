@@ -286,11 +286,12 @@ export class SearchDropdown extends Disposable {
     this.view.layout();
   }
 
-  close(anchor?: HTMLElement): void {
-    if (anchor && this.anchor !== anchor) return;
+  close(anchor?: HTMLElement): boolean {
     const view = this.view;
+    if (!view || (anchor && this.anchor !== anchor)) return false;
     this.view = undefined;
-    view?.dispose();
+    view.dispose();
+    return true;
   }
 
   override dispose(): void { this.close(); super.dispose(); }

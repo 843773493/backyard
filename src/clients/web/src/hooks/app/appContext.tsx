@@ -6,6 +6,7 @@ import type {
   AddManagedGatewayWorkspaceRequest,
   GatewayRuntimeGroupRequest,
   AttachmentRef,
+  ComposerInputAccepted,
   MessageReplayRequest,
   ComposerDelivery,
   SessionResourceAction,
@@ -42,9 +43,11 @@ export interface AppContextType {
     attachments?: AttachmentRef[],
     queueDispatchPolicy?: ComposerDelivery,
     skillRefs?: string[],
-  ) => Promise<void>;
+    operationId?: string,
+    composerScope?: string,
+  ) => Promise<ComposerInputAccepted | void>;
   removePendingRequest: (messageId: string) => Promise<void>;
-  withdrawPendingRequests: (targets: readonly import("../../pendingRequestsApi").PendingWithdrawalTarget[]) => Promise<Record<string, string>>;
+  withdrawPendingRequests: (targets: readonly import("../../pendingRequestsApi").PendingWithdrawalTarget[], forEdit?: boolean) => Promise<Record<string, string>>;
   updatePendingRequestPolicy: (
     messageId: string,
     queueDispatchPolicy: ComposerDelivery,

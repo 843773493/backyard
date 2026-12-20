@@ -58,14 +58,16 @@ describe("PendingQueueDetails", () => {
     act(() => renderer.unmount());
   });
 
-  test("只允许待投递的 Composer 消息从更多菜单返回草稿", async () => {
+  test("只允许待投递的用户 Composer 消息从更多菜单取回", async () => {
     let renderer!: ReactTestRenderer;
-    const queued = { ...queuedConversation("draftable", 1, "准备修改"), jobId: null, queueThreadRevision: 8 };
+    const queued = { ...queuedConversation("draftable", 1, "准备修改"), jobId: null,
+      queueOperationId: "native-input", queueReorderable: true, queueThreadRevision: 8 };
     const edits: unknown[] = [];
     act(() => {
       renderer = create(<PendingQueueDetails
-        queued={[queued, queuedConversation("job", 2, "已绑定执行")]}
-        editAction={{ run: async message => { edits.push(message); } }}
+        queued={[queued, queuedConversation("job", 2, "已绑定执行"),
+          { ...queued, conversationId: "background", queueOperationId: "background", queueReorderable: false }]}
+        editAction={{ run: async (message, operationId) => { edits.push([message, operationId]); } }}
       />);
     });
     const more = renderer.root.findAllByType("button").filter(button => button.props["aria-label"] === "更多操作");
@@ -74,7 +76,7 @@ describe("PendingQueueDetails", () => {
     const edit = renderer.root.findAllByType("button").find(button => button.props.role === "menuitem");
     expect(edit?.children).toContain("编辑消息");
     await act(async () => { edit!.props.onClick({}); });
-    expect(edits).toEqual([queued.userMessage]);
+    expect(edits).toEqual([[queued.userMessage, "native-input"]]);
     act(() => renderer.unmount());
   });
 

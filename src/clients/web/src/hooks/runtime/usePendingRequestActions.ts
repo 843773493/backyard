@@ -156,13 +156,13 @@ export function usePendingRequestActions({
     );
   }, [apiPort, applyServerMutation, requireTarget]);
 
-  const withdrawPendingRequests = useCallback(async (targets: readonly PendingWithdrawalTarget[]) => {
+  const withdrawPendingRequests = useCallback(async (targets: readonly PendingWithdrawalTarget[], forEdit = false) => {
     const target = requireTarget();
     const { sessionId, threadId, workspaceId } = target;
     const ids = targets.map(({ messageId }) => messageId);
     let outcomes: Record<string, string> = {};
     await applyServerMutation(target, async () => {
-      const result = await apiWithdrawPendingRequests(apiPort, sessionId, threadId, ids, workspaceId);
+      const result = await apiWithdrawPendingRequests(apiPort, sessionId, threadId, ids, workspaceId, forEdit);
       if (Object.keys(result.outcomes).length !== ids.length
         || ids.some(id => !["withdrawn", "claimed", "not_pending"].includes(result.outcomes[id]))) {
         throw new Error("排队消息撤回回执与请求目标不一致");

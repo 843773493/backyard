@@ -169,6 +169,8 @@ export function useSessionRunActions({
       attachments: AttachmentRef[] = [],
       queueDispatchPolicy: ComposerDelivery = "after_execution",
       skillRefs: string[] = [],
+      pendingSubmissionId = `op_${crypto.randomUUID().replaceAll("-", "")}`,
+      composerScope?: string,
     ) => {
       const activeSessionGatewayWorkspaceId = currentSessionGatewayWorkspaceId ??
         activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId;
@@ -197,7 +199,6 @@ export function useSessionRunActions({
         currentSession && currentThreadScopeKey
           ? currentThreadScopeKey
           : sessionScopeKey(activeSessionGatewayWorkspaceId, activeSession.session_id);
-      const pendingSubmissionId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
       const submittedAt = new Date().toISOString();
       const echo = currentSession && queueDispatchPolicy === "after_execution" && canEchoFirstSubmission?.();
       setState((prev) => {
@@ -275,6 +276,7 @@ export function useSessionRunActions({
           selection.revision,
           skillRefs,
           requireThreadAction && (() => { requireThreadAction("submit"); }),
+          composerScope,
         );
       } catch (error) {
         const message = errorMessage(error);
@@ -340,6 +342,7 @@ export function useSessionRunActions({
           } : {}),
         };
       });
+      return accepted;
     },
     [
       activeGatewayWorkspaceId,

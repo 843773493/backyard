@@ -209,11 +209,16 @@ async def withdraw_pending_requests(
     request_id: Annotated[str, Depends(get_request_id)],
     job_service: Annotated[JobServiceProtocol, Depends(get_job_service)],
     session_service: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
+    for_edit: Annotated[bool, Query(description="取回编辑前校验原附件引用")] = False,
 ):
+    if for_edit and len(payload.message_ids) != 1:
+        raise HTTPException(status_code=422, detail="取回编辑必须指定一条排队消息")
     try:
         async with session_service.session_read_admission(session_id):
             await session_service.resolve_thread(session_id, thread_id)
-        result = await job_service.withdraw_pending(session_id, thread_id, message_ids=tuple(payload.message_ids))
+        result = await job_service.withdraw_pending(
+            session_id, thread_id, message_ids=tuple(payload.message_ids), for_edit=for_edit,
+        )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:

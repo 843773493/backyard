@@ -1,5 +1,8 @@
 import hashlib
+from asyncio import Lock
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,8 +16,12 @@ from app.domain.itemized.execution_admission import (
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.common import JobStatus, MessageRole
-from app.schemas.internal_v2.message import MessageDTO
+from app.schemas.internal_v2.message import AttachmentRef, MessageDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
+from app.services.business.job.pending_queue import JobPendingQueue
+from app.services.business.job.pending_request_controller import (
+    JobPendingRequestController,
+)
 from app.services.business.job.service import JobService
 from app.services.infrastructure.rollout_context.checkpoint.reader import (
     RolloutContextReader,
@@ -577,3 +584,29 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
     assert child_withdrawn.snapshot.thread_id == child and child_withdrawn.snapshot.requests == []
     assert (await store.load(session_id)).records == ()
     assert service._jobs[jobs["msg_child_active"].job_id].status == "running"
+
+
+@pytest.mark.asyncio
+async def test_take_pending_rejects_missing_attachment_before_queue_mutation():
+    reference = AttachmentRef(file_id="boxteam://gateway/attachment/original/missing.txt")
+    pending = SimpleNamespace(message_id="message", operation_id="operation", job_id=None,
+                              task_trigger=None, attachments=[reference])
+    withdraw = AsyncMock(return_value={"message": "withdrawn"})
+    queue = SimpleNamespace(
+        snapshot=AsyncMock(return_value=SimpleNamespace(requests=[pending])),
+        withdraw_composer_inputs=withdraw,
+    )
+
+    def verify(attachments):
+        assert attachments == [reference]
+        raise FileNotFoundError("附件文件不存在")
+
+    service = JobPendingRequestController(
+        pending_queue=JobPendingQueue(), lock=Lock(), get_jobs=dict, get_current_jobs=dict,
+        persist_terminal_status=AsyncMock(), input_owner=SimpleNamespace(verify_attachment_references=verify),
+        execution_queue=queue, guard=None,
+    )
+    with pytest.raises(RuntimeError, match="附件无法取回，消息留在原队列"):
+        await service.withdraw("session", "thread", ("message",), for_edit=True)
+    withdraw.assert_not_awaited()
+    assert await service.withdraw("session", "thread", ("message",)) == {"message": "withdrawn"}

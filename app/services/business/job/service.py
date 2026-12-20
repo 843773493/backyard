@@ -1009,12 +1009,12 @@ class JobService:
         return await self.run_session_preparation(session_id, remove_prepared)
 
     async def withdraw_pending(
-        self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
+        self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], for_edit: bool = False,
     ) -> PendingRequestWithdrawalDTO:
         async def withdraw_prepared() -> PendingRequestWithdrawalDTO:
             loaded = await self._refresh_pending(session_id)
             async with self._queue_write_admission(session_id, thread_id=thread_id):
-                outcomes = await self._pending_requests.withdraw(session_id, thread_id, message_ids)
+                outcomes = await self._pending_requests.withdraw(session_id, thread_id, message_ids, for_edit=for_edit)
                 self._cancel_queue_retries(session_id, thread_id, empty_only=True)
             await self._dispatch_loaded_pending(session_id, loaded, thread_id=thread_id)
             snapshot = await self._pending_requests.list(session_id, thread_id=thread_id)

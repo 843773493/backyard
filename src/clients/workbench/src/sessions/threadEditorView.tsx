@@ -13,7 +13,7 @@ import ContentViewSlots from '../../../web/src/components/shell/ContentViewSlots
 import Composer from '../../../web/src/components/composer/Composer.js';
 import type { ModelPickerRequest } from '../../../web/src/state/modelPlanState.js';
 import { threadHistoryAvailability, type ThreadStatusAvailability, type ThreadSystemNotice } from '../../../web/src/state/threadStatus.js';
-import type { ComposerDraftController } from '../../../web/src/hooks/composer/useComposerDraft.js';
+import type { ComposerEditorController } from "../../../web/src/hooks/composer/useComposerInputHistory.js";
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import TooltipButton from '../../../web/src/components/overlays/TooltipButton.js';
 import SessionStatusIcon from '../../../web/src/components/agentSessions/SessionStatusIcon.js';
@@ -67,7 +67,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
   onError: (message: string) => void;
   navigation?: SearchNavigation;
   onViewportReady: (controller: ThreadViewportController | undefined) => void;
-  onDraftReady: (controller: ComposerDraftController | undefined) => void;
+  onDraftReady: (controller: ComposerEditorController | undefined) => void;
   onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void;
   onCloseNavigation: () => void;
   onLocateSystemNotice: (key: TranscriptNodeKey) => void;
@@ -386,7 +386,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
     </TranscriptEditorContext.Provider></ComposerContext.Provider></ContextNoticeContinuationContext.Provider>;
 }
 
-export function ThreadEditorView({ input, initialDisclosures, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu }: { input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerDraftController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void; onCloseItemMenu: () => void }) {
+export function ThreadEditorView({ input, initialDisclosures, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu }: { input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerEditorController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void; onCloseItemMenu: () => void }) {
   const owner = input.owner;
   const requestKey = workspaceRequestKey(owner);
   const { gatewayId, workspaceId, sessionId, threadId, workspaceKey } = owner;

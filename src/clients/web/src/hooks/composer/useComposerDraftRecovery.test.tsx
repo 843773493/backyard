@@ -4,8 +4,12 @@ import { afterEach, expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { readBrowserView, updateBrowserView } from "../../state/browserViewStore";
-import { composerDraftScopeKey, readComposerDraft, writeComposerDraft } from "../../state/composerDrafts/storage";
+import { composerDraftScopeKey, readComposerDraft, updateComposerDraft } from "../../state/composerDrafts/storage";
 import { useComposerDraft, type ComposerDraftController } from "./useComposerDraft";
+
+async function writeComposerDraft(key: string | null, content: string): Promise<void> {
+  await updateComposerDraft(key, draft => ({ ...draft, revision: crypto.randomUUID(), content }));
+}
 
 let renderer: ReactTestRenderer | undefined;
 afterEach(() => { if (renderer) act(() => renderer!.unmount()); renderer = undefined; });
@@ -20,7 +24,13 @@ test("未知格式恢复通过原 Hook 报错，不发布附加句柄，新输�
   const values = new Map<string, string>(), controllers = new Map<string, ComposerDraftController | undefined>();
   const setters = new Map<string, React.Dispatch<React.SetStateAction<string>>>(), errors: string[] = [];
   function Draft({ thread }: { thread: string }) {
-    const [value, update, controller] = useComposerDraft(workspace, "session", "gateway", thread, message => errors.push(message));
+    const draft = useComposerDraft(composerDraftScopeKey(workspace, "session", "gateway", thread), message => errors.push(message));
+    const value = draft.value.content;
+    const update: React.Dispatch<React.SetStateAction<string>> = action => {
+      void draft.edit(current => ({ ...current, revision: crypto.randomUUID(),
+        content: typeof action === "function" ? action(current.content) : action })).catch(() => {});
+    };
+    const controller = draft.append ? { append: draft.append } : undefined;
     values.set(thread, value); setters.set(thread, update); controllers.set(thread, controller);
     return <span>{value}</span>;
   }
@@ -35,7 +45,7 @@ test("未知格式恢复通过原 Hook 报错，不发布附加句柄，新输�
   expect(await readBrowserView<typeof original>(`draft:${key}`)).toEqual(original);
   await act(async () => { renderer!.update(<Draft thread="b" />); await flush(); });
   await act(async () => { setters.get("b")!("B 的正常草稿"); await flush(); });
-  expect(await readComposerDraft(composerDraftScopeKey(workspace, "session", "gateway", "b"))).toBe("B 的正常草稿");
+  expect((await readComposerDraft(composerDraftScopeKey(workspace, "session", "gateway", "b"))).content).toBe("B 的正常草稿");
   expect(await readBrowserView<typeof original>(`draft:${key}`)).toEqual(original);
 });
 
@@ -46,7 +56,9 @@ test("恢复后存储被换成未知格式时，原附加动作拒绝写入并�
   let value = "", controller: ComposerDraftController | undefined;
   const errors: string[] = [];
   function Draft() {
-    [value, , controller] = useComposerDraft(workspace, "session", "gateway", "a", message => errors.push(message));
+    const draft = useComposerDraft(key, message => errors.push(message));
+    value = draft.value.content;
+    controller = draft.append ? { append: draft.append } : undefined;
     return <span>{value}</span>;
   }
   await act(async () => { renderer = create(<Draft />); await flush(); });

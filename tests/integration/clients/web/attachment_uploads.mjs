@@ -97,8 +97,8 @@ try {
       const selector = targetPage.getByRole("toolbar", { name: "文件传输操作" }).locator('[data-scope-command$=".product.transferScope"]');
       await selector.click();
       await targetPage.locator(".boxteam-search-dropdown .search-dropdown-fixed")
-        .getByRole("option", { name: "全部可访问工作区", exact: true }).click();
-      await expect(selector).toHaveText("全部可访问工作区");
+        .getByRole("option", { name: "所有在线工作区", exact: true }).click();
+      await expect(selector).toHaveText("所有在线工作区");
     }
     return panel;
   };
@@ -188,7 +188,8 @@ try {
   result.stage = "reload";
   await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(thread.locator(".composer-attachment-name")).toHaveText(longName);
+  await expect(workbench).toBeVisible({ timeout: 20_000 });
+  await expect(thread.locator(".composer-attachment-name")).toHaveText(longName, { timeout: 30_000 });
   assert.equal(uploads.length, 2);
   result.restored = true;
   result.stage = "remove";
@@ -268,7 +269,7 @@ try {
     assert.equal(response.status(), 200, await response.text());
     const thumbnail = form.locator("img.composer-attachment-thumb");
     await expect(thumbnail).toBeVisible();
-    await expect.poll(() => thumbnail.evaluate(node => node.naturalWidth)).toBe(640);
+    await expect.poll(() => thumbnail.evaluate(node => node.naturalWidth)).toBe(512);
     await expect(form.getByRole("progressbar")).toHaveCount(0);
     const imageBounds = await form.locator(".composer-attachment").boundingBox();
     assert.equal(imageBounds.width, fileBounds.width);

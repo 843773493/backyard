@@ -6,6 +6,12 @@ import type { ComposerSkillDTO, ResourceNavigationResultDTO } from "../types/pro
 
 export type ComposerSkill = Pick<ComposerSkillDTO, "id" | "name">;
 
+export function messageSkills(metadata: Record<string, unknown> | undefined): ComposerSkill[] {
+  const value = metadata?.message_skills;
+  return Array.isArray(value) ? value.filter((item): item is ComposerSkill =>
+    item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.name === "string") : [];
+}
+
 export async function listComposerSkills(port: number, workspace: string, query: string, signal: AbortSignal) {
   return unwrapApiData(await requestJson<APIResponse<ComposerSkillDTO[]>>(port,
     `/api/v1/resources/composer-skills?${new URLSearchParams({ query })}`, { headers: workspaceHeader(workspace), signal }));

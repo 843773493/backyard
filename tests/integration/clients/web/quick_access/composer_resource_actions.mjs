@@ -84,6 +84,40 @@ try {
   const composer = index => page.locator(`section.boxteam-thread[data-session-id="${sessions[index].session_id}"][data-thread-id="${sessions[index].threadId}"]`).locator('textarea[data-testid="composer-input"]').filter({ visible: true });
   await command('_workbench.open', threadUri(sessions[0]));
   await expect(composer(0)).toBeEnabled({ timeout: 30_000 });
+  phase('composer-text-menu');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const input = composer(0);
+  const menu = page.locator('.context-view .monaco-menu').filter({ visible: true });
+  const menuItem = label => menu.locator('.action-item')
+    .filter({ has: page.locator('.action-label').filter({ hasText: label }) }).getByRole('menuitem');
+  const chooseTextAction = async label => {
+    // Workbench 会延迟启用菜单的 mouseup，避免打开菜单的那次鼠标操作误选。
+    await menuItem(label).click({ delay: 120 });
+    await expect(menu).not.toBeVisible();
+  };
+  const showTextMenu = async () => {
+    await input.click({ button: 'right', position: { x: 22, y: 15 } });
+    await expect(menu.getByRole('menuitem')).toHaveCount(5);
+  };
+  await input.fill('甲菜单乙');
+  await input.evaluate(element => element.setSelectionRange(1, 3));
+  await showTextMenu();
+  const modifier = process.platform === 'darwin' ? '⌘' : 'Ctrl+';
+  await expect(menu.locator('.keybinding:visible')).toHaveText(['X', 'C', 'V', 'A'].map(key => modifier + key));
+  await chooseTextAction(/^(复制|Copy)$/);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('菜单');
+  await showTextMenu();
+  await chooseTextAction(/^(剪切|Cut)$/);
+  await expect(input).toHaveValue('甲乙');
+  await input.press('Shift+F10');
+  await expect(menu.getByRole('menuitem')).toHaveCount(5);
+  await chooseTextAction(/^(粘贴|Paste)$/);
+  await expect(input).toHaveValue('甲菜单乙');
+  await input.press('ControlOrMeta+z');
+  await expect(input).toHaveValue('甲乙');
+  await showTextMenu();
+  await chooseTextAction(/^(选择全部|全选|Select All)$/);
+  expect(await input.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([0, 2]);
   await composer(0).fill('A1 原草稿');
   await command('workbench.action.splitEditorRight');
   await command('_workbench.open', threadUri(sessions[1]));

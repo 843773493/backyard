@@ -97,9 +97,9 @@ class JobPendingRequestService:
         return await self._controller.remove(session_id, message_id)
 
     async def withdraw(
-        self, session_id: str, thread_id: str, message_ids: tuple[str, ...],
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False,
     ) -> dict[str, QueueWithdrawalOutcome]:
-        return await self._controller.withdraw(session_id, thread_id, message_ids)
+        return await self._controller.withdraw(session_id, thread_id, message_ids, for_edit=for_edit)
 
     @property
     def execution_queue(self) -> ExecutionQueueProtocol:

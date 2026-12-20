@@ -13,8 +13,9 @@ import type { Agent } from "../../types/backend";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
+import { freezeMessageSubmission } from "../../state/messageSubmissions/storage";
 import Composer from "./Composer";
-import { installComposerTestGlobals } from "./composerTestFixtures";
+import { flushComposerPersistence, installComposerTestGlobals, settleComposerDraftReads } from "./composerTestFixtures";
 import * as executionApi from "../../api/jobs";
 
 const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
@@ -91,7 +92,7 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
   } as unknown as Actions;
 }
 
-function mountComposer(state: AppState, actions: Actions, props?: React.ComponentProps<typeof Composer>): ReactTestRenderer {
+async function mountComposer(state: AppState, actions: Actions, props?: React.ComponentProps<typeof Composer>): Promise<ReactTestRenderer> {
   let renderer: ReactTestRenderer | undefined;
   function Boundary({ children }: { children: React.ReactNode }) {
     const ref = useRef<ComposerStateSnapshot | null>(null);
@@ -118,6 +119,7 @@ function mountComposer(state: AppState, actions: Actions, props?: React.Componen
   if (!renderer) {
     throw new Error("Composer 未渲染");
   }
+  await settleComposerDraftReads();
   return renderer;
 }
 
@@ -149,7 +151,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
   test("同一事件循环内连按三次发送只提交一次", async () => {
     installComposerEnvironment();
     const sent: Array<{ content: string; policy: string }> = [];
-    const renderer = mountComposer(
+    const renderer = await mountComposer(
       appState(),
       baseActions({
         sendMessage: async (content: string, _attachments, policy) => {
@@ -160,13 +162,13 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     typeInput(renderer, "连按测试");
 
     const sendButton = () => renderer.root.findByProps({ id: "sendButton" });
-    // 三次触发发生在同一次事件循环提交里：React 尚未 flush setInput("")，
+    // 三次触发发生在同一次事件循环提交里：接纳回执尚未返回，
     // 三次回调拿到的是同一份闭包输入——正是真实浏览器里连按 Enter 的场景。
     await act(async () => {
       sendButton().props.onClick();
       sendButton().props.onClick();
       sendButton().props.onClick();
-      await Promise.resolve();
+      await flushComposerPersistence();
     });
 
     expect(sent.length).toBe(1);
@@ -177,7 +179,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
   test("Enter 连按三次同样只提交一次", async () => {
     installComposerEnvironment();
     const sent: string[] = [];
-    const renderer = mountComposer(
+    const renderer = await mountComposer(
       appState(),
       baseActions({
         sendMessage: async (content: string) => {
@@ -204,7 +206,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
       pressEnter();
       pressEnter();
       pressEnter();
-      await Promise.resolve();
+      await flushComposerPersistence();
     });
 
     expect(sent.length).toBe(1);
@@ -215,7 +217,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
   test("提交成功后同样的内容可以再次排队（闸门不误挡合法排队）", async () => {
     installComposerEnvironment();
     const sent: string[] = [];
-    const renderer = mountComposer(
+    const renderer = await mountComposer(
       appState(),
       baseActions({
         sendMessage: async (content: string) => {
@@ -227,7 +229,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     typeInput(renderer, "排队消息");
     await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
-      await Promise.resolve();
+      await flushComposerPersistence();
     });
     expect(sent.length).toBe(1);
 
@@ -236,7 +238,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     typeInput(renderer, "排队消息");
     await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
-      await Promise.resolve();
+      await flushComposerPersistence();
     });
     expect(sent.length).toBe(2);
     act(() => renderer.unmount());
@@ -246,7 +248,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     installComposerEnvironment();
     const sent: string[] = [];
     let shouldFail = true;
-    const renderer = mountComposer(
+    const renderer = await mountComposer(
       appState(),
       baseActions({
         sendMessage: async (content: string) => {
@@ -259,8 +261,8 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     typeInput(renderer, "重试内容");
     await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushComposerPersistence();
+      await flushComposerPersistence();
     });
     expect(sent.length).toBe(1);
     const system = renderer.root.findByProps({ "data-status-section": "system" });
@@ -276,8 +278,8 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     shouldFail = false;
     await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushComposerPersistence();
+      await flushComposerPersistence();
     });
     expect(sent.length).toBe(2);
     expect(renderer.root.findAllByProps({ "data-status-section": "system" })).toHaveLength(0);
@@ -287,41 +289,46 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
   test("冻结提交结果未知时不把原输入回填成可能重复发送的新操作", async () => {
     installComposerEnvironment();
     const sent: string[] = [];
-    const renderer = mountComposer(appState(), baseActions({
-      sendMessage: async (content: string) => {
+    const renderer = await mountComposer(appState(), baseActions({
+      sendMessage: async (content, _attachments, _policy, _skills, operationId, composerScope) => {
         sent.push(content);
-        throw new MessageSubmissionUnknownError("op_frozen", new TypeError("连接在回执前中断"));
+        await freezeMessageSubmission({ workspaceKey: WORKSPACE_KEY, sessionId: SESSION_ID, threadId: THREAD_ID }, {
+          operation_id: operationId!, message: { role: "user", content },
+          run: { mode: "single_agent", response_mode: "stream", async: true, queue_dispatch_policy: "after_execution" },
+        }, composerScope);
+        throw new MessageSubmissionUnknownError(operationId!, new TypeError("连接在回执前中断"));
       },
     }));
     typeInput(renderer, "结果未知的输入");
 
     await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushComposerPersistence();
+      await flushComposerPersistence();
     });
 
     expect(sent).toEqual(["结果未知的输入"]);
-    expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("");
+    expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("结果未知的输入");
+    expect(renderer.root.findByProps({ id: "sendButton" }).props["aria-disabled"]).toBe(true);
     // 接收结果待确认由恢复组件的实际冻结记录展示，不升级成已拒绝。
     expect(renderer.root.findAllByProps({ "data-status-section": "system" })).toHaveLength(0);
     act(() => renderer.unmount());
   });
 
-  test("提交被明确拒绝时交给恢复入口编辑，不自动回填旧输入", async () => {
+  test("提交被明确拒绝时默认草稿保留，拒绝详情由恢复入口展示", async () => {
     installComposerEnvironment();
-    const renderer = mountComposer(appState(), baseActions({
+    const renderer = await mountComposer(appState(), baseActions({
       sendMessage: async () => { throw new MessageSubmissionRejectedError("op_rejected", new Error("消息格式无效")); },
     }));
     typeInput(renderer, "被拒绝的输入");
 
     await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushComposerPersistence();
+      await flushComposerPersistence();
     });
 
-    expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("");
+    expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("被拒绝的输入");
     // 此替身只模拟返回；实际拒绝原因由恢复组件读取持久提交记录。
     expect(JSON.stringify(renderer.toJSON())).not.toContain("消息格式无效");
     act(() => renderer.unmount());
@@ -333,7 +340,7 @@ test("Composer 在发送前区分选择指令、执行指令和未知指令", as
   const titles: Array<string | undefined> = [];
   const sent: string[] = [];
   const state = appState();
-  const renderer = mountComposer(state, baseActions({
+  const renderer = await mountComposer(state, baseActions({
     createSession: async title => { titles.push(title); return state.currentSession!; },
     sendMessage: async content => { sent.push(content); },
   }));
@@ -389,7 +396,7 @@ test("Composer 在发送前区分选择指令、执行指令和未知指令", as
 
 test("缓存历史期间本地草稿保存失败仍有折叠提示", async () => {
   installComposerEnvironment();
-  const renderer = mountComposer(appState(), baseActions(), { status: {
+  const renderer = await mountComposer(appState(), baseActions(), { status: {
     conversations: [], timeline: null, active: true,
     availability: { kind: "cached", message: "正在显示本机历史缓存" },
   } });

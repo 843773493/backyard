@@ -11,11 +11,12 @@ import { DisposableStore, toDisposable, type IDisposable } from '../../upstream/
 import { ComposerUserPreferencesContext } from '../../../web/src/components/composer/Composer.js';
 import type { ModelPickerRequest } from '../../../web/src/state/modelPlanState.js';
 import { ComposerModelPicker } from './modelPicker.js';
+import { bindComposerTextMenu } from './composerTextMenu.js';
 import { ComposerDiagnosticsContext } from '../../../web/src/components/composer/ComposerDiagnosticsContext.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
-import type { ComposerDraftController } from '../../../web/src/hooks/composer/useComposerDraft.js';
+import type { ComposerEditorController } from '../../../web/src/hooks/composer/useComposerInputHistory.js';
 import type { GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
 import { ThreadInput } from './threadInput.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
@@ -43,7 +44,7 @@ export class ThreadEditorSurface {
   private readonly log: ILogService;
   private readonly mcp: WorkspaceMcpService;
   private readonly storage: IStorageService;
-  private readonly preferenceBindings = new DisposableStore();
+  private readonly bindings = new DisposableStore();
   private readonly setDefaultStopAction = (action: 'pause' | 'interrupt') =>
     this.storage.store(composerInterruptPreference, action === 'interrupt' ? true : undefined, StorageScope.PROFILE, StorageTarget.MACHINE);
   private readonly setDefaultEnterAction = (action: 'queue' | 'steer') =>
@@ -57,7 +58,7 @@ export class ThreadEditorSurface {
   private location?: ThreadLocation;
   private findMatch?: TurnMessageMatchDTO;
   private viewport?: ThreadViewportController;
-  private draft?: ComposerDraftController;
+  private draft?: ComposerEditorController;
   private previewGeneration = 0;
   private disclosures?: DisclosureOverrides;
   captureDisclosures(): DisclosureOverrides | undefined { return this.disclosures; }
@@ -81,7 +82,7 @@ export class ThreadEditorSurface {
     this.mcp = mcp;
     this.log = instantiation.invokeFunction(accessor => accessor.get(ILogService));
     this.storage = instantiation.invokeFunction(accessor => accessor.get(IStorageService));
-    this.preferenceBindings.add(this.storage.onDidChangeValue(StorageScope.PROFILE, undefined, this.preferenceBindings)(({ key }) => {
+    this.bindings.add(this.storage.onDidChangeValue(StorageScope.PROFILE, undefined, this.bindings)(({ key }) => {
       if (key === composerInterruptPreference || key === composerSteerPreference) this.render();
     }));
     this.renderCodePreview = createCodePreviewRenderer(instantiation);
@@ -90,9 +91,10 @@ export class ThreadEditorSurface {
     this.itemActions = instantiation.createInstance(ChatItemActions);
     const layout = instantiation.invokeFunction(accessor => accessor.get(ILayoutService));
     this.surface = new ReactSurface(container, [...productStyles, viewStyle], message => this.log.error(message), layout);
+    this.bindings.add(bindComposerTextMenu(instantiation, this.surface.content, () => this.draft?.recallRecent));
     this.active = visible; this.render();
   }
-  captureDraft(): ComposerDraftController {
+  captureDraft(): ComposerEditorController {
     if (!this.draft) throw new Error(t('thread.host.draftNotReady'));
     return this.draft;
   }
@@ -184,7 +186,7 @@ export class ThreadEditorSurface {
     return this.viewport;
   }
   private configurationControl?: 'providers' | 'agents';
-  private readonly onDraftReady = (controller: ComposerDraftController | undefined) => {
+  private readonly onDraftReady = (controller: ComposerEditorController | undefined) => {
     this.draft = controller;
     if (controller && this.configurationControl) this.focusConfigurationControl(this.configurationControl);
   };
@@ -214,7 +216,7 @@ export class ThreadEditorSurface {
   focusConfigurationControl(kind: 'providers' | 'agents'): void {
     this.configurationControl = this.surface.focus(kind === 'providers' ? '.composer-model-pill' : '.composer-agent-button') ? undefined : kind;
   }
-  dispose(): void { this.preferenceBindings.dispose(); this.modelPicker.dispose(); this.itemMenu.dispose(); this.itemActions.dispose(); this.viewport?.cancel(); this.viewport = undefined; this.draft = undefined; this.surface.dispose(); }
+  dispose(): void { this.bindings.dispose(); this.modelPicker.dispose(); this.itemMenu.dispose(); this.itemActions.dispose(); this.viewport?.cancel(); this.viewport = undefined; this.draft = undefined; this.surface.dispose(); }
   private readonly onPickModel = (request: ModelPickerRequest) => this.modelPicker.show(this.input.owner, request);
   private readonly onUpdate = () => this.render();
   private readonly onError = (message: string) => this.notifications.error(t('thread.host.ownerError', this.input.owner.title, this.input.owner.sessionId, this.input.owner.threadId, message));

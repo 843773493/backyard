@@ -31,7 +31,7 @@ class _FakeJobService:
     async def list_pending(self, session_id: str, *, thread_id=None):
         raise CATALOG_KEY_ERROR
 
-    async def withdraw_pending(self, session_id: str, thread_id: str, *, message_ids):
+    async def withdraw_pending(self, session_id: str, thread_id: str, *, message_ids, for_edit=False):
         raise CATALOG_KEY_ERROR
 
 

@@ -82,6 +82,14 @@ try {
     for (let i = 0; i < count; i++) await new Promise(resolve => requestAnimationFrame(resolve));
   }, count);
   const phase = name => page.evaluate(name => { globalThis.transcriptSample.phase = name; }, name);
+  const checkContrast = async (selector, filename) => {
+    const contrast = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+      `http://127.0.0.1:${cdpPort}`, '--selector', selector], {
+      encoding: 'utf8', timeout: 18_000, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    await writeFile(artifact(filename), contrast.stdout + contrast.stderr);
+    expect(contrast.status).toBe(0);
+  };
   for (const [order, theme, scheme] of [['message-first', 'Dark Modern', 'vs-dark'], ['receipt-first', 'Light Modern', 'vs']]) {
     result.phase = order;
     await selectTheme(theme, scheme);
@@ -100,6 +108,7 @@ try {
     await expect.poll(() => controls.get(id)?.state === 'idle' && pending.get(id)?.requests?.length === 0).toBe(true);
     await expect(surface.locator('.chat-stream-shell')).toHaveAttribute('aria-busy', 'false');
     const message = '请检查第一条消息是否连续显示。';
+    const queued = '这是运行中的第二条，先排队。';
     const bubble = surface.locator('.chat-user-bubble').filter({ hasText: message });
     const holdRequest = Promise.withResolvers(), holdReceipt = Promise.withResolvers(), holdHistory = Promise.withResolvers();
     run.addCleanup(`HTTP-${order}`, () => {
@@ -118,20 +127,15 @@ try {
     });
     await composer.fill(message);
     await sample(surface.locator('.boxteam-react-surface'), message);
-    const responsePromise = page.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === `${base}/messages`);
     await surface.getByTestId('composer-send').click();
     await expect(bubble).toHaveAttribute('data-submission-echo', /^op_/);
     const operation = await bubble.getAttribute('data-submission-echo');
     await ticks(12);
-    const contrast = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
-      `http://127.0.0.1:${cdpPort}`, '--selector', '.boxteam-react-surface >> .chat-user-bubble'], {
-      encoding: 'utf8', timeout: 18_000, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    await writeFile(artifact(`contrast-${scheme}.log`), contrast.stdout + contrast.stderr);
-    expect(contrast.status).toBe(0);
+    await checkContrast('.boxteam-react-surface >> .chat-user-bubble', `contrast-${scheme}.log`);
     await page.screenshot({ path: artifact(`sending-${scheme}.png`) });
     await phase('request-released');
+    const responsePromise = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === `${base}/messages`);
     holdRequest.resolve();
     if (order === 'message-first') {
       await expect(bubble).toHaveAttribute('data-chat-item-id', /^msg_/, { timeout: 15_000 });
@@ -163,18 +167,63 @@ try {
     expect(painted.filter(frame => frame.count !== 1 || frame.rowCount !== 1 || !frame.sameNode || !frame.visible || frame.queue)).toEqual([]);
     expect(Math.max(...painted.map(frame => Math.abs(frame.y - painted[0].y)))).toBeLessThanOrEqual(1);
     if (order === 'message-first') {
-      const queued = '这是运行中的第二条，先排队。';
       await composer.fill(queued);
       await composer.press('Enter');
       await expect(surface.locator('[data-status-section="queue"]')).toBeVisible();
       await expect(surface.locator('.chat-user-bubble').filter({ hasText: queued })).toHaveCount(0);
-      await testControl({ action: 'release', operation_id: model, phase: 'model.response_ready' });
+      // 同一个历史读取入口只暴露已进入对话的用户输入，当前排队项不能被取回。
+      await composer.press('ArrowUp');
+      await expect(composer).toHaveValue(message);
+      await composer.press('ArrowUp');
+      await expect(composer).toHaveValue(message);
+      await composer.press('ArrowDown');
+      await expect(composer).toHaveValue('');
+    }
+    await testControl({ action: 'acknowledged', operation_id: model, phase: 'model.response_ready' });
+    await testControl({ action: 'release', operation_id: model, phase: 'model.response_ready' });
+    if (order === 'message-first') {
       await expect(surface.locator('.chat-user-bubble').filter({ hasText: queued })).toBeVisible({ timeout: 15_000 });
       await expect(surface.getByText('第二条已完成。', { exact: true })).toBeVisible({ timeout: 15_000 });
+      await composer.press('ArrowUp');
+      await expect(composer).toHaveValue(queued);
+      await composer.press('ArrowRight');
+      await composer.press('ArrowUp');
+      await expect(composer).toHaveValue(queued);
+      await composer.press('Home');
+      await composer.press('ArrowUp');
+      await expect(composer).toHaveValue(message);
+      await composer.press('ArrowDown');
+      await expect(composer).toHaveValue(queued);
+      await composer.press('ArrowDown');
+      await expect(composer).toHaveValue('');
     } else {
-      await testControl({ action: 'release', operation_id: model, phase: 'model.response_ready' });
       await expect(surface.getByText('首轮已完成。', { exact: true })).toBeVisible({ timeout: 15_000 });
     }
+    await composer.fill('我原来的草稿');
+    await composer.press('Shift+F10');
+    const recent = page.getByRole('menuitem', { name: '最近输入…' });
+    await expect(recent).toBeEnabled();
+    await checkContrast('.context-view .monaco-menu', `contrast-input-menu-${scheme}.log`);
+    await recent.click({ delay: 120 });
+    const picker = page.locator('.quick-input-widget');
+    await picker.locator('input').fill('第一条消息');
+    await expect(picker.getByRole('option').filter({ hasText: message })).toBeVisible();
+    await checkContrast('.quick-input-widget', `contrast-input-picker-${scheme}.log`);
+    await page.screenshot({ path: artifact(`input-picker-${scheme}.png`) });
+    await picker.getByRole('option').filter({ hasText: message }).click();
+    await expect(composer).toHaveValue(message);
+    await composer.press('ArrowDown');
+    if (order === 'message-first') {
+      await expect(composer).toHaveValue(queued);
+      await composer.press('ArrowDown');
+    }
+    await expect(composer).toHaveValue('我原来的草稿');
+    await composer.click({ button: 'right' });
+    await recent.click({ delay: 120 });
+    await expect(picker).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(composer).toHaveValue('我原来的草稿');
+    result.cases.at(-1).composerInputHistory = true;
   }
   expect(result.pageErrors).toEqual([]);
   result.phase = 'complete';

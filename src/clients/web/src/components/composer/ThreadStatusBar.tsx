@@ -31,7 +31,7 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   backendBlocked?: boolean;
   noticeReadBlocked?: boolean;
   queueActions?: Pick<React.ComponentProps<typeof PendingQueueDetails>, "onChangePolicy" | "onReorder"> & {
-    onWithdraw?: (targets: readonly PendingWithdrawalTarget[]) => Promise<Record<string, string>>;
+    onWithdraw?: (targets: readonly PendingWithdrawalTarget[], forEdit?: boolean) => Promise<Record<string, string>>;
     onRemove?: (messageId: string, operationId?: string) => Promise<void>;
   };
   queueEditAction?: React.ComponentProps<typeof PendingQueueDetails>["editAction"];

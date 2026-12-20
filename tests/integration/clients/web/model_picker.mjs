@@ -266,6 +266,13 @@ async function verifyPicker() {
   const directoryPath = `/api/v1/workspaces/${fixture.workspaceId}/model-plans`;
   let directoryReads = 0;
   page.on('request', request => { if (new URL(request.url()).pathname === directoryPath) directoryReads++; });
+  const modelButton = thread.locator('.composer-model-pill');
+  await picker(thread);
+  await expect(modelButton).toHaveAttribute('aria-expanded', 'true');
+  await modelButton.click();
+  await expect(menu()).toBeHidden();
+  await expect(modelButton).toHaveAttribute('aria-expanded', 'false');
+  await expect(modelButton).toBeFocused();
   await picker(thread);
   await open(result.sessions[1]);
   await expect(menu()).toBeHidden();

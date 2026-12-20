@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useReducer, useRef } from "react";
+import { useEffect, useMemo, useReducer, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { HttpRequestError } from "../../api/http";
@@ -7,27 +7,26 @@ import {
   controlFileTransfer, getAttachmentTransfer, isAttachmentTransfer, newFileOperationId, observeWorkspaceFileTransfers, sendAttachmentTransfer,
   type AttachmentTransferReceipt, type FileTransferView,
 } from "../../api/workspaceFileTransfers";
-import { ComposerDiagnosticsContext } from "../../components/composer/ComposerDiagnosticsContext";
 import { errorMessage } from "../../utils/errorMessage";
-import { fileToSelectedAttachment, type SelectedAttachment } from "../../utils/media/mediaAttachments";
+import { describeAttachmentFile } from "../../utils/media/mediaAttachments";
+import type { ComposerAttachment } from "../../state/composerDrafts/attachments";
 
 export function useAttachmentUpload({
-  apiPort, sessionId, threadId, workspaceId, attachments, setAttachments, setError, retainedIds, requireWrite,
+  apiPort, sessionId, threadId, workspaceId, attachments, setAttachments, inputId, setError, reportDiagnostic, requireWrite,
 }: {
   apiPort: number;
   sessionId?: string | null;
   threadId?: string | null;
   workspaceId?: string | null;
-  attachments: SelectedAttachment[];
-  setAttachments: Dispatch<SetStateAction<SelectedAttachment[]>>;
+  attachments: ComposerAttachment[];
+  inputId?: string;
+  setAttachments: Dispatch<SetStateAction<ComposerAttachment[]>>;
   setError: (error: string) => void;
-  retainedIds?: ReadonlySet<string>;
+  reportDiagnostic: (error: string) => void;
   requireWrite?: () => void;
 }) {
-  const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const scope = useMemo(() => ({
     active: false,
-    preparing: new Set<symbol>(),
     pending: new Map<string, { controller: AbortController; done: Promise<void> }>(),
     removed: new Set<string>(),
     progress: new Map<string, number>(),
@@ -42,18 +41,17 @@ export function useAttachmentUpload({
     scope.active = true;
     return () => {
       scope.active = false;
-      scope.preparing.clear();
       scope.progress.clear();
       for (const { controller } of scope.pending.values()) controller.abort();
     };
   }, [scope]);
 
-  function setUploadState(fileId: string, uploadState: SelectedAttachment["uploadState"]) {
+  function setUploadState(fileId: string, uploadState: ComposerAttachment["uploadState"]) {
     setAttachments(current => current.map(item => item.file_id === fileId && item.uploadState !== uploadState
       ? { ...item, uploadState } : item));
   }
 
-  function applyReceipt(attachment: SelectedAttachment, receipt: AttachmentTransferReceipt) {
+  function applyReceipt(attachment: ComposerAttachment, receipt: AttachmentTransferReceipt) {
     if (!scope.active || scope.removed.has(attachment.file_id)) return;
     const previous = scope.observed.get(attachment.file_id);
     if (previous !== undefined && previous > receipt.receipt_revision) return;
@@ -62,7 +60,7 @@ export function useAttachmentUpload({
       scope.progress.delete(attachment.file_id);
       const result = receipt.result;
       setAttachments(current => current.map(item => item.file_id === attachment.file_id
-        ? { ...result, mediaKind: item.mediaKind, previewUrl: item.previewUrl, previewBlob: item.previewBlob } : item));
+        ? { ...result, slotId: item.slotId, mediaKind: item.mediaKind } : item));
     } else {
       const state = {
         receiving: "uploading", processing: "processing", paused: "paused",
@@ -124,9 +122,9 @@ export function useAttachmentUpload({
       } });
       return () => { controller.abort(); release(); };
     })();
-  }, [apiPort, workspaceId, scope, observing]);
+  }, [apiPort, workspaceId, scope, observing, inputId]);
 
-  function upload(attachment: SelectedAttachment, source: Blob | string, resume: boolean) {
+  function upload(attachment: ComposerAttachment, source: Blob | string, resume: boolean) {
     const transfer = attachment.transfer;
     if (!transfer || !scope.active || scope.pending.has(attachment.file_id)) return;
     if (!workspaceId || !sessionId || !threadId) {
@@ -142,8 +140,9 @@ export function useAttachmentUpload({
         const blob = typeof source === "string"
           ? await (await fetch(source, { signal: controller.signal })).blob()
           : source;
-        const file = new File([blob], attachment.name ?? "attachment",
-          { type: attachment.content_type ?? "application/octet-stream" });
+        const type = attachment.content_type ?? "application/octet-stream";
+        const name = attachment.name ?? "attachment";
+        const file = blob instanceof File && blob.name === name && blob.type === type ? blob : new File([blob], name, { type });
         const receipt = await sendAttachmentTransfer(apiPort, workspaceId, attachment.file_id, file,
           resume ? undefined : { sessionId, threadId, resultKey: transfer.resultKey }, controller.signal, () => {
             controller.signal.throwIfAborted();
@@ -180,34 +179,29 @@ export function useAttachmentUpload({
     catch (error) { setError(errorMessage(error)); return false; }
   }
 
-  async function addFiles(files: File[]) {
+  function addFiles(files: File[]) {
     if (!scope.active || files.length === 0 || !checkWrite()) return;
-    const batch = Symbol();
-    scope.preparing.add(batch);
-    const results = await Promise.allSettled(files.map(async (file, index) => {
-      if (file.size > 30 * 1024 * 1024) throw new Error(t("composer.attachments.tooLarge"));
-      const attachment = {
-        ...fileToSelectedAttachment(file, attachments.length + index),
-        file_id: newFileOperationId(), uploadState: "uploading" as const, transfer: { resultKey: newFileOperationId(), source: file },
-      };
-      return { file, attachment };
-    }));
-    if (!scope.preparing.delete(batch) || !scope.active) return;
-    const added = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-    setError(results.flatMap(result => result.status === "rejected" ? [errorMessage(result.reason)] : []).join("；"));
-    if (added.length === 0 || !checkWrite()) return;
-    setAttachments(current => [...current, ...added.map(({ attachment }) => attachment)]);
-    for (const { attachment, file } of added) upload(attachment, file, false);
+    const accepted = files.filter(file => file.size <= 30 * 1024 * 1024);
+    setError(accepted.length === files.length ? "" : t("composer.attachments.tooLarge"));
+    if (accepted.length === 0) return;
+    const added = accepted.map((file, index): ComposerAttachment => {
+      const operationId = newFileOperationId();
+      return { ...describeAttachmentFile(file, attachments.length + index), slotId: operationId,
+        file_id: operationId, uploadState: "uploading", transfer: { resultKey: newFileOperationId(), source: file } };
+    });
+    setAttachments(current => [...current, ...added]);
+    added.forEach((attachment, index) => upload(attachment, accepted[index], false));
   }
 
-  function remove(fileId: string) {
-    const attachment = attachments.find(item => item.file_id === fileId);
+  function releaseAttachment(attachment: ComposerAttachment) {
+    if (attachment.fromMessage) return;
+    const fileId = attachment.file_id;
     const pending = scope.pending.get(fileId);
     scope.removed.add(fileId);
     pending?.controller.abort();
     scope.progress.delete(fileId);
     scope.observed.delete(fileId);
-    if (attachment && !retainedIds?.has(fileId) && sessionId && workspaceId && threadId) {
+    if (sessionId && workspaceId && threadId) {
       const release = async () => {
         const transfer = attachment.transfer;
         let reference = attachment.directory_uri ? fileId : null;
@@ -230,7 +224,13 @@ export function useAttachmentUpload({
         else reportDiagnostic(message);
       });
     }
-    setAttachments(current => current.filter(item => item.file_id !== fileId));
+  }
+
+  function remove(slotId: string) {
+    const attachment = attachments.find(item => item.slotId === slotId);
+    if (!attachment) return;
+    releaseAttachment(attachment);
+    setAttachments(current => current.filter(item => item.slotId !== slotId));
     setError("");
   }
 
@@ -239,11 +239,12 @@ export function useAttachmentUpload({
     addFiles,
     remove,
     clear: () => {
-      scope.preparing.clear();
-      for (const attachment of attachments) remove(attachment.file_id);
+      attachments.forEach(releaseAttachment);
+      setAttachments([]);
+      setError("");
     },
-    retry: (fileId: string) => {
-      const attachment = attachments.find(item => item.file_id === fileId);
+    retry: (slotId: string) => {
+      const attachment = attachments.find(item => item.slotId === slotId);
       const source = attachment?.transfer?.source ?? attachment?.data_url;
       if (!scope.active || !attachment || !source || !checkWrite()) return;
       if (attachment.transfer && attachment.uploadState === "paused") {
@@ -251,12 +252,12 @@ export function useAttachmentUpload({
       } else {
         const next = { ...attachment, file_id: newFileOperationId(),
           transfer: { resultKey: newFileOperationId(), source: attachment.transfer?.source } };
-        remove(fileId);
-        setAttachments(current => [...current, next]);
+        releaseAttachment(attachment);
+        setError("");
+        setAttachments(current => current.map(item => item.slotId === slotId ? next : item));
         upload(next, source, false);
       }
     },
-    isPreparing: () => scope.preparing.size > 0,
-    blocksSubmit: () => scope.preparing.size > 0 || attachments.some(attachment => attachment.uploadState),
+    blocksSubmit: () => attachments.some(attachment => attachment.uploadState),
   };
 }

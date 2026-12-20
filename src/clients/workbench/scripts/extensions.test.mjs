@@ -7,11 +7,14 @@ import { buildExtensions } from './extensions.mjs';
 const fixtures = resolve('out/tests/src/clients/workbench/scripts/extensions/workspace', randomUUID());
 
 for (const ancestor of ['plain', 'tests', 'test', 'node_modules']) {
-  test(`扩展构建仅过滤复制源内部目录，允许祖先目录 ${ancestor}`, async () => {
+  test(`扩展构建过滤源目录并清理暂存依赖，允许祖先目录 ${ancestor}`, async () => {
     const root = join(fixtures, ancestor, 'source');
     const files = {
       'upstream/extensions/esbuild-extension-common.mts': 'options.alias = { };',
       'upstream/extensions/sample/package.json': JSON.stringify({ name: 'sample', browser: './browser.js' }),
+      'upstream/extensions/sample/client/package.json': '{"dependencies":{"shared":"1.0.0"}}',
+      'node_modules/shared/index.js': '共享浏览器依赖',
+      'node_modules/oss-shared-1.0.0/index.js': '锁定的客户端依赖',
       'upstream/extensions/sample/browser.js': 'export const message = "实际扩展内容";',
       'upstream/extensions/sample/test/private.js': '不得复制',
       'upstream/extensions/sample/tests/private.js': '不得复制',
@@ -20,7 +23,7 @@ for (const ancestor of ['plain', 'tests', 'test', 'node_modules']) {
       'upstream/build/lib/buildEvents.ts': 'export {};',
       'upstream/src/tsconfig.json': '{}',
       'upstream/src/tsconfig.base.json': '{}',
-      'upstream/remote/web/package.json': '{"dependencies":{}}',
+      'upstream/remote/web/package.json': '{"dependencies":{"shared":"1.0.0"}}',
     };
     for (const [name, body] of Object.entries(files)) {
       const target = join(root, name);
@@ -35,9 +38,11 @@ for (const ancestor of ['plain', 'tests', 'test', 'node_modules']) {
       packageNLS: undefined }]);
     expect(await readFile(join(dist, 'extensions/sample/browser.js'), 'utf8'))
       .toBe(files['upstream/extensions/sample/browser.js']);
-    for (const name of ['test', 'tests', 'node_modules']) {
+    for (const name of ['test', 'tests', 'node_modules', 'client/node_modules']) {
       await expect(access(join(dist, 'extensions/sample', name))).rejects.toMatchObject({ code: 'ENOENT' });
     }
+    expect(await readFile(join(root, 'node_modules/oss-shared-1.0.0/index.js'), 'utf8'))
+      .toBe(files['node_modules/oss-shared-1.0.0/index.js']);
     await expect(access(join(dist, '.build'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(access(join(dist, 'extensions/simple-browser'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(join(root, 'upstream/extensions/esbuild-extension-common.mts'), 'utf8'))

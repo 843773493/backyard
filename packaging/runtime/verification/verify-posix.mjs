@@ -5,6 +5,7 @@ import {
   readFileSync,
   renameSync,
   mkdtempSync,
+  rmSync,
   statSync,
 } from "node:fs";
 import { createServer as createPortProbe } from "node:net";
@@ -306,8 +307,13 @@ async function main() {
       `安装包缺少共享 Skill 资源: ${manifest.skill_resources}`,
     );
   }
+  run(path.join(installedRuntimeRoot, manifest.python_executable), [
+    "-c", "from app.core.sqlite_state import sqlite_vfs_max_pathname; " +
+      "print('SQLite VFS mxPathname:', sqlite_vfs_max_pathname())",
+  ], { cwd: path.join(installedRuntimeRoot, manifest.application_root), env: { ...environment, PYTHONDONTWRITEBYTECODE: "1" } });
   verifyInstalledProcessRuntime(manifestPath, environment);
   process.stdout.write(`relocation 验证通过: ${relocatedRoot}\n`);
+  rmSync(verificationRoot, { recursive: true, force: true });
 
 }
 

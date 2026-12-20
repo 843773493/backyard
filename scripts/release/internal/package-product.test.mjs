@@ -21,6 +21,21 @@ function fixture(name, git = true) {
   return { workspace, artifacts };
 }
 
+function releaseFixture(name) {
+  const { workspace: primary, artifacts } = fixture(name);
+  const workspace = path.join(primary, "out/worktrees/release");
+  const git = (cwd, args) => {
+    const result = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 5_000 });
+    expect(result.status).toBe(0);
+    return result.stdout.trim();
+  };
+  git(primary, ["worktree", "add", "--detach", workspace, "HEAD"]);
+  writeFileSync(path.join(git(workspace, ["rev-parse", "--absolute-git-dir"]), "boxteam-worktree.json"), JSON.stringify({
+    schema_version: 1, role: "release", primary_root: primary, base_commit: git(workspace, ["rev-parse", "HEAD"]),
+  }));
+  return { workspace, artifacts };
+}
+
 function runEntry(probe, { product, platform = process.platform, arch = "x64", args = [], failure = null }) {
   const entry = path.join(projectRoot, `scripts/release/package-${product}.mjs`);
   const output = path.join(probe.workspace, "产物 with spaces");
@@ -80,15 +95,15 @@ for (const [product, platform, stages] of [
   ["desktop", "win32", ["runtime/build-windows-x64.mjs", "electron/build.mjs", "electron/package.mjs"]],
   ["desktop", "linux", ["electron/build.mjs", "electron/package.mjs"]],
 ]) test(`真实${product}入口/${platform}共用源码与输出根并按顺序执行`, () => {
-  const probe = fixture(`${product}-${platform}`);
+  const probe = releaseFixture(`${product}-${platform}`);
   const shared = product === "desktop" && platform === "win32";
-  const reuse = path.join(probe.workspace, "previous output", "component-release");
+  const reuse = path.join(probe.artifacts, "previous output", "component-release");
   if (shared) {
     mkdirSync(reuse, { recursive: true });
     writeFileSync(path.join(reuse, "manifest.unsigned.json"), "{}");
   }
   const { result, output, calls } = runEntry(probe, { product, platform, args: [
-    "--development", "--platform", platform === "win32" ? "windows-x64" : "linux-x64",
+    "--platform", platform === "win32" ? "windows-x64" : "linux-x64",
     ...(shared ? ["--reuse-components-from", path.relative(probe.workspace, reuse)] : []),
   ] });
   expect(result.status).toBe(0);
@@ -98,18 +113,24 @@ for (const [product, platform, stages] of [
   expect(identity.status).toBe(0);
   const [commit, date] = identity.stdout.trim().split(/\r?\n/);
   expect(calls.map(call => call.script)).toEqual(stages.map(stage => `packaging/${stage}`));
-  const standaloneStage = shared ? calls[0].args[4] : null;
+  const standaloneStage = platform === "win32" ? calls[0].args[4] : null;
   for (const call of calls) {
     expect(call.command).toBe(realpathSync(Bun.which("node")));
     expect(call.cwd).toBe(probe.workspace);
     expect(call.root).toBe(probe.workspace);
     expect([call.commit, call.date]).toEqual([commit, date]);
-    const sharedStageArgs = shared && !call.script.endsWith("electron/build.mjs") ? ["--standalone-stage", standaloneStage] : [];
+    const usesStage = standaloneStage && (call.script.endsWith("build-windows-x64.mjs") || call.script.endsWith("electron/package.mjs"));
+    const sharedStageArgs = usesStage ? ["--standalone-stage", standaloneStage] : [];
     const reuseArgs = shared && call.script.endsWith("electron/package.mjs") ? ["--reuse-components-from", reuse] : [];
-    const stageOnly = shared && call.script.endsWith("runtime/build-windows-x64.mjs") ? ["--stage-only"] : [];
+    const stageOnly = shared && call.script.endsWith("runtime/build-windows-x64.mjs")
+      ? ["--stage-only", "--desktop-component-cache", path.join(output, "component-release"),
+        "--reuse-components-from", reuse] : [];
+    const rendererArgs = !shared ? [] : call.script.endsWith("runtime/build-windows-x64.mjs")
+      ? ["--desktop-renderer", path.join(output, "app", "renderer")]
+      : call.script.endsWith("electron/build.mjs") ? ["--prepared-renderer"] : [];
     expect(call.args.slice(1)).toEqual([
       "--output-root", shared && call.script.startsWith("packaging/runtime/") ? path.join(output, "runtime") : output,
-      ...sharedStageArgs, ...stageOnly, ...reuseArgs,
+      ...sharedStageArgs, ...rendererArgs, ...stageOnly, ...reuseArgs,
     ]);
     expect(call.standaloneStagePresent).toBe(sharedStageArgs.length > 0);
     expect(call.staleRelease).toBe(false);
@@ -119,13 +140,53 @@ for (const [product, platform, stages] of [
 });
 
 test("正式构建可显式同时生成独立 Windows 后台产物", () => {
-  const { result, calls } = runEntry(fixture("desktop-with-runtime"), {
-    product: "desktop", platform: "win32", args: ["--development", "--with-runtime"],
+  const { result, output, calls } = runEntry(releaseFixture("desktop-with-runtime"), {
+    product: "desktop", platform: "win32", args: ["--with-runtime"],
   });
   expect(result.status).toBe(0);
   expect(calls[0].script).toBe("packaging/runtime/build-windows-x64.mjs");
-  expect(calls[0].args.slice(3)).toEqual(["--standalone-stage", calls[0].args[4]]);
+  expect(calls[0].args.slice(3)).toEqual(["--standalone-stage", calls[0].args[4],
+    "--desktop-renderer", path.join(output, "app", "renderer")]);
   expect(calls.at(-1).script).toBe("packaging/electron/package.mjs");
+});
+
+test("Linux 联合打包把同一次 Workbench 构建交给桌面和后台", () => {
+  const { result, output, calls } = runEntry(releaseFixture("desktop-linux-with-runtime"), {
+    product: "desktop", platform: "linux", args: ["--with-runtime"],
+  });
+  expect(result.status).toBe(0);
+  expect(calls.map(({ script }) => script)).toEqual([
+    "packaging/runtime/build-posix.mjs", "packaging/electron/build.mjs",
+    "packaging/electron/package.mjs", "packaging/runtime/verification/verify-posix.mjs",
+  ]);
+  expect(calls[0].args.slice(3)).toEqual(["--desktop-renderer", path.join(output, "app", "renderer")]);
+  expect(calls[1].args.slice(3)).toEqual(["--prepared-renderer"]);
+  expect(result.stdout.indexOf("[package:ready]")).toBeLessThan(result.stdout.indexOf("runtime/verification/verify-posix.mjs"));
+});
+
+test("开发后台产物和摘要就绪后直接返回", () => {
+  const { result, calls, output } = runEntry(fixture("runtime-build-only"), {
+    product: "runtime", platform: "linux", args: ["--development"],
+  });
+  expect(result.status).toBe(0);
+  expect(calls.map(call => call.script)).toEqual(["packaging/runtime/build-posix.mjs"]);
+  const ready = result.stdout.split("\n").find(line => line.startsWith("[package:ready] "));
+  expect(JSON.parse(ready.slice("[package:ready] ".length))).toMatchObject({
+    development: true, result: path.join(output, "build-result.json"),
+  });
+});
+
+test("Windows 试装默认从当前目录复用缓存并只封装完整 EXE", () => {
+  const probe = fixture("desktop-development");
+  const cache = path.join(probe.workspace, "产物 with spaces", "component-cache");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(path.join(cache, "manifest.unsigned.json"), "{}");
+  const { result, calls } = runEntry(probe, {
+    product: "desktop", platform: "win32", args: ["--development"],
+  });
+  expect(result.status).toBe(0);
+  expect(calls[0].args.slice(-2)).toEqual(["--desktop-component-cache", cache]);
+  expect(calls.at(-1).args.slice(-3)).toEqual(["--development", "--windows-artifacts", "installer"]);
 });
 
 test("Windows 后台构建失败后不组装桌面也不保留旧成功清单", () => {
@@ -193,7 +254,7 @@ for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git
   expect(result.status).toBe(0);
   expect(result.stdout).toContain(`bun run package:${product}`);
   expect(result.stdout).toContain("--platform");
-  expect(result.stdout.includes("--reuse-components-from")).toBe(product === "desktop");
+  expect(result.stdout).toContain("--reuse-components-from");
   expect(result.stdout.includes("--with-runtime")).toBe(product === "desktop");
   expect(result.stdout).toContain("不支持交叉构建");
   expect(result.stdout).not.toContain("[release-source]");

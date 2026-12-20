@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test';
 import { extractFile } from '@electron/asar';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const outputRoot = path.resolve('out/tests/packaging/electron/package');
@@ -10,8 +11,10 @@ const runId = randomUUID();
 const entry = new URL('./package.mjs', import.meta.url).href;
 const targetPlatform = ({ win32: 'windows', darwin: 'macos' })[process.platform] ?? process.platform;
 const nsis = process.env.BOXTEAM_NSIS_BIN ?? Bun.which('makensis');
+const esbuildBinary = process.platform === 'win32' ? undefined
+  : createRequire(import.meta.resolve('esbuild')).resolve(`@esbuild/${process.platform}-${process.arch}/bin/esbuild`);
 
-function fixture(scenario, platform = process.platform, installerFailure = false) {
+function fixture(scenario, platform = process.platform, installerFailure = false, windowsArtifacts, development = false) {
   const workspace = path.join(outputRoot, 'workspace', runId, scenario);
   const artifacts = path.join(outputRoot, 'artifacts', runId, scenario);
   const output = path.join(workspace, '发布 with spaces %&');
@@ -36,20 +39,27 @@ function fixture(scenario, platform = process.platform, installerFailure = false
   writeFileSync(path.join(workspace, 'packaging/installers/windows-lifecycle.mjs'), readFileSync(new URL('../installers/windows-lifecycle.mjs', import.meta.url)));
   writeFileSync(path.join(workspace, 'packaging/installers/windows-processes.nsh'), readFileSync(new URL('../installers/windows-processes.nsh', import.meta.url)));
   writeFileSync(path.join(workspace, 'packaging/installers/windows.nsi'), installerFailure
-    ? '!error "installer build failure probe"\n' : readFileSync(new URL('../installers/windows.nsi', import.meta.url)));
+    ? '!error "installer build failure probe"\n'
+    : readFileSync(new URL('../installers/windows.nsi', import.meta.url), 'utf8')
+      .replace('Unicode true', 'Unicode true\n!verbose 4'));
   const driver = path.join(artifacts, 'packager-driver.mjs');
   // 只替代 Electron 下载和平台 bundle 生成；归档、NSIS、摘要和清单走真实发布入口。
   writeFileSync(driver, `import { mock } from 'bun:test';
 mock.module('@electron/packager', () => ({ packager: async (options) => {
   if (options.icon !== ${JSON.stringify(icon)}) throw new Error('没有使用本平台品牌图标');
-  if (${JSON.stringify(platform)} === 'win32' && (options.asar || options.appVersion !== options.electronVersion)) {
+if (${JSON.stringify(platform)} !== 'darwin' &&
+    (options.asar || !options.ignore('/renderer') || options.ignore('/main.mjs') || options.ignore('/package.json'))) {
+  throw new Error('Packager 不应复制 renderer 或重复生成 ASAR');
+}
+if (${JSON.stringify(platform)} === 'win32' && options.appVersion !== options.electronVersion) {
     throw new Error('Windows 的 Electron 可执行文件必须独立于桌面应用版本和 ASAR 摘要');
   }
   return [${JSON.stringify(bundle)}];
 } }));
 Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
 process.argv = [process.execPath, ${JSON.stringify(entry)}, '--project-root', ${JSON.stringify(workspace)}, '--output-root', ${JSON.stringify(output)},
-  ...${JSON.stringify(platform === 'win32' ? ['--standalone-stage', standaloneStage] : [])}];
+  ...${JSON.stringify(platform === 'win32' ? ['--standalone-stage', standaloneStage,
+    '--windows-artifacts', windowsArtifacts ?? 'portable'] : [])}, ...${JSON.stringify(development ? ['--development'] : [])}];
 await import(${JSON.stringify(entry)});
 `);
   function run(label, command, environment = process.env) {
@@ -65,19 +75,23 @@ await import(${JSON.stringify(entry)});
     return result;
   }
   return { workspace, artifacts, output, bundle, standaloneStage, run,
-    package() { return run('package', [process.execPath, driver], { ...process.env, PATH: '', ...(nsis ? { BOXTEAM_NSIS_BIN: nsis } : {}) }); },
+    package() { return run('package', [process.execPath, driver], { ...process.env, PATH: '',
+      ...(esbuildBinary && { ESBUILD_BINARY_PATH: esbuildBinary }),
+      BOXTEAM_RELEASE_COMMIT: 'a'.repeat(40), ...(nsis ? { BOXTEAM_NSIS_BIN: nsis } : {}) }); },
   };
 }
 
-test('没有外部 tar 时仍生成可迁移归档，保留正文、执行位、隐藏文件、空目录和符号链接', () => {
-  const probe = fixture('roundtrip');
+test.each([false, true])('没有外部 tar 时仍生成可迁移归档（开发试装 %s）', (development) => {
+  const probe = fixture(`roundtrip-${development}`, process.platform, false, undefined, development);
   mkdirSync(path.join(probe.bundle, 'empty'), { recursive: true });
   mkdirSync(path.join(probe.bundle, 'Contents/Frameworks'), { recursive: true });
+  if (process.platform !== 'darwin') mkdirSync(path.join(probe.bundle, 'resources/app'), { recursive: true });
   const binary = Buffer.alloc(1024 * 1024);
   for (let index = 0; index < binary.length; index++) binary[index] = index % 251;
   const executable = path.join(probe.bundle, 'boxteam');
   writeFileSync(executable, binary);
   chmodSync(executable, 0o755);
+  const executableMode = statSync(executable).mode & 0o777;
   writeFileSync(path.join(probe.bundle, '.hidden'), '隐藏内容\n');
   if (process.platform !== 'win32') {
     symlinkSync('../../boxteam', path.join(probe.bundle, 'Contents/Frameworks/Current'));
@@ -89,8 +103,8 @@ test('没有外部 tar 时仍生成可迁移归档，保留正文、执行位、
   expect(manifest.platform).toBe(process.platform);
   expect(manifest.arch).toBe(process.arch);
   expect(manifest.archives).toHaveLength(1);
-  const { archive, sha256, bundle } = manifest.archives[0];
-  expect(bundle).toBe(probe.bundle);
+  const { archive, sha256 } = manifest.archives[0];
+  expect(() => statSync(probe.bundle)).toThrow();
   expect(path.basename(archive)).toBe(`boxteam-desktop-${targetPlatform}-${process.arch}-1.2.3.tar.gz`);
   expect(sha256).toBe(createHash('sha256').update(readFileSync(archive)).digest('hex'));
   expect(readFileSync(`${archive}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(archive)}\n`);
@@ -101,7 +115,11 @@ from pathlib import Path
 archive, output, top, digest, mode = sys.argv[1:]
 with tarfile.open(archive, 'r:gz') as source:
     names = set(source.getnames())
-    assert names == {top, top+'/boxteam', top+'/.hidden', top+'/empty', top+'/Contents', top+'/Contents/Frameworks'} | ({top+'/Contents/Frameworks/Current'} if os.name != 'nt' else set())
+    assert names == (
+        {top, top+'/boxteam', top+'/.hidden', top+'/empty', top+'/Contents', top+'/Contents/Frameworks'}
+        | ({top+'/Contents/Frameworks/Current'} if os.name != 'nt' else set())
+        | ({top+'/resources', top+'/resources/app.asar'} if sys.platform != 'darwin' else set())
+    )
     assert source.getmember(top+'/boxteam').mode & 0o777 == int(mode)
     source.extractall(output, filter='data')
 root = Path(output) / top
@@ -114,9 +132,9 @@ if os.name != 'nt':
     assert link.read_bytes() == (root/'boxteam').read_bytes()
 `);
   expect(probe.run('verify', ['uv', 'run', '--no-sync', '--project', process.cwd(), 'python', verifier, archive,
-    path.join(probe.workspace, '迁移位置'), path.basename(bundle),
-    createHash('sha256').update(binary).digest('hex'), String(statSync(executable).mode & 0o777)]).status).toBe(0);
-});
+    path.join(probe.workspace, '迁移位置'), path.basename(probe.bundle),
+    createHash('sha256').update(binary).digest('hex'), String(executableMode)]).status).toBe(0);
+}, 25_000);
 
 test('bundle 缺失时归档失败，不能生成摘要或成功清单', () => {
   const probe = fixture('missing-bundle');
@@ -129,9 +147,12 @@ test('bundle 缺失时归档失败，不能生成摘要或成功清单', () => {
   expect(() => readFileSync(`${archive}.sha256`)).toThrow();
 });
 
-test.skipIf(!nsis)('Windows 安装器直接使用源 runtime 目录，构建失败则不发布成功清单', () => {
-  for (const failure of [false, true]) {
-    const probe = fixture(`windows-installer-${failure}`, 'win32', failure);
+test.skipIf(!nsis)('Windows 完整包与组件可独立生成，失败时不发布成功清单', () => {
+  let onlineStore;
+  for (const [mode, failure, reuse] of [
+    ['all', true], ['all', false], ['installer', false], ['components', false], ['installer', false, true],
+  ]) {
+    const probe = fixture(`windows-installer-${mode}-${failure}-${Boolean(reuse)}`, 'win32', failure, mode);
     mkdirSync(path.join(probe.bundle, 'resources/app'), { recursive: true });
     writeFileSync(path.join(probe.bundle, 'boxteam.exe'), 'MZ application fixture');
     if (failure) writeFileSync(path.join(probe.output, 'release.json'), '{"version":"stale"}');
@@ -142,7 +163,18 @@ test.skipIf(!nsis)('Windows 安装器直接使用源 runtime 目录，构建失�
     writeFileSync(installerIcon, readFileSync(new URL('../../resources/branding/icon.ico', import.meta.url)));
 
     writeFileSync(path.join(runtimePackage, 'BoxTeam.exe'), 'MZ launcher fixture');
-    writeFileSync(path.join(runtimePackage, 'runtime/runtime-manifest.json'), JSON.stringify({ version: '1.2.3' }));
+    writeFileSync(path.join(runtimePackage, 'runtime/runtime-manifest.json'),
+      JSON.stringify({ version: '1.2.3', chromium_executable: 'chromium/chromium-1273/chrome.exe' }));
+    writeFileSync(path.join(runtimePackage, 'runtime/THIRD_PARTY_LICENSES.json'),
+      JSON.stringify({ node_runtime: { version: '22.17.0', abi: '127' } }));
+    for (const file of ['node/node.exe', 'python/python.exe', 'python/Lib/site-packages/example.py',
+      'chromium/chromium-1273/chrome.exe', 'web/index.html']) {
+      const target = path.join(runtimePackage, 'runtime', file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, file === 'web/index.html' ? 'w'.repeat(1024 * 1024) : file);
+    }
+    const componentStore = path.join(probe.output, 'component-release');
+    if (reuse) cpSync(onlineStore, componentStore, { recursive: true });
     const result = probe.package();
     if (failure) {
       expect(result.status).not.toBe(0);
@@ -152,17 +184,47 @@ test.skipIf(!nsis)('Windows 安装器直接使用源 runtime 目录，构建失�
     }
     expect(result.status).toBe(0);
     const manifest = JSON.parse(readFileSync(path.join(probe.output, 'release.json'), 'utf8'));
+    expect(manifest.archives).toEqual([]);
+    if (mode !== 'installer') {
+      const components = JSON.parse(readFileSync(manifest.componentRelease, 'utf8'));
+      expect(components.components).toHaveLength(8);
+      expect(components.executor.id).toBe('windows-executor');
+    } else {
+      expect(manifest.componentRelease).toBeUndefined();
+      if (reuse) {
+        expect(result.stdout).toContain('workbench reuse');
+        expect(readFileSync(path.join(componentStore, 'manifest.unsigned.json'), 'utf8'))
+          .toBe(readFileSync(path.join(onlineStore, 'manifest.unsigned.json'), 'utf8'));
+      } else {
+        expect(() => statSync(componentStore)).toThrow();
+      }
+      expect(readdirSync(path.join(probe.output, 'tmp'))).toEqual([]);
+    }
+    if (mode === 'components') {
+      onlineStore = componentStore;
+      expect(manifest.installers).toBeUndefined();
+      continue;
+    }
     expect(manifest.installers).toHaveLength(1);
     const { installer, sha256 } = manifest.installers[0];
     expect(path.basename(installer)).toBe(`boxteam-desktop-windows-${process.arch}-1.2.3-setup.exe`);
     expect(sha256).toBe(createHash('sha256').update(readFileSync(installer)).digest('hex'));
     expect(readFileSync(`${installer}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(installer)}\n`);
+    if (mode === 'all') expect(result.stdout).toMatch(/AddSize: 102[0-4] kb/);
+    const sevenZip = Bun.which('7z');
+    if (sevenZip && mode === 'all') {
+      const components = JSON.parse(readFileSync(path.join(probe.output, 'component-release/manifest.unsigned.json'), 'utf8'));
+      const web = components.components.find(({ id }) => id === 'workbench');
+      const embedded = spawnSync(sevenZip, ['x', '-so', installer, '*/workbench.tar.gz'], { timeout: 10_000 });
+      expect(embedded.status).toBe(0);
+      expect(createHash('sha256').update(embedded.stdout).digest('hex')).toBe(web.archive_sha256);
+    }
     expect(readFileSync(path.join(runtimePackage, 'runtime/desktop/boxteam.exe'), 'utf8')).toBe('MZ application fixture');
     const asar = path.join(runtimePackage, 'runtime/desktop/resources/app.asar');
     expect(JSON.parse(extractFile(asar, 'package.json').toString()).version).toBe('1.2.3');
     expect(() => statSync(path.join(runtimePackage, 'runtime/desktop/resources/app'))).toThrow();
   }
-});
+}, 45_000);
 
 test('品牌资源缺失时拒绝打包，不隐式使用 Electron 默认图标', () => {
   const probe = fixture('missing-branding');

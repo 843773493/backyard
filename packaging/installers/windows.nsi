@@ -673,7 +673,7 @@ Function RollbackInstallation
     ${If} $PreviousInstall != ""
       ${If} $ShortcutsChanged == 1
         ClearErrors
-        !insertmacro RestoreLaunchShortcut "$SMPROGRAMS\${PRODUCT_NAME}" "start-menu"
+        !insertmacro RestoreLaunchShortcut "$SMPROGRAMS" "start-menu"
         !insertmacro RestoreLaunchShortcut "$DESKTOP" "desktop"
         ${If} ${Errors}
           MessageBox MB_ICONSTOP|MB_OK "未能完整恢复旧版快捷方式。请从安装目录启动原程序。" /SD IDOK
@@ -684,7 +684,7 @@ Function RollbackInstallation
     ${Else}
       DeleteRegKey HKCU "${INSTALL_RECORD}"
       Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
-      Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
       Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk"
       RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
     ${EndIf}
@@ -787,6 +787,15 @@ Section "${PRODUCT_NAME}" MainSection
   StrCpy $Incoming "$INSTDIR\.boxteam-incoming"
   StrCpy $Backup "$INSTDIR\.boxteam-previous"
   InitPluginsDir
+  !ifdef COMPONENT_EXTRACT_DIR
+    SetOutPath "$PLUGINSDIR"
+    ClearErrors
+    File "${COMPONENT_EXTRACT_DIR}\extract.mjs"
+    File "${COMPONENT_EXTRACT_DIR}\payload.json"
+    ${If} ${Errors}
+      !insertmacro Fail "" "无法释放组件解包器，原程序未修改。"
+    ${EndIf}
+  !endif
   !ifdef ONLINE_UPDATE
     ClearErrors
     Rename "$UpdateRoot\payload" "$Incoming"
@@ -898,7 +907,7 @@ Section "${PRODUCT_NAME}" MainSection
   !endif
   ClearErrors
   ${If} $PreviousInstall != ""
-    !insertmacro SaveLaunchShortcut "$SMPROGRAMS\${PRODUCT_NAME}" "start-menu"
+    !insertmacro SaveLaunchShortcut "$SMPROGRAMS" "start-menu"
     !insertmacro SaveLaunchShortcut "$DESKTOP" "desktop"
     ${If} ${Errors}
       !insertmacro Fail "" "无法备份快捷方式，恢复原程序。"
@@ -906,7 +915,7 @@ Section "${PRODUCT_NAME}" MainSection
     StrCpy $ShortcutsChanged 1
   ${EndIf}
   CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
-  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
+  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
   CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk" "$INSTDIR\BoxTeamDoctor.exe" "--json" "$INSTDIR\BoxTeamDoctor.exe" 0
   CreateShortCut "$DESKTOP\${PRODUCT_NAME}.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
   WriteRegStr HKCU "${INSTALL_RECORD}" "DisplayName" "${PRODUCT_NAME}"
@@ -929,6 +938,9 @@ Section "${PRODUCT_NAME}" MainSection
     Call LogMessage
   !endif
   StrCpy $Replacing ""
+  ; 旧启动项在安装提交后退休，通知复用开始菜单根目录的启动项。
+  IfFileExists "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" 0 +2
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
   Push "$Backup"
   StrCpy $RemovalFailed 0
   Call RemoveProgramTree
@@ -977,9 +989,13 @@ Section "Uninstall"
     !insertmacro Fail "un." "部分程序文件仍被占用；用户数据与安装记录已保留，请关闭程序后重试。"
   ${EndIf}
   Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
   Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
   Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk"
   RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
   DeleteRegKey HKCU "${INSTALL_RECORD}"
+  !ifdef TOAST_ACTIVATOR
+    DeleteRegKey HKCU "Software\Classes\CLSID\${TOAST_ACTIVATOR}"
+  !endif
   RMDir "$INSTDIR"
 SectionEnd

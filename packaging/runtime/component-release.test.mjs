@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { access, copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, link, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { c as createTar, t as listTar } from "tar";
@@ -14,7 +14,7 @@ import { scheduleComponentUpdate } from "../../packages/launcher/src/configurati
 import { checkWindowsUpdate, readWindowsComponentInstallation, stageWindowsUpdate, validateWindowsUpdate } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { installedUpdates } from "../../src/clients/electron/main/installed-updates.mjs";
 import { packComponentNpmPackage, packRuntimeNpmPackages } from "./component-npm.mjs";
-import { buildComponentRelease, publishComponentRelease } from "./component-release.mjs";
+import { buildComponentRelease, publishComponentRelease, storeWindowsDesktopComponentCache } from "./component-release.mjs";
 import { npmRegistry } from "../../packages/launcher/src/configuration/npm-registry.mjs";
 import { npmComponentPackages, npmRuntimePackage } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
 import { serveUpdateMirror } from "../../scripts/release/serve-update-mirror.mjs";
@@ -169,18 +169,25 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
   }));
   await writeFile(path.join(root, "THIRD_PARTY_LICENSES.json"), JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
   const tarballs = path.join(workspace, "tarballs");
-  async function build(version, commit, sequence) {
+  async function build(version, commit, sequence, previous) {
     const source = path.join(workspace, version);
     await buildComponentRelease({ root, output: source, target, version, commit });
     const signed = await publishComponentRelease({ source, destination: storage, privateKey: key, channel: { ...channel, sequence } });
     const packages = await packRuntimeNpmPackages({
-      projectRoot: process.cwd(), directory: path.join(source, "npm"), signed, storage, channel: channel.name,
+      projectRoot: process.cwd(), directory: path.join(source, "npm"), signed, storage, channel: channel.name, previous,
     }, tarballs);
     return { signed, ...packages };
   }
   const original = await build(first, channel.sources[0], 1);
+  const receipts = new Map(await Promise.all(original.componentTarballs.map(async file =>
+    [path.basename(file), sha256(await readFile(file))])));
+  const damaged = original.componentTarballs.find(file => path.basename(file).includes("-node-"));
+  await writeFile(damaged, "损坏的 npm 外层包");
   await writeFile(path.join(root, "web/index.html"), "新版工作台");
-  const next = await build(second, "b".repeat(40), 2);
+  const next = await build(second, "b".repeat(40), 2, receipts);
+  expect(next.reused.size).toBe(original.componentTarballs.length - 2);
+  expect(next.reused.has(damaged)).toBe(false);
+  expect(sha256(await readFile(damaged))).toBe(receipts.get(path.basename(damaged)));
   const records = new Map();
   const archives = new Map();
   let latest = first;
@@ -280,6 +287,109 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
   }
 }, 60_000);
 
+test("锁定输入命中时直接验证和复用完整归档", async () => {
+  const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
+  const root = path.join(workspace, "stage");
+  const first = path.join(workspace, "first");
+  const second = path.join(workspace, "second");
+  const cache = path.join(workspace, "installer-cache");
+  const source = "runtime/python/Lib/site-packages";
+  const id = "python-dependencies";
+  const target = "windows-x64";
+  const write = async (file, contents) => {
+    const destination = path.join(root, file);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await writeFile(destination, contents);
+  };
+  for (const file of [`${source}/package.py`, "runtime/python/python.exe", "runtime/node/node.exe",
+    "runtime/chromium/chromium-1273/chrome", "runtime/web/index.html",
+    "runtime/desktop/boxteam.exe", "runtime/desktop/resources/app.asar"]) await write(file, file);
+  await write("runtime/runtime-manifest.json", JSON.stringify({ chromium_executable: "chromium/chromium-1273/chrome" }));
+  await write("runtime/THIRD_PARTY_LICENSES.json", JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
+  const buildInputs = { [id]: sha256("wheel lock") };
+  const older = await buildComponentRelease({ root, output: first, target, version: "0.0.57",
+    commit: "a".repeat(40), buildInputs });
+  await storeWindowsDesktopComponentCache(older, first, cache);
+  await rm(path.join(root, source), { recursive: true });
+  await write("runtime/web/index.html", "前端独立更新");
+  // 联合 Workbench 构建会留下硬链接，安装归档中的每个路径仍应对应普通文件。
+  await link(path.join(root, "runtime/web/index.html"), path.join(root, "runtime/web/linked.html"));
+  const upgraded = await buildComponentRelease({ root, output: second, target, version: "0.0.58",
+    commit: "b".repeat(40), reuseFrom: cache, buildInputs });
+  const oldComponent = older.components.find(component => component.id === id);
+  expect(upgraded.components.find(component => component.id === id)).toEqual(oldComponent);
+  const electron = older.components.find(component => component.id === "electron-runtime");
+  expect(upgraded.components.find(component => component.id === electron.id)).toEqual(electron);
+  expect((await stat(path.join(cache, electron.archive))).size).toBe(electron.archive_bytes);
+  const application = older.components.find(component => component.id === "application");
+  expect(upgraded.components.find(component => component.id === application.id)).toEqual(application);
+  expect((await stat(path.join(cache, application.archive))).size).toBe(application.archive_bytes);
+  expect(upgraded.components.find(component => component.id === "workbench").archive)
+    .not.toBe(older.components.find(component => component.id === "workbench").archive);
+  const workbench = upgraded.components.find(component => component.id === "workbench");
+  const installed = path.join(workspace, "installed");
+  await extractComponent(path.join(second, workbench.archive), installed, workbench, target);
+  expect(await readFile(path.join(installed, "runtime/web/linked.html"), "utf8")).toBe("前端独立更新");
+  await expect(access(path.join(root, source))).rejects.toHaveProperty("code", "ENOENT");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const published = await publishComponentRelease({ source: second, destination: path.join(workspace, "signed"),
+    privateKey: privateKey.export({ type: "pkcs8", format: "pem" }) });
+  expect(published.manifest).not.toHaveProperty("build_inputs");
+  const destination = path.join(workspace, "changed");
+  const changedInputs = { [id]: sha256("updated wheel lock") };
+  const next = { root, output: destination, target, version: "0.0.59", commit: "c".repeat(40), reuseFrom: cache };
+  await expect(buildComponentRelease({ ...next, buildInputs: changedInputs })).rejects.toThrow(/组装结果缺少组件/);
+  await write(`${source}/package.py`, "updated dependency");
+  await write("runtime/desktop/boxteam.exe", "新版 Electron 二进制");
+  const changed = await buildComponentRelease({ ...next, buildInputs: changedInputs });
+  expect(changed.components.find(component => component.id === id).archive).not.toBe(oldComponent.archive);
+  expect(changed.components.find(component => component.id === electron.id).archive).not.toBe(electron.archive);
+  await rm(path.join(root, source), { recursive: true });
+  const corrupt = path.join(cache, oldComponent.archive);
+  const bytes = await readFile(corrupt);
+  bytes[bytes.length - 1] ^= 1;
+  await writeFile(corrupt, bytes);
+  await expect(buildComponentRelease({ ...next, output: path.join(workspace, "corrupt"), buildInputs }))
+    .rejects.toThrow(/组件归档大小或 SHA-256 不匹配/);
+});
+
+test.skipIf(process.platform === "win32")("Linux 使用归档的准确体积，复用时可以省略展开目录", async () => {
+  const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
+  const root = path.join(workspace, "stage");
+  const output = path.join(workspace, "components");
+  const source = "python/lib/python3.12/site-packages";
+  const target = "linux-x64";
+  const version = "0.0.57";
+  const commit = "a".repeat(40);
+  const buildInputs = {
+    "python-dependencies": sha256("wheel lock"), chromium: sha256("browser revision"),
+    workbench: sha256("workbench sources and release identity"),
+  };
+  for (const [file, contents] of [
+    [`${source}/package.py`, "module"], ["python/bin/python3.12", "Python"], ["node/bin/node", "Node"],
+    ["chromium/chromium-1273/chrome", "browser"], ["web/index.html", "Web"],
+    ["runtime-manifest.json", '{"chromium_executable":"chromium/chromium-1273/chrome"}'],
+    ["THIRD_PARTY_LICENSES.json", '{"node_runtime":{"version":"22.17.0","abi":"127"}}'],
+  ]) {
+    const filePath = path.join(root, file);
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(filePath, contents);
+  }
+  await symlink("package.py", path.join(root, source, "alias.py"));
+  const args = { root, output, target, version, commit, buildInputs };
+  const cold = await buildComponentRelease(args);
+  expect(cold.build_sizes).toEqual({ "python-dependencies": 12, chromium: 7, workbench: 3 });
+  await rm(path.join(root, source), { recursive: true });
+  await rm(path.join(root, "chromium"), { recursive: true });
+  await rm(path.join(root, "web"), { recursive: true });
+  const warm = await buildComponentRelease({ ...args, version: "0.0.58" });
+  expect(warm.build_sizes).toEqual(cold.build_sizes);
+  expect(warm.components.find(component => component.id === "python-dependencies").content_bytes).toBe(6);
+  expect(warm.components.find(component => component.id === "workbench"))
+    .toEqual(cold.components.find(component => component.id === "workbench"));
+  await expect(access(path.join(root, source))).rejects.toHaveProperty("code", "ENOENT");
+});
+
 test.each([
   ["workbench", "runtime/web/index.html", "new UI"],
   ["node", "runtime/node/node.exe", "Node"],
@@ -343,7 +453,10 @@ test.each([
       expect(await readFile(path.join(installed, "runtime/web/index.html"), "utf8")).toBe("new UI");
     } else {
       expect(component).toEqual(before);
-      expect(await readFile(path.join(output, component.archive))).toEqual(await readFile(path.join(previous, before.archive)));
+      const oldArchive = path.join(previous, before.archive);
+      const newArchive = path.join(output, component.archive);
+      expect(await readFile(newArchive)).toEqual(await readFile(oldArchive));
+      expect((await stat(newArchive, { bigint: true })).ino).toBe((await stat(oldArchive, { bigint: true })).ino);
     }
   }
 
@@ -386,6 +499,7 @@ test.each([
   const badArchive = path.join(previous, node.archive);
   const corrupt = await readFile(badArchive);
   corrupt[0] ^= 1;
+  await rm(badArchive);
   await writeFile(badArchive, corrupt);
   const failed = path.join(workspace, "failed");
   await expect(buildComponentRelease({

@@ -183,7 +183,8 @@ npm 与独立发行版的 Node 来源均为 `bundled`，通过 manifest 中的�
 
 ### 随运行时交付的插件
 
-- Developer Tools 和 Alpine Lake 登记在 `bundled_plugins`，发行模式使用预装配的 ZIP，源码开发使用预装配目录。Launcher 初始化时按清单交给配置安装器发布到 Home，插件启用和主题选择由各自配置决定。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [开发装配](../../scripts/launch/development/bundled-plugins.mjs) · [安装入口](../../configs/installer.py)
+- Developer Tools、Alpine Lake 和团队协作登记在 `bundled_plugins`，发行模式使用预装配的 ZIP，源码开发使用预装配目录。Launcher 初始化时按清单交给配置安装器发布到 Home，插件启用和主题选择由各自配置决定。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [开发装配](../../scripts/launch/development/bundled-plugins.mjs) · [安装入口](../../configs/installer.py)
+- 团队协作 `boxteam.team` 随应用更新。Workspace 从当前发行选定且经安装 owner 核验的本地制品装配，团队贡献随 Workspace 代次释放。Gateway 读取原配置和运行状态供 Workbench 展示。团队停用经 Workspace 配置提交后，由原队列和会话账本结算，已领取执行与历史仍归原 owner。[装配入口](../../plugins/team/entrypoint.py) · [Workspace 生命周期](../../app/workspace_lifecycle.py)
 - MCP stdio 的 ZIP 随后台运行时交付，通过插件安装入口安装。Gateway Channels 使用独立的 `bun run plugin:pack:gateway-channels`，须传入 `--out`、`--target-json`、`--bun` 和 `--node`。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [通道插件打包](../../scripts/plugins/pack-gateway-channels.mjs)
 - Node 插件装配时由 Bun 按锁准备依赖，禁用安装脚本，Developer Tools 使用应用运行时按目标 OS 和架构交付的原生进程监督器创建 PTY。Python 插件由 uv 准备包内依赖。Gateway 安装验证完整制品，运行使用目标 Node 或 Python。[插件源码指引](../../plugins/AGENTS.md) · [Gateway 包安装指引](../../app/gateway/plugins/AGENTS.md)
 
@@ -218,13 +219,23 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 
 | 命令 | 产物和验收 |
 | --- | --- |
-| `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256。Windows 还生成包含 Gateway、后端和桌面的完整安装器及更新组件。Windows 发布需要附带独立后台制品时传 `--with-runtime`。Linux/macOS 桌面连接已有 Gateway。 |
+| `bun run package:desktop` | Linux/macOS 生成连接已有 Gateway 的 Electron 桌面归档。Windows 默认生成包含 Gateway、后端和桌面的完整 EXE，以及在线更新组件和执行器。 |
 | `bun run package:runtime` | Linux x64 GNU／macOS arm64／macOS x64 生成 npm 主包、组件和待签名清单，并从另一目录执行真实 npm 安装及产品验收。Windows x64 生成后台 npm 主包、组件和待签名清单、便携 ZIP 和后台完整 EXE。 |
 | `bun run release:components` | 从固定候选打包结果以显式 Ed25519 私钥签署组件版本清单。`--npm` 生成精确依赖的 npm 平台包和组件包。Windows 桌面输出签名索引及固定附件。 |
 | `bun run release:mirror` | 从 GitHub 或本地签名产物目录提供 Windows 内网更新源和最新完整安装包。 |
 | `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中验证 `package:desktop --with-runtime` 生成的 npm 与便携版归档，检查安装、目录迁移、Gateway、Browser 和 Debug。 |
 
 两个打包命令的 `--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
+
+开发试装使用 `bun run package:runtime --development` 或 `bun run package:desktop --development`。制品和摘要就绪后命令返回。`[package:ready]` 输出就绪耗时及结果文件的位置。桌面便携试装包使用 gzip 级别 3，写入时同步生成完整包摘要。需验收同一份后台制品时，运行 `bun packaging/runtime/verification/verify-posix.mjs --output-root <后台产物目录>` 或已有 Windows 验收命令。正式构建保留原生验收。
+
+Windows 桌面试装默认交付完整 EXE 和摘要，正式构建默认同时交付在线组件。`--windows-artifacts` 可显式选择 `installer`、`components`、`portable` 或 `all`。`components` 交付组件、待签名清单和在线执行器，`portable` 交付连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，首装所需的 Node 由 NSIS 自带，其余组件使用共用解包入口进入安装事务。
+
+Windows 桌面默认同时准备本机运行时。传 `--with-runtime` 时交付独立后台制品，Linux x64 也可用此选项一次生成后台和桌面制品。联合构建共享 Workbench 的入口依赖、Worker、扩展和静态资源。在同一文件系统，公共文件通过硬链接进入桌面 renderer 和 Gateway Web 目录。构建结束清理后台展开目录。Windows 一体桌面打包在同一输出目录保留一份渲染构建结果。Workbench 源码、提交和构建工具一致时，直接复用校验后的渲染文件与 Gateway Web 归档。仅打离线 EXE 时，`component-cache/` 保留可按锁定输入复用的组件，以及按实际内容复用的后台应用和 Electron 运行时归档。新归档替换上一轮缓存，其余封装中间件随构建清理。
+
+内置 MCP stdio 在同一 checkout 中按目标 Python 归档摘要、SDK 和锁定输入复用已准备依赖。候选更换暂存目录时沿用同一制品，避免把生成的解释器路径差异传播到应用组件。
+
+同一个 `component-release/` 使用已有清单复用未变归档。也可用 `--reuse-components-from <component-release 目录>` 指向同一目标的旧构建产物。Python 解释器、锁定的 Python 依赖、Node 和 Chromium 优先按构建输入匹配旧归档，命中时校验归档本身。Windows 桌面的 Python 依赖和 Chromium 可直接交给安装包与在线发行，无须展开到构建暂存目录。Linux 对已有体积记录的 Python 依赖和 Chromium 也直接复用归档，SQLite 探针运行在验收实例。macOS Chromium 验签和 Windows 独立后台包仍需实际文件。POSIX 后台单独构建时，源码快照、提交身份和构建工具一致的 Workbench 可直接复用已记录体积的归档。联合构建还会生成桌面 renderer。其余已有组件按构建结果的实际内容判断复用。组件归档按字节摘要命名，同卷的构建和发布目录共享物理文件，跨卷复制。构建输入只写未签名清单，各候选的版本、提交和签名独立。
 
 Windows 安装和启动验收在实际交互用户下执行。从 `releases/` 取完整 EXE，核对 SHA-256，并从真实桌面入口检查和安装下一固定候选。记录 Gateway、工作区、会话和组件传输。后台验收可独立读取原归档。发布签名前，各平台先完成对应原生验收。
 
@@ -241,6 +252,8 @@ boxteam
 ```
 
 Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单、公钥和精确组件依赖。npm 使用配置的 registry 和正常缓存。组件包版本绑定 SHA-256，超过 64 MiB 的组件归档按固定分段打包并在准备时按原签名清单校验完整归档。普通 `npm install -g boxteam`、`npm update -g boxteam` 和 `npm install -g boxteam@<version>` 只选择和准备该版本。禁用脚本或由其他用户布置共享包时，在首次 `boxteam start` 或 `boxteam restart` 准备。运行实例使用已发布的完整代，npm 更新后由 `boxteam restart --no-open` 显式启用。使用 `boxteam doctor --json` 核对选定、已准备及实际运行版本；不同 npm prefix 分别拥有自己的运行入口。Windows npm 安装在首次启动准备后台运行时代。macOS 两种架构保留本地组件化打包入口，公开发行等待对应原生验收。
+
+本地后台热构建在同一输出根读取上次 `build-result.json`。组件包名及归档版本匹配且外层 tarball 的 SHA-256 与回执一致时，沿用 `tarballs/` 中已有文件，跳过切片和 `npm pack`。平台包和 Launcher 继续按本次候选生成；构建完成清理本次安装集合以外的旧 tarball。
 
 带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`boxteam update` 立即走同一个入口。Launcher 通过运行时代内置的 npm CLI 查询 `boxteam@latest`，仅取本地缺失的组件，切换前验证原公钥、来源、有效期和签名序号。工作区仍有运行任务时继续使用旧版。新版实际就绪后保存启用代，同一 Home 和 npm 入口的 `boxteam start` 和 `boxteam restart` 均使用该代。npm 提供新的精确清单后，可用 `boxteam restart` 切到新清单对应的代。`boxteam doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
 

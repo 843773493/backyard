@@ -177,6 +177,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   write("LICENSE", "BoxTeam MIT License\n");
   write("resources/branding/fixture.txt", "Runtime branding fixture\n");
   write("package.json", JSON.stringify({ version: fixtureVersion }));
+  const { PYTHON_RUNTIME, PYTHON_RUNTIME_WINDOWS_X64 } = await import(new URL("./versions.mjs", builderUrl));
   write("packaging/runtime/node-package.json", "{}");
   const sourceRoot = path.join(fixtureRoot, "packages/launcher");
   fs.cpSync(launcherSourceRoot, sourceRoot, {
@@ -217,7 +218,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   // 两份不同的旧产物用于识别构建、复制目录错配，不能由装具替构建入口选中来源。
   for (const client of ["web", "workbench"]) write(`src/clients/${client}/dist/index.html`, `stale-${client}`);
   process.env.BOXTEAM_PROJECT_ROOT = fixtureRoot;
-  const context = createContext({ console, Buffer, process: {
+  const context = createContext({ console: { ...console, log: console.error }, Buffer, process: {
     env: { BOXTEAM_PROJECT_ROOT: fixtureRoot }, cwd: () => fixtureRoot,
     execPath: process.execPath, arch: "x64",
     platform: mode === "windows-native" ? "win32" : "linux",
@@ -332,14 +333,22 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
             assert.equal(options.cwd, path.join(runtimePackageRoot, "application"));
             return { status: 0, stdout: "" };
           }
+          if (command === "bun" && args[0] === "scripts/plugins/export-python-requirements.mjs") {
+            fs.writeFileSync(args[1], "example==1.0.0\n");
+          }
+          if (command === "bun" && args[0] === "install" && options.cwd === path.join(runtimePackageRoot, "application")) {
+            write(path.relative(fixtureRoot, path.join(options.cwd, "node_modules/playwright/package.json")), '{"version":"1.2.3"}');
+          }
           if (command === "bun" && args[0] === "run" && args[1] === "build") {
             const relativeRoot = path.relative(fixtureRoot, options.cwd);
             const marker = `fixture-frontend:${relativeRoot}`;
-            for (const [name, content] of [
+            const frontendOutput = args[args.indexOf("--outdir") + 1];
+            const files = [
               ["index.html", marker], ["out/worker.js", `${marker}:worker`],
               ["extensions/fixture/package.json", JSON.stringify({ name: marker })],
-            ]) write(path.join(relativeRoot, "dist", name), content);
-            frontendBuilds.push({ command, args: [...args], cwd: options.cwd });
+            ];
+            for (const [name, content] of files) write(path.relative(fixtureRoot, path.join(frontendOutput, name)), content);
+            frontendBuilds.push({ command, args: [...args], cwd: options.cwd, output: frontendOutput, files });
           }
           if (command === nodeExecutable && args[0] !== "--print" && !args.includes("rebuild")) {
             const browserExecutable = path.join(options.env.PLAYWRIGHT_BROWSERS_PATH, "chromium-fixture", "browser.exe");
@@ -380,9 +389,10 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const expectedFiles = sourceFiles.filter(({ path: name }) => !isDevelopmentFile(name));
   const stagedFiles = snapshot(launcherPackageRoot);
   assert.equal(frontendBuilds.length, 1, "平台构建必须只生成一份 Web 产物");
-  const frontendSource = path.join(frontendBuilds[0].cwd, "dist");
+  const { output: frontendSource, files: frontendFiles } = frontendBuilds[0];
   const stagedFrontend = path.join(runtimePackageRoot, "web");
-  const builtFrontendFiles = snapshot(frontendSource);
+  const builtFrontendFiles = frontendFiles.map(([path, content]) => ({ path, bytes: Buffer.byteLength(content) }))
+    .sort((left, right) => left.path.localeCompare(right.path));
   const stagedFrontendFiles = snapshot(stagedFrontend);
   const cliArgs = [path.join(launcherPackageRoot, "bin/boxteam.mjs"), "--version"];
   const cli = spawnSync(process.execPath, cliArgs, { cwd: fixtureRoot, timeout: 5000 });
@@ -397,8 +407,9 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   fs.writeFileSync(path.join(artifacts, "launcher-version.stderr.raw"), cli.stderr ?? "", { flag: "wx" });
   assert.equal(frontendBuilds[0].cwd, path.join(fixtureRoot, "src/clients/workbench"), "平台发行必须构建唯一 Workbench 入口");
   assert.deepEqual(stagedFrontendFiles, builtFrontendFiles, "发行资源必须完整来自本次实际构建目录");
-  for (const { path: name } of builtFrontendFiles) {
-    assert.deepEqual(fs.readFileSync(path.join(stagedFrontend, name)), fs.readFileSync(path.join(frontendSource, name)), name);
+  assert.equal(fs.existsSync(frontendSource), false, "发行资源移动到运行时后不保留第二份构建目录");
+  for (const [name, content] of frontendFiles) {
+    assert.equal(fs.readFileSync(path.join(stagedFrontend, name), "utf8"), content, name);
   }
   assert.equal(cli.status, 0, String(cli.stderr));
   assert.equal(String(cli.stdout), `${fixtureVersion}\n`);
@@ -452,6 +463,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   ].map(([name, output]) => [name, {
     projectRoot: fixtureRoot, output, target: expectedTarget, bundled: true,
     bunExecutable, nodeExecutable, uvExecutable, pythonExecutable,
+    pythonArchiveSha256: (mode === "linux" ? PYTHON_RUNTIME : PYTHON_RUNTIME_WINDOWS_X64).sha256,
   }]);
   assert.deepEqual(pluginPackCalls, expectedPluginOptions, "两个预构建 ZIP 必须使用同一目标 runtime 与明确工具路径");
   assert(!buildEvents.some(event => event.includes("node-gyp") || event.includes("subst.exe")),

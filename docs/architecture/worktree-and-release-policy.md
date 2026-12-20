@@ -122,7 +122,7 @@ bun run release:policy compare <source-ref> <candidate-ref>
 # 在 release checkout 内检查来源并构建
 bun run release:policy check
 bun run package:runtime --platform linux-x64
-# 根/实验仅做定向构建验证时显式声明
+# 根/实验打包试装，制品和摘要就绪后返回
 bun run package:runtime --platform linux-x64 --development
 # 仅当用户已完整验收并已发布后登记；Agent 测试通过不能执行此步骤
 bun run release:policy record <published-sha> --accepted-by-user --evidence='<验收和发布记录>'

@@ -501,6 +501,7 @@ async function main() {
     }
   }
   process.stdout.write(`Windows 便携版验证通过: ${standalonePackageRoot}\n`);
+  rmSync(verificationRoot, { recursive: true, force: true });
 }
 
 await main();

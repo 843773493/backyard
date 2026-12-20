@@ -59,7 +59,7 @@ async function observeDependencies(moduleUrl, scenario) {
   const calls = [], failureMarker = new Error(`injected ${scenario}`);
   let failure;
   try {
-    const result = installWindowsPythonDependencies({ pythonExecutable, outputRoot, runtimePackageRoot,
+    const result = await installWindowsPythonDependencies({ pythonExecutable, outputRoot, runtimePackageRoot,
       crossBuild: scenario !== "native", run(command, args) {
         calls.push([command, args]);
         if (args[0] === "scripts/plugins/export-python-requirements.mjs") {
@@ -103,7 +103,7 @@ async function observeDependencies(moduleUrl, scenario) {
     "commentjson==0.9.0", "lark_parser==0.12.0", "litellm==1.2.0"]];
   if (scenario === "native") {
     assert.equal(failure, undefined);
-    assert.deepEqual(calls, [exportCommand, sdkCommand, ["uv", ["pip", "install", "--python", pythonExecutable, "--requirements", requirementsPath]]]);
+    assert.deepEqual(calls, [exportCommand, sdkCommand, ["uv", ["pip", "install", "--python", pythonExecutable, "--target", sitePackagesRoot, "--require-hashes", "--requirements", requirementsPath]]]);
     assert.equal(fs.existsSync(crossRequirementsPath), false);
     assert.equal(fs.readFileSync(path.join(sitePackagesRoot, "preexisting.so"), "utf8"), "native build leaves package content alone");
   } else {

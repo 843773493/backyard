@@ -1,13 +1,24 @@
-import { cp, mkdir, readdir, readFile, writeFile, symlink, rm, lstat } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, writeFile, symlink, rm, lstat, rename } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { extensionDependencies, isBuiltinExtensionFolder } from './dependencies.mjs';
 import { transformedSourcePaths } from './sourceTransform.mjs';
 import { projectGitManifest } from './workspace/gitTransform.mjs';
 
+async function removeExtensionBuildDependencies(directory) {
+  for (const item of await readdir(directory, { withFileTypes: true })) {
+    const entry = join(directory, item.name);
+    if (item.name === 'node_modules') await rm(entry, { recursive: true });
+    else if (item.isDirectory()) await removeExtensionBuildDependencies(entry);
+  }
+}
+
 // 在构建目录运行官方扩展脚本，绝不向固定上游子模块写入生成文件。
 export async function buildExtensions(root, dist, transformSource) {
   const stage = join(dist, '.build/upstream');
+  const extensionOutput = join(dist, 'extensions');
+  await mkdir(extensionOutput, { recursive: true });
   const source = join(root, 'upstream');
   const sourceExtensions = join(source, 'extensions');
   await cp(sourceExtensions, join(stage, 'extensions'), {
@@ -27,17 +38,15 @@ export async function buildExtensions(root, dist, transformSource) {
   for (const name of ['tsconfig.json', 'tsconfig.base.json']) await cp(join(source, 'src', name), join(stage, 'src', name));
   await symlink(join(root, 'node_modules'), join(stage, 'node_modules'), 'dir');
   await symlink(join(root, 'node_modules'), join(stage, 'extensions/node_modules'), 'dir');
-  const extensions = [];
   const dependencies = await extensionDependencies(root);
   const webDependencies = Object.keys(JSON.parse(await readFile(join(root, 'upstream/remote/web/package.json'), 'utf8')).dependencies);
-  for (const name of await readdir(join(stage, 'extensions'))) {
-    if (name === 'node_modules') continue; // Stage 内用于构建的依赖链接。
+  async function buildExtension(name) {
     const folder = join(stage, 'extensions', name);
     const items = await readdir(folder, { withFileTypes: true }).catch(error => {
       if (error.code === 'ENOTDIR') return [];
       throw error;
     });
-    if (!items.some(item => item.name === 'package.json')) continue;
+    if (!items.some(item => item.name === 'package.json')) return;
     for (const sourcePath of transformedSourcePaths.filter(path => path.startsWith(`extensions/${name}/`))) {
       const path = join(stage, sourcePath);
       await writeFile(path, await transformSource(join(source, sourcePath), await readFile(path, 'utf8')));
@@ -47,13 +56,12 @@ export async function buildExtensions(root, dist, transformSource) {
       // 该清单只接通已验证的原生贡献；不能激活上游 Node main。
       manifest = projectGitManifest(manifest);
       const packageNLS = JSON.parse(await readFile(join(folder, 'package.nls.json'), 'utf8'));
-      extensions.push({ extensionPath: name, packageJSON: manifest, packageNLS });
-      const output = join(dist, 'extensions', name);
+      const output = join(extensionOutput, name);
       await cp(join(folder, 'resources/icons'), join(output, 'resources/icons'), { recursive: true });
       await writeFile(join(output, 'package.json'), JSON.stringify(manifest));
-      continue;
+      return { extensionPath: name, packageJSON: manifest, packageNLS };
     }
-    if (manifest.main && !manifest.browser) continue;
+    if (manifest.main && !manifest.browser) return;
     for (const entry of dependencies.filter(entry => entry.name === name)) {
       const target = join(folder, entry.scope, 'node_modules', entry.dependency);
       await mkdir(resolve(target, '..'), { recursive: true });
@@ -90,12 +98,31 @@ export async function buildExtensions(root, dist, transformSource) {
     }
     const packageNLS = items.some(item => item.name === 'package.nls.json')
       ? JSON.parse(await readFile(join(folder, 'package.nls.json'), 'utf8')) : undefined;
-    extensions.push({ extensionPath: name, packageJSON: manifest, packageNLS });
-    await cp(folder, join(dist, 'extensions', name), {
-      recursive: true,
-      filter: path => !relative(folder, path).split(sep).includes('node_modules'),
-    });
+    // 扩展已在本次输出的暂存目录内完成编译，移除构建依赖后直接移入交付目录。
+    await removeExtensionBuildDependencies(folder);
+    await rename(folder, join(extensionOutput, name));
+    return { extensionPath: name, packageJSON: manifest, packageNLS };
   }
+  // 每个扩展独占构建目录。同一扩展的多条脚本和最终清单保留既有顺序。
+  const names = (await readdir(join(stage, 'extensions'))).filter(name => name !== 'node_modules');
+  const extensions = new Array(names.length);
+  let next = 0;
+  let failed = false;
+  // Windows 原生构建同时运行四组扩展编译时超过了进程组内存限制。
+  const concurrency = Math.min(process.platform === 'win32' ? 2 : 4, availableParallelism(), names.length);
+  const workers = await Promise.allSettled(Array.from({ length: concurrency }, async () => {
+    try {
+      while (!failed && next < names.length) {
+        const index = next++;
+        extensions[index] = await buildExtension(names[index]);
+      }
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
+  }));
+  const failure = workers.find(worker => worker.status === 'rejected');
+  if (failure) throw failure.reason;
   await rm(join(dist, '.build'), { recursive: true });
-  return extensions;
+  return extensions.filter(Boolean);
 }

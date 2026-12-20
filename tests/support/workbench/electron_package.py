@@ -104,7 +104,9 @@ def packaged_electron(request: pytest.FixtureRequest) -> Path:
     relocated = runtime / "relocated"
     with tarfile.open(archive, "r:gz") as bundle:
         bundle.extractall(relocated, filter="data")
-    application = relocated / Path(release["archives"][0]["bundle"]).name
+    applications = list(relocated.iterdir())
+    assert len(applications) == 1, f"桌面归档应只有一个应用目录：{applications}"
+    application = applications[0]
     assert (application / "resources/app.asar").is_file()
     executable = application / "boxteam"
     assert os.access(executable, os.X_OK)

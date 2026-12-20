@@ -76,10 +76,12 @@ function sumDirectoryEntryBytes(root) {
   return bytes;
 }
 
-export function writeRuntimeSizeReport({ runtimePackageRoot, outputRoot, npmTarballs, assetGroups }) {
+export function writeRuntimeSizeReport({ runtimePackageRoot, outputRoot, npmTarballs, assetGroups, unstagedBytes = {} }) {
   const components = {};
   for (const name of ["python", "node", "application", "web", "chromium"]) {
-    components[name] = sumDirectoryEntryBytes(path.join(runtimePackageRoot, name));
+    components[name] = name !== "python" && unstagedBytes[name] !== undefined
+      ? unstagedBytes[name]
+      : sumDirectoryEntryBytes(path.join(runtimePackageRoot, name)) + (unstagedBytes[name] ?? 0);
   }
   const report = {
     components,

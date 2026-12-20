@@ -5,7 +5,7 @@ import { buildExtensions } from './extensions.mjs';
 import { injectStartupFailure } from './startupFailure.mjs';
 import { build, readProductIdentity } from './buildEnvironment.mjs';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, link, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve, join, relative, dirname, basename, extname, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
@@ -15,18 +15,28 @@ const root = resolve(import.meta.dirname, '..');
 await writeActionTitleProjection(root, actionTitleKeys);
 await writeBootstrapMessageProjection(root);
 const upstream = join(root, 'upstream');
-const { values } = parseArgs({ options: { entry: { type: 'string' }, outdir: { type: 'string' }, 'assets-only': { type: 'boolean', default: false } } });
+const { values } = parseArgs({ options: { entry: { type: 'string' }, outdir: { type: 'string' },
+  'desktop-renderer': { type: 'string' }, 'assets-only': { type: 'boolean', default: false } } });
 const dist = resolve(values.outdir ?? join(root, 'dist'));
 const workbenchEntry = join(root, 'src/bootstrap.ts');
+const desktopEntry = resolve(root, '../electron-web/main.ts');
 const entry = resolve(values.entry ?? workbenchEntry);
-if (dist === root || basename(dist) !== 'dist') throw new Error('构建输出必须是独立的 dist 目录');
+const desktopRenderer = values['desktop-renderer'] && resolve(values['desktop-renderer']);
+const rendererPath = output => basename(output) === 'renderer' && basename(dirname(output)) === 'app';
+if (dist === root || (basename(dist) !== 'dist' && !(entry === desktopEntry && rendererPath(dist)))) {
+  throw new Error('构建输出必须是独立的 dist 或桌面 app/renderer 目录');
+}
+if (desktopRenderer && (!rendererPath(desktopRenderer) || entry !== workbenchEntry || values['assets-only'] ||
+    desktopRenderer.startsWith(dist + sep) || dist.startsWith(desktopRenderer + sep))) {
+  throw new Error('共享 Workbench 构建必须使用 Web 入口与独立的桌面 app/renderer');
+}
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: upstream, encoding: 'utf8' }).trim();
 const pinned = 'fc8954c90fe6dea1f4c411dd73fdfe5f1913b5ca';
 if (commit !== pinned) throw new Error(`上游版本不匹配：${commit}，要求 ${pinned}`);
 const product = JSON.parse(await readFile(join(upstream, 'product.json'), 'utf8'));
 const upstreamPackage = JSON.parse(await readFile(join(upstream, 'package.json'), 'utf8'));
 const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
-const sourceDigest = !values['assets-only'] && entry === workbenchEntry ? workbenchSourceDigest(repository) : null;
+const sourceDigest = !values['assets-only'] && entry === workbenchEntry ? workbenchSourceDigest(repository, Boolean(desktopRenderer)) : null;
 // 原上游版本继续用于构建核验；嵌入宿主通过原 productConfiguration 提供本产品身份。
 const productIdentity = readProductIdentity(repository);
 const englishPath = join(root, '../shared/core/i18n/messages/en.json');
@@ -162,7 +172,8 @@ async function recordAssets() {
 }
 // Vite 直接转换业务入口；开发资源准备不再额外编译无人使用的发布版主包。
 if (!values['assets-only']) {
-  await build({ ...options, entryPoints: { main: entry }, splitting: true, chunkNames: 'chunks/[name]-[hash]',
+  const entryPoints = desktopRenderer ? { main: entry, 'desktop-main': desktopEntry } : { main: entry };
+  await build({ ...options, entryPoints, splitting: true, chunkNames: 'chunks/[name]-[hash]',
     outdir: join(dist, 'out') });
   await recordAssets();
 }
@@ -215,6 +226,8 @@ for (const [identity, original] of nlsCollector) {
   if (typeof translated !== 'string') missing.push({ identity, reason: 'missing-translation' });
   else if (placeholders(translated) !== placeholders(original)) missing.push({ identity, reason: 'placeholder-mismatch' });
 }
+// 并行收集翻译时到达顺序不固定，诊断文件按原始标识排序后随 Workbench 发行。
+missing.sort((left, right) => left.identity < right.identity ? -1 : left.identity > right.identity ? 1 : 0);
 await writeFile(join(dist, 'out/nls.zh-cn.missing.json'), JSON.stringify(missing, null, 2));
 const languageResources = {
   en: Buffer.from(JSON.stringify({ buildId: nlsBuildId, contents: {}, extensions: {} })),
@@ -308,10 +321,37 @@ for (const asset of [...immutableAssets]) {
   immutableAssets.add(`${asset}.gz`);
 }
 await writeFile(join(dist, 'immutable-assets.json'), JSON.stringify([...immutableAssets].sort()));
+if (desktopRenderer) {
+  await rm(desktopRenderer, { recursive: true, force: true });
+  async function placeDesktopAssets(from, destination) {
+    await mkdir(destination, { recursive: true });
+    const entryDirectory = from === join(dist, 'out');
+    const items = await readdir(from, { withFileTypes: true });
+    await Promise.all(items.map(async item => {
+      if (entryDirectory && /^main\.(css|js)$/.test(item.name)) return;
+      const source = join(from, item.name);
+      const target = join(destination, entryDirectory ? item.name.replace(/^desktop-main\./, 'main.') : item.name);
+      if (item.isDirectory()) {
+        await placeDesktopAssets(source, target);
+      } else {
+        try {
+          await link(source, target);
+        } catch (error) {
+          if (error.code !== 'EXDEV') throw error;
+          await cp(source, target);
+        }
+      }
+    }));
+  }
+  await placeDesktopAssets(dist, desktopRenderer);
+  await rm(join(dist, 'out', 'desktop-main.js'));
+  await rm(join(dist, 'out', 'desktop-main.css'), { force: true });
+}
 if (sourceDigest !== null) {
-  if (workbenchSourceDigest(repository) !== sourceDigest) throw new Error("Workbench 源码在构建期间发生变化");
+  if (workbenchSourceDigest(repository, Boolean(desktopRenderer)) !== sourceDigest) throw new Error("Workbench 源码在构建期间发生变化");
   await writeFile(join(dist, "build-receipt.json"), JSON.stringify({
     source_sha256: sourceDigest, assets_sha256: workbenchAssetsDigest(dist),
+    ...(desktopRenderer && { with_desktop: true }),
     upstream: commit, product: productIdentity.commit, bun: process.versions.bun,
   }) + "\n");
 }

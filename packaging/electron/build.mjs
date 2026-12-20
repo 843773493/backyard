@@ -1,26 +1,31 @@
 import { build } from 'esbuild';
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { productEdition } from '../../packages/launcher/src/configuration/product-edition.mjs';
 
-const { values } = parseArgs({ options: { 'project-root': { type: 'string' }, 'output-root': { type: 'string' } } });
+const { values } = parseArgs({ options: { 'project-root': { type: 'string' }, 'output-root': { type: 'string' },
+  'prepared-renderer': { type: 'boolean' } } });
 const projectRoot = resolve(values['project-root'] || process.env.BOXTEAM_PROJECT_ROOT || process.cwd());
 const output = resolve(values['output-root'] ?? join(projectRoot, 'out/packaging/electron'));
 const appRoot = join(output, 'app');
 const renderer = join(appRoot, 'renderer');
 const project = JSON.parse(await readFile(join(projectRoot, 'package.json'), 'utf8'));
 const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
-await rm(appRoot, { recursive: true, force: true });
-await mkdir(appRoot, { recursive: true });
-const result = spawnSync('bun', [join(projectRoot, 'src/clients/workbench/scripts/build.mjs'),
-  '--entry', join(projectRoot, 'src/clients/electron-web/main.ts'), '--outdir', join(output, 'renderer/dist')],
-{ cwd: projectRoot, stdio: 'inherit' });
-if (result.error) throw result.error;
-if (result.status !== 0) throw new Error(`Electron renderer 构建失败：exit=${result.status}`);
-await cp(join(output, 'renderer/dist'), renderer, { recursive: true });
+if (values['prepared-renderer']) {
+  for (const entry of await readdir(appRoot)) {
+    if (entry !== 'renderer') await rm(join(appRoot, entry), { recursive: true, force: true });
+  }
+} else {
+  await rm(appRoot, { recursive: true, force: true });
+  const result = spawnSync('bun', [join(projectRoot, 'src/clients/workbench/scripts/build.mjs'),
+    '--entry', join(projectRoot, 'src/clients/electron-web/main.ts'), '--outdir', renderer],
+  { cwd: projectRoot, stdio: 'inherit' });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`Electron renderer 构建失败：exit=${result.status}`);
+}
 await build({
   absWorkingDir: projectRoot, entryPoints: ['src/clients/electron/main/main.mjs'],
   outfile: join(appRoot, 'main.mjs'), platform: 'node', format: 'esm', target: 'node22',

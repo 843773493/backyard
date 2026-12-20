@@ -1,10 +1,12 @@
-import { createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
+import { availableParallelism } from "node:os";
 import { copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
-import { c as createTar } from "tar";
+import { c as createTar, x as extractTar } from "tar";
 import { inspectComponent, sha256File, verifyComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import {
   COMPONENT_PROTOCOL, componentChannelObject, componentObject, componentTargets, manifestObject, readComponentChannel, readComponentManifest,
@@ -63,7 +65,40 @@ export async function placeFixed(destination, expected, stage) {
   }
 }
 
-export async function buildComponentRelease({ root, output, target, version, commit, reuseFrom }) {
+export async function linkArchive(source, destination) {
+  try {
+    await link(source, destination);
+  } catch (error) {
+    if (error.code !== "EXDEV") throw error;
+    await copyFile(source, destination, constants.COPYFILE_FICLONE);
+  }
+}
+
+export async function readComponentReuse(output, target, reuseFrom) {
+  const root = reuseFrom ?? output;
+  const bytes = await readFile(path.join(root, "manifest.unsigned.json"), "utf8").catch(error => {
+    if (!reuseFrom && error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (bytes === null) return null;
+  const manifest = JSON.parse(bytes);
+  return { root, manifest: readComponentManifest(manifest, target, manifest.version) };
+}
+
+export function componentInputMatch(previous, id, input, componentPath) {
+  if (!input || previous?.manifest.build_inputs?.[id] !== input) return undefined;
+  return previous.manifest.components.find(component =>
+    component.id === id && component.paths.length === 1 && component.paths[0] === componentPath);
+}
+
+export async function materializeBuildComponent(previous, component, root) {
+  // 此入口仅消费本机可信构建的归档。读取归档前核对原构建清单，安装端仍使用原解包验证。
+  const file = path.join(previous.root, component.archive);
+  await verifyComponentArchive(file, component);
+  await extractTar({ file, cwd: root, strict: true, preserveOwner: false, umask: 0 });
+}
+
+export async function buildComponentRelease({ root, output, target, version, commit, reuseFrom, buildInputs = {} }) {
   const runtimeRoot = target === "windows-x64" ? path.join(root, "runtime") : root;
   const { node_runtime: { version: nodeVersion, abi: nodeAbi } } = JSON.parse(
     await readFile(path.join(runtimeRoot, "THIRD_PARTY_LICENSES.json"), "utf8"),
@@ -83,52 +118,85 @@ export async function buildComponentRelease({ root, output, target, version, com
     },
     components: [],
   };
-  // 只读取显式指定的可信本机构建产物，不另存缓存清单或继承旧版发行身份。
-  let previous;
-  if (reuseFrom) {
-    const candidate = JSON.parse(await readFile(path.join(reuseFrom, "manifest.unsigned.json"), "utf8"));
-    previous = readComponentManifest(candidate, target, candidate.version);
-  }
+  const previous = await readComponentReuse(output, target, reuseFrom);
   await mkdir(output, { recursive: true });
   const layout = await componentLayout(root, target);
+  // 组件只用于最终归档时，命中后允许完全不展开这棵树。
+  const prefix = target === "windows-x64" ? "runtime/" : "";
+  for (const [id, ...locations] of runtimeGroups) {
+    for (const location of locations) {
+      const component = componentInputMatch(previous, id, buildInputs[id], prefix + location);
+      if (component && !layout.has(id)) layout.set(id, component.paths);
+    }
+  }
   for (const id of ["application", "python", "python-dependencies", "node", "chromium", "workbench",
     ...(target === "windows-x64" ? ["electron-runtime", "desktop-app"] : [])]) {
     if (!layout.has(id)) throw new Error(`组装结果缺少组件: ${target}/${id}`);
   }
+  const buildSizes = {};
   async function buildArchive([id, paths]) {
-    const { digest, bytes, stats } = await inspectComponent(root, paths, target);
-    const reusable = previous?.components.find((component) =>
-      component.id === id && component.content_sha256 === digest && component.content_bytes === bytes &&
+    const started = performance.now();
+    const candidate = previous?.manifest.components.find(component => component.id === id &&
       component.paths.length === paths.length && component.paths.every((entry, index) => entry === paths[index]));
+    const inputMatch = !!candidate && !!buildInputs[id] && previous.manifest.build_inputs?.[id] === buildInputs[id];
+    const inspected = inputMatch ? null : await inspectComponent(root, paths, target);
+    // POSIX 的尺寸报告沿用原有规则，包含符号链接指向条目的长度。
+    if (target !== "windows-x64" && target !== "windows-npm-x64" &&
+        (id === "python-dependencies" || id === "chromium" || (id === "workbench" && buildInputs.workbench))) {
+      const priorSize = previous?.manifest.build_sizes?.[id];
+      if (inputMatch && Number.isSafeInteger(priorSize) && priorSize >= 0) {
+        buildSizes[id] = priorSize;
+      } else {
+        const { bytes, stats } = inspected ?? await inspectComponent(root, paths, target);
+        let size = bytes;
+        for (const [file, metadata] of stats) {
+          if (metadata.isSymbolicLink()) size += (await stat(file)).size;
+        }
+        buildSizes[id] = size;
+      }
+    }
+    const reusable = inputMatch ||
+      (candidate && candidate.content_sha256 === inspected.digest && candidate.content_bytes === inspected.bytes)
+      ? candidate : undefined;
     if (reusable) {
-      // 清单校验已检查 layout 版本与归档地址；还要核实实际保留下来的压缩字节。
-      const source = path.resolve(reuseFrom, reusable.archive);
+      const source = path.resolve(previous.root, reusable.archive);
       const destination = path.resolve(output, reusable.archive);
       if (source === destination) {
         await verifyComponentArchive(source, reusable);
       } else {
         await placeFixed(destination, reusable.archive_sha256, async (file) => {
-          await copyFile(source, file, constants.COPYFILE_FICLONE);
+          await linkArchive(source, file);
           await verifyComponentArchive(file, reusable);
         });
       }
-      console.log(`[component-archive] 复用 ${id} (${reusable.archive_bytes} bytes)`);
+      console.log(`[component-archive] ${id} ${inputMatch ? "reuse-input" : "reuse-content"} bytes=${reusable.archive_bytes} ms=${Math.round(performance.now() - started)}`);
       return reusable;
     }
+    const { digest, bytes, stats } = inspected;
     const temporary = path.join(output, `${id}.${randomUUID()}.part`);
     try {
+      // node-tar 在 Windows 上用正斜杠查询绝对路径。命中缓存才能沿用已归一为普通文件的元数据。
+      const statCache = path.sep === "\\" ? new Map([...stats].map(([file, metadata]) => [file.replaceAll("\\", "/"), metadata])) : stats;
       const tar = createTar({
-        cwd: root, portable: true, noMtime: true, noDirRecurse: true, strict: true, statCache: stats,
+        cwd: root, portable: true, noMtime: true, noDirRecurse: true, strict: true, statCache,
       }, [...stats.keys()].map((entry) => path.relative(root, entry).split(path.sep).join("/")));
       // tar 自带的 gzip 在调用线程压缩。异步 zlib 可并行处理独立归档。
       const gzip = createGzip({ level: 6 });
       gzip.once("data", (header) => { header[9] = 255; }); // 保持 portable gzip 原有的 OS 标记。
-      await pipeline(tar, gzip, createWriteStream(temporary));
-      const archiveSha = await sha256File(temporary);
+      const hash = createHash("sha256");
+      const digestArchive = new Transform({
+        transform(chunk, _, callback) {
+          hash.update(chunk);
+          callback(null, chunk);
+        },
+      });
+      await pipeline(tar, gzip, digestArchive, createWriteStream(temporary));
+      const archiveSha = hash.digest("hex");
       const archive = componentObject(archiveSha);
       const destination = path.join(output, archive);
       const { size } = await stat(temporary);
       await placeFixed(destination, archiveSha, (file) => link(temporary, file));
+      console.log(`[component-archive] ${id} gzip bytes=${size} ms=${Math.round(performance.now() - started)}`);
       return {
         id, layout: 1, paths, content_sha256: digest, content_bytes: bytes,
         archive, archive_sha256: archiveSha, archive_bytes: size,
@@ -138,18 +206,54 @@ export async function buildComponentRelease({ root, output, target, version, com
     }
   }
   const entries = [...layout];
-  // Windows 归档独立，限制同时读取和压缩的组件数。失败后等本批完成清理，按原顺序写清单。
-  const batchSize = target.startsWith("windows-") ? 2 : 1;
-  for (let offset = 0; offset < entries.length; offset += batchSize) {
-    const results = await Promise.allSettled(entries.slice(offset, offset + batchSize).map(buildArchive));
-    for (const result of results) {
-      if (result.status === "rejected") throw result.reason;
-      manifest.components.push(result.value);
+  // Windows 原生完整组件样本中，八路压缩比四路少约 5 秒。其它目标沿用当前磁盘并发。
+  const concurrency = Math.min(entries.length, availableParallelism(), target.startsWith("windows-") ? 8 : 2);
+  console.log(`[component-archive] target=${target} concurrency=${concurrency}`);
+  let next = 0;
+  let failed = false;
+  const results = await Promise.allSettled(Array.from({ length: concurrency }, async () => {
+    try {
+      while (!failed && next < entries.length) {
+        const index = next++;
+        manifest.components[index] = await buildArchive(entries[index]);
+      }
+    } catch (error) {
+      failed = true;
+      throw error;
     }
-  }
+  }));
+  const failure = results.find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
+  if (Object.keys(buildInputs).length) manifest.build_inputs = buildInputs;
+  if (Object.keys(buildSizes).length) manifest.build_sizes = buildSizes;
   readComponentManifest(manifest, target, version);
   await writeFile(path.join(output, "manifest.unsigned.json"), JSON.stringify(manifest, null, 2) + "\n");
   return manifest;
+}
+
+export async function storeWindowsDesktopComponentCache(release, source, output) {
+  // 前端变化时后台应用和 Electron 运行时可以按内容复用；其它缓存由锁定输入确定。
+  const components = release.components.filter(component =>
+    ["application", "electron-runtime"].includes(component.id) || release.build_inputs?.[component.id]);
+  if (!components.length) return;
+  const manifestFile = path.join(output, "manifest.unsigned.json");
+  const previous = await readComponentReuse(output, release.target);
+  for (const component of components) {
+    const file = path.join(output, component.archive);
+    await placeFixed(file, component.archive_sha256, temporary =>
+      linkArchive(path.join(source, component.archive), temporary));
+  }
+  const temporary = `${manifestFile}.${randomUUID()}.part`;
+  try {
+    await writeFile(temporary, JSON.stringify({ ...release, components }, null, 2) + "\n");
+    await rename(temporary, manifestFile);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  const kept = new Set(components.map(component => component.archive));
+  for (const component of previous?.manifest.components ?? []) {
+    if (!kept.has(component.archive)) await rm(path.join(output, component.archive), { force: true });
+  }
 }
 
 function signedObject(document, key) {
@@ -191,14 +295,14 @@ export async function activateComponentChannel({ destination, target, channel, i
 export async function publishComponentRelease({ source, destination, privateKey, channel }) {
   const key = createPrivateKey(privateKey);
   if (key.asymmetricKeyType !== "ed25519") throw new Error("发行签名需要 Ed25519 私钥");
-  const manifest = JSON.parse(await readFile(path.join(source, "manifest.unsigned.json"), "utf8"));
+  const { build_inputs: _buildInputs, build_sizes: _buildSizes, ...manifest } = JSON.parse(await readFile(path.join(source, "manifest.unsigned.json"), "utf8"));
   readComponentManifest(manifest, manifest.target, manifest.version);
   for (const component of [...manifest.components, ...(manifest.executor ? [manifest.executor] : [])]) {
     const from = path.join(source, component.archive);
     if (await sha256File(from) !== component.archive_sha256 || (await stat(from)).size !== component.archive_bytes) {
       throw new Error(`发行组件不符合清单: ${from}`);
     }
-    await placeFixed(path.join(destination, component.archive), component.archive_sha256, (file) => copyFile(from, file));
+    await placeFixed(path.join(destination, component.archive), component.archive_sha256, (file) => linkArchive(from, file));
   }
   const bytes = signedObject(manifest, key);
   const digest = sha256(bytes);

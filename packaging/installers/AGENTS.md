@@ -13,7 +13,7 @@
 
 # 规范
 
-- 唯一 Windows 模板为 windows.nsi；`windows-package.mjs` 对已组装的程序目录生成组件摘要并调用 NSIS，后台与桌面共用。
+- 唯一 Windows 模板为 windows.nsi；`windows-package.mjs` 编排已组装的程序和组件摘要，后台与桌面共用。桌面离线包将预压缩归档存入 NSIS，随包 Node 调用共用组件解包器。解包及校验完成后进入原生替换事务。
 - 图标读取包内 resources/branding/icon.ico；程序路径按实际安装目录解析。
 - 模板纳入 runtime 构建输入指纹，修改后必须验证实际 NSIS 编译。
 - `windows.nsi` 是唯一替换事务。`windows-processes.nsh` 协调 OS 安装互斥、文件占用检查和退出入口；`windows-lifecycle.mjs` 向当前交互桌面发出退出请求，并检查同一 Home 的安装归属后调用原 Launcher 停止。禁止按名称或端口强杀。

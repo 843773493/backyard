@@ -32,8 +32,9 @@ function hashFiles(root, entries, exclude) {
   return hash.digest("hex");
 }
 
-export function workbenchSourceDigest(root) {
-  return hashFiles(root, sourceRoots,
+export function workbenchSourceDigest(root, withDesktop = false) {
+  const roots = withDesktop ? [...sourceRoots, "src/clients/electron-web/"] : sourceRoots;
+  return hashFiles(root, roots,
     name => ignored.has(name) || name.startsWith(".") || name.endsWith(".tsbuildinfo")
       || /\.test\.[cm]?[jt]sx?$/.test(name));
 }
@@ -45,7 +46,7 @@ export function workbenchAssetsDigest(root) {
 if (import.meta.main) {
   const [root, assets] = process.argv.slice(2);
   const receipt = JSON.parse(readFileSync(path.join(assets, "build-receipt.json"), "utf8"));
-  if (receipt.source_sha256 !== workbenchSourceDigest(root) || receipt.assets_sha256 !== workbenchAssetsDigest(assets)) {
+  if (receipt.source_sha256 !== workbenchSourceDigest(root, receipt.with_desktop === true) || receipt.assets_sha256 !== workbenchAssetsDigest(assets)) {
     throw new Error(`Workbench 预构建制品与当前源码或原构建回执不符: ${assets}`);
   }
   console.log(JSON.stringify(receipt));

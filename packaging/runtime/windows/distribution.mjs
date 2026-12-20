@@ -66,7 +66,7 @@ function writeStandaloneLauncherScripts(packageRoot, edition) {
 function stageStandalonePackage({ projectRoot, runtimePackageRoot, launcherPackageRoot, packageRoot, stageRoot, run, edition }) {
   const runtimeRoot = path.join(packageRoot, "runtime");
   const launcherRoot = path.join(packageRoot, "launcher");
-  cpSync(runtimePackageRoot, runtimeRoot, { recursive: true });
+  if (runtimePackageRoot !== runtimeRoot) cpSync(runtimePackageRoot, runtimeRoot, { recursive: true });
 
   const npmManifest = JSON.parse(
     readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"),
@@ -115,6 +115,7 @@ function buildWindowsLauncher({ projectRoot, stageRoot, run, edition }) {
     "-mconsole",
     "-O2",
     "-s",
+    "-Wl,--no-insert-timestamp",
     `-DBOXTEAM_PRODUCT_NAME=L${JSON.stringify(edition.name)}`,
     path.join(projectRoot, "packaging", "runtime", "windows", "launcher.c"),
     iconResource,

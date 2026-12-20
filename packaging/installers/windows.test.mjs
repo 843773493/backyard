@@ -53,7 +53,7 @@ static int shortcut_arguments(const wchar_t *kind) {
   WCHAR path[MAX_PATH], args[256];
   if (FAILED(SHGetFolderPathW(NULL,desktop ? CSIDL_DESKTOPDIRECTORY : CSIDL_PROGRAMS,
                               NULL,SHGFP_TYPE_CURRENT,path))) return 20;
-  wcscat(path,desktop ? L"\\BoxTeam.lnk" : L"\\BoxTeam\\BoxTeam.lnk");
+  wcscat(path,L"\\BoxTeam.lnk");
   if (FAILED(CoInitialize(NULL))) return 21;
   IShellLinkW *link=NULL;
   IPersistFile *file=NULL;

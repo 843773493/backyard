@@ -116,7 +116,7 @@ function removeSourcePackageLinuxExtensionsAndRejectOthers(sitePackagesRoot) {
   }
 }
 
-export function installWindowsPythonDependencies({ pythonExecutable, outputRoot, runtimePackageRoot, crossBuild, run }) {
+export async function installWindowsPythonDependencies({ pythonExecutable, outputRoot, runtimePackageRoot, crossBuild, run, reuseSitePackages }) {
   run("bun", ["scripts/plugins/prepare-product-sdk.mjs", "--check", "python"]);
   const requirementsPath = path.join(outputRoot, "requirements.locked.txt");
   const sdkRequirements = path.join(outputRoot, "sdk-requirements.locked.txt");
@@ -162,13 +162,8 @@ export function installWindowsPythonDependencies({ pythonExecutable, outputRoot,
     removeSourcePackageLinuxExtensionsAndRejectOthers(sitePackagesRoot);
     return;
   }
-  const installArguments = [
-      "pip",
-      "install",
-      "--python",
-      pythonExecutable,
-      "--requirements",
-      requirementsPath,
-  ];
-  run("uv", installArguments);
+  if (await reuseSitePackages?.(requirementsPath)) return;
+  run("uv", ["pip", "install", "--python", pythonExecutable,
+    "--target", path.join(runtimePackageRoot, "python", "Lib", "site-packages"),
+    "--require-hashes", "--requirements", requirementsPath]);
 }

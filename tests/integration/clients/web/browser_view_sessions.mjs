@@ -379,6 +379,8 @@ async function verifyUnreadReplies(pageB) {
   await expect(sound).toBeChecked();
   await sound.click();
   await expect(sound).not.toBeChecked();
+  await pageA.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeModalEditor"));
+  await expect(settings).toBeHidden();
   await pageB.context().grantPermissions(["notifications"], { origin: new URL(baseUrl).origin });
 
   const responseReady = pageB.waitForResponse(response => new URL(response.url()).pathname === notificationSessionPath

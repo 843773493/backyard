@@ -1,11 +1,25 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 if (process.isMainFrame) {
-  contextBridge.exposeInMainWorld('boxteamWindowControls', {
-    /** @param {string} active @param {string} inactive */
-    setSymbolColors(active, inactive) {
-      ipcRenderer.send('boxteam:window-control-colors', active, inactive);
+  if (process.platform === 'win32') {
+    contextBridge.exposeInMainWorld('boxteamWindowControls', {
+      /** @param {string} active @param {string} inactive */
+      setSymbolColors(active, inactive) {
+        ipcRenderer.send('boxteam:window-control-colors', active, inactive);
+      },
+    });
+  }
+  contextBridge.exposeInMainWorld('boxteamThreadAttention', {
+    /** @param {number} count @param {string} description */
+    setUnreadSessions(count, description) {
+      ipcRenderer.send('boxteam:unread-session-badge', count, description);
     },
+    ...(process.argv.includes('--boxteam-unread-notifications') ? {
+      /** @param {string} title @param {string} body @param {boolean} sound */
+      notifyUnreadSession(title, body, sound) {
+        ipcRenderer.send('boxteam:unread-session-notification', title, body, sound);
+      },
+    } : {}),
   });
   if (process.argv.includes('--boxteam-managed-updates')) {
     const channel = 'boxteam:installed-update';

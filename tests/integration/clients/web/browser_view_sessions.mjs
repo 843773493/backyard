@@ -362,10 +362,24 @@ async function verifyUnreadReplies(pageB) {
     await expect(notificationBadge(page)).toHaveCount(0);
     await expect(page.locator(selector)).toHaveCount(0);
   }
+  assert.deepEqual(await pageA.evaluate(() => globalThis.taskbarBadgeUpdates), []);
+  assert.deepEqual(await pageA.evaluate(() => globalThis.desktopReplyNotifications), []);
+  assert.deepEqual(await pageB.evaluate(() => globalThis.browserReplyNotifications), []);
   assert.ok(!requests.some(({ method, path }) => (path === notificationSessionPath || path.startsWith(`${notificationSessionPath}/`))
     && (path !== notificationMessagesPath || method !== "POST")),
     "未打开的会话不应随工作区活动事件读取详情或历史");
   unreadReadProof.unopenedEventId = event.event_id;
+
+  // A 使用桌面桥接的 Profile；B 保持浏览器默认设置并取得站点通知权限。
+  await pageA.evaluate(async () => { await globalThis.workbench.commands.executeCommand("workbench.action.openSettings"); });
+  const settings = pageA.locator(".settings-editor.boxteam-settings:visible");
+  await settings.locator(".settings-toc-container").getByText("通知", { exact: true }).click();
+  const sound = settings.getByRole("checkbox", { name: "播放通知声音", exact: true });
+  await expect(settings.getByRole("checkbox", { name: "显示新回复通知", exact: true })).toBeChecked();
+  await expect(sound).toBeChecked();
+  await sound.click();
+  await expect(sound).not.toBeChecked();
+  await pageB.context().grantPermissions(["notifications"], { origin: new URL(baseUrl).origin });
 
   const responseReady = pageB.waitForResponse(response => new URL(response.url()).pathname === notificationSessionPath
     && response.request().method() === "GET" && response.request().headers()["x-boxteam-workspace-id"] === workspaceId
@@ -393,12 +407,24 @@ async function verifyUnreadReplies(pageB) {
     await expect(page.locator(threadSelector).getByTestId("composer-input")).toBeVisible();
     await expect(page.getByRole("tab", { name: notificationTitle, exact: true })).toHaveAttribute("aria-selected", "false");
   }
-  await completeNotificationJob(pageB, "已打开但在后台的测试消息");
-  for (const page of [pageA, pageB]) {
-    await expect(notificationBadge(page)).toBeVisible({ timeout: 30_000 });
-    await expect(notificationRow(page)).toHaveAttribute("aria-description", "有新回复");
-    await expect(page.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true })).toBeVisible();
+  // Headless Chromium 中只模拟窗口可见性，消息和浏览器通知仍走真实入口。
+  await pageB.evaluate(() => { Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" }); });
+  try {
+    await completeNotificationJob(pageB, "已打开但在后台的测试消息");
+    for (const page of [pageA, pageB]) {
+      await expect(notificationBadge(page)).toBeVisible({ timeout: 30_000 });
+      await expect(notificationRow(page)).toHaveAttribute("aria-description", "有新回复");
+      await expect(page.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true })).toBeVisible();
+    }
+    const desktop = () => pageA.evaluate(() => globalThis.desktopReplyNotifications);
+    const browser = () => pageB.evaluate(() => globalThis.browserReplyNotifications);
+    await expect.poll(desktop).toEqual([{ title: "有新回复", body: notificationTitle, sound: false }]);
+    await expect.poll(browser).toEqual([{ title: "有新回复", body: notificationTitle, silent: false }]);
+    unreadReadProof.delivery = { browserVisibility: "emulated-hidden", desktop: await desktop(), browser: await browser() };
+  } finally {
+    await pageB.evaluate(() => { delete document.visibilityState; });
   }
+  assert.deepEqual(await pageA.evaluate(() => globalThis.taskbarBadgeUpdates), [1]);
   await pageB.bringToFront();
   await expect(notificationBadge(pageB)).toBeVisible();
   await assertUnreadSearch(pageB);
@@ -407,7 +433,14 @@ async function verifyUnreadReplies(pageB) {
   await expect(notificationBadge(pageB)).toHaveCount(0);
   await expect(pageB.getByRole("tab", { name: notificationTitle, exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(notificationBadge(pageA)).toBeVisible();
-  await expect(pageA.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true })).toBeVisible();
+  const unreadTabA = pageA.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true });
+  await expect(unreadTabA).toBeVisible();
+  assert.deepEqual(await pageA.evaluate(() => globalThis.taskbarBadgeUpdates), [1]);
+  await pageA.bringToFront();
+  await expect(unreadTabA).toBeVisible();
+  await unreadTabA.click();
+  await expect(notificationBadge(pageA)).toHaveCount(0);
+  await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([1, 0]);
 }
 
 async function verifyBrowserViews(contextA, contextB, threadA) {
@@ -467,8 +500,29 @@ try {
   scope.addCleanup("视图 Chromium", () => browser.close());
   const contextA = await browser.newContext({ viewport: { width: 1440, height: 700 } });
   scope.addCleanup("浏览器 A", () => contextA.close());
+  await contextA.addInitScript(() => {
+    globalThis.taskbarBadgeUpdates = [];
+    globalThis.desktopReplyNotifications = [];
+    globalThis.boxteamThreadAttention = {
+      setUnreadSessions: count => globalThis.taskbarBadgeUpdates.push(count),
+      notifyUnreadSession: (title, body, sound) => globalThis.desktopReplyNotifications.push({ title, body, sound }),
+    };
+  });
   const contextB = await browser.newContext({ viewport: { width: 1440, height: 700 } });
   scope.addCleanup("浏览器 B", () => contextB.close());
+  await contextB.addInitScript(() => {
+    globalThis.browserReplyNotifications = [];
+    // 保留浏览器原生构造行为，只记录 Workbench 交给浏览器的公开参数。
+    const Notification = globalThis.Notification;
+    if (!Notification) return;
+    globalThis.Notification = new Proxy(Notification, {
+      construct(target, [title, options]) {
+        const notification = new target(title, options);
+        globalThis.browserReplyNotifications.push({ title, body: options.body, silent: options.silent });
+        return notification;
+      },
+    });
+  });
   pageA = await contextA.newPage();
   observe(pageA, "A");
   await initialize(pageA);

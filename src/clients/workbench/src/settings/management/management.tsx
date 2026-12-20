@@ -36,6 +36,7 @@ import { isAppearanceSection, settingsCategories, type ManagementPage, type Sett
 import { settingsSourceScope } from '../sources/sourceOwner.js';
 import { CompactionPolicyCatalog } from '../models/compactionPolicyCatalog.js';
 import { AppearanceSettingsPage } from './appearanceSettings.js';
+import { ReplyNotificationSettings } from '../../notifications/replyNotificationSettings.js';
 import { captureAppearanceReadingState, type AppearanceReadingState } from './appearanceReadingState.js';
 import { auxiliaryWindowSettings } from './auxiliaryWindowSettings.js';
 import { networkSettings } from './networkSettings.js';
@@ -48,9 +49,9 @@ import catalogStyles from '../models/compactionPolicyCatalog.css?text';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { connections: 'connections', credentials: 'connections', appearance: 'client', updates: 'updates', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
+const pageCategory = { connections: 'connections', credentials: 'connections', appearance: 'client', notifications: 'client', updates: 'updates', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
 const pageTitle = { connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
-  appearance: 'settings.client.appearance', updates: 'settings.updateSource.title',
+  appearance: 'settings.client.appearance', notifications: 'settings.notifications.title', updates: 'settings.updateSource.title',
   channels: 'channels.title', network: 'settings.category.network', auxiliaryWindows: 'workbench.auxiliaryWindows.title',
   maintenance: 'settings.maintenance.title' } as const;
 
@@ -132,7 +133,7 @@ export class SettingsManagementView extends Disposable {
       this.lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
       this._register(this.lifetime.token.onCancellationRequested(() => {
         this.channelObservation?.controller.abort();
-        if (this.page !== 'updates') this.hide();
+        if (this.page !== 'updates' && this.page !== 'notifications') this.hide();
         this.toolbar.setActions([]);
       }));
       this.updateActions(); this.render();
@@ -159,7 +160,8 @@ export class SettingsManagementView extends Disposable {
     const localConnections = category === 'connections' && source?.location.gateway_id === workspaceContext.getSnapshot().gatewayId;
     const defaultPage = preservePage ? previousPage : localConnections ? 'connections' : undefined;
     this.page = searching ? undefined : category === 'updates' ? 'updates'
-      : category === 'client' ? (isAppearanceSection(request.settingsSection) ? 'appearance' : undefined)
+      : category === 'client' ? (request.settingsSection === 'notifications' ? 'notifications'
+        : isAppearanceSection(request.settingsSection) ? 'appearance' : undefined)
       : category === 'network' || category === 'auxiliaryWindows' ? (source ? category : undefined)
       : request.managementPage ?? (restored ? restored.page ?? undefined : defaultPage);
     this.restoreAppearance = this.page === 'appearance' ? restored?.appearance : undefined;
@@ -234,7 +236,7 @@ export class SettingsManagementView extends Disposable {
         if (this.page === 'connections' && this.surface.focus('.gateway-connection-editor')) return;
         this.dialog = this.page === 'credentials' ? 'external-device' : 'ssh'; this.render();
       }));
-    if (this.page && this.page !== 'appearance' && this.page !== 'updates') {
+    if (this.page && !['appearance', 'notifications', 'updates'].includes(this.page)) {
       secondary.push(action('settings.management.refresh', t('gateway.common.refresh'), 'refresh', async () => {
         try { if (this.page === 'connections') await this.updateWorkspaceDirectory(); }
         finally { this.revision++; this.render(); }
@@ -292,7 +294,7 @@ export class SettingsManagementView extends Disposable {
   }
 
   private render(): void {
-    if (this.page !== 'updates' && (!this.lifetime || this.lifetime.signal.aborted)) return;
+    if (this.page !== 'updates' && this.page !== 'notifications' && (!this.lifetime || this.lifetime.signal.aborted)) return;
     const location = this.source?.location;
     const catalogTarget = compactionCatalogTarget(this.source, this.request, this.page);
     const inlineCatalog = catalogTarget !== undefined;
@@ -311,6 +313,10 @@ export class SettingsManagementView extends Disposable {
     if (!this.page) { this.surface.render(null); return; }
     if (this.page === 'updates') {
       this.surface.render(<UpdateSourceSettings />);
+      return;
+    }
+    if (this.page === 'notifications') {
+      this.surface.render(<ReplyNotificationSettings configuration={this.configuration} notifications={this.notifications} />);
       return;
     }
     if (this.page === 'network') {

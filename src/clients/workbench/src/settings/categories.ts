@@ -5,7 +5,7 @@ import { updateBridge } from '../host/code-oss/installedUpdateBridge.js';
 export type SettingsScope = 'gateway' | 'backend' | 'workspace';
 export const agentSharedGroups = ['tooling', 'mcp', 'resources'] as const;
 export type AgentSharedGroup = typeof agentSharedGroups[number];
-export const clientSettingsSections = ['appearance', 'commonlyUsed', 'editorAll'] as const;
+export const clientSettingsSections = ['appearance', 'notifications', 'commonlyUsed', 'editorAll'] as const;
 export const isAppearanceSection = (section?: string) => section === undefined || section === 'appearance';
 const categories = [
   { id: 'client', icon: 'color-mode', label: 'settings.category.client', scopes: [], groups: [] },
@@ -47,7 +47,8 @@ export function settingsSections(category: typeof settingsCategories[number]): r
 
 export function settingsGroupLabel(id: string): string {
   const labels: Record<string, string> = {
-    appearance: 'settings.client.appearance', commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all',
+    appearance: 'settings.client.appearance', notifications: 'settings.notifications.title',
+    commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all',
     tooling: 'settings.editor.groupTools', mcp: 'settings.editor.groupMcp', resources: 'settings.editor.groupResources',
     agents: 'settings.editor.groupAgents', default_agent: 'settings.editor.groupDefaultAgent', workspaces: 'settings.editor.groupConnections',
     logging: 'settings.editor.groupLogging', telemetry: 'settings.editor.groupTelemetry', statistics: 'settings.editor.groupStatistics',

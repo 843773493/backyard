@@ -11,9 +11,9 @@ import { ThreadCatalog } from './threadCatalog.js';
 // 未读是当前工作台中已打开的 Thread 的阅读态，不写会话、磁盘或后端。
 const unread = new Map<string, string>();
 const running = new Map<string, string>();
-const pending = new Set<string>();
 const changed = new Emitter<void>();
 const activityChanged = new Emitter<void>();
+const sessionBecameUnread = new Emitter<string>();
 const catalogs = new Map<string, ThreadCatalog>();
 let activity: { unread: ReadonlySet<string>; running: ReadonlySet<string> } = {
   unread: new Set(), running: new Set(),
@@ -41,6 +41,7 @@ const tabKeyPrefix = 'boxteam-thread-key-';
 
 export const threadAttention = {
   onDidChange: changed.event,
+  onDidSessionBecomeUnread: sessionBecameUnread.event,
   subscribe(listener: () => void): () => void {
     const registration = activityChanged.event(listener);
     return () => registration.dispose();
@@ -88,7 +89,6 @@ export const threadAttention = {
     return { hasChildren, unread: unread.has(key), running: running.has(key), descendantUnread, descendantRunning };
   },
   acknowledge(key: string): void {
-    pending.delete(key);
     if (unread.delete(key)) publishUnread();
   },
   tabKeyClass: (key: string) => tabKeyPrefix + encodeURIComponent(key),
@@ -106,6 +106,7 @@ export const threadAttention = {
     const workspaceKey = gatewayWorkspaceKey(owner);
     const sessionKey = sessionScopeKey(workspaceKey, owner.sessionId);
     const requestKey = workspaceRequestKey(owner);
+    let hasNewOutput = false;
     let stop: (() => void) | undefined;
     const sync = () => {
       if (readWorkspaceObservationState(workspaceKey).paused) {
@@ -117,12 +118,16 @@ export const threadAttention = {
         workspaceRequestKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId,
       }, {
         newOutput: () => {
-          if (!isFocused() && !unread.has(key)) pending.add(key);
+          hasNewOutput = true;
         },
         settled: () => {
-          if (!pending.delete(key)) return;
+          const producedOutput = hasNewOutput;
+          hasNewOutput = false;
+          if (!producedOutput || isFocused() || unread.has(key)) return;
+          const firstUnread = !activity.unread.has(sessionKey);
           unread.set(key, sessionKey);
           publishUnread();
+          if (firstUnread) sessionBecameUnread.fire(key);
         },
         failure: onError,
       });

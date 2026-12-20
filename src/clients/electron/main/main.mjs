@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { createWorkbenchServer } from '../../workbench/scripts/server.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { installedUpdates } from './installed-updates.mjs';
+import { attachThreadAttention } from './thread-attention.mjs';
 import { readWindowsInstalledHome, readWindowsTrial, waitForWindowsUpdateCommit } from '../../../../packages/launcher/src/configuration/windows-trial.mjs';
 import { verifyInstalledWorkspace } from '../../../../packages/launcher/src/gateway/product-readiness.mjs';
 import { reportWindowsDesktopQuit, stopInstalledWindowsLauncher } from '../../../../packaging/installers/windows-lifecycle.mjs';
@@ -63,6 +64,12 @@ mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName(edition.name);
+if (process.platform === 'linux') app.setDesktopName(`${edition.npmPackage}-desktop.desktop`);
+const windowsAppId = `BoxTeam.${edition.id}`;
+if (trayMode) {
+  app.setAppUserModelId(windowsAppId);
+  app.setToastActivatorCLSID(edition.windowsToastActivator);
+}
 
 const primaryInstance = app.requestSingleInstanceLock({ trayOnly, showOnLaunch, quitToken });
 if (primaryInstance && quitToken && update?.desktopQuitReceipt) {
@@ -253,13 +260,18 @@ async function start() {
   });
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) showClient(); });
   const webPreferences = { partition: 'persist:boxteam', nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false };
+  const taskbarBadge = process.platform === 'win32' || process.platform === 'linux';
+  const replyNotifications = trayMode || process.platform === 'linux';
   /** @type {Electron.BrowserWindowConstructorOptions} */
-  const workbenchChrome = process.platform === 'win32' ? {
+  const workbenchChrome = {
     // 共享工作台通过 Window Controls Overlay 自行预留按钮空间。
-    titleBarStyle: 'hidden', titleBarOverlay: { height: 35 },
-    webPreferences: { ...webPreferences, preload: join(app.getAppPath(), 'window-controls.cjs'),
-      additionalArguments: updates ? ['--boxteam-managed-updates'] : [] },
-  } : {};
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { height: 35 } } : {}),
+    ...(taskbarBadge ? { webPreferences: { ...webPreferences, preload: join(app.getAppPath(), 'window-controls.cjs'),
+      additionalArguments: [
+        ...(updates ? ['--boxteam-managed-updates'] : []),
+        ...(replyNotifications ? ['--boxteam-unread-notifications'] : []),
+      ] } } : {}),
+  };
 
   /** @param {BrowserWindow} window @param {string} navigationOrigin @param {boolean} workbench */
   function attachWindow(window, navigationOrigin, workbench) {
@@ -382,12 +394,28 @@ async function start() {
     });
   }
   const workbenchUrl = `${origin}/`;
+  let notificationShortcutReady = false;
+  function prepareNotification() {
+    if (notificationShortcutReady) return true;
+    // Electron 使用同一个开始菜单快捷方式注册 Toast；保留安装版的启动参数。
+    const shortcut = join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs', `${edition.name}.lnk`);
+    notificationShortcutReady = shell.writeShortcutLink(shortcut, 'create', {
+      target: process.execPath,
+      cwd: dirname(process.execPath),
+      args: '--installed-tray --show-client',
+      appUserModelId: windowsAppId,
+      toastActivatorClsid: edition.windowsToastActivator,
+    });
+    if (!notificationShortcutReady) console.error('登记 Windows 新回复通知失败', shortcut);
+    return notificationShortcutReady;
+  }
   function createWorkbenchWindow() {
     const window = new BrowserWindow({ webPreferences, ...workbenchChrome, width: 1440, height: 960, title: 'BoxTeam', icon,
       show: !trialPending });
     mainWindow = window;
     window.on('closed', () => { mainWindow = null; });
     attachWindow(window, origin, true);
+    if (taskbarBadge) attachThreadAttention(window, origin, icon, trayMode ? prepareNotification : undefined, () => showClient());
     return window;
   }
   showClient = () => {

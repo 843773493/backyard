@@ -8,7 +8,7 @@ export function readWindowsTrial(root: string, token?: string): {
   receipt: string;
   desktopQuitReceipt?: boolean;
 } | null;
-export function clearCommittedWindowsDownload(
+export function waitForWindowsUpdateCommit(
   root: string, trial: NonNullable<ReturnType<typeof readWindowsTrial>>, signal?: AbortSignal,
-): Promise<void>;
+): Promise<string | null>;
 export function readWindowsInstalledHome(root: string): string | null;

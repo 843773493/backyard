@@ -100,8 +100,16 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
       const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
       source = replaceOnce(source, 'if (isWeb) {\n\t\t\treturn; // Electron only',
         'if (isWeb && !hasInstalledUpdates()) {\n\t\t\treturn;');
+      source = replaceOnce(source, 'if (!ACTIONABLE_STATES.includes(this.state.type) && !DETAILED_STATES.includes(this.state.type)) {',
+        'if (!installedUpdateDetails(this.state)?.backgroundError && !DETAILED_STATES.includes(this.state.type)) {');
+      source = replaceOnce(source, 'if (this.tooltipVisible || !await this.hostService.hadLastFocus()) {',
+        `const onlySync = this.tooltipVisible || !await this.hostService.hadLastFocus();
+        const backgroundError = installedUpdateDetails(this.state)?.backgroundError === true;
+        if (onlySync) {`);
       source = replaceOnce(source, 'this.context.set(this.tooltipVisible || ACTIONABLE_STATES.includes(this.state.type));',
-        'this.context.set(this.tooltipVisible || (hasInstalledUpdates() ? DETAILED_STATES : ACTIONABLE_STATES).includes(this.state.type));');
+        'this.context.set(this.tooltipVisible || backgroundError || (hasInstalledUpdates() ? DETAILED_STATES : ACTIONABLE_STATES).includes(this.state.type));');
+      source = replaceOnce(source, 'showTooltip = !!this.state.error;',
+        'context = backgroundError;\n\t\t\t\tshowTooltip = !!this.state.error && !backgroundError;');
       source = replaceOnce(source, 'private async runAction() {\n\t\tlet commandId:',
         'private async runAction() {\n\t\tif (hasInstalledUpdates()) {\n\t\t\tthis.showTooltip(true);\n\t\t\treturn;\n\t\t}\n\t\tlet commandId:');
       source = replaceOnce(source, 'case StateType.Downloading:\n\t\t\tcase StateType.Updating:',
@@ -112,7 +120,7 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
       case StateType.Updating:`);
       source = replaceOnce(source, `label.textContent = localize('updateIndicator.installing', "Installing...");`,
         `label.textContent = hasInstalledUpdates() ? localize('boxteamPreparingUpdate', "Preparing Update…") : localize('updateIndicator.installing', "Installing...");`);
-      return `import { hasInstalledUpdates } from ${service};\n` + source;
+      return `import { hasInstalledUpdates, installedUpdateDetails } from ${service};\n` + source;
     }
     case updateContribution: {
       const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));

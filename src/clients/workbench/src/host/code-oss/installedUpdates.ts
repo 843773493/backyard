@@ -14,6 +14,7 @@ interface PreparationDetails {
   reused?: number;
   error?: string;
   preparing?: boolean;
+  backgroundError?: boolean;
 }
 
 export function installedUpdateDetails(state: State): PreparationDetails | undefined {
@@ -23,7 +24,9 @@ export function installedUpdateDetails(state: State): PreparationDetails | undef
 function toWorkbenchState(value: InstalledUpdateState): State {
   const release = 'release' in value ? { version: value.release.commit, productVersion: value.release.version } : undefined;
   switch (value.phase) {
-    case 'idle': return State.Idle(UpdateType.Setup, value.error);
+    case 'idle': return Object.assign(State.Idle(UpdateType.Setup, value.error), {
+      boxteamPreparation: { backgroundError: value.backgroundError },
+    });
     case 'checking': return State.CheckingForUpdates(true);
     case 'cancelling': return State.Cancelling;
     case 'available': return Object.assign(State.AvailableForDownload(release!), {

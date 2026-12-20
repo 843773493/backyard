@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { build } from "esbuild";
-import { clearCommittedWindowsDownload } from "../../packages/launcher/src/configuration/windows-trial.mjs";
+import { waitForWindowsUpdateCommit } from "../../packages/launcher/src/configuration/windows-trial.mjs";
 
 const python = path.resolve(".venv/bin/python");
 const output = path.resolve("out/tests/packaging/installers/windows-apply-update");
@@ -160,13 +160,13 @@ def main():
     const abandoned = path.join(updates, randomUUID(), "receipt-plan.json");
     write(abandoned, "未结算事务");
     const blocked = new AbortController();
-    const pendingClean = clearCommittedWindowsDownload(root, trial, blocked.signal);
+    const pendingCommit = waitForWindowsUpdateCommit(root, trial, blocked.signal);
     blocked.abort();
-    await expect(pendingClean).rejects.toThrow();
+    await expect(pendingCommit).rejects.toThrow();
     expect(existsSync(archive)).toBe(true);
 
     expect(run("rollback-keeps-cached-archives", "rollback").status).toBe(0);
-    await clearCommittedWindowsDownload(root, trial);
+    expect(await waitForWindowsUpdateCommit(root, trial)).toBeNull();
     expect(existsSync(archive)).toBe(true);
     const oldSettled = path.join(updates, randomUUID(), "committed");
     write(oldSettled, "{}");
@@ -175,9 +175,11 @@ def main():
     expect(existsSync(oldSettled)).toBe(false);
     expect(existsSync(abandoned)).toBe(true);
 
+    const committed = waitForWindowsUpdateCommit(root, trial);
     expect(run("commit-releases-owned-download", "commit").status).toBe(0);
-    await clearCommittedWindowsDownload(root, trial);
-    expect(existsSync(archive)).toBe(false);
+    expect(await committed).toBe(path.dirname(archive));
+    await expect(waitForWindowsUpdateCommit(root, { ...trial, to: "0.0.0" })).rejects.toThrow("事务归属变化");
+    expect(existsSync(archive)).toBe(true);
     expect(existsSync(offline)).toBe(true);
     expect(existsSync(abandoned)).toBe(true);
   },

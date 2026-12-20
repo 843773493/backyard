@@ -13,7 +13,7 @@ const execute = promisify(execFile);
 /**
  * @typedef {{ version: string, commit: string, bytes: number }} UpdateRelease
  * @typedef {{ received: number, planned: number, reused: number }} DownloadProgress
- * @typedef {{ phase: "idle", error?: string } |
+ * @typedef {{ phase: "idle", error?: string, backgroundError?: boolean } |
  *   { phase: "checking" | "cancelling" } |
  *   { phase: "available" | "preparing" | "ready" | "restarting", release: UpdateRelease, error?: string } |
  *   { phase: "downloading", release: UpdateRelease, progress?: DownloadProgress, started: number }} InstalledUpdateState
@@ -76,7 +76,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     if (changingSource || (previous.phase !== "idle" &&
         !(automatic && (previous.phase === "available" || previous.phase === "ready")))) return false;
     if (!userInstall) {
-      publish({ phase: "idle", error: "在线更新需要当前用户的安装登记。旧的系统级安装请先卸载旧程序，保留 Home，再用完整安装包按用户安装。" });
+      publish({ phase: "idle", error: "在线更新需要当前用户的安装登记。旧的系统级安装请先卸载旧程序，保留 Home，再用完整安装包按用户安装。", backgroundError: automatic });
       return false;
     }
     const controller = new AbortController();
@@ -102,7 +102,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
         plan = undefined;
         staged = undefined;
         publish(result.status === "current" ? { phase: "idle" } :
-          { phase: "idle", error: "当前安装需要先用完整离线安装包建立在线更新基线。" });
+          { phase: "idle", error: "当前安装需要先用完整离线安装包建立在线更新基线。", backgroundError: automatic });
       }
       return result.status === "current";
     } catch (error) {
@@ -113,7 +113,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
       } else {
         plan = undefined;
         staged = undefined;
-        publish({ phase: "idle", error: detail });
+        publish(detail === undefined ? { phase: "idle" } : { phase: "idle", error: detail, backgroundError: automatic });
       }
     } finally {
       operation = undefined;
@@ -144,7 +144,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     }
   }
 
-  async function download() {
+  async function download(automatic = false) {
     if (changingSource || !plan || state.phase !== "available") return;
     const { release } = state;
     const controller = new AbortController();
@@ -170,7 +170,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     } catch (error) {
       publish(controller.signal.aborted
         ? { phase: "available", release }
-        : { phase: "idle", error: String(error) });
+        : { phase: "idle", error: String(error), backgroundError: automatic });
     } finally {
       operation = undefined;
     }
@@ -243,7 +243,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     if (process.env.BOXTEAM_AUTO_UPDATE === "0") return () => {};
     const stop = scheduleComponentUpdate(async () => {
       await check(true);
-      if (state.phase === "available") await download();
+      if (state.phase === "available") await download(true);
     }, { onError: error => console.error("Windows 后台检查更新失败", error) });
     return () => {
       stop();

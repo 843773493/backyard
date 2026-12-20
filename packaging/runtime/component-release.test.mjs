@@ -542,6 +542,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     const actions = [];
     const preparing = Promise.withResolvers();
     const allowPreparation = Promise.withResolvers();
+    let rejectPreparation = false;
     const legacy = installedUpdates({
       installRoot: root, boxteamHome: path.join(workspace, "desktop-home"), userInstall: false,
       getWindow: () => null, tray: { isDestroyed: () => true }, dialog: {},
@@ -561,14 +562,15 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
         expect(command).toBe('--request-component-update');
         expect(JSON.parse(await readFile(descriptor, 'utf8')).manifest).toBeTruthy();
         actions.push(mode);
-        if (mode === '--prepare') {
+        if (mode === '--prepare' && !rejectPreparation) {
           preparing.resolve();
           await allowPreparation.promise;
           return { stdout: '', stderr: '' };
         }
         const runRoot = path.join(root, '.boxteam-updates', path.basename(descriptor).slice(5, -5));
         await mkdir(runRoot, { recursive: true });
-        await writeFile(path.join(runRoot, 'error.txt'), '准备后原安装已变化');
+        await writeFile(path.join(runRoot, 'error.txt'),
+          mode === '--prepare' ? '只读升级预检失败' : '准备后原安装已变化');
         throw new Error('原生引导程序拒绝切换');
       },
     });
@@ -578,7 +580,9 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     const disposeAuxiliary = updates.observe(state => auxiliaryStates.push(state));
     await trust(wrong);
     await updates.check();
-    expect(updates.state.error).toContain("发行签名无效");
+    expect(updates.state).toMatchObject({ phase: "idle", error: expect.stringContaining("发行签名无效"), backgroundError: false });
+    await updates.check(true);
+    expect(updates.state).toMatchObject({ phase: "idle", error: expect.stringContaining("发行签名无效"), backgroundError: true });
     await trust(published.publicKey);
     await writeFile(record, installation.replace(`version=${newer.version}`, "version=0.0.61"));
     const beforeOlderChannel = requests.length;
@@ -646,6 +650,10 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     expect(updates.state.phase).toBe("ready");
     expect(JSON.parse(await readFile(acceptedFile, "utf8"))).toEqual(accepted);
     expect(await updates.setSource(null)).toEqual({ defaultUrl: server.url.href, sourceUrl: null });
+    rejectPreparation = true;
+    await updates.check(true);
+    await updates.download(true);
+    expect(updates.state).toMatchObject({ phase: 'idle', error: expect.stringContaining('只读升级预检失败'), backgroundError: true });
     expect(auxiliaryStates).toEqual(mainStates);
     disposeAuxiliary();
     disposeMain();

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { processIsAlive } from "../instance-lock.mjs";
@@ -41,10 +41,10 @@ export function readWindowsTrial(root, token) {
   return record;
 }
 
-/** 由成功试启动的桌面以 Home 所属用户身份清理，只消费安装器已提交的事务。 */
-export async function clearCommittedWindowsDownload(root, trial, signal = AbortSignal.timeout(300_000)) {
+/** 等待安装器提交同一事务，并返回该事务可清理的下载目录。 */
+export async function waitForWindowsUpdateCommit(root, trial, signal = AbortSignal.timeout(300_000)) {
   if (!/^[a-f\d-]{36}$/.test(trial.id) || !/^[a-f\d]{64}$/.test(trial.indexDigest)) {
-    throw new Error("Windows 更新清理缺少已验证的事务或计划身份");
+    throw new Error("等待 Windows 更新提交缺少已验证的事务或计划身份");
   }
   const runRoot = path.join(root, ".boxteam-updates", trial.id);
   while (true) {
@@ -61,10 +61,11 @@ export async function clearCommittedWindowsDownload(root, trial, signal = AbortS
     if (error.code !== "ENOENT") throw error;
     return null;
   });
-  if (record === null) return;
+  if (record === null) return null;
   const owner = JSON.parse(record);
-  if (owner.id !== trial.id || owner.indexDigest !== trial.indexDigest || owner.boxteamHome !== trial.boxteamHome) {
-    throw new Error("Windows 更新清理的事务归属变化");
+  if (owner.id !== trial.id || owner.to !== trial.to ||
+      owner.indexDigest !== trial.indexDigest || owner.boxteamHome !== trial.boxteamHome) {
+    throw new Error("Windows 更新提交回执的事务归属变化");
   }
-  await rm(path.join(trial.boxteamHome, "installations", "windows-update", trial.indexDigest), { recursive: true, force: true });
+  return path.join(trial.boxteamHome, "installations", "windows-update", trial.indexDigest);
 }

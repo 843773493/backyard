@@ -23,7 +23,7 @@ export function installedUpdateDetails(state: State): PreparationDetails | undef
 function toWorkbenchState(value: InstalledUpdateState): State {
   const release = 'release' in value ? { version: value.release.commit, productVersion: value.release.version } : undefined;
   switch (value.phase) {
-    case 'idle': return State.Idle(UpdateType.Setup, value.error, value.current);
+    case 'idle': return State.Idle(UpdateType.Setup, value.error);
     case 'checking': return State.CheckingForUpdates(true);
     case 'cancelling': return State.Cancelling;
     case 'available': return Object.assign(State.AvailableForDownload(release!), {
@@ -68,7 +68,10 @@ export class InstalledUpdateService extends Disposable implements IUpdateService
   }
 
   async checkForUpdates(explicit: boolean): Promise<void> {
-    if (explicit) await this.bridge.check();
+    if (explicit && await this.bridge.check()) {
+      // 只向发起检查的窗口交付一次提示，共享快照继续表示空闲。
+      this.updates.fire(State.Idle(UpdateType.Setup, undefined, true));
+    }
   }
   async downloadUpdate(explicit: boolean): Promise<void> {
     if (explicit) await this.bridge.download();

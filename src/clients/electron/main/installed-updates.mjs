@@ -13,7 +13,7 @@ const execute = promisify(execFile);
 /**
  * @typedef {{ version: string, commit: string, bytes: number }} UpdateRelease
  * @typedef {{ received: number, planned: number, reused: number }} DownloadProgress
- * @typedef {{ phase: "idle", current?: boolean, error?: string } |
+ * @typedef {{ phase: "idle", error?: string } |
  *   { phase: "checking" | "cancelling" } |
  *   { phase: "available" | "preparing" | "ready" | "restarting", release: UpdateRelease, error?: string } |
  *   { phase: "downloading", release: UpdateRelease, progress?: DownloadProgress, started: number }} InstalledUpdateState
@@ -74,10 +74,10 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
   async function check(automatic = false) {
     const previous = state;
     if (changingSource || (previous.phase !== "idle" &&
-        !(automatic && (previous.phase === "available" || previous.phase === "ready")))) return;
+        !(automatic && (previous.phase === "available" || previous.phase === "ready")))) return false;
     if (!userInstall) {
       publish({ phase: "idle", error: "在线更新需要当前用户的安装登记。旧的系统级安装请先卸载旧程序，保留 Home，再用完整安装包按用户安装。" });
-      return;
+      return false;
     }
     const controller = new AbortController();
     operation = controller;
@@ -91,7 +91,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
         if (previous.phase === "ready" && plan?.index.digest === result.index.digest &&
             plan.installed.generation === result.installed.generation) {
           publish({ ...previous, error: undefined });
-          return;
+          return false;
         }
         plan = result;
         staged = undefined;
@@ -101,9 +101,10 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
       } else {
         plan = undefined;
         staged = undefined;
-        publish(result.status === "current" ? { phase: "idle", current: true } :
+        publish(result.status === "current" ? { phase: "idle" } :
           { phase: "idle", error: "当前安装需要先用完整离线安装包建立在线更新基线。" });
       }
+      return result.status === "current";
     } catch (error) {
       const detail = controller.signal.aborted ? undefined : String(error);
       if ((previous.phase === "ready" || previous.phase === "available") &&
@@ -117,6 +118,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     } finally {
       operation = undefined;
     }
+    return false;
   }
 
   /** @param {NonNullable<typeof staged>} candidate @param {"--prepare" | "--restart" | "--when-idle"} mode */
@@ -142,7 +144,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     }
   }
 
-  async function download(automatic = false) {
+  async function download() {
     if (changingSource || !plan || state.phase !== "available") return;
     const { release } = state;
     const controller = new AbortController();
@@ -172,7 +174,6 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     } finally {
       operation = undefined;
     }
-    if (!automatic || getWindow()) void showReady().catch(error => dialog.showErrorBox('无法显示更新提醒', String(error)));
   }
 
   async function restart(whenIdle = false) {
@@ -242,7 +243,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     if (process.env.BOXTEAM_AUTO_UPDATE === "0") return () => {};
     const stop = scheduleComponentUpdate(async () => {
       await check(true);
-      if (state.phase === "available") await download(true);
+      if (state.phase === "available") await download();
     }, { onError: error => console.error("Windows 后台检查更新失败", error) });
     return () => {
       stop();
@@ -251,7 +252,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
   }
 
   async function fromTray() {
-    if (state.phase === "idle") await check();
+    const noUpdate = state.phase === "idle" && await check();
     const current = state;
     if (current.phase === "checking" || current.phase === "downloading") {
       const running = operation;
@@ -275,7 +276,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
       }
     } else if (current.phase === "ready") {
       await showReady();
-    } else if (current.phase === "idle" && (current.error || current.current)) {
+    } else if (current.phase === "idle" && (current.error || noUpdate)) {
       await dialog.showMessageBox({
         type: current.error ? "error" : "info", title: "BoxTeam 更新", message: current.error ?? "当前没有可用更新。",
       });

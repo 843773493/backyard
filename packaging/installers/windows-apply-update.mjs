@@ -78,6 +78,7 @@ async function updateRequest(descriptorPath) {
   }
   const descriptor = path.resolve(descriptorPath);
   const cache = path.dirname(descriptor);
+  const id = /^plan-([a-f\d-]{36})\.part$/.exec(path.basename(descriptor))?.[1];
   const boxteamHome = path.resolve(cache, "../../../");
   const registeredHome = readWindowsInstalledHome(root);
   if (!registeredHome || path.relative(registeredHome, boxteamHome) !== '' ||

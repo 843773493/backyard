@@ -7,7 +7,7 @@ export interface InstalledUpdateSource {
 
 interface InstalledUpdateBridge {
   state(): Promise<InstalledUpdateState>;
-  check(): Promise<void>;
+  check(): Promise<boolean>;
   download(): Promise<void>;
   restart(): Promise<void>;
   cancel(): Promise<void>;

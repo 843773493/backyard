@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+from contextlib import AsyncExitStack
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
 
 from app.api import resources as resource_api_module
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import MountedWorkspace
+from app.schemas.internal_v2.execution_control import ThreadExecutionControlRequest
+from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.workspace_resources import owner as owner_module
 from app.services.business.workspace_resources.owner import ResourceConflict
+from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -42,13 +51,100 @@ async def test_session_stop_preserves_resource_and_thread_association(
         resource = await (owner.create_terminal(**arguments) if kind == "terminal"
                           else owner.create_browser(**arguments, url="about:blank"))
         resource_id = resource["resource_id"]
-        result = await container.session_stop_service.stop(session_id)
-        assert result.status == "stopped"
+        thread_id = container.session_catalog.resolver.main_thread_id(session_id)
+        result = await container.session_stop_service.control_execution(
+            session_id, thread_id, ThreadExecutionControlRequest(action="stop", expected_execution_id=None),
+        )
+        assert result.state == "idle"
         stopped = await owner.get_resource(resource_id)
         assert stopped["status"] in {"terminated", "closed", "stopped", "exited"}
         assert stopped["reconciliation_status"] == "verified"
         assert stopped["thread_associations"] == resource["thread_associations"]
         assert (await container.session_service.get(session_id)).session_id == session_id
+
+
+@pytest.mark.parametrize("kind", ["terminal", "browser"])
+async def test_session_stop_revokes_only_its_shared_resource_connections(
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
+    resource_owner_mount: MountedWorkspace, resource_api, kind: str,
+) -> None:
+    _client, root, _run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, session_id, _context):
+        owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
+        peer = await container.session_service.create(SessionCreateRequest(title="共享资源的另一会话"))
+        thread_id = container.session_catalog.resolver.main_thread_id(session_id)
+        peer_thread_id = container.session_catalog.resolver.main_thread_id(peer.session_id)
+        arguments = {"session_id": session_id, "retention_scope": "workspace",
+                     "holder_id": "request:shared-create", "operation_id": "shared-create"}
+        resource = await (owner.create_terminal(**arguments) if kind == "terminal"
+                          else owner.create_browser(**arguments, url="about:blank"))
+        resource_id = str(resource["resource_id"])
+        resource = await owner.command(
+            resource_id, action="attach", expected_revision=resource["owner_revision"],
+            thread=ThreadRef(peer.session_id, peer_thread_id),
+            holder_id="request:shared-attach", operation_id="shared-attach",
+        )
+
+        async def receive(socket, expected: str):
+            while True:
+                raw = await socket.recv()
+                if isinstance(raw, str):
+                    message = json.loads(raw)
+                    assert message["type"] != "error", message
+                    if message["type"] == expected:
+                        return message
+
+        async with resource_api(container, kind) as client, AsyncExitStack() as sockets, asyncio.timeout(20):
+            connections = []
+            for sid, tid in ((session_id, thread_id), (peer.session_id, peer_thread_id)):
+                response = await client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={
+                    "expected_revision": resource["owner_revision"], "thread": {"session_id": sid, "thread_id": tid},
+                })
+                assert response.status_code == 200, response.text
+                grant = response.json()["data"]
+                service = grant["service"]
+                query = urlencode({
+                    "workspace_id": service["workspace_id"], "package_version": service["package_version"],
+                    "token": get_gateway_local_token(), "target_gateway_id": service["gateway_id"],
+                })
+                gateway = os.environ["BOXTEAM_GATEWAY_URL"].replace("http://", "ws://", 1)
+                url = (f"{gateway}/api/gateway/service-plugins/{service['package_id']}/{service['plugin_id']}"
+                       f"/instances/{service['instance_id']}/services/socket/{kind}?{query}")
+                socket = await sockets.enter_async_context(connect(url, proxy=None))
+                id_key = "terminalId" if kind == "terminal" else "browserId"
+                attach = {"type": "attach", id_key: resource_id, "grantToken": grant["grant_token"]}
+                if kind == "terminal":
+                    attach.update(cols=100, rows=30)
+                await socket.send(json.dumps(attach))
+                await receive(socket, "attached")
+                connections.append(socket)
+            stopped_socket, peer_socket = connections
+            result = await container.session_stop_service.control_execution(
+                session_id, thread_id, ThreadExecutionControlRequest(action="stop", expected_execution_id=None),
+            )
+            assert result.state == "idle"
+            with pytest.raises(ConnectionClosed):
+                while True:
+                    await stopped_socket.recv()
+            assert stopped_socket.close_code == 4009
+
+            kept = await owner.get_resource(resource_id)
+            assert kept["status"] == "running" and kept["reconciliation_status"] == "verified"
+            assert kept["thread_associations"] == [{"session_id": peer.session_id, "thread_id": peer_thread_id}]
+            identity = "os_pid" if kind == "terminal" else "runtime_generation"
+            assert resource[identity] is not None and kept[identity] == resource[identity]
+            denied = await client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={
+                "expected_revision": kept["owner_revision"],
+                "thread": {"session_id": session_id, "thread_id": thread_id},
+            })
+            assert denied.status_code == 409, denied.text
+            if kind == "terminal":
+                await peer_socket.send(json.dumps({"type": "resize", "cols": 103, "rows": 31}))
+                while (await owner._transport.get_resource(resource_id))["cols"] != 103:
+                    await asyncio.sleep(0.05)
+            else:
+                await peer_socket.send(json.dumps({"type": "readClipboard", "browserId": resource_id}))
+                await receive(peer_socket, "clipboardText")
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])

@@ -9,12 +9,14 @@ export const TOOL_TIMEOUT_MS = 10000;
 export const DEFAULT_OPERATION_DRAIN_TIMEOUT_MS = 5000;
 
 // 同一预算内复核原集合的新执行句柄；只结束等待，原执行和失败仍由发起方处理。
-export async function drainBrowserExecutions(executions, timeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS) {
+export async function drainBrowserExecutions(pendingExecutions, timeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS) {
   let timer;
   const timeout = new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs, false); });
   try {
-    while (executions.size > 0) {
-      if (!await Promise.race([Promise.allSettled([...executions]).then(() => true), timeout])) return false;
+    let batch = pendingExecutions();
+    while (batch.length > 0) {
+      if (!await Promise.race([Promise.allSettled(batch).then(() => true), timeout])) return false;
+      batch = pendingExecutions();
     }
     return true;
   } finally {

@@ -40,13 +40,13 @@ server/
 
 Manager的`browsersById`以`browser_id`定位`BrowserSession`资源实例，包含仍保留的非运行记录；不按聊天Session或Thread索引。`/health`的`browser_count`直接读取该Map大小，与列表条目数量同义；它不是活跃Chromium或context数量。健康计数不生成、排序各资源的展示快照，运行时和治理器诊断仍由各自owner提供。
 
-操作与授权有两种独立版本：队列的 `operationRevision` 是排队时分配的操作序号，对外为 `operation_revision`，不表示完成顺序；`transportOwnerRevision` 是接纳操作时冻结的传输授权版本，从 Manager 的一次性 grant 传到连接、Session 和队列，异步操作前后均与当前 owner 版本比较。公开传输 API 沿用 `owner_revision`，Session 状态沿用 `transport_owner_revision`；内部不要用无修饰的 `revision` 混指这两种事实。
+队列的 `operationRevision` 是排队时分配的操作序号，对外为 `operation_revision`。异步操作前后核对 `transportOwnerRevision`。普通请求使用接纳时的版本，WebSocket 操作使用其原连接 grant。范围撤权时仅 owner 确认保留的连接 grant 推进版本。公开传输 API 沿用 `owner_revision`，Session 状态沿用 `transport_owner_revision`。
 
 Chromium 实例代际统一用 `chromiumInstanceGeneration`：由运行时池在每次成功启动后递增，同实例的 context 共用；Manager 和 Session 的 `handleChromiumDisconnect` 只处理匹配的实例。它不是资源稳定 ID、传输授权版本或操作序号，池重建也不接续历史计数。公开状态 `runtime_generation` 和池诊断 `generation` 表达同一观察事实，不能单独作为跨重启身份。
 
 Manager 的 `BrowserTransportGrant` 只保存一次连接所需的授权影子：稳定 `browserId`、冻结的 `transportOwnerRevision`、不透明领域关联和 `expiresAtUnixMs`。过期时刻统一使用 Unix 毫秒，与 Terminal 保持同一口径；公开 `expires_at` 仍为 ISO，30 秒有效期是持续时长，不能混作绝对时刻。内部标签页、运行时代际和业务会话 ID 不替代浏览器资源 ID。
 
-普通同步owner版本先撤销旧连接与grant，冻结原队列的已接纳集合并持久化新版本，再核排空结果；与关闭共用默认5秒预算。超时明确返回`browser_owner_revision_drain_timeout`/408，原操作和运行时仍保留，新版本不回退，也不宣称旧副作用停止；原操作最终结束时仍按冻结授权拒绝旧结果，同版本重试只等待原集合，不重放动作。该等待预算不覆盖持久化阻塞、Python首次恢复gate或整个operation期限。
+同步 owner 版本时废止旧版未消费 grant。全量撤权关闭所有连接并等待队列排空。`retained_associations` 指定保留关联时更新这些连接的授权，只关闭其余连接并等待被撤权连接的操作，保持原页面和录制。默认等待预算为 5 秒。超时返回 `browser_owner_revision_drain_timeout`（408），保留原操作和新版本，旧授权的迟到结果仍被拒绝。同版本核实沿用原操作，不重放动作。该预算不覆盖持久化阻塞、Python 首次恢复 gate 或整个操作期限。
 
 管理stop/delete的版本推进必须显式传入`for_stop=true`：先撤销旧连接/grant、关闭新操作准入并持久化新版本，此准备步骤不等待原执行；随后由原close链释放context再排空同一队列并核实终态，避免原脚本等待context关闭时互相等待。准备写盘失败保持准入关闭并传播原错误，不发布停止成功。普通恢复、attach/detach及grant同步均显式传false并保留原排空语义；内部HTTP缺少boolean意图直接拒绝，不增加旧协议fallback。
 

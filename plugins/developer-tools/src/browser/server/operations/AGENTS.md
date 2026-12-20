@@ -14,7 +14,7 @@ operations/
 
 先区分业务操作与传输：Session通过操作队列安排动作并提供页面状态，连接入口用移动调度器合并尚未执行的连续移动。动作函数处理DOM或CDP，不拥有WebSocket封包、ACK、Chromium启动或持久化目录。队列通过注入的Session调用状态发布和保存，不另建Session状态或存储owner。
 
-队列的`browserSession`是执行动作的BrowserSession资源宿主，不是聊天Session或传输授权身份。`serialOperationTail`只串联排队操作；`acceptedOperationExecutions`记录未结束的执行句柄，包含尚未开始的串行请求、并发请求、工具超时后仍执行的原脚本及页面恢复。多个句柄可以属于同一操作，集合大小不是业务操作数。`drain(timeoutMs)`以默认5秒的单次预算等待原集合，每批settle后继续复核后来登记的句柄，预算不重置；true表示集合已空，false仅表示等待超时。调用方必须据此决定失败，不能假报取消、清除原Promise或重发动作。关闭与版本撤销复用本入口，不另建计数轮询或无限等待链；拒绝新操作仍由宿主的关闭准入负责，串行尾部不表示全部并发动作结束。
+队列的 `browserSession` 是执行动作的 BrowserSession 资源宿主。`serialOperationTail` 串联排队操作。`acceptedOperationExecutions` 记录未结束的执行句柄及其 WebSocket grant（有原连接时），包含串行请求、并发请求、工具超时后仍执行的原脚本及页面恢复。多个句柄可属于同一操作。关闭和撤权共用 `drain()`。范围撤权只等待旧授权连接的操作，完整关闭等待全部句柄。每批结算后复核新登记的句柄，默认 5 秒预算不重置。返回 `false` 表示等待超时，原执行继续由队列持有。新操作准入归资源宿主。
 
 指针移动调度器的`pendingPointerMove`仅保存尚未交给回调的最新事件；`drainPromise`表示整轮排空何时结束，供后续键盘/点击等操作等待，不是页面活动标记。`supersededMoveCount`只累计待处理事件被替换的次数，不表示动作执行次数。`close()`丢弃待处理事件并拒绝后续输入，已经交给回调的动作仍由其原owner结束；关闭不等于取消该动作。
 

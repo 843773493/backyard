@@ -147,7 +147,7 @@ export function registerBrowserSocket(server, { plugin, manager, workspaceId, wo
       browser.assertTransport(client);
       const operation = {
         actor: `user:${client.participantId}`, action, visible,
-        transportOwnerRevision: browser.transports.get(client).transportOwnerRevision,
+        transportGrant: browser.transports.get(client),
       };
       const generation = message.runtimeGeneration;
       const targetId = message.targetTabId;
@@ -182,7 +182,7 @@ export function registerBrowserSocket(server, { plugin, manager, workspaceId, wo
         browser.on("state", onState);
         browser.on("participant-pointer", onParticipantPointer);
         const output = await browser.runInteractiveOperation({
-          actor: `user:${client.participantId}`, action: "attach", transportOwnerRevision: grant.transportOwnerRevision,
+          actor: `user:${client.participantId}`, action: "attach", transportGrant: grant,
         }, () => browser.attachClient(client, url.searchParams.get("tab_id"), url.searchParams.get("runtime_generation")));
         browser.assertTransport(client);
         client.sendJson({ type: "attached", browserId: browser.id, state: connectionState(output) });

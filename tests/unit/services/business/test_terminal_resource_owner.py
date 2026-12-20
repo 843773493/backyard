@@ -264,7 +264,7 @@ async def test_unknown_delete_retains_discoverable_record_and_no_false_success(
     rid = str(resource["resource_id"])
     await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
     terminal_owner.transport.fail_delete = True
-    with pytest.raises(ConnectionError, match="丢失回执") as raised:
+    with pytest.raises(ConnectionError, match="丢失回执"):
         await terminal_owner.command(rid, action="delete", expected_revision=2)
     result = (await terminal_owner.owner.list_resources())[0]
     assert result["reconciliation_status"] == "unknown"
@@ -273,8 +273,14 @@ async def test_unknown_delete_retains_discoverable_record_and_no_false_success(
         "ConnectionError: 操作回执不可核实 (errno=None)；"
         "请查看工作区外部资源服务日志中的详细错误"
     )
-    assert "删除请求发送后丢失回执" in caplog.text
-    assert any(record.exc_info and record.exc_info[1] is raised.value for record in caplog.records)
+    diagnostic, = [
+        record for record in caplog.records
+        if "stage=resource_operation_unknown" in record.getMessage()
+    ]
+    assert f"kind=terminal resource_id={rid}" in diagnostic.getMessage()
+    assert "ConnectionError: 删除请求发送后丢失回执" in diagnostic.getMessage()
+    assert "in delete_resource" in diagnostic.getMessage()
+    assert diagnostic.exc_info is None
     pending, = terminal_owner.leases.leases_for_resource(rid)
     assert pending.status == "reconcile_required"
     assert (pending.turn_stream_id, pending.operation_id) == ("request:owner-command", "owner-command")
@@ -502,7 +508,7 @@ async def test_lost_transport_grant_receipt_is_discoverable_unknown(terminal_own
     discovered = await terminal_owner.owner.list_resources(thread_id=THREAD_A)
     assert discovered[0]["resource_id"] == rid
     assert discovered[0]["reconciliation_status"] == "unknown"
-    assert discovered[0]["available_actions"] == ["stop"]
+    assert discovered[0]["available_actions"] == ["stop", "terminal-appearance"]
 
 
 @pytest.mark.asyncio
@@ -581,7 +587,7 @@ async def test_new_management_stop_settles_old_operation_only_with_current_verif
     terminal_owner.restart()
     current = await terminal_owner.owner.get_resource(rid)
     assert current["reconciliation_status"] == "reconcile_required"
-    assert current["available_actions"] == ["stop"]
+    assert current["available_actions"] == ["stop", "terminal-appearance"]
     calls = []
 
     async def stop(resource_id: str, *, reason: str | None = None) -> dict[str, object]:

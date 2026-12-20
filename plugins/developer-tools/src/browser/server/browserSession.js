@@ -1897,16 +1897,23 @@ export class BrowserSession extends EventEmitter {
     }
   }
 
-  async syncOwnerRevision(transportOwnerRevision) {
+  async syncOwnerRevision(transportOwnerRevision, retained = null) {
     if (!Number.isSafeInteger(transportOwnerRevision) || transportOwnerRevision < this.transportOwnerRevision) {
       throw new Error("Browser 传输 owner revision 过期或无效");
     }
     if (transportOwnerRevision !== this.transportOwnerRevision) {
       this.transportOwnerRevision = transportOwnerRevision;
       this.record.transport_owner_revision = transportOwnerRevision;
-      for (const client of this.transports.keys()) client.close(4009, "browser owner changed");
-      this.transports.clear();
+      for (const [client, grant] of this.transports) {
+        if (retained?.has(grant.association)) {
+          grant.transportOwnerRevision = transportOwnerRevision;
+        } else {
+          this.transports.delete(client);
+          client.close(4009, "browser owner changed");
+        }
+      }
       this.record.updated_at = nowIso();
+      if (retained !== null) return;
       await this.finishRecording({ reason: "authorization_changed" });
       for (const entry of this.pageEntries.values()) {
         const preview = entry.htmlPreview;
@@ -1949,13 +1956,13 @@ export class BrowserSession extends EventEmitter {
     this.assertReconciled();
   }
 
-  async enqueueOperation({ actor, action, visible = true, activity, transportOwnerRevision = this.transportOwnerRevision }, callback) {
-    return await this.operationQueue.enqueue({ actor, action, visible, activity, transportOwnerRevision }, callback);
+  async enqueueOperation({ actor, action, visible = true, activity, transportOwnerRevision = this.transportOwnerRevision, transportGrant }, callback) {
+    return await this.operationQueue.enqueue({ actor, action, visible, activity, transportOwnerRevision, transportGrant }, callback);
   }
 
-  async runInteractiveOperation({ actor, action, activity, transportOwnerRevision = this.transportOwnerRevision }, callback) {
+  async runInteractiveOperation({ actor, action, activity, transportOwnerRevision = this.transportOwnerRevision, transportGrant }, callback) {
     return await this.operationQueue.runConcurrent(
-      { actor, action, activity, transportOwnerRevision, visible: false, interactive: true }, callback,
+      { actor, action, activity, transportOwnerRevision, transportGrant, visible: false, interactive: true }, callback,
     );
   }
 

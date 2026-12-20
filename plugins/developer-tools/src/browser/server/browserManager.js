@@ -392,15 +392,17 @@ export class BrowserManager {
   async syncOwnerRevision(id, transportOwnerRevision, {
     operationDrainTimeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS,
     forStop = false,
+    retainedAssociations = null,
   } = {}) {
     const session = this.get(id);
-    await session.syncOwnerRevision(transportOwnerRevision);
+    const retained = !forStop && retainedAssociations?.length ? new Set(retainedAssociations) : null;
+    await session.syncOwnerRevision(transportOwnerRevision, retained);
     for (const [token, grant] of this.transportGrants) {
       if (grant.browserId === id && grant.transportOwnerRevision !== transportOwnerRevision) this.transportGrants.delete(token);
     }
     // 停止准入后先确认撤权落盘，原执行须由close释放context后沿原队列核实。
     if (forStop) session.closingRequested = true;
-    const draining = forStop ? null : session.operationQueue.drain(operationDrainTimeoutMs);
+    const draining = forStop ? null : session.operationQueue.drain(operationDrainTimeoutMs, retained !== null);
     // 旧授权立即撤销并先持久化新版本；排空失败不回退版本，也不销毁原操作。
     await this.persist();
     if (draining && !await draining) {
@@ -718,7 +720,7 @@ export class BrowserManager {
       : new AggregateError([...shutdownFailures, error], "Browser Manager关闭包含维护与资源错误", { cause: error });
     const drainDeadline = performance.now() + operationDrainTimeoutMs;
     this.shutdownStage = "creations";
-    if (!await drainBrowserExecutions(this.pendingCreations, Math.max(0, drainDeadline - performance.now()))) {
+    if (!await drainBrowserExecutions(() => [...this.pendingCreations], Math.max(0, drainDeadline - performance.now()))) {
       const error = new Error(`Browser 创建尚未结束，不能关闭共享运行时: workspace_id=${this.workspaceId}, pending=${this.pendingCreations.size}`);
       error.code = "browser_shutdown_creation_drain_timeout";
       throw withShutdownFailures(error);

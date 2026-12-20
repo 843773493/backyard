@@ -692,14 +692,6 @@ class WorkspaceResourceOwner:
                 record.thread_associations = []
             return await self._stop_or_delete(record, delete=delete, reason=reason, lease_id=acquired_lease_id)
 
-    async def _sync_owner_revision(
-        self, record: OwnedResourceRecord, *, for_stop: bool,
-        retained_associations: list[str | None] | None,
-    ) -> None:
-        await self._transport.sync_owner_revision(
-            record.resource_id, record.owner_revision, for_stop=for_stop,
-        )
-
     async def _advance_revision(
         self, record: OwnedResourceRecord, *, for_stop: bool = False,
         retained_associations: list[str | None] | None = None,
@@ -708,8 +700,9 @@ class WorkspaceResourceOwner:
         record.updated_at = self._now()
         try:
             await self._store.save(record)
-            await self._sync_owner_revision(
-                record, for_stop=for_stop, retained_associations=retained_associations,
+            await self._transport.sync_owner_revision(
+                record.resource_id, record.owner_revision, for_stop=for_stop,
+                retained_associations=retained_associations,
             )
         except BaseException:
             saved = self._store.get(record.resource_id)
@@ -803,11 +796,22 @@ class WorkspaceResourceOwner:
         tasks: list[asyncio.Task[None]] = []
         failure: BaseException | None = None
 
-        async def release(record: OwnedResourceRecord) -> None:
+        def matches_record(record: OwnedResourceRecord) -> bool:
+            return (
+                any(matches(ref) for ref in record.thread_associations)
+                or (record.retention_scope == "thread" and record.source_thread is not None and matches(record.source_thread))
+            )
+
+        def stops_resource(record: OwnedResourceRecord) -> bool:
+            if record.retention_scope == "thread" or action == "delete":
+                return True
+            return action == "stop" and all(matches(ref) for ref in record.thread_associations)
+
+        async def release(record: OwnedResourceRecord, stopping: bool) -> None:
             try:
                 if record.status == "deleted" and record.reconciliation_status == "verified":
                     return
-                if action != "release" or record.retention_scope == "thread":
+                if stopping:
                     await self._stop_record(
                         record, delete=action == "delete" or action == "release", thread=None,
                         holder_id=holder_id, operation_id=operation_id,
@@ -817,12 +821,11 @@ class WorkspaceResourceOwner:
                         self._management_lease(record, None, holder_id, operation_id) as lease_id,
                         resource_operation_dispatch(self, record, lease_id, operation=None),
                     ):
+                        remaining = [ref for ref in record.thread_associations if not matches(ref)]
                         await self._advance_revision(record, retained_associations=[
-                            None, *(f"{ref.session_id}/{ref.thread_id}" for ref in record.thread_associations if not matches(ref)),
+                            None, *(f"{ref.session_id}/{ref.thread_id}" for ref in remaining),
                         ])
-                        record.thread_associations = [
-                            ref for ref in record.thread_associations if not matches(ref)
-                        ]
+                        record.thread_associations = remaining
                         record.updated_at = self._now()
                         await self._store.save(record)
             finally:
@@ -839,15 +842,12 @@ class WorkspaceResourceOwner:
                     record
                     for record in self._store.all()
                     if (record.status != "deleted" or record.reconciliation_status != "verified")
-                    and (
-                        any(matches(ref) for ref in record.thread_associations)
-                        or (record.retention_scope == "thread" and record.source_thread is not None and matches(record.source_thread))
-                    )
+                    and matches_record(record)
                 ]
                 # 需要销毁的资源在停止链按 for_stop 恢复，不能先等待依赖停止的旧操作。
                 await self.recover(
                     record.resource_id for record in affected
-                    if action == "release" and record.retention_scope == "workspace"
+                    if not stops_resource(record)
                 )
                 # 先核原终态；仍未知的停止交给同一管理链，网络观察不持有其它资源锁。
                 for record in affected:
@@ -861,10 +861,10 @@ class WorkspaceResourceOwner:
                     lock = self._resource_lock(resource_id)
                     await lock.acquire()
                     locked[resource_id] = lock
-                affected = [self._require_owned_resource_record(record.resource_id) for record in affected]
+                current_records = [self._require_owned_resource_record(record.resource_id) for record in affected]
+                cleanup = [(record, stops_resource(record)) for record in current_records if matches_record(record)]
                 # 从全量preflight到任务接管之间不让出事件循环，避免新lease插入。
-                for record in affected:
-                    stopping = action != "release" or record.retention_scope == "thread"
+                for record, stopping in cleanup:
                     if not stopping:
                         self._verified(record)
                     if action == "delete" and any(not matches(ref) for ref in record.thread_associations):
@@ -879,7 +879,7 @@ class WorkspaceResourceOwner:
                         raise ResourceConflict(
                             f"Thread 释放仍有未结清 外部资源 operation: {record.resource_id}"
                         )
-                tasks = [asyncio.create_task(release(record)) for record in affected]
+                tasks = [asyncio.create_task(release(record, stopping)) for record, stopping in cleanup]
                 if tasks:
                     # 等待者保留原取消；各资源结果统一在排空后收集。
                     await asyncio.wait(tasks)

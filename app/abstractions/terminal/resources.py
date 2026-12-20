@@ -79,12 +79,6 @@ class TerminalTransport(ResourceTransport, Protocol):
         """单次 Terminal 请求的传输总预算。"""
         ...
 
-    async def sync_owner_revision(
-        self, resource_id: str, owner_revision: int, *, for_stop: bool,
-        retained_associations: list[str | None] | None = None,
-    ) -> None: ...
-
-
     def changes(self) -> AsyncIterator[ResourceChanges]:
         """连接就绪及资源状态改变时通知；正文仍从原 owner 读取。"""
         ...

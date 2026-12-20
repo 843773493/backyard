@@ -29,7 +29,7 @@ from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 
 
-@pytest.mark.parametrize("scenario", ["async_user_questions", "composer_status_notices"])
+@pytest.mark.parametrize("scenario", ["async_user_questions", "composer_status_notices", "composer_stop_session"])
 async def test_composer_status_through_real_workbench(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request, scenario):
     await run_composer_status(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request, scenario)
 
@@ -45,12 +45,14 @@ async def run_composer_status(chat_backend, chat_backend_boxteam_home, chat_loop
     assert chromium, "需要真实 Chromium"
     result_path = context.artifacts_dir / "browser-result.json"
     timeout_seconds = 320 if scenario == "composer_status_notices" else 150
+    script = "async_user_questions" if scenario == "composer_stop_session" else scenario
+    scenario_env = {"BOXTEAM_BROWSER_STOP_SESSION_CDP_PORT": str(ports.port(21))} if scenario == "composer_stop_session" else {}
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", str(timeout_seconds), "--",
-               "node", f"tests/integration/clients/web/{scenario}.mjs"]
+               "node", f"tests/integration/clients/web/{script}.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root, capture_output=True, text=True, timeout=timeout_seconds + 15, check=False,
-                env={**os.environ, **temporary, **replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+                env={**os.environ, **temporary, **replay.environment, **scenario_env, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}", "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
                     "BOXTEAM_BROWSER_BACKEND_URL": backend_url,
                     "BOXTEAM_MESSAGE_STREAM_RETIREMENT_TEST": str(int(retirement)),
@@ -65,6 +67,10 @@ async def run_composer_status(chat_backend, chat_backend_boxteam_home, chat_loop
     actual = json.loads(result_path.read_text())
     assert actual["phase"] == "complete" and actual["pageErrors"] == []
     if retirement:
+        return actual
+    if scenario == "composer_stop_session":
+        assert actual["idleSessionStop"]["requestId"]
+        assert actual["preservedPendingStop"]["requestId"] and actual["preservedPendingStop"]["messageId"]
         return actual
     if scenario == "composer_status_notices":
         assert len(actual["warm"]) == 20

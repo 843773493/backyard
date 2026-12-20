@@ -183,9 +183,13 @@ class BrowserPluginClient:
         )
         return self._normalize_browser_record_envelope(delete_receipt)
 
-    async def sync_owner_revision(self, browser_id: str, owner_revision: int, *, for_stop: bool) -> None:
+    async def sync_owner_revision(
+        self, browser_id: str, owner_revision: int, *, for_stop: bool,
+        retained_associations: list[str | None] | None = None,
+    ) -> None:
         data = await self._request_data("POST", f"/api/browsers/{browser_id}/owner-revision",
-                                        {"owner_revision": owner_revision, "for_stop": for_stop})
+                                        {"owner_revision": owner_revision, "for_stop": for_stop,
+                                         "retained_associations": retained_associations})
         browser = self._normalize_browser_record(data)
         if (
             browser["browser_id"] != browser_id or browser["workspace_id"] != self._workspace_id

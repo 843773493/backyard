@@ -299,6 +299,8 @@ class _RolloutPathLock:
         self._condition = threading.Condition()
         self._queue: deque[_RolloutLockWaiter] = deque()
         self._holders: dict[_RolloutLockOwner, _RolloutLockHold] = {}
+        self._migration_started: float | None = None
+        self._migration_seconds = 0.0
 
     def _reenter(
         self, owner: _RolloutLockOwner, *, path: Path, exclusive: bool,
@@ -337,9 +339,25 @@ class _RolloutPathLock:
             self._queue.remove(ticket)
         self._notify()
 
-    @staticmethod
-    def _remaining(*, path: Path, exclusive: bool, deadline: float, timeout: float) -> float:
-        remaining = deadline - time.monotonic()
+    @contextmanager
+    def migration(self) -> Iterator[None]:
+        # 仅暂停同路径进程内等待的计时；跨进程锁仍使用原有超时。
+        with self._condition:
+            started = self._migration_started = time.monotonic()
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._migration_seconds += time.monotonic() - started
+                self._migration_started = None
+                self._notify()
+
+    def _wait_clock(self) -> float:
+        now = self._migration_started if self._migration_started is not None else time.monotonic()
+        return now - self._migration_seconds
+
+    def _remaining(self, *, path: Path, exclusive: bool, deadline: float, timeout: float) -> float:
+        remaining = deadline - self._wait_clock()
         if remaining <= 0:
             label = "进程内写锁" if exclusive else "文件锁"
             raise _storage_failure(path, TimeoutError(f"rollout {label}获取超时 timeout_seconds={timeout:g}"), "local_admission", artifact="rollout_lock")
@@ -360,12 +378,13 @@ class _RolloutPathLock:
 
     def acquire(
         self, *, owner: _RolloutLockOwner, path: Path, exclusive: bool,
-        deadline: float, timeout: float,
-    ) -> _RolloutLockHold:
+        timeout: float,
+    ) -> tuple[_RolloutLockHold, float]:
         with self._condition:
             held = self._reenter(owner, path=path, exclusive=exclusive)
             if held is not None:
-                return held
+                return held, timeout
+            deadline = self._wait_clock() + timeout
             ticket = _RolloutLockWaiter(owner, exclusive)
             self._queue.append(ticket)
             try:
@@ -375,23 +394,24 @@ class _RolloutPathLock:
                     )
                     held = self._admit(ticket)
                     if held is not None:
-                        return held
+                        return held, remaining
                     if self._blocks_event_loop(ticket):
                         raise _storage_failure(path, RuntimeError("rollout 同步锁等待会阻塞持锁 Task 的事件循环；请使用 acquire_async"), "local_admission", artifact="rollout_lock")
-                    self._condition.wait(remaining)
+                    self._condition.wait(remaining if self._migration_started is None else None)
             finally:
                 self._discard(ticket)
 
     async def acquire_async(
         self, *, owner: _RolloutLockOwner, path: Path, exclusive: bool,
-        deadline: float, timeout: float,
-    ) -> _RolloutLockHold:
+        timeout: float,
+    ) -> tuple[_RolloutLockHold, float]:
         ready = asyncio.Event()
         ticket = _RolloutLockWaiter(owner, exclusive, asyncio.get_running_loop(), ready)
         with self._condition:
             held = self._reenter(owner, path=path, exclusive=exclusive)
             if held is not None:
-                return held
+                return held, timeout
+            deadline = self._wait_clock() + timeout
             self._queue.append(ticket)
         try:
             while True:
@@ -401,15 +421,15 @@ class _RolloutPathLock:
                     )
                     held = self._admit(ticket)
                     if held is not None:
-                        return held
+                        return held, remaining
                     ready.clear()
+                    wait_seconds = remaining if self._migration_started is None else None
                 try:
-                    async with asyncio.timeout(remaining):
+                    async with asyncio.timeout(wait_seconds):
                         await ready.wait()
                 except TimeoutError:
-                    self._remaining(
-                        path=path, exclusive=exclusive, deadline=deadline, timeout=timeout,
-                    )
+                    # 若等待时开始了迁移，下一次用暂停后的时钟重新核算。
+                    pass
         finally:
             with self._condition:
                 self._discard(ticket)
@@ -473,32 +493,30 @@ class _RolloutFileLock:
         self._depth = 0
 
     def acquire(self) -> None:
-        deadline = time.monotonic() + self._timeout_seconds
         admission = _rollout_path_lock(self._path)
-        held = admission.acquire(
+        held, remaining = admission.acquire(
             owner=_rollout_lock_owner(), path=self._path, exclusive=self._exclusive,
-            deadline=deadline, timeout=self._timeout_seconds,
+            timeout=self._timeout_seconds,
         )
         try:
             self._bind_hold(admission, held)
             if held.handle is None:
-                held.handle = self._acquire_handle(deadline)
+                held.handle = self._acquire_handle(time.monotonic() + remaining)
         except BaseException:
             self._release_unfinished(admission, held)
             raise
         self._depth += 1
 
     async def acquire_async(self) -> None:
-        deadline = time.monotonic() + self._timeout_seconds
         admission = _rollout_path_lock(self._path)
-        held = await admission.acquire_async(
+        held, remaining = await admission.acquire_async(
             owner=_rollout_lock_owner(), path=self._path, exclusive=self._exclusive,
-            deadline=deadline, timeout=self._timeout_seconds,
+            timeout=self._timeout_seconds,
         )
         try:
             self._bind_hold(admission, held)
             if held.handle is None:
-                held.handle = await self._acquire_handle_async(deadline)
+                held.handle = await self._acquire_handle_async(time.monotonic() + remaining)
         except BaseException:
             self._release_unfinished(admission, held)
             raise
@@ -617,6 +635,13 @@ class _RolloutOperationLock(_RolloutFileLock):
         if self._held is None or self._held.owner != _rollout_lock_owner():
             raise RuntimeError("不能释放其他执行流持有的 rollout 写锁")
         self.release()
+
+    @contextmanager
+    def migration(self) -> Iterator[None]:
+        with self:
+            assert self._admission is not None
+            with self._admission.migration():
+                yield
 
 
 class _RolloutSQLiteConnection(sqlite3.Connection):

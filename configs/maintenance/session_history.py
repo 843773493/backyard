@@ -7,14 +7,21 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Literal, cast
 from uuid import uuid4
 
-from app.core.filesystem import fsync_directory
+from app.core.config_migration_guard import (
+    ROLLOUT_V84_MIGRATION_JOURNAL as ROLLOUT_STORAGE_JOURNAL,
+)
+from app.core.config_migration_guard import (
+    config_migration_marker,
+    require_settled_config_migration,
+)
+from app.core.filesystem import fsync_directory, rename_entry_exclusive
 from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_catalog_store.migrations.v11_sqlite_to_v12_sqlite import (
@@ -240,7 +247,6 @@ _THREAD_NOTICES_SOURCE = "8736e8ac971c08435132fe277ed5b8fd553a00f3"
 THREAD_NOTICES_JOURNAL = ".thread-notices-history-migration.json"
 LEGACY_ROLLOUT_MANIFESTS_JOURNAL = ".rollout-manifests-history-migration.json"
 LEGACY_ROLLOUT_STORAGE_JOURNAL = ".rollout-storage-migration.json"
-ROLLOUT_STORAGE_JOURNAL = ".rollout-storage-v84-migration.json"
 SESSION_NAMING_JOURNAL = ".session-naming-history-migration.json"
 _THREAD_REASONING_EFFORT_SOURCE = "9f4d0f0d3a2b4c5d6e7f8091a2b3c4d5e6f70819"
 THREAD_REASONING_EFFORT_JOURNAL = ".session-thread-reasoning-effort-migration.json"
@@ -467,8 +473,11 @@ def _rollout_index_version(source: sqlite3.Connection, path: Path, session_id: s
     return int(owner[2])
 
 
-def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
+def preview_session_naming(workspace: Path, *, include_rollouts: bool = True) -> SessionHistoryPlan | None:
     """只转换已交付 0.0.58 的 control v27 和 rollout v40；不接管旧隔离记录。"""
+    if not include_rollouts:
+        plan = preview_thread_reasoning_effort(workspace)
+        return replace(plan, source_commit=_SESSION_NAMING_SOURCE) if plan is not None else None
     databases = []
     for session_id, main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as source:
@@ -492,12 +501,16 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
 
 
 def preview_rollout_schema_upgrades(
-    workspace: Path, *, check_detail_access: bool = False,
+    workspace: Path, *, check_detail_access: bool = False, startup_preview: bool = False,
 ) -> tuple[SessionHistoryPlan | None, SessionHistoryPlan | None]:
     notices = []
     storage = []
     oldest_storage_version = ROLLOUT_SCHEMA_VERSION
     for session_id, thread_id, path in _registered_rollout_indexes(workspace):
+        if path.with_name(ROLLOUT_STORAGE_JOURNAL).exists():
+            if startup_preview:
+                continue  # 独立 Thread 的发布由其 owner 在首次实际访问时继续。
+            raise RuntimeError(f"该 Thread 已有独立 Rollout 升级记录；请先访问 Thread 完成原计划: {path}")
         with closing(_readonly(path)) as source:
             version = _rollout_index_version(source, path, session_id, thread_id)
         jsonl = path.with_name("rollout.jsonl")
@@ -526,18 +539,23 @@ def preview_rollout_storage(workspace: Path) -> SessionHistoryPlan | None:
     return preview_rollout_schema_upgrades(workspace)[1]
 
 
-def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | None:
-    """把已交付的 control v28 升到 v29；更旧版本由命名阶段先升级。"""
-    catalog = workspace / ".boxteam/navigation/session-catalog.sqlite"
-    if not catalog.exists():
-        return None
-    with closing(_readonly(catalog)) as source:
-        if source.execute("PRAGMA user_version").fetchone()[0] != SessionCatalogStore.SCHEMA_VERSION:
-            return None
-    databases = []
-    for _session_id, _main, control in _registered_session_controls(workspace):
+def preview_session_control_versions(workspace: Path) -> tuple[tuple[Path, int], ...]:
+    """通过当前 Catalog 只读定位控制库，供同一次启动的多个预检复用。"""
+    versions = []
+    for _session_id, _main, control in _registered_session_controls(workspace, allow_older_catalog=True):
         with closing(_readonly(control)) as source:
-            version = source.execute("PRAGMA user_version").fetchone()[0]
+            versions.append((control, source.execute("PRAGMA user_version").fetchone()[0]))
+    return tuple(versions)
+
+
+def preview_thread_reasoning_effort(
+    workspace: Path, *, sources: tuple[tuple[Path, int], ...] | None = None,
+) -> SessionHistoryPlan | None:
+    """把已交付的 control v27／v28 升到 v29。"""
+    if sources is None:
+        sources = preview_session_control_versions(workspace)
+    databases = []
+    for control, version in sources:
         if version in {*_THREAD_DELETION_UPGRADES, SessionControlStore.SCHEMA_VERSION}:
             continue
         if version not in {27, 28}:
@@ -550,20 +568,19 @@ def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | Non
     ) if databases else None
 
 
-def preview_thread_deletion(workspace: Path) -> SessionHistoryPlan | None:
-    catalog = workspace / ".boxteam/navigation/session-catalog.sqlite"
-    if not catalog.exists():
-        return None
-    with closing(_readonly(catalog)) as source:
-        if source.execute("PRAGMA user_version").fetchone()[0] != SessionCatalogStore.SCHEMA_VERSION:
-            return None
+def preview_thread_deletion(
+    workspace: Path, *, sources: tuple[tuple[Path, int], ...] | None = None,
+) -> SessionHistoryPlan | None:
+    if sources is None:
+        sources = preview_session_control_versions(workspace)
     databases = []
     source_commit = _PRECISE_THREAD_DELETION_SOURCE
-    for _session_id, _main, control in _registered_session_controls(workspace):
+    for control, version in sources:
+        if version not in _THREAD_DELETION_UPGRADES:
+            continue
         with closing(_readonly(control)) as source:
-            version = source.execute("PRAGMA user_version").fetchone()[0]
-            if version not in _THREAD_DELETION_UPGRADES:
-                continue
+            if source.execute("PRAGMA user_version").fetchone()[0] != version:
+                raise UnsupportedHistorySchemaError(f"控制库预检期间结构已改变，保留原件: {control}")
             _require_thread_deletion_source(source, control, version)
             databases.append((control, _THREAD_DELETION_UPGRADES[version]))
             if version == 29:
@@ -640,7 +657,9 @@ def preview_pending_delete_controls(workspace: Path) -> SessionHistoryPlan | Non
     return SessionHistoryPlan(workspace, tuple(databases), (), _SESSION_NAMING_SOURCE) if databases else None
 
 
-def _registered_session_controls(workspace: Path) -> Iterator[tuple[str, str, Path]]:
+def _registered_session_controls(
+    workspace: Path, *, allow_older_catalog: bool = False,
+) -> Iterator[tuple[str, str, Path]]:
     """仅枚举 catalog 已发布会话（含归档），不扫描隔离目录或恢复中制品。"""
     box = workspace / ".boxteam"
     catalog = box / "navigation/session-catalog.sqlite"
@@ -649,6 +668,8 @@ def _registered_session_controls(workspace: Path) -> Iterator[tuple[str, str, Pa
     with closing(_readonly(catalog)) as source:
         catalog_version = source.execute("PRAGMA user_version").fetchone()[0]
         if catalog_version != SessionCatalogStore.SCHEMA_VERSION:
+            if allow_older_catalog:
+                return  # 旧目录先由归档或工作区复制阶段发布。
             raise ValueError(f"Rollout 索引维护要求当前会话目录: {catalog}")
         sessions = source.execute(
             "SELECT node_id,created_at,storage_relative_locator,workspace_id,main_thread_id "
@@ -942,6 +963,57 @@ def preview_task_turns(workspace: Path) -> SessionHistoryPlan:
     return SessionHistoryPlan(workspace, tuple(databases), (), _TASK_TURNS_SOURCE, tuple(rollouts))
 
 
+def migrate_thread_rollout(workspace: Path, index: Path, session_id: str, thread_id: str) -> None:
+    """持有该 Thread 的独占 rollout 锁时，复用停写迁移的备份和发布原语。"""
+    sources = {
+        40: (_SESSION_NAMING_SOURCE, upgrade_rollout_v40),
+        41: (_THREAD_NOTICES_SOURCE, upgrade_rollout_v41),
+        **ROLLOUT_STORAGE_UPGRADES,
+    }
+    journal_path = index.with_name(ROLLOUT_STORAGE_JOURNAL)
+    if journal_path.exists():
+        journal = cast(SessionHistoryJournal, json.loads(journal_path.read_bytes()))
+        if (
+            journal["format_version"] != 1 or journal["workspaces"] != [str(workspace)]
+            or journal["source_commit"] not in {source for source, _ in sources.values()}
+            or [entry["path"] for entry in journal["assets"] if entry["kind"] == "file"] != [str(index)]
+            or journal["state"] not in {"prepared", "applying", "completed"}
+        ):
+            raise RuntimeError(f"Thread Rollout 升级记录与当前存储不符，保留原件: {journal_path}")
+    else:
+        require_settled_config_migration(index)
+        with closing(_readonly(index)) as source:
+            version = _rollout_index_version(source, index, session_id, thread_id)
+        if version == ROLLOUT_SCHEMA_VERSION:
+            return
+        if version not in sources:
+            raise UnsupportedHistorySchemaError(f"无独立升级入口的 Rollout v{version}，保留原件: {index}")
+        jsonl = index.with_name("rollout.jsonl")
+        if not jsonl.is_file() or jsonl.is_symlink():
+            raise ValueError(f"Thread Rollout 正文文件缺失或非法，保留原件: {jsonl}")
+        source_commit = sources[version][0]
+        steps = [sources[next_version][1] for next_version in range(version, 43)] if version < 42 else [sources[version][1]]
+
+        def convert(connection: sqlite3.Connection) -> None:
+            for step in steps:
+                step(connection, jsonl=jsonl)
+
+        plan = SessionHistoryPlan(workspace, ((index, convert),), (), source_commit)
+        journal = _prepare(plan, ROLLOUT_STORAGE_JOURNAL)
+        journal["guards"] = []
+        atomic_write(journal_path, _json_bytes(journal), 0o600)
+    if journal["state"] != "completed":
+        _checkpoint(index)
+        _publish(journal_path, journal, {}, restore=False)
+    # 完成回执随备份保留。先清除指针，再归档回执，任一步中断都可重入。
+    config_migration_marker(index).unlink(missing_ok=True)
+    fsync_directory(index.parent)
+    archived_journal = Path(journal["backup_root"]) / journal_path.name
+    rename_entry_exclusive(journal_path, archived_journal)
+    fsync_directory(archived_journal.parent)
+    fsync_directory(index.parent)
+
+
 def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
@@ -950,6 +1022,7 @@ def migrate_session_history(
     pending_delete_control: bool = False, thread_notices: bool = False, thread_deletion: bool = False,
     rollout_storage: bool = False, legacy_thread_deletion: bool = False,
     legacy_pending_delete_control: bool = False, legacy_rollout_manifests: bool = False,
+    include_naming_rollouts: bool = True,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -986,7 +1059,7 @@ def migrate_session_history(
         plan_builder = preview_turnless_execution_index
     if session_naming:
         journal_name = SESSION_NAMING_JOURNAL
-        plan_builder = preview_session_naming
+        plan_builder = partial(preview_session_naming, include_rollouts=include_naming_rollouts)
     if thread_reasoning_effort:
         journal_name = THREAD_REASONING_EFFORT_JOURNAL
         plan_builder = preview_thread_reasoning_effort

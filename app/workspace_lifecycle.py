@@ -470,8 +470,6 @@ class WorkspaceLifespan:
             git = container.workspace_service.git
             git.configure_watches(config.get("runtime", {}).get("workspace", {}).get("git", {}).get("realtime_worktrees", []))
             git.start(container.workspace_file_watch_service, container.workspace_service.file_operations)
-            with _workspace_startup_stage(container, "trace_event_store.validate_storage_formats"):
-                await run_sync_shielded(container.trace_event_store.validate_storage_formats)
             with _workspace_startup_stage(container, "trace_event_recorder.start"):
                 await container.trace_event_recorder.start()
             with _workspace_startup_stage(container, "job_event_bus.register_durable_listeners"):

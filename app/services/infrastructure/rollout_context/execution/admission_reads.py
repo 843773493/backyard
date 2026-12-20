@@ -352,7 +352,9 @@ class RolloutExecutionAdmissionReadMixin:
             f"job_id={job_id!r}, checkpoint_ns={checkpoint_ns!r}"
         )
         try:
-            with self._storage.read_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
+            with self._storage.read_connection(
+                session_id, owner_thread_id, checkpoint_ns, stable_metadata=True,
+            ) as connection:
                 return self._read_execution_admission_for_job_connection(
                     connection, session_id=session_id, thread_id=owner_thread_id,
                     job_id=job_id, checkpoint_ns=checkpoint_ns,

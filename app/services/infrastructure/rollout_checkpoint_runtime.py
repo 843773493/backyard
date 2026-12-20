@@ -121,6 +121,10 @@ class RolloutCheckpointRuntime:
                 for task in tasks:
                     active_tasks.setdefault(task.thread_id, []).append(task.task_id)
                 for owner in owners:
+                    if await run_sync_shielded(
+                        self.storage.storage.thread_rollout_upgrade_pending, owner.session_id, owner.thread_id,
+                    ):
+                        continue
                     removed += await run_sync_shielded(
                         self.storage.compactions.retire_settled, owner.session_id, owner.thread_id,
                         active_task_ids=active_tasks.get(owner.thread_id, ()),

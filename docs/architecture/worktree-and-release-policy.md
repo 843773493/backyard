@@ -154,7 +154,7 @@ bun run release:policy record <published-sha> --accepted-by-user --evidence='<�
 
 ## 启动升级与显式维护
 
-正常初始化通过 [启动迁移入口](../../configs/maintenance/startup.py) 执行受支持且无需取舍的跨资源升级，数据库的有序增量由各 owner 在开放服务前执行。产品行为见[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
+正常初始化通过 [启动迁移入口](../../configs/maintenance/startup.py) 执行受支持且无需取舍的跨资源升级。共享控制库由各 owner 在开放服务前完成有序增量。独立的旧 Rollout 和 Trace 分别在首次需要 Thread 历史和首次读写 Session Trace 时升级，纯元数据查询和消息流维护不转换闲置 Rollout。已有的工作区级迁移按记录的计划恢复。产品行为见[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
 
 - 源码 checkout 可用 `uv run python -m configs.boxteam migrate --preview` 只读预检。旧工作区身份需要核验时，预检可以通过现有连接访问远端。发现未知版本或数据取舍时保留原件，请用户决定；未结算的操作由原 owner 处理。
 - 运行时配置需要定向预检时，用 `uv run python -m configs.boxteam migrate-runtime-config --preview --migration-workspace /absolute/workspace`，可重复指定工作区。若需要明确日志取值，先核对冲突，再按实际决定提供 `--level`、`--pretty`。停服务后移除 `--preview` 执行同一维护。它按候选更新配置文件和 SQLite 中的配置资产，保留备份与待生效状态。

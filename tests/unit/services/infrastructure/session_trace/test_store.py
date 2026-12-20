@@ -45,8 +45,9 @@ def test_offline_trace_upgrade_preserves_events_and_builds_indexes(
           closing(old.connection()) as connection):
         connection.execute("INSERT INTO trace_events(start, raw) VALUES (?, ?)", (0, raw))
 
-    with pytest.raises(RuntimeError, match="请停写后显式执行"), TraceDatabase(path).connection():
-        pass
+    if source_version < 3:
+        with pytest.raises(RuntimeError, match="请停写后显式执行"), TraceDatabase(path).connection():
+            pass
     monkeypatch.setattr("sys.argv", ["trace_database", str(path)])
     entry = "app.services.infrastructure.session_trace.trace_database"
     monkeypatch.delitem(sys.modules, entry)

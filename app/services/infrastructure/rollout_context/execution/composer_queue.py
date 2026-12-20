@@ -105,7 +105,7 @@ class RolloutComposerQueueMixin:
 
     def composer_queue_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ComposerQueueReceipt | None:
         try:
-            with self._storage.read_connection(session_id, thread_id) as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 return self._composer_receipt(connection, operation_id)
         except RolloutNotMaterializedError:
             return None

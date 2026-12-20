@@ -117,7 +117,7 @@ class RuntimeWakeupStorageMixin:
     ) -> RuntimeExecutionWakeup | None:
         """按准入键读取首次冻结的 wakeup，不从当前配置补造执行参数。"""
         try:
-            with self._storage.read_connection(session_id, thread_id, snapshot=snapshot) as connection:
+            with self._storage.read_connection(session_id, thread_id, snapshot=snapshot, stable_metadata=True) as connection:
                 row = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
                     "WHERE session_id=? AND thread_id=? AND admission_idempotency_key=?",
@@ -132,7 +132,7 @@ class RuntimeWakeupStorageMixin:
     ) -> tuple[RuntimeExecutionWakeup, ...]:
         """恢复未写派发回执的原准入，以及还需恢复的活动执行。"""
         try:
-            with self._storage.read_connection(session_id, thread_id, "") as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 rows = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
                     "WHERE session_id=? AND thread_id=? AND (state='pending' OR execution_id IN "
@@ -299,7 +299,7 @@ class RuntimeWakeupStorageMixin:
     ) -> tuple[datetime | None, tuple[str, str | None] | None]:
         """用原 Turn 索引定位本地准入。Fork 继承的 acceptance 保留来源 owner。"""
         try:
-            with self._storage.read_connection(session_id, thread_id) as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 row = connection.execute(
                     "SELECT acceptance.created_at FROM turn_records turn "
                     "JOIN turn_acceptances acceptance USING(session_id,thread_id,turn_id) "

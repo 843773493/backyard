@@ -3251,7 +3251,12 @@ async def test_known_v1_index_backup_and_handoff_survive_restarts(
     with closing(sqlite3.connect(backup)) as connection:
         assert connection.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
         assert connection.execute("SELECT stream_id FROM activity_streams").fetchall() == [(writer.turn_stream_id,)]
-    assert await cold.reconcile_unfinished_streams(terminal_status_writer=owner) == 0
+    def unexpected_replay(*_args, **_kwargs):
+        pytest.fail("已有终态交接的消息流不应在启动时重放正文")
+
+    with monkeypatch.context() as observe:
+        observe.setattr(cold, "_load_state_from_disk", unexpected_replay)
+        assert await cold.reconcile_unfinished_streams(terminal_status_writer=owner) == 0
     assert index.stream(writer.turn_stream_id) == registered
     assert {path: path.read_bytes() for path in original} == original
     assert list(index.path.parent.glob("activity-index.sqlite.v1-*.bak")) == backups

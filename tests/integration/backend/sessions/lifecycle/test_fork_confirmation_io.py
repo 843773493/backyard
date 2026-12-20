@@ -80,7 +80,11 @@ async def test_published_fork_confirmation_settles_before_cancellation_releases_
 
     async def callback(*args, **kwargs) -> None:
         callback_threads.append(threading.get_ident())
-        await original_callback(*args, **kwargs)
+        with monkeypatch.context() as patch:
+            if stage == "pool":
+                # 只暂停发布确认使用的 worker，前面的来源捕获和物化须照常完成。
+                patch.setattr(confirmation, "run_sync_shielded", queue_worker)
+            await original_callback(*args, **kwargs)
 
     def mark(capture, *, publication_preimage_hash: str) -> None:
         mark_threads.append(threading.get_ident())
@@ -103,7 +107,6 @@ async def test_published_fork_confirmation_settles_before_cancellation_releases_
             patch.setattr(owner, marker, callback)
             if stage == "pool":
                 patch.setattr(loop, "_default_executor", executor)
-                patch.setattr(confirmation, "run_sync_shielded", queue_worker)
             creating = asyncio.create_task(context.forks.fork(request))
             tasks.append(creating)
             try:

@@ -2264,7 +2264,8 @@ class MessageStreamStore:
             for _, index in indexes:
                 index.preview()
             for _, index in indexes:
-                index.prepare()
+                if not index.published:
+                    index.prepare()
             return [session_id for session_id, _ in indexes]
 
         return await run_sync_shielded(prepare)
@@ -2304,6 +2305,12 @@ class MessageStreamStore:
             for turn_stream_id, indexed in await run_sync_shielded(
                 self._recovery_stream_ids, session_id, activities, locations,
             ):
+                # 交接索引在终态事件落盘后发布；原件存在性已检查，正文由首次读取校验。
+                if (indexed is not None and indexed.terminal_commit_id is not None
+                        and indexed.execution_id is not None and indexed.job_id is not None
+                        and indexed.terminal_outcome not in {None, "execution_lost"}):
+                    self._evict_stream_cache(turn_stream_id)
+                    continue
                 try:
                     async with self._lock_for(turn_stream_id):
                         await self._load_state_from_disk(session_id, turn_stream_id)
@@ -2315,11 +2322,6 @@ class MessageStreamStore:
                     logger.info("启动恢复跳过空消息流: session_id=%s turn_stream_id=%s", session_id, turn_stream_id)
                     continue
                 closed = state["stream_status"] in TERMINAL_STREAM_STATUSES
-                if (closed and indexed is not None and indexed.terminal_commit_id is not None
-                        and indexed.terminal_commit_id == state.get("terminal_commit_id")
-                        and indexed.terminal_outcome != "execution_lost"):
-                    self._evict_stream_cache(turn_stream_id)
-                    continue
                 terminal = admission = None
                 if terminal_status_writer is not None and state.get("job_id"):
                     try:

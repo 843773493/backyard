@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Annotated
 
 from app.core.filesystem import fsync_directory, fsync_file, native_io_path
@@ -24,6 +25,7 @@ _MIGRATION_FILES: Annotated[
     "migrations/v3_sqlite_to_v4_sqlite.sql",
 )
 TRACE_SCHEMA_VERSION = len(_MIGRATION_FILES)
+_TRACE_UPGRADE_LOCKS = tuple(Lock() for _ in range(32))
 
 
 def _migrations() -> tuple[str, ...]:
@@ -81,28 +83,39 @@ class TraceDatabase:
                     pass
                 fsync_directory(self.path.parent)
         mode = "rw" if write else "ro"
-        connection = sqlite3.connect(
-            sqlite_file_uri(self.path) + f"?mode={mode}",
-            uri=True,
-            timeout=5.0,
-            isolation_level=None,
-            check_same_thread=not write,
-        )
-        try:
-            connection.row_factory = sqlite3.Row
-            version = connection.execute(
-                "SELECT MAX(version) FROM schema_migrations"
-            ).fetchone()[0]
-            if version != TRACE_SCHEMA_VERSION:
-                raise RuntimeError(
-                    f"Trace SQLite schema 不受支持: path={self.path}, version={version}; "
-                    "请停写后显式执行 uv run python -m "
-                    "app.services.infrastructure.session_trace.trace_database <trace.sqlite>"
-                )
-        except BaseException:
+        while True:
+            connection = sqlite3.connect(
+                sqlite_file_uri(self.path) + f"?mode={mode}",
+                uri=True,
+                timeout=5.0,
+                isolation_level=None,
+                check_same_thread=not write,
+            )
+            try:
+                connection.row_factory = sqlite3.Row
+                version = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+                if version == TRACE_SCHEMA_VERSION:
+                    return connection
+                if version != 3:
+                    raise RuntimeError(
+                        f"Trace SQLite schema 不受支持: path={self.path}, version={version}; "
+                        "请停写后显式执行 uv run python -m "
+                        "app.services.infrastructure.session_trace.trace_database <trace.sqlite>"
+                    )
+            except BaseException:
+                connection.close()
+                raise
             connection.close()
-            raise
-        return connection
+            # Workspace 持有进程所有权，并发读写复用同一次 Trace 迁移。
+            path = self.path.resolve()
+            if path != self.path.absolute():
+                raise RuntimeError(f"Trace 升级路径已被替换，保留原件: {self.path}")
+            with _TRACE_UPGRADE_LOCKS[hash(path) % len(_TRACE_UPGRADE_LOCKS)]:
+                current = preview_trace_schema_upgrade(path)
+                if current == 3:
+                    upgrade_trace_schema(path)
+                elif current is not None or not path.is_file():
+                    raise RuntimeError(f"Trace 升级来源已改变，保留原件: {path}, version={current}")
 
     @contextmanager
     def connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection | None]:

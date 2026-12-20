@@ -51,7 +51,7 @@ class UserQuestionStore:
 
     def summary(self, session_id: str, thread_id: str) -> UserQuestionSummaryDTO:
         try:
-            with self._storage.read_connection(session_id, thread_id) as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 return self._summary(connection, session_id, thread_id)
         except RolloutNotMaterializedError:
             return UserQuestionSummaryDTO(session_id=session_id, thread_id=thread_id, count=0, revision=0)

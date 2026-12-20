@@ -2822,7 +2822,6 @@ async def test_committed_result_survives_startup_before_stream_closure(
     with monkeypatch.context() as observe:
         observe.setattr(TraceDatabase, "_connect", observe_connection)
         observe.setattr(queue, "_snapshots", observe_queue)
-        trace.validate_storage_formats()
         assert await runtime.reconcile_stale_executions() == 1
     assert body_reads == 0
     assert queue_reads == [(1, 0)]

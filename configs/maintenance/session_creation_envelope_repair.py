@@ -34,6 +34,7 @@ from app.core.sqlite_state import sqlite_file_uri
 
 LEGACY_FIELD = "generation_origin"
 JOURNAL_NAME = ".session-creation-envelope-repair.json"
+_LEGACY_FILTER = "WHERE json_type(session_metadata_json, ?) IS NOT NULL"
 
 
 def _catalog_path(workspace_root: Path) -> Path:
@@ -75,13 +76,9 @@ def preview_legacy_creation_records(workspace_root: Path) -> int | None:
     if not database.exists() or preview_schema_version(database) != SessionCatalogStore.SCHEMA_VERSION:
         return None
     with closing(sqlite3.connect(sqlite_file_uri(database) + "?mode=ro", uri=True)) as connection:
-        return sum(
-            1
-            for (metadata_json,) in connection.execute(
-                "SELECT session_metadata_json FROM session_creation_records"
-            )
-            if LEGACY_FIELD in json.loads(metadata_json)
-        )
+        return connection.execute(
+            "SELECT COUNT(*) FROM session_creation_records " + _LEGACY_FILTER, (f"$.{LEGACY_FIELD}",),
+        ).fetchone()[0]
 
 
 def repair_legacy_creation_records(*, workspace_root: Path) -> dict[str, object]:
@@ -98,11 +95,11 @@ def repair_legacy_creation_records(*, workspace_root: Path) -> dict[str, object]
     with closing(sqlite3.connect(sqlite_file_uri(database), uri=True, isolation_level=None)) as connection:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        for row in connection.execute("SELECT * FROM session_creation_records").fetchall():
+        for row in connection.execute(
+            "SELECT * FROM session_creation_records " + _LEGACY_FILTER, (f"$.{LEGACY_FIELD}",),
+        ):
             record = session_creation_record_from_row(row)
             metadata = json.loads(record.session_metadata_json)
-            if LEGACY_FIELD not in metadata:
-                continue
             request_intent = (
                 json.loads(record.request_intent_json)
                 if record.request_intent_json is not None

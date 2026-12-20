@@ -106,12 +106,6 @@ class TraceEventStore:
             / "trace.sqlite"
         )
 
-    def validate_storage_formats(self) -> None:
-        """保留原启动版本预检，只检查已登记节点的 Trace 格式。"""
-        for node in self._path_resolver.list_nodes(kind="session"):
-            with TraceDatabase(self._database_path(node.node_id)).connection():
-                pass
-
     def _append_event(self, session_id: str, event: Event) -> TraceStreamRecord:
         path = self._database_path(session_id)
         slot = self._shard(session_id)

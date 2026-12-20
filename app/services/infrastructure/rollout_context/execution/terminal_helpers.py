@@ -202,7 +202,7 @@ class RolloutTerminalProjectionMixin:
     ) -> ExecutionTerminalResult | None:
         """按精确准入读取原终态提交；调用方可传入历史的同一只读快照。"""
         with self._storage.read_connection(
-            admission.session_id, admission.thread_id, checkpoint_ns, connection=connection,
+            admission.session_id, admission.thread_id, checkpoint_ns, connection=connection, stable_metadata=True,
         ) as reader:
             stored = self.execution_admission(
                 admission.session_id, thread_id=admission.thread_id,

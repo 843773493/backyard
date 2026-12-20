@@ -1,6 +1,6 @@
 # 目录用途
 
-`storage/` 负责现行 canonical JSONL、catalog、commit 和恢复边界的基础持久化适配；SQLite 结构版本由 [schema.py](schema.py) 的 `ROLLOUT_SCHEMA_VERSION` 唯一登记，与 [CanonicalItemRecord](../../../../domain/itemized/records.py) 的格式版本独立。普通运行只打开当前结构；支持版本的升级由 [migrations/](migrations/AGENTS.md) 中的原 owner 管理。
+`storage/` 负责现行 canonical JSONL、catalog、commit 和恢复边界的基础持久化适配；SQLite 结构版本由 [schema.py](schema.py) 的 `ROLLOUT_SCHEMA_VERSION` 唯一登记，与 [CanonicalItemRecord](../../../../domain/itemized/records.py) 的格式版本独立。业务历史只读写当前结构。已登记的 v40／v41／v42／v43／v82 在首次需要 Thread 历史时由原 owner 在独占锁内升级。仅查询版本无关的队列、中断或终态事实时复用旧库的同一只读事务；早期格式已有待执行输入时先升级再读取现行载荷。版本转换由 [migrations/](migrations/AGENTS.md) 管理。
 
 # 可修改内容
 

@@ -734,6 +734,7 @@ Web 客户端 MUST 以消息流事件更新展示镜像，但不得仅凭本地 
 #### Scenario: 重复执行启动恢复
 - **WHEN** 同一 execution 已按终态提交补齐镜像，再次运行已有启动恢复
 - **THEN** 不新增终态事件，不重复业务执行，已闭合流保持原事件身份及原因
+- **AND** 已有完整终态交接且无需检查失联修正时，只核对保留文件是否存在，实际读取时再校验过程正文。后续裁剪仍核对原执行终态，且该查证不启动 Rollout 升级
 
 #### Scenario: 原 owner 确认后续控制修正
 - **WHEN** 原 execution_lost 提交后，owner 按原规则提交 cancelled／interrupted 修正

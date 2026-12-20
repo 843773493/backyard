@@ -322,7 +322,6 @@ async def test_trace_diagnostics_reject_invalid_events_without_blocking_job_reco
         tmp_path=tmp_path, session_lifecycle_guard=session_lifecycle_guard
     )
 
-    runtime._trace_event_store.validate_storage_formats()
     assert await runtime.reconcile_stale_executions() == 0
     with pytest.raises(RuntimeError, match="Trace 事件协议无效"):
         runtime._trace_event_store.read_events("ses_019b7e56befb747788f3efc9aace9dbc")

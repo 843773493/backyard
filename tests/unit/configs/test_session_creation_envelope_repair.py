@@ -16,6 +16,7 @@ from app.core.session_catalog_store.creation_envelope import (
     serialize_session_creation_metadata,
 )
 from app.core.sqlite_state import sqlite_file_uri
+from app.core.workspace_identity import bind_workspace_id
 from configs.maintenance.session_creation_envelope_repair import (
     JOURNAL_NAME,
     preview_legacy_creation_records,
@@ -47,6 +48,8 @@ def _metadata(*, legacy: bool) -> dict[str, object]:
 
 def _create_legacy_record(workspace_root: Path) -> str:
     """造一条旧构建形态的冻结记录：带 generation_origin 且 preimage 自洽。"""
+    workspace_root.mkdir(parents=True, exist_ok=True)
+    bind_workspace_id(workspace_root, WORKSPACE_ID)
     catalog_path = _catalog_path(workspace_root)
     catalog_path.parent.mkdir(parents=True, exist_ok=True)
     store = SessionCatalogStore(catalog_path, workspace_root / ".boxteam/sessions")

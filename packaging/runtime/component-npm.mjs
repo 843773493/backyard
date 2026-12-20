@@ -54,7 +54,7 @@ async function stageComponentNpmPackage({ projectRoot, directory, storage, signe
           componentParts.push({ file, sha256: actual });
           continue;
         }
-        if (actual) console.log(`[package:npm] 本地组件包摘要变化，将重新封装 ${filename}`);
+        if (actual) console.error(`[package:npm] 本地组件包摘要变化，将重新封装 ${filename}`);
       }
       const root = path.join(directory, name.split("/")[1]);
       await mkdir(root, { recursive: true });
@@ -125,7 +125,7 @@ export async function packRuntimeNpmPackages(options, destination) {
     if (component.sha256) reused.set(file, component.sha256);
   }
   const platformTarball = await packComponentNpmPackage(root, destination);
-  console.log(`[package:npm] reused=${reused.size} packed=${componentParts.length - reused.size} ms=${Math.round(performance.now() - started)}`);
+  console.error(`[package:npm] reused=${reused.size} packed=${componentParts.length - reused.size} ms=${Math.round(performance.now() - started)}`);
   return { platformTarball, componentTarballs, reused };
 }
 

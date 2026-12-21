@@ -123,7 +123,7 @@ def test_empty_home_preview_never_installs_or_creates_identity(
         pytest.fail("只读预检不得创建 store 或安装配置")
 
     monkeypatch.setattr(GatewayStateStore, "__init__", reject_write)
-    monkeypatch.setattr("configs.cli._prepare_storage", reject_write)
+    monkeypatch.setattr("configs.cli.migrate_gateway_storage_layout", reject_write)
     _cli(monkeypatch)
     report = json.loads(capsys.readouterr().out)
     assert report["read_only"] is True

@@ -153,7 +153,7 @@ def test_cli_preview_empty_home_does_not_install_or_create_databases(
     def reject_write(*_args: object, **_kwargs: object) -> None:
         pytest.fail("预览不能进入可写配置安装或存储初始化")
 
-    monkeypatch.setattr("configs.cli._prepare_storage", reject_write)
+    monkeypatch.setattr("configs.cli.migrate_gateway_storage_layout", reject_write)
     monkeypatch.setattr("configs.cli.install_user_configuration", reject_write)
     monkeypatch.setattr(GatewayStateStore, "__init__", reject_write)
     monkeypatch.setattr(WorkspaceStateStore, "__init__", reject_write)

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -874,7 +874,7 @@ async def test_navigation_read_grant_keeps_policy_deadline_and_channel_rejection
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with _federation(tmp_path, c_catalog={}) as (hub, source, target):
-        address = f"boxteam://gateway_c/workspace/{WORKSPACE_ID}/resources/files/root"
+        address = f"backyard://gateway_c/workspace/{WORKSPACE_ID}/resources/files/root"
         destination = ResourceNavigationGrantTarget("gateway_c", address)
         body = {"source_gateway_id": "gateway_b", "navigation_target": destination.to_payload(), "navigation": {"uri": address, "operation": "list"}}
         executed = []

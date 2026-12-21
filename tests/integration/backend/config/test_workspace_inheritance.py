@@ -147,7 +147,7 @@ async def test_equal_profile_reference_refresh_survives_restart(installed_worksp
 
 async def test_explicit_parent_can_bypass_user_sources(installed_workspace: InstalledWorkspace) -> None:
     case = installed_workspace
-    entry = case.workspace / ".boxteam/workspace.jsonc"
+    entry = case.workspace / ".bkyd/workspace.jsonc"
     entry.write_text(json.dumps({"config_version": 7, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8")
     (case.config_root / "workspace.jsonc").unlink()
     (case.config_root / "workspace_local.jsonc").unlink()
@@ -163,7 +163,7 @@ async def test_source_document_reuses_current_read_without_reparsing_or_publishi
     installed_workspace: InstalledWorkspace, monkeypatch: pytest.MonkeyPatch, literal_secret: bool,
 ) -> None:
     case = installed_workspace
-    source = case.workspace / ".boxteam/workspace.jsonc"
+    source = case.workspace / ".bkyd/workspace.jsonc"
     active = case.service.get_snapshot()
     payload = {"config_version": 7, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {"name": "Saved only"}}}}}
@@ -183,7 +183,7 @@ async def test_source_document_reuses_current_read_without_reparsing_or_publishi
     document = case.service.get_source_document(
         source_key="workspace_root_mutable_override", gateway_id="gateway_" + "8" * 32,
     )
-    expected = text.replace('"private-source-key"', '"boxteam-redacted:/profiles/unused/settings/model_options/request_options/default_headers/X-Unit"')
+    expected = text.replace('"private-source-key"', '"backyard-redacted:/profiles/unused/settings/model_options/request_options/default_headers/X-Unit"')
     assert document.jsonc == expected
     assert document.source_effective["agents"]["default"]["name"] == "Saved only"
     assert document.effective["agents"]["default"]["name"] != "Saved only"
@@ -230,7 +230,7 @@ async def test_source_document_reports_actual_inherited_entity_owners(
 
 async def test_missing_declared_parent_is_not_created_and_can_be_repaired(installed_workspace: InstalledWorkspace) -> None:
     case = installed_workspace
-    entry = case.workspace / ".boxteam/workspace.jsonc"
+    entry = case.workspace / ".bkyd/workspace.jsonc"
     parent = entry.parent / "parent.jsonc"
     active = case.service.get_snapshot()
     entry.write_text(json.dumps({"config_version": 7, "extends": "./parent.jsonc", "settings": {}}), encoding="utf-8")

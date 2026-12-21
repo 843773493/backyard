@@ -39,7 +39,7 @@ _Reply = TypeVar("_Reply", NativeDirectoryBindingDTO, NativeDirectoryResolveDTO)
 
 
 def _copy_reply(operation: str, reply: _Reply) -> _Reply:
-    fault = json.loads(Path(os.environ["BOXTEAM_TEST_NATIVE_PUBLICATION"]).read_text(encoding="utf-8"))
+    fault = json.loads(Path(os.environ["BACKYARD_TEST_NATIVE_PUBLICATION"]).read_text(encoding="utf-8"))
     # 仅污染真实路由构造后的回执；认证、SQLite 绑定和响应序列化仍走产品链路。
     return reply.model_copy(update={"uri": fault["uri"]}) if fault.get("operation") == operation else reply
 
@@ -83,8 +83,8 @@ def native_gateway(
     gateway = start_gateway_process(
         workspace_root=context.workspace_root, default_backend_url=f"http://127.0.0.1:{integration_backend_port}",
         port=port, artifacts_dir=context.artifacts_dir, asgi_app=f"{__name__}:create_gateway_app",
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
-        extra_env={"BOXTEAM_TEST_NATIVE_PUBLICATION": str(control)},
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
+        extra_env={"BACKYARD_TEST_NATIVE_PUBLICATION": str(control)},
     )
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS, timeout=20) as client:
@@ -151,7 +151,7 @@ def test_native_directory_rejects_copied_path_and_retries_same_binding(
                 assert str(native_root) not in accepted.text
             assert owner.bind(native_root) == root_uri and owner.resolve(parsed) == native_root
     assert original.read_text(encoding="utf-8") == "原生目录原件"
-    assert not (native_root / ".boxteam").exists()
+    assert not (native_root / ".bkyd").exists()
     after = client.get("/api/gateway/workspaces", params={"check_health": "false"})
     assert after.status_code == 200, after.text
     after_targets = after.json()["data"]["items"]

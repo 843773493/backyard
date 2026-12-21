@@ -13,8 +13,8 @@
 .port-editor-endpoint {
   margin: 14px 16px 0;
   padding: 0;
-  border: 1px solid var(--bt-panel-border);
-  border-radius: var(--bt-radius-small);
+  border: 1px solid var(--bkyd-panel-border);
+  border-radius: var(--bkyd-radius-small);
   min-width: 0;
 }
 .port-editor-endpoint legend {
@@ -29,8 +29,8 @@
 .port-editor .workspace-dialog-grid { gap: 8px 12px; }
 .port-editor .workspace-dialog-grid p {
   margin: 0;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   line-height: 1.5;
 }
 .port-editor .workspace-dialog-grid :is(input, select) { box-sizing: border-box; }
@@ -41,7 +41,7 @@
 .port-editor .workspace-dialog-actions { flex: none; }
 .port-editor .workspace-dialog-actions {
   flex-wrap: wrap;
-  border-top: 1px solid var(--bt-panel-border);
+  border-top: 1px solid var(--bkyd-panel-border);
 }
 @media (max-width: 540px) {
   .port-editor .port-editor-fields { grid-template-columns: minmax(0, 1fr) minmax(75px, .6fr); }

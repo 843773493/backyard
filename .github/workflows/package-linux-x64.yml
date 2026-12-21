@@ -38,9 +38,9 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: boxteam-linux-x64-unsigned
+          name: backyard-linux-x64-unsigned
           path: |
-            out/worktrees/release/out/packaging/linux-x64/tarballs/boxteam-[0-9]*.tgz
+            out/worktrees/release/out/packaging/linux-x64/tarballs/backyard-ai-[0-9]*.tgz
             out/worktrees/release/out/packaging/linux-x64/component-release/
             out/worktrees/release/out/packaging/linux-x64/build-result.json
             out/worktrees/release/out/packaging/linux-x64/size-report.json

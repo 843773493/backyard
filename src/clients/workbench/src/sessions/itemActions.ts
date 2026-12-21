@@ -2,7 +2,7 @@ import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import type { ModelRequestTarget } from '../../../web/src/state/tokenUsage.js';
 import type { ChatItemMenuAction, ChatItemMenuRequest, ChatItemTarget } from '../../../web/src/components/chat/itemContextMenu.js';
-import type { LLMRequestLogMatchDTO, ThreadItemInspectionDTO, ThreadItemInspectionRequest } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { LLMRequestLogMatchDTO, ThreadItemInspectionDTO, ThreadItemInspectionRequest } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -62,7 +62,7 @@ export class ChatItemActions extends Disposable {
       const uri = await resourceReference(ThreadInput.resourceForOwner(owner));
       check();
       const options: ResourceOpenOptions = { editorOptions: {
-        sourceGroup: groupId, boxteamRequestLog: match, boxteamLogRecord: true,
+        sourceGroup: groupId, backyardRequestLog: match, backyardLogRecord: true,
       } };
       await this.opener.open(uri, options);
     });
@@ -70,7 +70,7 @@ export class ChatItemActions extends Disposable {
 
   openForkSource(uri: string, groupId: number, label?: string): Promise<void> {
     return this.run(groupId, async () => {
-      const options: ResourceOpenOptions = { boxteamResourceLabel: label, editorOptions: { sourceGroup: groupId } };
+      const options: ResourceOpenOptions = { backyardResourceLabel: label, editorOptions: { sourceGroup: groupId } };
       await this.opener.open(uri, options);
     });
   }
@@ -121,7 +121,7 @@ export class ChatItemActions extends Disposable {
       if (!pick) return;
       const content = result.contents[pick.index];
       if (content.uri) {
-        const options: ResourceOpenOptions = { openExternal: false, boxteamResourceOwner: owner, editorOptions: { sourceGroup: groupId } };
+        const options: ResourceOpenOptions = { openExternal: false, backyardResourceOwner: owner, editorOptions: { sourceGroup: groupId } };
         await this.opener.open(content.uri, options); return;
       }
       const resource = withWorkspaceFileConnection(itemContentUri(owner, result.location!.item_id, pick.index, content), owner.gatewayConnectionId);

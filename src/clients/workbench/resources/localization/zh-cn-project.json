@@ -1,37 +1,37 @@
 {
   "contents": {
     "vs/workbench/browser/parts/titlebar/menubarControl": {
-      "boxteamUpdate": "更新",
-      "boxteamPreparingUpdate": "正在准备更新…",
-      "boxteamCancelUpdate": "取消更新",
-      "boxteamRestartNow": "立即重启"
+      "backyardUpdate": "更新",
+      "backyardPreparingUpdate": "正在准备更新…",
+      "backyardCancelUpdate": "取消更新",
+      "backyardRestartNow": "立即重启"
     },
     "vs/workbench/contrib/update/browser/updateTitleBarEntry": {
-      "boxteamPreparingUpdate": "正在准备更新…"
+      "backyardPreparingUpdate": "正在准备更新…"
     },
     "vs/workbench/contrib/update/browser/update": {
-      "boxteamUpdate": "更新",
-      "boxteamPreparingUpdate": "正在准备更新…",
-      "boxteamRestartNow": "立即重启"
+      "backyardUpdate": "更新",
+      "backyardPreparingUpdate": "正在准备更新…",
+      "backyardRestartNow": "立即重启"
     },
     "vs/workbench/contrib/update/browser/updateTooltip": {
-      "boxteamUpdate": "更新",
-      "boxteamCancelUpdate": "取消更新",
-      "boxteamUpdateBudget": "最多下载 {0}。",
-      "boxteamUpdateTransfer": "已下载 {0} / {1} · 已复用 {2}",
-      "boxteamPreparingUpdate": "正在准备更新…",
-      "boxteamPreparingDetail": "正在校验并准备更新，你可以继续工作。",
-      "boxteamUpdateReady": "更新已准备好",
-      "boxteamRestartNow": "立即重启"
+      "backyardUpdate": "更新",
+      "backyardCancelUpdate": "取消更新",
+      "backyardUpdateBudget": "最多下载 {0}。",
+      "backyardUpdateTransfer": "已下载 {0} / {1} · 已复用 {2}",
+      "backyardPreparingUpdate": "正在准备更新…",
+      "backyardPreparingDetail": "正在校验并准备更新，你可以继续工作。",
+      "backyardUpdateReady": "更新已准备好",
+      "backyardRestartNow": "立即重启"
     },
     "vs/workbench/browser/actions/windowActions": {
-      "boxteamAbout": "关于 {0}",
-      "miBoxteamAbout": "关于 {0}(&&A)"
+      "backyardAbout": "关于 {0}",
+      "miBackyardAbout": "关于 {0}(&&A)"
     },
     "vs/workbench/browser/parts/dialogs/dialog": {
-      "boxteamDesktopClient": "桌面端（Electron {0}）",
-      "boxteamWebClient": "Web 端",
-      "boxteamAboutDetails": "版本：{0}\n提交：{1}\n提交时间：{2}\n客户端：{3}"
+      "backyardDesktopClient": "桌面端（Electron {0}）",
+      "backyardWebClient": "Web 端",
+      "backyardAboutDetails": "版本：{0}\n提交：{1}\n提交时间：{2}\n客户端：{3}"
     },
     "vs/workbench/contrib/chat/common/model/chatSessionStore": {
       "chatSessionStore.writeError": "无法序列化聊天会话。关闭窗口后这条会话会丢失。请报告此问题。\n\n{0}"
@@ -46,7 +46,7 @@
       "findSearching": "正在搜索…"
     },
     "vs/workbench/contrib/webview/browser/webviewService": {
-      "boxteam.webview.identityChanged": "Gateway 或访问凭据已改变，请重新打开预览。"
+      "backyard.webview.identityChanged": "Gateway 或访问凭据已改变，请重新打开预览。"
     },
     "vs/platform/files/browser/indexedDBFileSystemProvider": {
       "fileNotExists": "文件不存在",
@@ -263,7 +263,7 @@
     },
     "vs/workbench/contrib/localization/common/localizationsActions": {
       "currentDisplayLanguage": "当前",
-      "boxteamConfigureLocaleDescription": "选择简体中文或英语作为工作台显示语言。"
+      "backyardConfigureLocaleDescription": "选择简体中文或英语作为工作台显示语言。"
     },
     "vs/workbench/contrib/webview/browser/webviewElement": {
       "fatalErrorMessageWithExtension": "加载“{0}”提供的 Webview 时出错：{1}"

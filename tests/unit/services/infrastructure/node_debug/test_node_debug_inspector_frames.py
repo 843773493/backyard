@@ -132,11 +132,11 @@ def test_dot_directory_source_uses_ordinary_file_uri(
     inspector: NodeDebugInspector, runtime: NodeDebugRuntime, file_paths: WorkspaceFilePaths,
     source_form: str,
 ) -> None:
-    source = file_paths.workspace / ".boxteam/private.mjs"
+    source = file_paths.workspace / ".bkyd/private.mjs"
     url = str(source) if source_form == "native" else source.as_uri()
     frame = inspector._parse_call_frames(runtime, frames(url))[0]
     assert frame.url == file_paths.reference(source)
-    assert frame.path == ".boxteam/private.mjs"
+    assert frame.path == ".bkyd/private.mjs"
 
 
 def test_builtin_and_anonymous_sources_keep_inspector_labels(

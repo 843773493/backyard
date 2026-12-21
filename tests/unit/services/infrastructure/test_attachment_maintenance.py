@@ -42,7 +42,7 @@ except AttachmentMaintenanceBusyError:
 
 @pytest.fixture
 def attachments_root(tmp_path: Path) -> Path:
-    return tmp_path / "workspace" / ".boxteam" / "attachments"
+    return tmp_path / "workspace" / ".bkyd" / "attachments"
 
 
 @pytest.fixture

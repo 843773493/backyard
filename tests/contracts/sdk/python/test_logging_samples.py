@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.logging import RuntimeLogRecord, format_runtime_log_record
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging import RuntimeLogRecord, format_runtime_log_record
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 
 @pytest.mark.parametrize("pretty", [True, False])

@@ -22,4 +22,4 @@ Windows 桌面先完成 runtime 构建；后台安装验收仍用原 runtime ver
 
 打包显式选择当前平台的 `icon.ico`／`icon.icns`／`icon.png`，资源缺失直接拒绝，不能隐式使用 Electron 默认图标。Windows 的安装器与卸载图标继续沿 `packaging/installers/windows.nsi` 共享模板。
 
-发行文件按产品命名为 `boxteam-desktop-<平台>-<架构>-<版本>`，Windows 安装器追加 `-setup.exe`；文件名中的平台为 windows／macos／linux，Electron 元数据仍保留其原始平台值。
+发行文件按产品命名为 `backyard-desktop-<平台>-<架构>-<版本>`，Windows 安装器追加 `-setup.exe`；文件名中的平台为 windows／macos／linux，Electron 元数据仍保留其原始平台值。

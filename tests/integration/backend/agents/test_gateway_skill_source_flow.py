@@ -73,7 +73,7 @@ async def test_gateway_authenticated_raw_sources_drive_frozen_skill_and_restart(
     output = workspace.parent
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
-    home = output / "boxteam-home"
+    home = output / "backyard-home"
     port = integration_ports_for_file(Path(request.node.fspath)).port(11)
     config_path = Path(integration_workspace_config_path)
     _configure_model(config_path, ENDPOINT)
@@ -82,7 +82,7 @@ async def test_gateway_authenticated_raw_sources_drive_frozen_skill_and_restart(
     skill_file.write_bytes((FRONTMATTER + OLD_BODY).encode())
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=port,
-        boxteam_home=home, artifacts_dir=artifacts / "gateway-first", asgi_app="tests.support.e2e_control.gateway_app:app",
+        backyard_home=home, artifacts_dir=artifacts / "gateway-first", asgi_app="tests.support.e2e_control.gateway_app:app",
         extra_env=state.environment,
     )
     base_url = f"http://127.0.0.1:{port}"
@@ -94,10 +94,10 @@ async def test_gateway_authenticated_raw_sources_drive_frozen_skill_and_restart(
             assert workspace_info.status_code == 200, workspace_info.text
             tool_catalog = await _assert_skill_tool_schema(client)
             (artifacts / "tools-available.json").write_text(json.dumps(tool_catalog, ensure_ascii=False, indent=2) + "\n")
-            workspace_id = json.loads((workspace / ".boxteam" / "workspace-identity.json").read_text())["workspace_id"]
+            workspace_id = json.loads((workspace / ".bkyd" / "workspace-identity.json").read_text())["workspace_id"]
             raw_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}"
             publication_path = raw_path.replace("/skill-sources/", "/skill-source-connections/") + "/publications/wait"
-            for headers in ({}, {"X-Local-Token": "wrong"}, {"X-BoxTeam-Federation-Token": "unrelated"}):
+            for headers in ({}, {"X-Local-Token": "wrong"}, {"X-Backyard-Federation-Token": "unrelated"}):
                 async with httpx.AsyncClient(base_url=base_url, headers=headers, trust_env=False) as denied:
                     assert (await denied.get(raw_path)).status_code == 401
             assert (await client.get(raw_path.replace(gateway_id, "gateway_wrong"))).status_code == 409
@@ -228,7 +228,7 @@ async def test_gateway_authenticated_raw_sources_drive_frozen_skill_and_restart(
 
         close_gateway_process(gateway)
         gateway = start_gateway_process(
-            workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
+            workspace_root=workspace, default_backend_url=None, port=port, backyard_home=home,
             artifacts_dir=artifacts / "gateway-restarted", asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=state.environment,
         )
@@ -268,7 +268,7 @@ async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_resta
     output = workspace.parent
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir / "gateway-local-updates"
     artifacts.mkdir(parents=True, exist_ok=True)
-    home = output / "boxteam-home-local"
+    home = output / "backyard-home-local"
     port = integration_ports_for_file(Path(request.node.fspath)).port(13)
     base_url = f"http://127.0.0.1:{port}"
     _configure_model(Path(integration_workspace_config_path), ENDPOINT)
@@ -276,7 +276,7 @@ async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_resta
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_bytes((FRONTMATTER + OLD_BODY).encode())
     gateway = start_gateway_process(
-        workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
+        workspace_root=workspace, default_backend_url=None, port=port, backyard_home=home,
         artifacts_dir=artifacts / "gateway-first", extra_env=state.environment,
         asgi_app="tests.support.e2e_control.gateway_app:app",
     )
@@ -287,7 +287,7 @@ async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_resta
             gateway_id = health.json()["data"]["gateway_id"]
             workspace_reply = await client.get("/api/v1/workspace")
             assert workspace_reply.status_code == 200, workspace_reply.text
-            workspace_id = json.loads((workspace / ".boxteam/workspace-identity.json").read_text())["workspace_id"]
+            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             raw_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}"
             notice_path = raw_path.replace("/skill-sources/", "/skill-source-connections/") + "/publications/wait"
 
@@ -320,7 +320,7 @@ async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_resta
             heartbeat = await client.post(notice_path, json={"after_cursor": notice["cursor"], "wait_ms": 500})
             assert heartbeat.status_code == 200 and not heartbeat.json()["data"]["changed"], heartbeat.text
             assert (await client.get(raw_path)).json()["data"] == original
-            for headers in ({"X-Local-Token": "wrong"}, {"X-Local-Token": "", "X-BoxTeam-Federation-Token": "read-only-peer"}):
+            for headers in ({"X-Local-Token": "wrong"}, {"X-Local-Token": "", "X-Backyard-Federation-Token": "read-only-peer"}):
                 assert (await client.post("/api/gateway/skill-sources/refresh", headers=headers)).status_code == 401
             refreshed = await client.post("/api/gateway/skill-sources/refresh")
             assert refreshed.status_code == 200, refreshed.text
@@ -358,7 +358,7 @@ async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_resta
             await policy("manual")
         close_gateway_process(gateway)
         gateway = start_gateway_process(
-            workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
+            workspace_root=workspace, default_backend_url=None, port=port, backyard_home=home,
             artifacts_dir=artifacts / "gateway-restarted", extra_env=state.environment,
             asgi_app="tests.support.e2e_control.gateway_app:app",
         )
@@ -392,7 +392,7 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
     output = workspace.parent
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir / "cold-child"
     artifacts.mkdir(parents=True, exist_ok=True)
-    home = output / "boxteam-home"
+    home = output / "backyard-home"
     port = integration_ports_for_file(Path(request.node.fspath)).port(12)
     _configure_model(Path(integration_workspace_config_path), ENDPOINT)
     skill_file = home / "skills" / SKILL_NAME / "SKILL.md"
@@ -404,7 +404,7 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
     delegation_id = None
     try:
         gateway = start_gateway_process(
-            workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
+            workspace_root=workspace, default_backend_url=None, port=port, backyard_home=home,
             artifacts_dir=artifacts / "gateway-first", asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=state.environment,
         )
@@ -440,10 +440,10 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
             published_event = next(event for event in control.events if event["operation_id"] == delegation_id and event["phase"] == phase)
             crashed_pid = published_event["pid"]
             locator = _rows(
-                workspace / ".boxteam" / "navigation" / "session-catalog.sqlite",
+                workspace / ".bkyd" / "navigation" / "session-catalog.sqlite",
                 "SELECT storage_relative_locator FROM nodes WHERE node_id = ?", (session_id,),
             )[0]["storage_relative_locator"]
-            session_node = workspace / ".boxteam" / locator
+            session_node = workspace / ".bkyd" / locator
             creation_database = session_node / "session-control.sqlite"
             record = _rows(creation_database, "SELECT * FROM thread_creation_records WHERE thread_creation_idempotency_key = ?", (delegation_id,))[0]
             intent = _rows(creation_database, "SELECT * FROM thread_execution_intents WHERE admission_idempotency_key = ?", (delegation_id,))[0]
@@ -463,7 +463,7 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
         control.release(delegation_id, phase)
 
         gateway = start_gateway_process(
-            workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
+            workspace_root=workspace, default_backend_url=None, port=port, backyard_home=home,
             artifacts_dir=artifacts / "gateway-restarted", asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=state.environment,
         )
@@ -473,7 +473,7 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
             assert child_job["status"] in {"completed", "succeeded"}, child_job
             assert child_job["thread_id"] == record["child_thread_id"]
             digest = runtime_source_operation_digest(session_id, main_thread_id, f"subagent-result:{delegation_id}")
-            resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+            resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
             thread_node = resolver.resolve_thread_node(session_id, main_thread_id)
             async with asyncio.timeout(30):
                 while True:

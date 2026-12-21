@@ -58,7 +58,7 @@ async def test_failed_file_blocks_new_execution_without_persisting_native_diagno
     uri = resource_display_uri(
         scope="workspace", scope_id=identity, kind="files", tail_segments=("root", source.name),
     )
-    config_path = root / ".boxteam/workspace.jsonc"
+    config_path = root / ".bkyd/workspace.jsonc"
     instructions: dict[str, object] = (
         {"system_prompt_file": uri} if producer == "R01"
         else {"runtime_identity": {"description_file": uri}}

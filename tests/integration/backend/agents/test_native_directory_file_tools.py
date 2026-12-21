@@ -37,7 +37,7 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
     decoy = case.workspace / str(file).lstrip("/")
     decoy.parent.mkdir(parents=True)
     decoy.write_text("WORKSPACE REDIRECT DECOY\n")
-    database = case.workspace.parent / "boxteam-home/state/gateway/gateway.sqlite"
+    database = case.workspace.parent / "backyard-home/state/gateway/gateway.sqlite"
 
     def registry():
         with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
@@ -91,5 +91,5 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
     assert file.read_text() == "native-directory-needle Ω\n" and decoy.read_text() == "WORKSPACE REDIRECT DECOY\n"
     assert not blocked.exists() and not (decoy.parent / blocked.name).exists()
     assert registry() == before
-    assert not (external / ".boxteam").exists()
+    assert not (external / ".bkyd").exists()
     case.record("native-directory-tools", {"results": tool_results, "registry_before": before, "registry_after": registry()})

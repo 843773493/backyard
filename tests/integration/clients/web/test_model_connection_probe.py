@@ -39,7 +39,7 @@ from tests.support.processes.workspace import (
 
 @pytest.fixture
 def probe_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file()
     return assets
@@ -63,7 +63,7 @@ async def test_models_are_discovered_and_tested_in_original_settings(
     # 本场景要验证共享来源更新，入口必须显式依赖安装器的用户来源链。
     config["extends"] = "user:workspace_local"
     primary = config["profiles"]["provider.primary"]["settings"]["model_options"]
-    primary.update({"endpoint": catalog.endpoint, "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+    primary.update({"endpoint": catalog.endpoint, "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",
         "request_options": {}})
     config["profiles"]["provider.primary"]["settings"]["network"] = {"proxy": {"mode": "direct"}}
     business = config["settings"]["workspace"]
@@ -83,14 +83,14 @@ async def test_models_are_discovered_and_tested_in_original_settings(
     catalog.delayed_models = {"slow-content": 16}
     catalog.model_events_path = context.artifacts_dir / "upstream-connections.jsonl"
     catalog.model_events_path.write_text("", encoding="utf-8")
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     backend = await asyncio.to_thread(start_backend_process, workspace_root=str(workspace), port=backend_port,
-        log_name="model-probe-backend", boxteam_home=home, artifacts_dir=context.artifacts_dir / "backend",
-        env_overrides={"BOXTEAM_TEST_MODEL_API_KEY": "fixture-model-key", "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"})
+        log_name="model-probe-backend", backyard_home=home, artifacts_dir=context.artifacts_dir / "backend",
+        env_overrides={"BACKYARD_TEST_MODEL_API_KEY": "fixture-model-key", "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"})
     try:
         gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace,
-            default_backend_url=f"http://127.0.0.1:{backend.port}", port=gateway_port, boxteam_home=home,
-            artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BOXTEAM_WEB_ASSETS": str(probe_web_assets)})
+            default_backend_url=f"http://127.0.0.1:{backend.port}", port=gateway_port, backyard_home=home,
+            artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BACKYARD_WEB_ASSETS": str(probe_web_assets)})
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS) as client:
                 gateway_id = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]["gateway_id"]
@@ -104,7 +104,7 @@ async def test_models_are_discovered_and_tested_in_original_settings(
                 running = asyncio.create_task(asyncio.to_thread(subprocess.run, command, cwd=Path.cwd(), capture_output=True,
                     text=True, check=False, timeout=160, env=os.environ | temporary | {
                         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                        "BOXTEAM_MODEL_PROBE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
+                        "BACKYARD_MODEL_PROBE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
                             "gatewayId": gateway_id, "workspaceId": read_workspace_id(workspace), "endpoint": catalog.endpoint,
                             "artifacts": str(context.artifacts_dir), "visibleMarker": str(visible),
                             "modelEvents": str(catalog.model_events_path)}),

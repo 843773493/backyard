@@ -63,7 +63,7 @@ def api_base_fingerprint(api_base: str) -> str:
     public = parsed.copy_with(
         path=path,
     )
-    return "sha256:" + stable_digest("boxteam.compaction.api-base.v1", str(public))
+    return "sha256:" + stable_digest("backyard.compaction.api-base.v1", str(public))
 
 
 class FrozenModel(BaseModel):
@@ -106,7 +106,7 @@ class EndpointIdentity(FrozenModel):
     @property
     def stable_key(self) -> str:
         return stable_digest(
-            "boxteam.compaction.endpoint.v1",
+            "backyard.compaction.endpoint.v1",
             self.model_dump(mode="json"),
         )
 
@@ -118,7 +118,7 @@ def adoption_group_key(
     """按真实端点组合聚合同代采用证据。"""
 
     return stable_digest(
-        "boxteam.compaction.adoption-group.v1",
+        "backyard.compaction.adoption-group.v1",
         {
             "foreground": foreground.stable_key,
             "summarizer": summarizer.stable_key,
@@ -176,7 +176,7 @@ class CatalogDocument(FrozenModel):
             raise ValueError("压缩策略目录 entry_id 必须唯一")
         selectors = [
             stable_digest(
-                "boxteam.compaction.catalog-selector.v1",
+                "backyard.compaction.catalog-selector.v1",
                 entry.match.model_dump(mode="json"),
             )
             for entry in self.entries

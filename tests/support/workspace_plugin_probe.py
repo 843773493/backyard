@@ -54,7 +54,7 @@ def workspace_plugin_case(request: pytest.FixtureRequest, unused_tcp_port_factor
     mode = getattr(request, "param", "normal")
     replay = request.getfixturevalue("team_model_replay") if mode == "team_shared" else None
     for workspace in [gateway_workspace, *workspaces]:
-        config_path = workspace / ".boxteam/workspace.jsonc"
+        config_path = workspace / ".bkyd/workspace.jsonc"
         payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
         workspace_settings = payload["settings"]["workspace"]
         for profile in payload["profiles"].values():
@@ -83,29 +83,29 @@ def workspace_plugin_case(request: pytest.FixtureRequest, unused_tcp_port_factor
         asgi_app = "tests.support.workspace_team_restart_app:app"
         extra_env = {
             **replay.environment, "TEAM_MODEL_REPLAY_KEY": "replay-only-not-a-credential",
-            "BOXTEAM_TEAM_DISABLE_FAULT": str(context.artifacts_dir / "team-disable-fault"),
+            "BACKYARD_TEAM_DISABLE_FAULT": str(context.artifacts_dir / "team-disable-fault"),
         }
     creation_gate = context.artifacts_dir / "creation.blocked"
     if interrupted_creation:
         creation_gate.touch()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     with ExitStack() as processes:
         attached_url = None
         if mode == "team_independent":
             backend = start_backend_process(
                 workspace_root=str(gateway_workspace), port=unused_tcp_port_factory(), log_name="team-independent",
-                boxteam_home=home, artifacts_dir=context.artifacts_dir,
+                backyard_home=home, artifacts_dir=context.artifacts_dir,
             )
             processes.callback(close_backend_process, backend)
             attached_url = f"http://127.0.0.1:{backend.port}"
         gateway = start_gateway_process(workspace_root=gateway_workspace, default_backend_url=attached_url,
             port=gateway_port,
             asgi_app=asgi_app,
-            extra_env={"BOXTEAM_PLUGIN_CREATION_TEST_MODE": mode,
-                "BOXTEAM_PLUGIN_CREATION_TEST_GATE": str(creation_gate),
-                "BOXTEAM_PLUGIN_CREATION_TEST_AUDIT": str(context.artifacts_dir / "creation-attempts.jsonl")}
+            extra_env={"BACKYARD_PLUGIN_CREATION_TEST_MODE": mode,
+                "BACKYARD_PLUGIN_CREATION_TEST_GATE": str(creation_gate),
+                "BACKYARD_PLUGIN_CREATION_TEST_AUDIT": str(context.artifacts_dir / "creation-attempts.jsonl")}
                 if interrupted_creation else extra_env,
-            boxteam_home=home, artifacts_dir=context.artifacts_dir)
+            backyard_home=home, artifacts_dir=context.artifacts_dir)
         processes.callback(close_gateway_process, gateway)
         with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
             timeout=30, trust_env=False) as client:
@@ -137,6 +137,6 @@ def _package(path: Path, *, package_id: str, version: str = "1.0.0", mode: str =
         archive.writestr("plugin.jsonc", json.dumps(manifest))
         archive.writestr("nested/entry.py", PYTHON_PLUGIN.replace(
             "'pid': os.getpid(), 'instance_id': identity['instance_id'],",
-            "'parameters': {key: ('<private-present>' if key == 'credentialValue' else value) for key, value in json.loads(os.environ['BOXTEAM_PLUGIN_PARAMETERS']).items()}, 'credential_digest': __import__('hashlib').sha256(json.loads(os.environ['BOXTEAM_PLUGIN_PARAMETERS']).get('credentialValue', '').encode()).hexdigest(), 'pid': os.getpid(), 'instance_id': identity['instance_id'],"))
+            "'parameters': {key: ('<private-present>' if key == 'credentialValue' else value) for key, value in json.loads(os.environ['BACKYARD_PLUGIN_PARAMETERS']).items()}, 'credential_digest': __import__('hashlib').sha256(json.loads(os.environ['BACKYARD_PLUGIN_PARAMETERS']).get('credentialValue', '').encode()).hexdigest(), 'pid': os.getpid(), 'instance_id': identity['instance_id'],"))
         archive.writestr("nested/local_module.py", "VALUE = 1\n")
     return path

@@ -39,7 +39,7 @@ def main() -> None:
         parser.error("每次读取只能传一个 --symbol；重复参数不能代表读齐多个符号")
     symbol_name = symbol_names[0] if symbol_names else None
     path = args.path.resolve(strict=True)
-    if not path.is_relative_to(Path.cwd().resolve()) or ".boxteam" in path.parts:
+    if not path.is_relative_to(Path.cwd().resolve()) or ".bkyd" in path.parts:
         parser.error("输入必须是当前仓库内的 Python 源码，不得读取业务数据")
     if path.suffix != ".py" or args.max_output_bytes <= 0:
         parser.error("输入必须为 Python 文件，输出预算必须为正数")

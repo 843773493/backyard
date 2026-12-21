@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { parse as parseJsonc } from 'jsonc-parser';
 
-const input = JSON.parse(process.env.BOXTEAM_PLUGIN_PRIVATE_INPUT_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_PLUGIN_PRIVATE_INPUT_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], privateWrites: [], configWrites: [], pluginResults: [],
   cancellations: [], gateway_rebuilt: false, workspace_rebuilt: false, secret_values_absent: false };
 const secretValues = ['gateway-product-private-sentinel', 'workspace-product-private-sentinel',
@@ -153,7 +153,7 @@ try {
   await setSecret('workspace', '工作区私有输入探针', sourceWorkspace, workspaceSecret, '/config/plugin-private-inputs');
   const gatewayDocument = await api(`/api/gateway/config/sources/${sourceGateway}`);
   const workspaceDocument = await api(`/api/v1/workspaces/${active.workspace_id}/config/sources/${sourceWorkspace}`,
-    { headers: { 'X-BoxTeam-Workspace-Id': active.workspace_id } });
+    { headers: { 'X-Backyard-Workspace-Id': active.workspace_id } });
   const gatewayReference = gatewayDocument.effective.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential;
   const workspaceReference = workspaceDocument.effective.plugins.configuration.values['product.private-inputs']['workspace-probe'].credential;
   assert.equal(gatewayReference.kind, 'plugin_private_file'); assert.equal(workspaceReference.kind, 'plugin_private_file');
@@ -189,7 +189,7 @@ try {
   await setSecret('workspace', '工作区私有输入探针', sourceWorkspace,
     structuredSecret, '/config/plugin-private-inputs', structuredPointer);
   const structuredDocument = await api(`/api/v1/workspaces/${active.workspace_id}/config/sources/${sourceWorkspace}`,
-    { headers: { 'X-BoxTeam-Workspace-Id': active.workspace_id } });
+    { headers: { 'X-Backyard-Workspace-Id': active.workspace_id } });
   const structured = structuredDocument.effective.plugins.configuration.values['product.private-inputs']['workspace-probe'];
   assert.deepEqual(structured.credential, workspaceReference);
   assert.equal(structured.entries.length, 2); assert.deepEqual(structured.entries[1], { label: 'untouched' });
@@ -261,7 +261,7 @@ try {
     const { request, response, log } = logSnapshots.get(instance.log_id);
     assert.equal(response.status, 200);
     assert(response.headers['x-request-id']);
-    assert.equal(request.headers['x-boxteam-target-gateway-id'], health.gateway_id);
+    assert.equal(request.headers['x-backyard-target-gateway-id'], health.gateway_id);
     assert.equal(new URL(request.url).searchParams.get('log_id'), instance.log_id);
     assert.equal(log.log_id, instance.log_id);
     assert.equal(log.status, 'available');
@@ -346,7 +346,7 @@ try {
     ['workspace', 'workspace-probe', '工作区私有输入探针', sourceWorkspace,
       `/api/v1/workspaces/${active.workspace_id}/config/sources/${sourceWorkspace}`, '/config/plugin-private-inputs'],
   ]) {
-    const headers = scope === 'workspace' ? { 'X-BoxTeam-Workspace-Id': active.workspace_id } : {};
+    const headers = scope === 'workspace' ? { 'X-Backyard-Workspace-Id': active.workspace_id } : {};
     const before = await api(sourcePath, { headers });
     const reference = before.effective.plugins.configuration.values['product.private-inputs'][plugin].credential;
     const field = await openSecret(scope, name, source);

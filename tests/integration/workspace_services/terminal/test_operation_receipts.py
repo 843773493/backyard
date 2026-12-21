@@ -92,7 +92,7 @@ async def test_late_creation_receipt_recovers_same_terminal(
             service = data["service"]
             query = urlencode({"workspace_id": service["workspace_id"], "package_version": service["package_version"],
                                "token": get_gateway_local_token(), "target_gateway_id": service["gateway_id"]})
-            gateway = os.environ["BOXTEAM_GATEWAY_URL"].replace("http://", "ws://", 1)
+            gateway = os.environ["BACKYARD_GATEWAY_URL"].replace("http://", "ws://", 1)
             socket_url = (f"{gateway}/api/gateway/service-plugins/{service['package_id']}/{service['plugin_id']}"
                           f"/instances/{service['instance_id']}/services/socket/terminal?{query}")
             async with asyncio.timeout(10), connect(socket_url, proxy=None) as socket:

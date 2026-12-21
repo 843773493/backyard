@@ -11,7 +11,7 @@ const originalFetch = globalThis.fetch;
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
 const OWNER = { gatewayId: "gateway-tree-directories", workspaceId: "00000000-0000-4000-8000-000000000067" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
-const workspaceRootUri = `boxteam://workspace/${OWNER.workspaceId}/resources/files/root`;
+const workspaceRootUri = `backyard://workspace/${OWNER.workspaceId}/resources/files/root`;
 const renderers: ReactTestRenderer[] = [];
 let businessRequests = 0;
 let expectsBusinessRequest = false;
@@ -48,8 +48,8 @@ function requestUrl(input: RequestInfo | URL, init?: RequestInit): URL {
   if (url.pathname.startsWith("/api/v1/")) {
     expect(url.pathname).toBe("/api/v1/workspace/files");
     const headers = new Headers(init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     businessRequests += 1;
   }
   return url;

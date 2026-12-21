@@ -60,7 +60,7 @@ async def prepared_install(backup_case: BackupCase) -> BackupCase:
 
 
 def assert_installed(case: BackupCase) -> tuple[dict[str, object], Path]:
-    root = case.workspace / ".boxteam"
+    root = case.workspace / ".bkyd"
     journal = json.loads((root / "attachment-migration.json").read_bytes())
     assert journal["state"] == "installed"
     live = root / "attachments"
@@ -109,7 +109,7 @@ async def test_cli_install_retry_and_rollback_keep_history_and_both_directory_ve
     assert file_digest(case.original) == before and case.original.read_bytes() == BODY
     with closing(sqlite3.connect(live / "catalog.sqlite")) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
-    preserved = case.workspace / ".boxteam" / (".attachment-install-" + journal["backup_id"]) / "discarded"
+    preserved = case.workspace / ".bkyd" / (".attachment-install-" + journal["backup_id"]) / "discarded"
     assert (preserved / "catalog.sqlite").is_file()
     assert tuple(path.read_bytes() for path in (preserved / ".versions/sha256").iterdir()) == (BODY,)
     assert frozen_files(case.output) == frozen
@@ -125,7 +125,7 @@ async def test_image_install_keeps_original_preview_and_local_reliable_versions(
     catalog.prepare_converted_catalog(case.output)
     frozen = frozen_files(case.output)
     response = install.install_converted_catalog(case.workspace, case.output)
-    live = case.workspace / ".boxteam/attachments"
+    live = case.workspace / ".bkyd/attachments"
     with closing(sqlite3.connect(live / "catalog.sqlite")) as connection:
         connection.row_factory = sqlite3.Row
         require_directory_schema(connection)
@@ -236,7 +236,7 @@ from pathlib import Path
 from app.services.infrastructure.attachment_blob_catalog.migration.install import install_converted_catalog
 workspace, backup, window = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 original = os.rename
-live = workspace / ".boxteam/attachments"
+live = workspace / ".bkyd/attachments"
 def interrupt(source, target):
     if window == "ready" and Path(source) == live:
         os._exit(73)
@@ -258,7 +258,7 @@ async def test_process_exit_between_root_renames_blocks_startup_and_resumes_orig
     exited = await asyncio.to_thread(subprocess.run, [sys.executable, "-c", _EXIT_AFTER_RENAME, str(case.workspace), str(case.output), window],
         timeout=30, capture_output=True, text=True, check=False)
     assert exited.returncode == 73, exited.stderr
-    root = case.workspace / ".boxteam/attachments"
+    root = case.workspace / ".bkyd/attachments"
     with pytest.raises(RuntimeError, match="尚未完成"), AttachmentMaintenanceLock(root, exclusive=False):
         raise AssertionError("未完成安装不得进入业务")
     if action == "install":
@@ -287,8 +287,8 @@ async def test_copy_interruption_resumes_without_overwriting_source_or_partial_t
         with pytest.raises(OSError, match="durable"):
             install.install_converted_catalog(case.workspace, case.output)
     assert case.original.read_bytes() == BODY
-    journal = json.loads((case.workspace / ".boxteam/attachment-migration.json").read_bytes())
-    staged = case.workspace / ".boxteam" / (".attachment-install-" + journal["backup_id"]) / "attachments"
+    journal = json.loads((case.workspace / ".bkyd/attachment-migration.json").read_bytes())
+    staged = case.workspace / ".bkyd" / (".attachment-install-" + journal["backup_id"]) / "attachments"
     saved, = (staged / ".versions/sha256").iterdir()
     before = saved.stat()
     assert saved.read_bytes() == BODY
@@ -300,7 +300,7 @@ async def test_copy_interruption_resumes_without_overwriting_source_or_partial_t
 
 async def test_source_sqlite_row_change_since_backup_refuses_install_before_journal(prepared_install: BackupCase) -> None:
     case = prepared_install
-    path = case.workspace / ".boxteam/attachments/catalog.sqlite"
+    path = case.workspace / ".bkyd/attachments/catalog.sqlite"
     with closing(sqlite3.connect(path)) as connection:
         connection.execute("UPDATE attachment_owner_refs SET file_name='changed-after-backup.txt'")
         connection.commit()
@@ -321,7 +321,7 @@ async def test_ready_resume_rechecks_new_source_files_before_retiring_original_r
     with pytest.raises(RuntimeError, match="来源文件集合已改变"):
         install.install_converted_catalog(case.workspace, case.output)
     assert late.read_bytes() == before and case.original.read_bytes() == BODY
-    journal_path = case.workspace / ".boxteam/attachment-migration.json"
+    journal_path = case.workspace / ".bkyd/attachment-migration.json"
     journal = json.loads(journal_path.read_bytes())
     assert journal["state"] == "ready"
     assert not (journal_path.parent / (".attachments-" + journal["backup_id"] + ".schema3")).exists()
@@ -350,7 +350,7 @@ from pathlib import Path
 from app.services.infrastructure.attachment_blob_catalog.migration.install import rollback_install
 workspace, backup, window = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 original = os.rename
-live = workspace / ".boxteam/attachments"
+live = workspace / ".bkyd/attachments"
 def interrupt(source, target):
     original(source, target)
     if (window == "discard" and Path(source) == live) or (window == "restore" and Path(target) == live):
@@ -369,7 +369,7 @@ async def test_rollback_process_exit_preserves_both_versions_and_resumes(prepare
     exited = await asyncio.to_thread(subprocess.run, [sys.executable, "-c", _EXIT_DURING_ROLLBACK, str(case.workspace), str(case.output), window],
         timeout=30, capture_output=True, text=True, check=False)
     assert exited.returncode == 73, exited.stderr
-    root = case.workspace / ".boxteam"
+    root = case.workspace / ".bkyd"
     with pytest.raises(RuntimeError, match="尚未完成"), AttachmentMaintenanceLock(root / "attachments", exclusive=False):
         raise AssertionError("未完成撤销不得进入业务")
     assert install.rollback_install(case.workspace, case.output)["state"] == "aborted"

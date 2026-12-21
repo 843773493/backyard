@@ -121,5 +121,5 @@ export default TooltipButton;
 /** 截断的状态或正文可用鼠标及键盘查看全文。 */
 export function TooltipText({ tooltip, ...text }: Omit<ComponentPropsWithoutRef<"span">, "title"> & { tooltip?: string }) {
   const { anchor, trigger, overlay } = useTooltip<HTMLSpanElement>(tooltip, text);
-  return <><span tabIndex={tooltip ? 0 : undefined} data-bt-tooltip-text={tooltip ? "" : undefined} {...text} {...trigger} ref={anchor} />{overlay}</>;
+  return <><span tabIndex={tooltip ? 0 : undefined} data-bkyd-tooltip-text={tooltip ? "" : undefined} {...text} {...trigger} ref={anchor} />{overlay}</>;
 }

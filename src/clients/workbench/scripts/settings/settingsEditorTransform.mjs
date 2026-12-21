@@ -57,7 +57,7 @@ import { t } from ${JSON.stringify(resolve(root, '../shared/core/i18n/index.js')
 `, replaceOnce);
     contents = replaceOnce(contents, `label: localize('commonlyUsed', "Commonly Used"),`, "label: t('settings.client.editor'),");
     // 先由原细分类消费，再把同一类别的新设置放入父类；未知类别仍报告遗漏。
-    contents = replaceOnce(contents, "settings: ['workbench.*'],", "settings: ['workbench.*', 'onboarding.*', 'boxteam.*'],");
+    contents = replaceOnce(contents, "settings: ['workbench.*'],", "settings: ['workbench.*', 'onboarding.*', 'backyard.*'],");
     contents = replaceOnce(contents, "label: localize('chat', \"Chat\"),", "label: localize('chat', \"Chat\"),\n\t\t\tsettings: ['chat.*', 'sessions.chat*', 'agents.voice.*', 'dictation.*', 'github.copilot.chat.*', 'imageCarousel.chat.*'],");
     return replaceOnce(contents, "settings: ['explorer.*', 'outline.*']", "settings: ['explorer.*', 'outline.*', 'imageCarousel.explorer*', 'mediaPreview.*']");
   }
@@ -263,7 +263,7 @@ export class SettingsEditor2 extends EditorPane {`);
   private entityKind: DefinitionEditorOptions['definitionKind'];
   private managementView!: SettingsManagementView;`);
     contents = replaceOnce(contents, '\t\tthis.createSettingsTree(this.settingsTreeContainer);', `
-    this.rootElement.classList.add('boxteam-settings');
+    this.rootElement.classList.add('backyard-settings');
     this.tocTree.updateOptions({ expandOnlyOnTwistieClick: true });
     this.settingsNavigation = this._register(this.instantiationService.createInstance(SettingsCategoryNavigation,
       DOM.append(this.headerContainer.querySelector<HTMLElement>('.settings-header-controls')!, DOM.$('div')),
@@ -289,10 +289,10 @@ export class SettingsEditor2 extends EditorPane {`);
     this.managementView = this._register(this.instantiationService.createInstance(SettingsManagementView,
       DOM.append(this.settingsTreeContainer, DOM.$('div')),
       (active: boolean) => {
-        const wasActive = this.rootElement.classList.contains('boxteam-settings-management');
+        const wasActive = this.rootElement.classList.contains('backyard-settings-management');
         this.settingsTree.getHTMLElement().style.display = (active || this.entityKind) && !this.searchingSettings ? 'none' : '';
         this.entityContainer.style.display = !active && this.entityKind && !this.searchingSettings ? 'block' : 'none';
-        this.rootElement.classList.toggle('boxteam-settings-management', active);
+        this.rootElement.classList.toggle('backyard-settings-management', active);
         if (!active && wasActive) this.refreshTree();
         if (this.dimension) this.layoutSplitView(this.dimension);
       },
@@ -364,7 +364,7 @@ export class SettingsEditor2 extends EditorPane {`);
       return;
     }
     const restored = options.viewState as ISettingsEditor2State | undefined;
-    const restoredCategory = settingsCategory('boxteam.settings.category.' + restored?.settingsCategory)?.id;
+    const restoredCategory = settingsCategory('backyard.settings.category.' + restored?.settingsCategory)?.id;
     const category = definition.settingsCategory ?? definition.definitionKind ?? (options.query === undefined ? restoredCategory : undefined);
     if (definition.managementPage || definition.settingsSection || options.revealSetting?.key && definition.settingsCategory === 'client') this.leaveSettingsSearch();
     if (category) this.showCategory(category, definition.definitionId ?? (!definition.settingsCategory && !definition.definitionKind ? restored?.definitionId : undefined),
@@ -376,7 +376,7 @@ export class SettingsEditor2 extends EditorPane {`);
     else this.showCategory(this.settingsNavigation.selected, undefined, { settingsGroup: this.settingsNavigation.selectedGroup, settingsSection: this.settingsSection });`);
     contents = replaceOnce(contents, '\t\tsuper.clearInput();', `    this.rememberSettingsView();
     this.searchingSettings = false;
-    this.rootElement.classList.remove('boxteam-settings-show-search');
+    this.rootElement.classList.remove('backyard-settings-show-search');
     this.managementView.hide();
     if (this.entityView) {
       this.entityView.dispose(); this.entityView = undefined; this.entityKind = undefined;
@@ -437,10 +437,10 @@ export class SettingsEditor2 extends EditorPane {`);
     const business = !isLocalSettingsCategory(category);
     const unsupported = !this.settingsNavigation.supportsSource;
     const pickScope = business && (unsupported || !this.targetSettingsContext.target);
-    this.rootElement.classList.toggle('boxteam-business-settings', business);
-    this.rootElement.classList.toggle('boxteam-settings-appearance', category === 'client' && isAppearanceSection(this.settingsSection));
-    this.rootElement.classList.toggle('boxteam-settings-software-update', category === 'updates');
-    this.rootElement.classList.toggle('boxteam-settings-pick-scope', pickScope);
+    this.rootElement.classList.toggle('backyard-business-settings', business);
+    this.rootElement.classList.toggle('backyard-settings-appearance', category === 'client' && isAppearanceSection(this.settingsSection));
+    this.rootElement.classList.toggle('backyard-settings-software-update', category === 'updates');
+    this.rootElement.classList.toggle('backyard-settings-pick-scope', pickScope);
     if (pickScope) this.settingsNavigation.renderScopePrompt(this.scopePrompt);
     this.refreshTOCTree();
     this.updateSettingsCategoryFilter();
@@ -457,7 +457,7 @@ export class SettingsEditor2 extends EditorPane {`);
     const section = this.settingsSection ?? this.settingsNavigation.selectedGroup;
     const useTreeSection = category !== 'client' || section === 'commonlyUsed';
     const group = section && useTreeSection ? this.settingsNavigation.currentGroup(section) : undefined;
-    this.rootElement.classList.toggle('boxteam-settings-section-unavailable',
+    this.rootElement.classList.toggle('backyard-settings-section-unavailable',
       Boolean(section && useTreeSection && this.settingsTreeModel.value && !group && !this.searchingSettings));
     this.viewState.categoryFilter = this.searchingSettings || this.settingsKey ? undefined
       : group ?? this.settingsNavigation.filter;
@@ -467,7 +467,7 @@ export class SettingsEditor2 extends EditorPane {`);
   private leaveSettingsSearch(): void {
     this.cancelSettingsSearch();
     this.searchingSettings = false;
-    this.rootElement.classList.remove('boxteam-settings-show-search');
+    this.rootElement.classList.remove('backyard-settings-show-search');
     this.searchResultModel = null;
     this.tocTreeModel.currentSearchModel = null;
     this.viewState.query = '';
@@ -574,9 +574,9 @@ export class SettingsEditor2 extends EditorPane {`);
       this.showCategory(this.settingsNavigation.selected, undefined, { settingsGroup: this.settingsNavigation.selectedGroup, settingsSection: section, settingsKey: this.settingsKey });
       return;
     }
-    if (this.rootElement.classList.contains('boxteam-settings-pick-scope')) return;
+    if (this.rootElement.classList.contains('backyard-settings-pick-scope')) return;
     this.searchingSettings = true;
-    this.rootElement.classList.add('boxteam-settings-show-search');
+    this.rootElement.classList.add('backyard-settings-show-search');
     if (this.entityKind) {
       this.entityContainer.style.display = 'none';
     }

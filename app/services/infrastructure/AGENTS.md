@@ -80,7 +80,7 @@ infrastructure/
 - HTML快照按metadata创建时刻保留30天，过期读取返回不存在；工作区每小时任务在worker中删除metadata和HTML，并回收超过30天的未发布HTML。只通过catalog逐会话定位并持有原生命周期gate，不递归发现未知会话；回收不读取HTML正文、不在普通读取中扫描目录。
 - Context detail 由 RolloutCheckpointRuntime 每 30 分钟按到期索引分批处理，持原 Session 生命周期 gate 调用原 GC owner；worker 只删除已过期且无封存引用的正文，不裁剪恢复依赖、不新建空 rollout、不在请求路径回收。
 - 不要引入与 `app/core/` 职责重复的内容。
-- 会话专属持久化必须先通过统一会话路径解析器取得物理会话节点，再使用该节点下的对应子目录；禁止拼接或假设 `${workspace_abs_path}/.boxteam/sessions/{session_id}/` 固定路径。
+- 会话专属持久化必须先通过统一会话路径解析器取得物理会话节点，再使用该节点下的对应子目录；禁止拼接或假设 `${workspace_abs_path}/.bkyd/sessions/{session_id}/` 固定路径。
 - 新增会话存储时必须同时考虑会话移动、删除、导出和迁移，确保操作解析后的整个会话目录即可完整处理数据。
 - 派生索引不得反向覆盖物理目录树；发现重复稳定 ID、损坏 manifest 或越界路径时必须直接报告冲突。
 - Thread 执行队列事实归 rollout 存储；Session 聚合、领取持有权与待处理投影位于 `app/services/orchestration/execution_queue.py`。本层的 `pending_queue_migration.py` 只解码显式 v5 迁移输入，不保存第二队列。

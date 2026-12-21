@@ -36,7 +36,7 @@ async function waitFor(predicate) {
 }
 function open(origin, path) {
   const client = request(origin + path, { method: 'POST', headers: {
-    'Content-Type': 'application/json', 'X-BoxTeam-Workspace-Id': path,
+    'Content-Type': 'application/json', 'X-Backyard-Workspace-Id': path,
     'Cookie': 'fixture-session=local',
   } });
   clients.push(client);
@@ -45,7 +45,7 @@ function open(origin, path) {
 }
 try {
   const gateway = createServer((incoming, response) => {
-    const upstream = { path: incoming.url, owner: incoming.headers['x-boxteam-workspace-id'],
+    const upstream = { path: incoming.url, owner: incoming.headers['x-backyard-workspace-id'],
       cookie: incoming.headers.cookie, body: '', closed: false, response };
     if (input.scenario === 'file-cache') upstream.headers = incoming.headers;
     upstreams.push(upstream);
@@ -57,7 +57,7 @@ try {
         const unchanged = incoming.headers['if-none-match'] === 'W/"resource-v1"';
         response.writeHead(unchanged ? 304 : 200, { 'Content-Type': 'image/png',
           'ETag': 'W/"resource-v1"', 'Cache-Control': 'private, no-cache',
-          'Vary': 'X-BoxTeam-Workspace-Id, X-BoxTeam-Target-Gateway-Id, Authorization, Cookie',
+          'Vary': 'X-Backyard-Workspace-Id, X-Backyard-Target-Gateway-Id, Authorization, Cookie',
           'X-Request-ID': unchanged ? 'fixture-validation' : 'fixture-original' });
         response.end(unchanged ? undefined : 'fixture-image-bytes');
       } else if (input.scenario === 'json') {
@@ -67,7 +67,7 @@ try {
           cookie: upstream.cookie, body: JSON.parse(upstream.body) }));
       } else if (input.scenario === 'upstream-error') {
         response.writeHead(503, { 'X-Request-ID': 'gateway-failure',
-          'X-BoxTeam-Error-Context': JSON.stringify({ source: { component: 'gateway' }, stage: 'workspace_connect' }) });
+          'X-Backyard-Error-Context': JSON.stringify({ source: { component: 'gateway' }, stage: 'workspace_connect' }) });
         response.end('workspace unavailable');
       } else {
         response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Request-ID': 'fixture-stream' });
@@ -112,8 +112,8 @@ try {
       observed.failures.push({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() });
     }
   } else if (input.scenario === 'file-cache') {
-    const path = '/api/v1/workspace/files/raw?path=boxteam%3A%2F%2Fworkspace%2Ffixture%2Fimage.png';
-    const headers = { 'X-BoxTeam-Workspace-Id': 'workspace-a', 'X-BoxTeam-Target-Gateway-Id': 'gateway-a',
+    const path = '/api/v1/workspace/files/raw?path=backyard%3A%2F%2Fworkspace%2Ffixture%2Fimage.png';
+    const headers = { 'X-Backyard-Workspace-Id': 'workspace-a', 'X-Backyard-Target-Gateway-Id': 'gateway-a',
       Authorization: 'Bearer test-only', Cookie: 'fixture-session=local' };
     const read = extra => new Promise((resolve, reject) => {
       const client = request(origin + path, { headers: { ...headers, ...extra } }, response => {
@@ -242,7 +242,7 @@ for (const scenario of ['streams', 'websocket', 'pending', 'json', 'static', 'fi
     if (scenario === 'gateway-unavailable') {
       for (const failure of observed.failures) {
         expect(failure.status).toBe(502);
-        expect(JSON.parse(failure.headers['x-boxteam-error-context'])).toEqual({
+        expect(JSON.parse(failure.headers['x-backyard-error-context'])).toEqual({
           source: { component: 'workbench_host' }, stage: 'gateway_connect',
           target: { component: 'gateway' }, error_type: 'ECONNREFUSED',
         });
@@ -254,7 +254,7 @@ for (const scenario of ['streams', 'websocket', 'pending', 'json', 'static', 'fi
     } else if (scenario === 'upstream-error') {
       expect(observed.response.status).toBe(503);
       expect(observed.response.headers['x-request-id']).toBe('gateway-failure');
-      expect(JSON.parse(observed.response.headers['x-boxteam-error-context'])).toEqual({
+      expect(JSON.parse(observed.response.headers['x-backyard-error-context'])).toEqual({
         source: { component: 'gateway' }, stage: 'workspace_connect',
       });
       expect(observed.response.body).toBe('workspace unavailable');
@@ -266,7 +266,7 @@ for (const scenario of ['streams', 'websocket', 'pending', 'json', 'static', 'fi
       for (const response of [observed.cold, observed.warm]) {
         expect(response.headers.etag).toBe('W/"resource-v1"');
         expect(response.headers['cache-control']).toBe('private, no-cache');
-        expect(response.headers.vary).toBe('X-BoxTeam-Workspace-Id, X-BoxTeam-Target-Gateway-Id, Authorization, Cookie');
+        expect(response.headers.vary).toBe('X-Backyard-Workspace-Id, X-Backyard-Target-Gateway-Id, Authorization, Cookie');
       }
       expect(observed.cold.headers['x-request-id']).toBe('fixture-original');
       expect(observed.warm.headers['x-request-id']).toBe('fixture-validation');
@@ -276,8 +276,8 @@ for (const scenario of ['streams', 'websocket', 'pending', 'json', 'static', 'fi
       expect(cold.headers['if-none-match']).toBeUndefined();
       expect(warm.headers['if-none-match']).toBe('W/"resource-v1"');
       for (const request of [cold, warm]) {
-        expect(request.headers['x-boxteam-workspace-id']).toBe('workspace-a');
-        expect(request.headers['x-boxteam-target-gateway-id']).toBe('gateway-a');
+        expect(request.headers['x-backyard-workspace-id']).toBe('workspace-a');
+        expect(request.headers['x-backyard-target-gateway-id']).toBe('gateway-a');
         expect(request.headers.authorization).toBe('Bearer test-only');
         expect(request.headers.cookie).toBe('fixture-session=local');
       }

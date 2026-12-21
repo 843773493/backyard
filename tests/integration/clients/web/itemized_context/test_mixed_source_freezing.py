@@ -36,7 +36,7 @@ def integration_workspace_config_path(integration_workspace_config_path: str) ->
 
 @pytest.fixture(scope="module", autouse=True)
 def skill_source(integration_workspace_root_path: str) -> Path:
-    path = Path(integration_workspace_root_path) / ".boxteam/skills" / SKILL_NAME / "SKILL.md"
+    path = Path(integration_workspace_root_path) / ".bkyd/skills" / SKILL_NAME / "SKILL.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(skill_file_content(SKILL_BODIES[0]), encoding="utf-8")
     return path

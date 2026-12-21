@@ -128,7 +128,7 @@ test("统一请求保留远端错误来源，转成文字仍能定位请求", as
     if (resolveTestUrl(input, port).pathname === "/api/gateway/auth/local-credential") return tokenResponse();
     return Response.json({ detail: "上游连接失败", request_id: "req-two-hop" }, {
       status: 502,
-      headers: { "X-Request-ID": "req-two-hop", "X-BoxTeam-Error-Context": JSON.stringify(context) },
+      headers: { "X-Request-ID": "req-two-hop", "X-Backyard-Error-Context": JSON.stringify(context) },
     });
   });
   let failure: unknown;
@@ -363,7 +363,7 @@ describe("HttpRequestError 错误体诊断", () => {
       return new Response(new ReadableStream({ start(controller) {
         controller.error(new DOMException("正文连接中断 api_key=private-body-key", "AbortError"));
       } }), { status, headers: { "Content-Type": "application/json", "X-Request-ID": `body-interrupted-${status}`,
-        "X-BoxTeam-Error-Context": JSON.stringify(context) } });
+        "X-Backyard-Error-Context": JSON.stringify(context) } });
     });
     const failure = await requestJson(port, "/interrupted-body").catch(error => error) as HttpRequestError;
     expect(failure).toBeInstanceOf(HttpRequestError);

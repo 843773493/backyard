@@ -4,8 +4,8 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, expect } from "playwright/test";
 
-const baseUrl = process.env.BOXTEAM_E2E_BASE_URL;
-const artifacts = process.env.BOXTEAM_E2E_ARTIFACTS;
+const baseUrl = process.env.BACKYARD_E2E_BASE_URL;
+const artifacts = process.env.BACKYARD_E2E_ARTIFACTS;
 if (!baseUrl || !artifacts) throw new Error("Goal E2E 缺少服务地址或产物目录");
 const browser = await chromium.launch({
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
@@ -50,7 +50,7 @@ async function goalSnapshot(session) {
 
 async function selectSession(session) {
   await page.locator(`button[data-session-id="${session.session_id}"]`).click();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${session.workspace_id}"][data-session-id="${session.session_id}"][data-thread-id="${session.thread_id}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${session.workspace_id}"][data-session-id="${session.session_id}"][data-thread-id="${session.thread_id}"]`);
   await expect(thread).toBeVisible();
   const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
@@ -77,7 +77,7 @@ try {
   await page.goto(target.href, { waitUntil: "domcontentloaded" });
   await selectSession(first);
   await page.locator(`button[data-session-id="${first.session_id}"]`).dblclick();
-  const tab = page.locator(`section.boxteam-thread[data-session-id="${first.session_id}"][data-thread-id="${first.thread_id}"]`)
+  const tab = page.locator(`section.backyard-thread[data-session-id="${first.session_id}"][data-thread-id="${first.thread_id}"]`)
     .getByRole("tab", { name: "任务", exact: true });
   await expect(panel).toContainText("验证原始 Goal");
   await expect(panel).toContainText("已暂停");
@@ -99,7 +99,7 @@ try {
   assert.deepEqual(writes, [{ objective: edited.objective, token_budget: original.token_budget, status: "paused",
     operation_id: writes[0].operation_id, expected_control_revision: original.control_revision }]);
   // 新工作台把会话资源展示态保存到对应 EditorInput，由原版存储恢复。
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await selectSession(first);
@@ -112,7 +112,7 @@ try {
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(panel).toContainText("当前会话暂无其他任务");
   await expect(panel).not.toContainText(edited.objective);
-  const input = page.locator(`section.boxteam-thread[data-session-id="${second.session_id}"]`).getByTestId("composer-input");
+  const input = page.locator(`section.backyard-thread[data-session-id="${second.session_id}"]`).getByTestId("composer-input");
   await input.fill("/go");
   await input.press("Tab");
   await expect(input).toHaveValue("/goal ");
@@ -145,7 +145,7 @@ try {
   await panel.getByRole("button", { name: "自定义", exact: true }).click();
   let taskForm = panel.getByRole("form", { name: "创建任务" });
   assert.equal(await taskForm.getByLabel("工作线程链接", { exact: true }).inputValue(),
-    `boxteam://workspace/${first.workspace_id}/resources/session/${first.session_id}/threads/${first.thread_id}`);
+    `backyard://workspace/${first.workspace_id}/resources/session/${first.session_id}/threads/${first.thread_id}`);
   await taskForm.getByLabel("任务名称", { exact: true }).fill("会话侧栏创建的任务");
   await taskForm.getByLabel("提示内容", { exact: true }).fill("服务上线后检查状态");
   await taskForm.getByLabel("动作", { exact: true }).selectOption("context_only");
@@ -161,7 +161,7 @@ try {
   await taskForm.getByLabel("任务名称", { exact: true }).fill("会话侧栏编辑的任务");
   await taskForm.getByRole("button", { name: "保存任务", exact: true }).click();
   await expect(panel.getByRole("heading", { name: "会话侧栏编辑的任务", exact: true })).toBeVisible();
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.persistentTasks.focus"));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("backyard.persistentTasks.focus"));
   const workspaceTasks = page.getByRole("region", { name: "工作区任务", exact: true });
   await workspaceTasks.getByRole("button", { name: "会话侧栏编辑的任务", exact: true }).click();
   await expect(workspaceTasks.getByRole("button", { name: "恢复任务", exact: true })).toBeVisible();

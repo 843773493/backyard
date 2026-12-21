@@ -551,7 +551,7 @@ async def test_restart_restores_original_child_before_provider_dispatch(
     runner_case: RunnerCase,
 ) -> None:
     session_id, main_thread_id = await _session(runner_case)
-    sessions_root = runner_case.workspace / ".boxteam" / "sessions"
+    sessions_root = runner_case.workspace / ".bkyd" / "sessions"
     control = SessionControlStore(
         get_session_path_resolver(sessions_root).resolve_session_node(session_id)
         / "session-control.sqlite"
@@ -569,7 +569,7 @@ async def test_restart_restores_original_child_before_provider_dispatch(
         child = await ThreadCreationService(
             store=SessionCatalogStore(
                 runner_case.workspace
-                / ".boxteam"
+                / ".bkyd"
                 / "navigation"
                 / "session-catalog.sqlite",
                 sessions_root,
@@ -776,7 +776,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
     )
     started_event, = [event for event in started_events if event["type"] == "tool.started"]
     assert started_event["tool_attempt_id"] == completion.tool_attempt_id
-    sessions_root = runner_case.workspace / ".boxteam" / "sessions"
+    sessions_root = runner_case.workspace / ".bkyd" / "sessions"
     request_first = committed_outcome is not None and committed_outcome.startswith("request_")
     outcome = committed_outcome.removeprefix("request_") if request_first else committed_outcome or "unknown"
     structured = outcome == "structured"

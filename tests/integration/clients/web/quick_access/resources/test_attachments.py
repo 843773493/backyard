@@ -16,7 +16,7 @@ from typing import cast
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -99,15 +99,15 @@ async def test_thread_attachment_quick_access_paginates_and_opens_original_previ
     workspace_id = owner["workspace_id"]
     assert owner["gateway_id"] == gateway_id
     client.headers.update({
-        "X-BoxTeam-Target-Gateway-Id": gateway_id,
-        "X-BoxTeam-Workspace-Id": workspace_id,
+        "X-Backyard-Target-Gateway-Id": gateway_id,
+        "X-Backyard-Workspace-Id": workspace_id,
     })
 
     session_data = _api_data(await client.post("/api/v1/sessions", json={"title": "Thread 附件来源"}))
     session_id = cast(str, session_data["session_id"])
     main_thread = _api_data(await client.get(f"/api/v1/sessions/{session_id}/main-thread"))
     thread_id = cast(str, main_thread["thread_id"])
-    config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+    config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
     primary = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = primary["models"]["default"]["model"]
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
@@ -182,10 +182,10 @@ async def test_thread_attachment_quick_access_paginates_and_opens_original_previ
             env={
                 **os.environ,
                 **temporary,
-                "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                "BOXTEAM_BROWSER_FIXTURE": json.dumps(browser_fixture, ensure_ascii=False),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                "BACKYARD_BROWSER_FIXTURE": json.dumps(browser_fixture, ensure_ascii=False),
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
             },
             capture_output=True,

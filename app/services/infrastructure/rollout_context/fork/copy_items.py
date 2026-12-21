@@ -203,7 +203,7 @@ def select_view_prefix(
     replay_id = replay[0] if replay is not None else None
     if anchor_item_id is None and source_checkpoint_id is not None:
         binding = connection.execute(
-            "SELECT json_extract(metadata_json,'$.boxteam_execution_binding') "
+            "SELECT json_extract(metadata_json,'$.backyard_execution_binding') "
             "FROM checkpoints WHERE checkpoint_id=?", (source_checkpoint_id,),
         ).fetchone()
         if binding is None or binding[0] is None:

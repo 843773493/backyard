@@ -72,7 +72,7 @@ test("Trace排序优先事件时间，非法时间回退接收时间并保留重
 test("事件汇总只接受 Skill 加载成功回执，普通文件和失败回执不算激活", () => {
   const receipt = { name: "actual", mode: "tracked", status: "loaded", append_status: "appended", error: null };
   const events = [
-    event(1, "tool_call_start", { tool_name: "read_file", args: { path: ".boxteam/skills/fake/SKILL.md" } }),
+    event(1, "tool_call_start", { tool_name: "read_file", args: { path: ".bkyd/skills/fake/SKILL.md" } }),
     event(2, "tool_call_end", { tool_name: "read_file", result: receipt }),
     event(3, "tool_call_end", { tool_name: "skill_load", result: JSON.stringify(receipt) }),
     event(4, "tool_call_end", { tool_name: "skill_load", result: { ...receipt, name: "failed", status: "error" } }),

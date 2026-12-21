@@ -1,4 +1,4 @@
-"""资源 URI 的纯 grammar 与构造：boxteam:// 的唯一实现。
+"""资源 URI 的纯 grammar 与构造：backyard:// 的唯一实现。
 
 规范 URI 只表达逻辑 scope/kind/name，不携带 revision、物理路径、endpoint
 或 credential。结构与身份段遵守严格 ASCII profile；文件 child 按原规则
@@ -18,7 +18,7 @@ from urllib.parse import quote, unquote
 
 from app.core.identifier import validate_session_id
 
-_SCHEME: Final = "boxteam://"
+_SCHEME: Final = "backyard://"
 _SCOPE_KEYWORDS: Final = frozenset({"workspace", "user", "gateway", "inline"})
 # 语法 kind 闭集（parse_resource_uri 侧）；与 values.py 的描述符闭集 _DESCRIPTOR_KINDS 是两个
 # 独立闭集，不可混用。「config」承载配置来源文件本身，「session」承载会话上下文资源
@@ -238,7 +238,7 @@ def _parsed(
 def parse_resource_uri(
     uri: str, *, local_gateway_id: str | None = None,
 ) -> ParsedResourceUri:
-    """严格解析 boxteam:// 资源 URI；任何拒绝都先于一切资源访问。"""
+    """严格解析 backyard:// 资源 URI；任何拒绝都先于一切资源访问。"""
     # 只复用不可变的短地址语法结果，Gateway 归一化参数也是缓存键。
     if type(uri) is str and len(uri) <= 1024 and (
         local_gateway_id is None or (type(local_gateway_id) is str and len(local_gateway_id) <= 128)
@@ -294,7 +294,7 @@ def _parse_resource_uri(uri: str, local_gateway_id: str | None) -> ParsedResourc
     if len(body) < 3:
         raise ResourceUriGrammarError(
             "malformed_path",
-            f"资源 URI 必须是 boxteam://{scope}/{{id}}/resources/{{kind}}/...",
+            f"资源 URI 必须是 backyard://{scope}/{{id}}/resources/{{kind}}/...",
         )
     _validate_dynamic_segment(body[0], field="scope id")
     _expect_fixed_segment(body[1], "resources")
@@ -302,7 +302,7 @@ def _parse_resource_uri(uri: str, local_gateway_id: str | None) -> ParsedResourc
     tails = body[3:]
 
     if kind == "workspace":
-        raise ResourceUriGrammarError("malformed_path", "Workspace 容器必须使用 boxteam://workspace/{id}")
+        raise ResourceUriGrammarError("malformed_path", "Workspace 容器必须使用 backyard://workspace/{id}")
     if kind == "folder":
         if scope != "workspace" or len(tails) != 1:
             raise ResourceUriGrammarError("malformed_path", "Folder 容器必须使用 Workspace 内的单个稳定 Folder ID")
@@ -334,7 +334,7 @@ def _parse_resource_uri(uri: str, local_gateway_id: str | None) -> ParsedResourc
         if len(tails) != 2:
             raise ResourceUriGrammarError(
                 "malformed_path",
-                f"agent-spec URI 必须是 boxteam://{scope}/{{id}}/resources/agent-spec/"
+                f"agent-spec URI 必须是 backyard://{scope}/{{id}}/resources/agent-spec/"
                 "root/AGENTS.md",
             )
         _expect_fixed_segment(tails[0], "root")
@@ -384,7 +384,7 @@ def _parse_resource_uri(uri: str, local_gateway_id: str | None) -> ParsedResourc
     ):
         raise ResourceUriGrammarError(
             "malformed_path",
-            f"{kind} URI 必须携带规范化尾段: boxteam://{scope}/{{id}}/resources/"
+            f"{kind} URI 必须携带规范化尾段: backyard://{scope}/{{id}}/resources/"
             f"{kind}/{{...canonical path segments}}",
         )
     for tail in tails:

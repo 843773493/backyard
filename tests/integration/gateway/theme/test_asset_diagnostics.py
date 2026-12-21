@@ -32,9 +32,9 @@ def create_asset_diagnostic_failure_app() -> FastAPI:
 
     install_failing_diagnostic_sink(
         logger_names=("app.gateway.theme.assets", "app.core.failures"),
-        control=Path(os.environ["BOXTEAM_TEST_ASSET_SINK_CONTROL"]),
-        destination=Path(os.environ["BOXTEAM_TEST_ASSET_SINK_DESTINATION"]),
-        audit=Path(os.environ["BOXTEAM_TEST_ASSET_SINK_AUDIT"]),
+        control=Path(os.environ["BACKYARD_TEST_ASSET_SINK_CONTROL"]),
+        destination=Path(os.environ["BACKYARD_TEST_ASSET_SINK_DESTINATION"]),
+        audit=Path(os.environ["BACKYARD_TEST_ASSET_SINK_AUDIT"]),
     )
     return app
 
@@ -63,9 +63,9 @@ def asset_gateway(request: pytest.FixtureRequest, integration_workspace_root_pat
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(0), artifacts_dir=context.artifacts_dir,
             asgi_app=f"{__name__}:create_asset_diagnostic_failure_app",
-            extra_env={"BOXTEAM_TEST_ASSET_SINK_CONTROL": str(control),
-                       "BOXTEAM_TEST_ASSET_SINK_DESTINATION": str(blocked / "service.log"),
-                       "BOXTEAM_TEST_ASSET_SINK_AUDIT": str(audit)},
+            extra_env={"BACKYARD_TEST_ASSET_SINK_CONTROL": str(control),
+                       "BACKYARD_TEST_ASSET_SINK_DESTINATION": str(blocked / "service.log"),
+                       "BACKYARD_TEST_ASSET_SINK_AUDIT": str(audit)},
         )
         processes.callback(close_gateway_process, gateway)
         yield context, gateway, control, audit, blocked
@@ -74,7 +74,7 @@ def asset_gateway(request: pytest.FixtureRequest, integration_workspace_root_pat
 async def test_asset_and_diagnostic_failures_keep_http_state_and_explicit_retry(asset_gateway, asset_images) -> None:
     context, gateway, control, audit, blocked = asset_gateway
     endpoint = "/api/gateway/ui-assets"
-    root = context.boxteam_home / "state/gateway/themes/assets/ui-assets"
+    root = context.backyard_home / "state/gateway/themes/assets/ui-assets"
     manifest = root / "manifest.json"
     evidence = []
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=15) as client:

@@ -34,8 +34,8 @@ function installationRecord(bytes) {
 }
 
 export async function readWindowsComponentInstallation(root) {
-  const record = await optionalFile(path.join(root, "runtime", ".boxteam-components.ini"));
-  const trusted = await optionalFile(path.join(root, "runtime", ".boxteam-update-trust.json"));
+  const record = await optionalFile(path.join(root, "runtime", ".backyard-components.ini"));
+  const trusted = await optionalFile(path.join(root, "runtime", ".backyard-update-trust.json"));
   if (!record || !trusted) return null;
   const installed = installationRecord(record);
   if (installed.target !== "windows-x64" || installed.protocol !== String(COMPONENT_PROTOCOL) ||
@@ -44,7 +44,7 @@ export async function readWindowsComponentInstallation(root) {
   if (trust.protocol !== COMPONENT_PROTOCOL || !/^[a-z][a-z0-9-]*$/.test(trust.channel) ||
       typeof trust.public_key !== "string") throw new Error("系统安装内的 Windows 更新信任记录无效");
   const base = componentOrigin(trust.base_url, { allowHttp: trust.edition === "insiders" });
-  const accepted = await optionalFile(path.join(root, ".boxteam-updates", "accepted.json"));
+  const accepted = await optionalFile(path.join(root, ".backyard-updates", "accepted.json"));
   return { root, installed, base, trust, accepted: accepted && JSON.parse(accepted) };
 }
 

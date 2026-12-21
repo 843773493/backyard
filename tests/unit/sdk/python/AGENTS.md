@@ -4,7 +4,7 @@ Python SDK 的生命周期、维护、日志与请求上下文单测。
 
 ## 可修改内容
 
-经 boxteam_plugin_sdk 公开入口验证独立行为及本目录 fixture。
+经 backyard_plugin_sdk 公开入口验证独立行为及本目录 fixture。
 
 ## 不可修改内容
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.failures import mark_public_failure
 from app.core.identifier import create_uuid_hex

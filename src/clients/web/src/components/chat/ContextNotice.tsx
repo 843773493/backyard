@@ -141,6 +141,6 @@ export default function ContextNotice({ notices, parentNode, taskTrigger }: {
       catch (cause) { setError(errorMessage(cause)); }
       finally { setLoading(false); }
     }}>{t(loading ? "chat.contextNotice.loadingMore" : "chat.contextNotice.loadMore")}</button> : null}
-    {error ? <div className="failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div> : null}
+    {error ? <div className="failure-summary bkyd-error-notice" role="alert">{failureSummary(error)}</div> : null}
   </TranscriptSourceDisclosure>;
 }

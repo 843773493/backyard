@@ -210,4 +210,4 @@ async def test_all_text_tools_reject_same_write_permission_before_any_publicatio
         assert not blocked.exists()
     else:
         assert blocked.read_bytes() == b"old\r\n"
-    assert not (root / ".boxteam/cache/text_mutations").exists()
+    assert not (root / ".bkyd/cache/text_mutations").exists()

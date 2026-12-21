@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.domain.itemized.epoch.prefix_epoch import (
     AppendedItemRef,
@@ -115,7 +115,7 @@ def _install_demo_snapshot(manager: ContextSourceManager, content: str) -> None:
                     name="demo",
                     resource_id="skill-entry:test:demo:activation",
                     entry_identity="skill-entry:test:demo",
-                    display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+                    display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
                     activation_revision=_revision(content),
                     body=content,
                 )
@@ -137,7 +137,7 @@ def _create_session_node(
 
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     _create_session_node(root, MAIN_SESSION_ID)
     _create_session_node(root, CHILD_SESSION_ID, parent_node_id=MAIN_SESSION_ID)
@@ -180,7 +180,7 @@ def source_reactor(tmp_path: Path, source_seal_owner: SourceSealCase):
         workspace_root=workspace, watch_service=watch_service, project_root=tmp_path,
     )
     registry.register_file(
-        uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+        uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
         path=skill_path,
         source_id="skill-source:workspace:demo",
         entry_identity="skill-entry:workspace:demo",
@@ -188,7 +188,7 @@ def source_reactor(tmp_path: Path, source_seal_owner: SourceSealCase):
     manager = source_seal_owner.manager()
     manager.register(ContextSourceDescriptor(
         source_id="skill:demo", source_kind="skill", name="demo", description="事件驱动测试 Skill",
-        internal_locator="/.boxteam/skills/demo/SKILL.md", resource_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+        internal_locator="/.bkyd/skills/demo/SKILL.md", resource_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
     ))
     lifetime_scope = LifetimeScope("joint-source-reactor")
     reactor = ContextSourceReactor(
@@ -221,7 +221,7 @@ def _contribution(
         source_binding=source_binding,
         content_hash=contribution_content_hash(contribution_kind, body),
         request_only=True,
-        extensions={"boxteam.test.annotation": {"extension_version": "1", "protection": "public", "value": annotations or {}}},
+        extensions={"backyard.test.annotation": {"extension_version": "1", "protection": "public", "value": annotations or {}}},
         contribution_kind=contribution_kind,
         body=body,
         source_ordinal=source_ordinal,
@@ -361,7 +361,7 @@ class TestAdversarialControlKeys:
         clean = observation()
         adversarial = observation(
             extensions={
-                "boxteam.control/v1": {
+                "backyard.control/v1": {
                     "extension_version": "future-7", "protection": "public",
                     "value": dict(ADVERSARIAL_CONTROL_KEYS),
                 },
@@ -476,7 +476,7 @@ class TestMissingTypedFieldsFailClosed:
                 source_kind="skill",
                 name="demo",
                 description="联合合同",
-                internal_locator="/.boxteam/skills/demo/SKILL.md",
+                internal_locator="/.bkyd/skills/demo/SKILL.md",
             )
         )
         _install_demo_snapshot(manager, "v1\n")
@@ -844,8 +844,8 @@ class TestSealedTypedFieldConsumption:
                 source_kind="skill",
                 name="demo",
                 description="Gateway 全局 Skill",
-                internal_locator="/.boxteam/skills/demo/SKILL.md",
-                resource_uri="boxteam://gateway/local/resources/skills/demo/SKILL.md",
+                internal_locator="/.bkyd/skills/demo/SKILL.md",
+                resource_uri="backyard://gateway/local/resources/skills/demo/SKILL.md",
             )
         )
 
@@ -873,7 +873,7 @@ class TestSealedTypedFieldConsumption:
         _install(
             "gateway",
             "gateway body\n",
-            "boxteam://gateway/local/resources/skills/demo/SKILL.md",
+            "backyard://gateway/local/resources/skills/demo/SKILL.md",
         )
         first = manager.load_skill("demo", mode="tracked")
         assert first.status == "loaded"
@@ -917,14 +917,14 @@ class TestSealedTypedFieldConsumption:
                 source_kind="skill",
                 name="demo",
                 description="Workspace Skill",
-                internal_locator="/ws/.boxteam/skills/demo/SKILL.md",
-                resource_uri="boxteam://workspace/ws/resources/skills/demo/SKILL.md",
+                internal_locator="/ws/.bkyd/skills/demo/SKILL.md",
+                resource_uri="backyard://workspace/ws/resources/skills/demo/SKILL.md",
             )
         )
         new_binding = _install(
             "workspace",
             "workspace body\n",
-            "boxteam://workspace/ws/resources/skills/demo/SKILL.md",
+            "backyard://workspace/ws/resources/skills/demo/SKILL.md",
         )
 
         rebound = manager.load_skill("demo", mode="tracked")
@@ -1056,7 +1056,7 @@ class TestSealedTypedFieldConsumption:
         manager, registry, watch_service, reactor, lifetime_scope = source_reactor
         try:
             registration = registry.snapshot(
-                "boxteam://workspace/test/resources/skills/demo/SKILL.md",
+                "backyard://workspace/test/resources/skills/demo/SKILL.md",
             )
             _install_demo_snapshot(manager, registration.content)
             manager.load_skill("demo", mode="tracked")
@@ -1070,7 +1070,7 @@ class TestSealedTypedFieldConsumption:
             # 消费时以来源 owner 的权威内存快照 revision 裁决。
             latest_visible_committed_revision = registration.revision
             _write_skill(tmp_path / "workspace", "v2\n")
-            mid_revision = registry.refresh("boxteam://workspace/test/resources/skills/demo/SKILL.md").revision
+            mid_revision = registry.refresh("backyard://workspace/test/resources/skills/demo/SKILL.md").revision
             assert mid_revision != latest_visible_committed_revision
             assert (
                 manager.mark_pending_observation(
@@ -1080,7 +1080,7 @@ class TestSealedTypedFieldConsumption:
                 is True
             )
             _write_skill(tmp_path / "workspace", "v3\n")
-            fresh_revision = registry.refresh("boxteam://workspace/test/resources/skills/demo/SKILL.md").revision
+            fresh_revision = registry.refresh("backyard://workspace/test/resources/skills/demo/SKILL.md").revision
             assert fresh_revision != mid_revision
             assert (
                 manager.mark_pending_observation(

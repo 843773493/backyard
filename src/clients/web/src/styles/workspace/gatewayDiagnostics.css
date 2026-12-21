@@ -1,16 +1,16 @@
 .gateway-diagnostics-panel, .gateway-runtime-summary {
   container-type: inline-size;
   min-width: 0;
-  color: var(--bt-text-body);
+  color: var(--bkyd-text-body);
 }
 .gateway-diagnostics-panel { height: 100%; display: flex; flex-direction: column; }
 .gateway-diagnostics-toolbar, .gateway-runtime-summary > header {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
-  padding: 4px 0; border-bottom: 1px solid var(--bt-widget-border);
+  padding: 4px 0; border-bottom: 1px solid var(--bkyd-widget-border);
 }
 .gateway-diagnostics-toolbar nav, .gateway-diagnostics-toolbar-actions { display: flex; gap: 2px; }
 .gateway-diagnostics-toolbar-actions { position: relative; padding-inline-start: 30px; }
-.gateway-diagnostics-toolbar-actions > button.panel-feedback-toggle { position: absolute; inset-inline-start: 0; color: var(--bt-error-foreground); }
+.gateway-diagnostics-toolbar-actions > button.panel-feedback-toggle { position: absolute; inset-inline-start: 0; color: var(--bkyd-error-foreground); }
 .gateway-diagnostics-toolbar-actions, .gateway-runtime-backend-actions { margin-inline-start: auto; }
 .gateway-diagnostics-toolbar button, .gateway-diagnostics-log-list button {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -18,25 +18,25 @@
   background: transparent; color: inherit; border: 0; border-radius: 3px; cursor: pointer;
 }
 .gateway-diagnostics-toolbar button[aria-pressed=true] {
-  color: var(--bt-inactive-selection-foreground); background: var(--bt-inactive-selection-background);
-  box-shadow: inset 0 -2px var(--bt-focus-border);
+  color: var(--bkyd-inactive-selection-foreground); background: var(--bkyd-inactive-selection-background);
+  box-shadow: inset 0 -2px var(--bkyd-focus-border);
 }
 .gateway-diagnostics-toolbar button:enabled:hover, .gateway-diagnostics-log-list button:enabled:hover {
-  background: var(--bt-toolbar-hover-background);
+  background: var(--bkyd-toolbar-hover-background);
 }
 .gateway-diagnostics-toolbar button:disabled, .gateway-diagnostics-log-list button:disabled { cursor: not-allowed; opacity: .6; }
 .gateway-panel-search {
   flex: 1 1 140px; min-width: 0; max-width: 340px; box-sizing: border-box;
   height: 26px; padding: 2px 7px; font: inherit; border-radius: 3px;
-  background: var(--bt-input-background); color: var(--bt-input-foreground);
-  border: 1px solid var(--bt-input-border, transparent);
+  background: var(--bkyd-input-background); color: var(--bkyd-input-foreground);
+  border: 1px solid var(--bkyd-input-border, transparent);
 }
-.gateway-panel-search::placeholder { color: var(--bt-input-placeholder); }
-:is(.gateway-diagnostics-panel,.gateway-runtime-summary) :focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
+.gateway-panel-search::placeholder { color: var(--bkyd-input-placeholder); }
+:is(.gateway-diagnostics-panel,.gateway-runtime-summary) :focus-visible { outline: 1px solid var(--bkyd-focus-border); outline-offset: -1px; }
 .gateway-diagnostics-content { flex: 1 0 34px; min-height: 0; overflow: auto; }
 .gateway-diagnostics-summary {
   display: flex; flex: none; gap: 12px; padding: 3px 6px; font-size: 12px;
-  border-top: 1px solid var(--bt-widget-border); color: var(--bt-text-muted);
+  border-top: 1px solid var(--bkyd-widget-border); color: var(--bkyd-text-muted);
 }
 .gateway-diagnostics-summary span, .gateway-log-label, .gateway-runtime-name {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
@@ -46,28 +46,28 @@
 .gateway-diagnostics-log-list > div {
   display: grid; grid-template-columns: minmax(0, 1fr) 80px auto auto auto;
   align-items: center; gap: 12px; padding: 3px 6px; font-variant-numeric: tabular-nums;
-  border-bottom: 1px solid var(--bt-widget-border);
+  border-bottom: 1px solid var(--bkyd-widget-border);
 }
 .gateway-log-size { text-align: end; }
-.gateway-log-time, .gateway-log-size, .gateway-runtime-workspace-count { color: var(--bt-text-muted); }
+.gateway-log-time, .gateway-log-size, .gateway-runtime-workspace-count { color: var(--bkyd-text-muted); }
 .gateway-diagnostics-log-list > div:hover, .gateway-runtime-workspaces > li:hover {
-  background: var(--bt-hover-background); color: var(--bt-hover-foreground);
+  background: var(--bkyd-hover-background); color: var(--bkyd-hover-foreground);
 }
 .gateway-diagnostics-log-list > div:hover > span { color: inherit; }
 .gateway-diagnostics-loading, .gateway-diagnostics-viewer-empty { padding-block: 8px; }
 .gateway-runtime-summary > header > h2 { font-size: inherit; margin: 0; }
 .gateway-runtime-state { display: inline-flex; align-items: center; gap: 5px; }
-.gateway-runtime-state .codicon-pass { color: var(--bt-status-success); }
+.gateway-runtime-state .codicon-pass { color: var(--bkyd-status-success); }
 .gateway-runtime-summary .gateway-control-actions { gap: 4px; }
 .gateway-runtime-summary .gateway-control-actions button { font: inherit; border-radius: 3px; min-height: 26px; padding: 0 7px; }
 .gateway-runtime-summary button.icon-only { width: 26px; }
 .gateway-runtime-workspaces { list-style: none; padding: 0; margin: 0; }
 .gateway-runtime-workspaces > li {
   display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; padding: 5px 8px; min-height: 26px;
-  border-bottom: 1px solid var(--bt-widget-border);
+  border-bottom: 1px solid var(--bkyd-widget-border);
 }
 .gateway-runtime-workspaces > li[aria-current] {
-  box-shadow: inset 2px 0 var(--bt-focus-border); background: var(--bt-inactive-selection-background); color: var(--bt-inactive-selection-foreground);
+  box-shadow: inset 2px 0 var(--bkyd-focus-border); background: var(--bkyd-inactive-selection-background); color: var(--bkyd-inactive-selection-foreground);
 }
 .gateway-runtime-name { flex: 1 1 80px; font-weight: 600; }
 .gateway-runtime-disabled-action { cursor: not-allowed; }
@@ -89,7 +89,7 @@
 }
 .gateway-diagnostics-runtime {
   padding: 8px 0;
-  border-bottom: 1px solid var(--bt-widget-border);
+  border-bottom: 1px solid var(--bkyd-widget-border);
   overflow-wrap: anywhere;
 }
 
@@ -98,17 +98,17 @@
 .gateway-diagnostics-runtime > div {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--bt-widget-border);
+  border-top: 1px solid var(--bkyd-widget-border);
 }
 
 .gateway-diagnostics-runtime p {
   margin: 4px 0;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .gateway-diagnostics-runtime [role="alert"] {
-  background: var(--bt-error-background);
-  color: var(--bt-error-foreground);
+  background: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
   border-inline-start: 2px solid currentColor;
   padding-inline-start: 8px;
 }

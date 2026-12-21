@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const COMPONENT_PROTOCOL = 1;
-export const DEFAULT_COMPONENT_ORIGIN = "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/";
+export const DEFAULT_COMPONENT_ORIGIN = "https://github.com/843773493/backyard/releases/latest/download/";
 const githubReleases = new URL("../../", DEFAULT_COMPONENT_ORIGIN);
 const digestPattern = /^[a-f0-9]{64}$/;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -164,7 +164,7 @@ export function readSignedObject(bytes, publicKey, expectedSha) {
   const signature = Buffer.from(envelope.signature, "base64");
   const key = createPublicKey(publicKey);
   if (key.asymmetricKeyType !== "ed25519" || signature.length !== 64 || !verify(null, payload, key, signature)) {
-    throw new Error("BoxTeam 发行签名无效");
+    throw new Error("Backyard 发行签名无效");
   }
   return { document: JSON.parse(payload.toString("utf8")), digest };
 }

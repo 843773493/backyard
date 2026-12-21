@@ -219,7 +219,7 @@ export function WorkspaceFileReferenceProvider({
     if (!reference) throw new Error(t("fileTree.menu.downloadFailed"));
     const { path } = reference;
     const segment = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-    const name = path.startsWith("boxteam://") ? decodeURIComponent(segment) : segment;
+    const name = path.startsWith("backyard://") ? decodeURIComponent(segment) : segment;
     // 下载使用精确目标，不读文本正文，也不进入预览的同名查找。
     await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(apiPort, path, name, workspaceId));
   }, [apiPort, workspaceId]);

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -277,7 +277,7 @@ def test_http_failure_adaptation_preserves_original_exception_and_is_not_logged_
                               json={"detail": "/private/navigation-http-sentinel"})
     original = httpx.HTTPStatusError("目标诊断", request=response.request, response=response)
     original.add_note("原始附注")
-    uri = f"boxteam://workspace/{SOURCE_WORKSPACE}/resources/files/root"
+    uri = f"backyard://workspace/{SOURCE_WORKSPACE}/resources/files/root"
     failure = navigation_http_error(original, uri=uri, request_id="req-projection")
     assert failure.__cause__ is original and failure.response is response and failure.request is original.request
     assert original.__notes__[0] == "原始附注" and "navigation-http-sentinel" in original.__notes__[1]

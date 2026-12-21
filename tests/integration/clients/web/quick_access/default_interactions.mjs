@@ -29,8 +29,8 @@ export async function expectLastSearchStatus({ page, quick, label }) {
 export async function verifyResourcePresentation({ quick, sessionId }) {
   // 原列表复用节点时只隐藏旧 detail；先按真实候选身份限定，避免匹配隐藏旧文案。
   const session = quick.locator('[data-quick-input-id^="session:"]').filter({ hasText: `会话 · ${sessionId}` });
-  const thread = quick.locator('[data-quick-input-id^="boxteam-thread:"]').filter({ hasText: `main Thread · ${sessionId} /` });
-  const file = quick.locator('[data-quick-input-id^="boxteam-file:"]').filter({ hasText: 'quickdiscover-file.txt' });
+  const thread = quick.locator('[data-quick-input-id^="backyard-thread:"]').filter({ hasText: `main Thread · ${sessionId} /` });
+  const file = quick.locator('[data-quick-input-id^="backyard-file:"]').filter({ hasText: 'quickdiscover-file.txt' });
   const rows = [session, thread, file];
   for (const [index, row] of rows.entries()) {
     await expect(row).toHaveCount(1);
@@ -58,7 +58,7 @@ export async function verifyResourceOpenActions({ page, command, api, result, ow
   const groups = page.locator('.editor-group-container');
   await expect(groups).toHaveCount(1);
   const original = groups.first();
-  const originalThread = original.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${session.session_id}"]`);
+  const originalThread = original.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${session.session_id}"]`);
   await expect(originalThread).toBeVisible();
 
   await command('workbench.action.quickOpen', 'quickdiscover-file.txt');
@@ -112,7 +112,7 @@ export async function verifyResourceOpenActions({ page, command, api, result, ow
   await expect(history).toHaveCount(0);
   await expect(quick).toBeVisible();
   await expect(original.getByRole('tab', { name: /quickdiscover A 会话/ })).toBeVisible();
-  const retained = (await api(`/api/v1/sessions/${session.session_id}`, { headers: { 'X-BoxTeam-Workspace-Id': owner.workspaceId } })).data;
+  const retained = (await api(`/api/v1/sessions/${session.session_id}`, { headers: { 'X-Backyard-Workspace-Id': owner.workspaceId } })).data;
   expect(retained.session_id).toBe(session.session_id);
   await page.keyboard.press('Escape');
   result.defaultOpenActions = { keyboardSideButton: true, sidePreview: true, continuousBackground: true,

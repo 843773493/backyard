@@ -101,8 +101,8 @@ async def test_management_rotation_expires_cursor_and_restart_preserves_snapshot
     path = f"/api/v1/sessions/{session}/communication-observations/rotate-cursor-key"
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{case.backend.port}", headers={
-            "X-BoxTeam-Workspace-Id": case.backend.workspace_id,
-            "X-BoxTeam-Gateway-Id": case.gateway_id,
+            "X-Backyard-Workspace-Id": case.backend.workspace_id,
+            "X-Backyard-Gateway-Id": case.gateway_id,
         },
     ) as unauthorized:
         denied = await unauthorized.post(path)

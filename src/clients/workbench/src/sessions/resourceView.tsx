@@ -6,7 +6,7 @@ import { sessionActionCommands } from '../search/sessionActions.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { useThreadDeletion } from '../../../web/src/hooks/session/useThreadDeletion.js';
 import WarmActionDialog from '../../../web/src/components/overlays/WarmActionDialog.js';
-import type { ThreadDeleteTargetDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ThreadDeleteTargetDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement } from 'react';
 import SessionResourceTabs, { orderedResourceTabs } from '../../../web/src/components/workspace/SessionResourceTabs.js';
@@ -17,7 +17,7 @@ import WorkspaceRuntimePreviewArea, { type WorkspaceRuntimePreviewTab } from '..
 import type { useThreadActionAvailability } from '../../../web/src/hooks/session/useThreadActionAvailability.js';
 import type { useSessionResourceLoader } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
 import type { AppState } from '../../../web/src/types/frontend.js';
-import type { SessionTeamDirectoryDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { SessionTeamDirectoryDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { SessionDirectorySnapshot } from '../../../web/src/hooks/session/useSessionDirectory.js';
 import { useSessionResourceObservation } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
 import { resourceThreadAssociations } from '../../../web/src/state/display/workspaceResourceDisplay.js';
@@ -223,7 +223,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
   const openThread = (threadId: string, title: string, turnId?: string) => {
     void editors.openEditor(new ThreadInput({ ...owner, threadId, title }), threadOpenOptions(owner.gatewayConnectionId, {
       pinned: true,
-      boxteamViewport: turnId ? transcriptNodePosition(nodeKey({ kind: 'turn', id: turnId }, 'header')) : undefined,
+      backyardViewport: turnId ? transcriptNodePosition(nodeKey({ kind: 'turn', id: turnId }, 'header')) : undefined,
     }), groupId).catch((cause: unknown) => onError(String(cause)));
   };
   if (browser) return <div className="native-thread-resources native-thread-browser" style={{ flexGrow: ratio }}>

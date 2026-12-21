@@ -35,14 +35,14 @@ def _archive(root: Path, version: str, *, scope: str = "gateway") -> Path:
 
 def _publish(home: Path, artifacts: Path, version: str, *, scope: str = "gateway") -> dict[str, str]:
     identity = {"package_id": PACKAGE, "package_version": version, "archive": str(_archive(artifacts, version, scope=scope))}
-    install_bundled_plugins(boxteam_home=home, packages=[identity])
+    install_bundled_plugins(backyard_home=home, packages=[identity])
     return identity
 
 
 @pytest.fixture
 def plugin_control_environment(request: pytest.FixtureRequest, integration_workspace_root_path: str) -> dict[str, str]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     config = prepare_test_home(home)
     from configs.runtime import read_jsonc_object
 
@@ -60,12 +60,12 @@ def plugin_control_environment(request: pytest.FixtureRequest, integration_works
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["bundled_plugins"] = [current]
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    return {"BOXTEAM_RUNTIME_MANIFEST": str(manifest_path)}
+    return {"BACKYARD_RUNTIME_MANIFEST": str(manifest_path)}
 
 
 def test_cleanup_keeps_configuration_rollback_and_unknown_origins(plugin_control_gateway, request: pytest.FixtureRequest) -> None:
     client, context, _ = plugin_control_gateway
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     target = {"gateway_id": client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]}
 
     def post(path: str, **fields):

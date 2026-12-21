@@ -22,9 +22,9 @@ export function finishFileMove(cut: string) {
 }
 
 export async function writeFileClipboard(target: FileTreeContextMenuTarget, workspaceId: string | null, move: boolean) {
-  const uri = workspaceId && target.uri.startsWith("boxteam://workspace/")
+  const uri = workspaceId && target.uri.startsWith("backyard://workspace/")
     && target.uri.includes("/resources/files/root/")
-    ? `boxteam://${workspaceOwnerFromKey(workspaceId).gatewayId}/${target.uri.slice("boxteam://".length)}`
+    ? `backyard://${workspaceOwnerFromKey(workspaceId).gatewayId}/${target.uri.slice("backyard://".length)}`
     : target.uri;
   const location = decodeFileTreePath(target.treePath);
   // 纯文本链接可被用户再次复制。只有同一次剪切写入的标记仍在时才允许移动。

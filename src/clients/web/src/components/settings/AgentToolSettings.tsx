@@ -434,7 +434,7 @@ export default function AgentToolSettings({
             onClose={() => setTestDialog(null)}>
               <strong>{t("composer.tools.testNamed", testDialog.name)}</strong>
               <p>{t("composer.tools.testCostNotice")}</p>
-              {error ? <div className="composer-tool-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div>
+              {error ? <div className="composer-tool-error failure-summary bkyd-error-notice" role="alert">{failureSummary(error)}</div>
                 : !availableModels ? <small role="status">{t("composer.tools.loading")}</small>
                 : availableModels.length === 0 ? <small role="status">{t("configuration.plan.noModels")}</small> : null}
               {availableModels?.length ? <ModelReferencePicker multiple label={t("configuration.modelPicker.choose")}

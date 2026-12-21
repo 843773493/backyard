@@ -37,7 +37,7 @@ def _descriptor(source_id: str, name: str) -> ContextSourceDescriptor:
     return ContextSourceDescriptor(
         source_id=source_id, source_kind="skill", name=name,
         description=name + " 工作流",
-        internal_locator="/.boxteam/skills/" + name + "/SKILL.md",
+        internal_locator="/.bkyd/skills/" + name + "/SKILL.md",
     )
 
 
@@ -333,7 +333,7 @@ def test_ordinary_lifecycle_intent_keeps_visible_revision_until_real_seal(
     assert replayed_item == item
 
     restored_saver = RolloutCheckpointSaver(
-        tmp_path / ".boxteam" / "sessions",
+        tmp_path / ".bkyd" / "sessions",
     )
     (restored_state,) = restored_saver.load_context_source_control_states(owner)
     (restored_item,) = restored_saver._storage.storage.read_items(

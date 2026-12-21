@@ -28,7 +28,7 @@ function actionArguments(target, options) {
     target.paths.home,
     target.paths.artifacts,
     options.profile,
-    options.boxteamHome ?? "",
+    options.backyardHome ?? "",
     options.workspace ?? "",
   ];
 }
@@ -104,7 +104,7 @@ async function openTargetShell(target, options) {
 
 async function collectTargetArtifacts(target, configuration, options) {
   const extension = target.platform === "windows" ? "zip" : "tar.gz";
-  const remoteArchive = `${target.paths.artifacts}/boxteam-target-${target.id}.${extension}`;
+  const remoteArchive = `${target.paths.artifacts}/backyard-target-${target.id}.${extension}`;
   await runTargetAction({
     target,
     projectRoot: configuration.projectRoot,
@@ -236,7 +236,7 @@ export async function runTargetCommand(args, { projectRoot = process.cwd() } = {
         target.paths.repository,
         target.paths.home,
         options.profile,
-        options.boxteamHome ?? "",
+        options.backyardHome ?? "",
         options.workspace ?? "",
         ...options.passthrough,
       ],

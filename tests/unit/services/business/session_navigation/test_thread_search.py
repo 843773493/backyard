@@ -48,7 +48,7 @@ async def test_main_identity_and_scan_budget_continue_without_skips(
         for owner in owners
     }
     assert all(hit.kind == "main" and hit.session_id != hit.thread_id for hit in found)
-    assert all(hit.thread_uri.startswith(f"boxteam://{GATEWAY}/") for hit in found)
+    assert all(hit.thread_uri.startswith(f"backyard://{GATEWAY}/") for hit in found)
 
 
 @pytest.mark.asyncio

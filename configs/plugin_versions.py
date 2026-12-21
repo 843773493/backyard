@@ -9,7 +9,7 @@ from functools import lru_cache
 from app.core.distribution_identity import MANIFEST_ENV, load_bundled_plugin_versions
 
 BUNDLED_PLUGIN_VERSION = "@bundled"
-TEAM_PLUGIN_PACKAGE = "boxteam.team"
+TEAM_PLUGIN_PACKAGE = "backyard.team"
 TEAM_PLUGIN_ID = "team"
 
 

@@ -28,7 +28,7 @@ from app.domain.itemized.hashing import canonical_json_bytes
 # 固定阈值:与历史 workspace_file_resources 常量保持一致,调用方不可覆盖。
 MAX_STABLE_READ_BYTES = 512 * 1024
 STABLE_READ_ATTEMPTS = 3
-_SOURCE_REJECTION_ATTRIBUTE = "_boxteam_source_rejection"
+_SOURCE_REJECTION_ATTRIBUTE = "_backyard_source_rejection"
 _SourceError = TypeVar("_SourceError", bound=Exception)
 
 _SOURCE_KINDS = frozenset({"file"})

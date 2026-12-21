@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.messages import AIMessage
 from pydantic import JsonValue
 

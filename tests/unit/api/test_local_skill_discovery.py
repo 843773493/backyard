@@ -37,7 +37,7 @@ class LocalSkillCase:
     client: httpx.AsyncClient
 
     def file(self, name: str, content: bytes = b"local Skill body") -> Path:
-        path = self.workspace / ".boxteam" / "skills" / name / "SKILL.md"
+        path = self.workspace / ".bkyd" / "skills" / name / "SKILL.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
         return path
@@ -67,7 +67,7 @@ async def local_skill_case(empty_workspace_scope: tuple[str, Path], monkeypatch:
     for method in ("register_skill_directory", "register_file", "refresh"):
         monkeypatch.setattr(WorkspaceFileResourceRegistry, method, forbidden)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(application), base_url="http://test", headers={
-        "X-Local-Token": "local-dev-token", "X-BoxTeam-Gateway-Id": "gateway_" + "a" * 32,
+        "X-Local-Token": "local-dev-token", "X-Backyard-Gateway-Id": "gateway_" + "a" * 32,
         "X-Request-ID": "local-skill-discovery",
     }) as client:
         yield LocalSkillCase(workspace_id, workspace, client)
@@ -79,7 +79,7 @@ async def test_discovery_uses_package_identity_and_skips_nonentries_without_read
     case = local_skill_case
     case.file("z-skill", b"---\nname: a-different-name\n---\nprivate-frontmatter-body")
     case.file("a-skill", b"\xff")
-    root = case.workspace / ".boxteam/skills"
+    root = case.workspace / ".bkyd/skills"
     (root / "README.md").write_text("not a package")
     (root / "missing/nested").mkdir(parents=True)
     (root / "missing/nested/SKILL.md").write_text("not a top-level entry")
@@ -121,11 +121,11 @@ async def test_reopen_discovers_current_files_and_stale_pick_uses_original_not_f
     assert deleted.headers["X-Request-ID"] == deleted.json()["request_id"] == "local-skill-discovery"
 
 
-async def test_codex_and_boxteam_skills_open_their_own_files_and_share_scan_budget(
+async def test_codex_and_backyard_skills_open_their_own_files_and_share_scan_budget(
     local_skill_case: LocalSkillCase,
 ) -> None:
     case = local_skill_case
-    case.file("shared", b"BoxTeam source")
+    case.file("shared", b"Backyard source")
     codex = case.workspace / ".codex/skills/shared/SKILL.md"
     codex.parent.mkdir(parents=True)
     codex.write_bytes(b"Codex source")
@@ -136,7 +136,7 @@ async def test_codex_and_boxteam_skills_open_their_own_files_and_share_scan_budg
     assert [entry["name"] for entry in entries] == ["shared", "shared"]
     assert [entry["node"]["uri"] for entry in entries] == [case.uri("shared"), case.uri("codex_shared")]
     for uri, text in (
-        (case.uri("shared"), "BoxTeam source"),
+        (case.uri("shared"), "Backyard source"),
         (case.uri("codex_shared"), "Codex source"),
         (case.uri("codex_shared").removesuffix("SKILL.md") + "example.md", "Codex example"),
     ):
@@ -148,17 +148,17 @@ async def test_codex_and_boxteam_skills_open_their_own_files_and_share_scan_budg
     assert limited.json()["detail"]["reason"] == "scan_limit"
 
 
-async def test_workspace_file_navigation_reads_boxteam_files_and_reports_absence(local_skill_case: LocalSkillCase) -> None:
+async def test_workspace_file_navigation_reads_backyard_files_and_reports_absence(local_skill_case: LocalSkillCase) -> None:
     case = local_skill_case
-    case.file("demo", b"BoxTeam Skill body")
+    case.file("demo", b"Backyard Skill body")
     root_uri = resource_display_uri(scope="workspace", scope_id=case.workspace_id, kind="files", tail_segments=("root",))
     read = await case.client.post("/api/v1/resources/navigation", json={
-        "uri": root_uri + "/.boxteam/skills/demo/SKILL.md", "operation": "read",
+        "uri": root_uri + "/.bkyd/skills/demo/SKILL.md", "operation": "read",
     })
     assert read.status_code == 200, read.text
-    assert read.json()["data"]["content"] == "BoxTeam Skill body"
+    assert read.json()["data"]["content"] == "Backyard Skill body"
 
-    for child in (".vscode/settings.json", ".boxteam/missing.json"):
+    for child in (".vscode/settings.json", ".bkyd/missing.json"):
         missing = await case.client.post("/api/v1/resources/navigation", json={
             "uri": f"{root_uri}/{child}", "operation": "describe",
         })
@@ -171,7 +171,7 @@ async def test_workspace_file_navigation_reads_boxteam_files_and_reports_absence
 
 async def test_missing_fixed_root_is_empty_and_file_in_place_of_root_is_explicit(local_skill_case: LocalSkillCase) -> None:
     case = local_skill_case
-    root = case.workspace / ".boxteam/skills"
+    root = case.workspace / ".bkyd/skills"
     assert not root.exists()
     response = await case.client.get("/api/v1/resources/local-skills")
     assert response.json()["data"] == {"workspace_id": case.workspace_id, "entries": []}

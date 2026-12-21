@@ -8,8 +8,8 @@ import { searchFault } from './query_faults.mjs';
 import { scrollQuickInput } from '../../../../support/workbench/quick-input.mjs';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-if (!base || !output || !process.env.BOXTEAM_QUERY_WORKSPACE_A || !process.env.BOXTEAM_QUERY_WORKSPACE_B || !process.env.BOXTEAM_QUERY_WORKSPACE_C) throw new Error('查询验收缺少运行参数');
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+if (!base || !output || !process.env.BACKYARD_QUERY_WORKSPACE_A || !process.env.BACKYARD_QUERY_WORKSPACE_B || !process.env.BACKYARD_QUERY_WORKSPACE_C) throw new Error('查询验收缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_query_lifecycle.py');
 const result = { classification: 'Integration', phase: 'prepare', requests: [], receipts: [], cancelled: [], pageErrors: [], forbiddenWrites: [],
   apiReceipts: [], controlWrites: [], rawReads: [], diagnostics: [], searchResponses: [], warmWorkspaceReads: [],
@@ -33,8 +33,8 @@ try {
     if (observed) {
       requestStarts.set(request, performance.now());
       const headers = request.headers();
-      result.requests.push({ ...observed, phase: result.phase, targetOwner: headers['x-boxteam-workspace-id'] ? {
-        gateway_id: headers['x-boxteam-target-gateway-id'], workspace_id: headers['x-boxteam-workspace-id'],
+      result.requests.push({ ...observed, phase: result.phase, targetOwner: headers['x-backyard-workspace-id'] ? {
+        gateway_id: headers['x-backyard-target-gateway-id'], workspace_id: headers['x-backyard-workspace-id'],
       } : undefined });
     }
     if (request.method() === 'POST' && /\/api\/gateway\/workspaces\/[^/]+\/(activate|runtime\/)/.test(path)) result.controlWrites.push({ phase: result.phase, path });
@@ -67,7 +67,7 @@ try {
       const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
       const response = await fetch(path, { method, body: data === undefined ? undefined : JSON.stringify(data),
         headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-          'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id,
+          'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id,
         } : {}) } });
       const text = await response.text(), body = JSON.parse(text);
       if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, status: response.status, body }));
@@ -90,8 +90,8 @@ try {
     if (!target?.gateway_id || !target.workspace_id) throw new Error(`注册后缺少精确工作区身份：${name}`);
     return target;
   };
-  const b = await register(process.env.BOXTEAM_QUERY_WORKSPACE_B, '查询目标 B');
-  const c = await register(process.env.BOXTEAM_QUERY_WORKSPACE_C, '查询目标 C');
+  const b = await register(process.env.BACKYARD_QUERY_WORKSPACE_B, '查询目标 B');
+  const c = await register(process.env.BACKYARD_QUERY_WORKSPACE_C, '查询目标 C');
   // 注册会选择新工作区。先恢复 A 的活动身份，避免重载时把 C 当活动工作区重新启动。
   await api(`/api/gateway/workspaces/${ownerA.workspace_id}/activate`, ownerA, {});
   const stopped = await api(`/api/gateway/workspaces/${c.workspace_id}/runtime/stop`, owner(c), undefined, 'POST');
@@ -107,9 +107,9 @@ try {
     const receipts = [];
     for (const path of ['/api/v1/session-catalog/search', '/api/v1/session-threads/search']) {
       const response = await fetch(`${path}?query=budgetcontract`, { headers: {
-        'X-Local-Token': credential.data.token, 'X-BoxTeam-Workspace-Id': owner.workspace_id,
-        'X-BoxTeam-Target-Gateway-Id': owner.gateway_id,
-        'X-BoxTeam-Name-Search-Deadline': '1',
+        'X-Local-Token': credential.data.token, 'X-Backyard-Workspace-Id': owner.workspace_id,
+        'X-Backyard-Target-Gateway-Id': owner.gateway_id,
+        'X-Backyard-Name-Search-Deadline': '1',
       } });
       receipts.push({ path, status: response.status, header: response.headers.get('X-Request-ID'), body: await response.json() });
     }
@@ -371,7 +371,7 @@ try {
     await input.fill('branchscope');
     await page.waitForTimeout(300);
     expect(result.requests).toHaveLength(before);
-    expect(await quick.locator('[data-quick-input-id^="boxteam-"]').count()).toBe(0);
+    expect(await quick.locator('[data-quick-input-id^="backyard-"]').count()).toBe(0);
     result.identityRevokesCandidates = true;
   } finally { await page.unroute(identityPattern, expire); }
   await page.keyboard.press('Escape');
@@ -398,7 +398,7 @@ try {
       while (performance.now() - started < 5000) {
         await new Promise(requestAnimationFrame);
         const quick = document.querySelector('.quick-input-widget');
-        if (!quick?.getClientRects().length || !quick.querySelector('[data-quick-input-id^="boxteam-file:"]')?.getClientRects().length) continue;
+        if (!quick?.getClientRects().length || !quick.querySelector('[data-quick-input-id^="backyard-file:"]')?.getClientRects().length) continue;
         const elapsedMs = performance.now() - started;
         firstActionableMs ??= elapsedMs;
         if (!quick.querySelector('.monaco-progress-container.active'))
@@ -448,7 +448,7 @@ try {
     result.normalLatency[field] = summary(warm.map(sample => sample[field].elapsedMs));
   }
   const roots = await api('/api/v1/workspace/files/roots', owner(a));
-  const fileUri = name => page.evaluate(({ target, root, name }) => globalThis.workbench.URI.from({ scheme: 'boxteam-file',
+  const fileUri = name => page.evaluate(({ target, root, name }) => globalThis.workbench.URI.from({ scheme: 'backyard-file',
     authority: target.gateway_id, path: `/${target.workspace_id}/${encodeURIComponent(root)}/${name}` }).toString(),
   { target: owner(a), root: roots.workspace_uri, name });
   result.normalLatency.opens = [];
@@ -466,7 +466,7 @@ try {
   const aPage = receipt => receipt.pages.filter(event => sameOwner(event.branch.branch.owner, a)).flatMap(event => event.page.files.entries);
   const originalEntries = aPage(firstFilePage);
   expect(originalEntries).toHaveLength(50);
-  const siblingByName = quick.locator('[data-quick-input-id^="boxteam-file:"][data-quick-input-id$="/latencyprobe-sibling.txt"]');
+  const siblingByName = quick.locator('[data-quick-input-id^="backyard-file:"][data-quick-input-id$="/latencyprobe-sibling.txt"]');
   await expect(siblingByName).toHaveCount(1);
   const siblingId = await siblingByName.getAttribute('data-quick-input-id');
   await command('quickInput.last'); await command('quickInput.previous');
@@ -546,7 +546,7 @@ try {
   expect(name).toMatch(/^latencyprobe-\d{3}\.txt$/);
   const removed = aPage(staleFirst).find(entry => entry.uri.endsWith('/' + name));
   expect(removed).toBeTruthy();
-  const removedPath = resolve(process.env.BOXTEAM_QUERY_WORKSPACE_A, name), original = await readFile(removedPath);
+  const removedPath = resolve(process.env.BACKYARD_QUERY_WORKSPACE_A, name), original = await readFile(removedPath);
   await unlink(removedPath);
   try {
     const before = result.requests.length, receiptCount = result.receipts.filter(receipt => receipt.query === 'latencyprobe').length;
@@ -563,7 +563,7 @@ try {
       code: 'execution_failed', error_owner: 'resource_file_operations', reason: 'stale_cursor', http_status: 400,
       cursor: staleBranch.cursor, requery: true, retryable: false });
     await expect(quick.locator('.monaco-list-row.focused')).toHaveCount(0);
-    expect(await quick.locator('[data-quick-input-id^="boxteam-file:"]').evaluateAll(nodes => nodes.map(node => node.dataset.quickInputId))).toEqual([siblingId]);
+    expect(await quick.locator('[data-quick-input-id^="backyard-file:"]').evaluateAll(nodes => nodes.map(node => node.dataset.quickInputId))).toEqual([siblingId]);
     const requeryBefore = result.requests.length;
     await (await continuationStatus()).getByRole('button', { name: '从首屏重新查询此类别', exact: true }).click();
     await expectStatus(a, '文件', '本次查询覆盖受限'); await inactive();
@@ -620,7 +620,7 @@ try {
     await expect(page.locator('.editor-group-container.active .view-lines')).toContainText(`LATENCY FILE ${String(index).padStart(3, '0')}`);
     const elapsedMs = performance.now() - started, bytes = (await response.body()).length;
     const headers = response.request().headers();
-    expect(headers['x-boxteam-workspace-id']).toBe(a.workspace_id); expect(headers['x-boxteam-target-gateway-id']).toBe(a.gateway_id);
+    expect(headers['x-backyard-workspace-id']).toBe(a.workspace_id); expect(headers['x-backyard-target-gateway-id']).toBe(a.gateway_id);
     expect(response.status()).toBe(200); expect(response.headers()['x-request-id']).toBeTruthy(); expect(bytes).toBeGreaterThan(0);
     result.normalLatency.opens.push({ name, elapsedMs, bytes, owner: owner(a), requestId: response.headers()['x-request-id'] });
   }
@@ -638,7 +638,7 @@ try {
     await page.route(pattern, expireToken);
     try {
       const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/gateway/workspaces?check_health=false') && response.status() === 401);
-      const outcome = await command('boxteam.workspace.activate', { gatewayId: a.gateway_id, workspaceId: a.workspace_id })
+      const outcome = await command('backyard.workspace.activate', { gatewayId: a.gateway_id, workspaceId: a.workspace_id })
         .then(() => ({ resolved: true }), error => ({ error: String(error) }));
       const response = await responsePromise, body = await response.json();
       expect(injected).toBe(true); expect(outcome.error).toContain('Gateway 或访问凭据已改变');

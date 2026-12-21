@@ -1,14 +1,14 @@
-.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories:has(> .boxteam-welcome) {
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories:has(> .backyard-welcome) {
   padding: clamp(12px, 2%, 24px);
 }
 
-.monaco-workbench .part.editor > .content .gettingStartedContainer .boxteam-welcome {
+.monaco-workbench .part.editor > .content .gettingStartedContainer .backyard-welcome {
   min-height: 100%;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 20px;
-  color: var(--bt-reading-foreground, var(--vscode-foreground));
+  color: var(--bkyd-reading-foreground, var(--vscode-foreground));
   line-height: 1.45;
 
   & h1 {
@@ -27,7 +27,7 @@
     font-weight: 600;
   }
 
-  & .boxteam-welcome-button {
+  & .backyard-welcome-button {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -45,22 +45,22 @@
     overflow-wrap: anywhere;
   }
 
-  & .boxteam-welcome-button:hover {
-    background: var(--bt-hover-background, var(--vscode-list-hoverBackground));
+  & .backyard-welcome-button:hover {
+    background: var(--bkyd-hover-background, var(--vscode-list-hoverBackground));
   }
 
-  & .boxteam-welcome-button.primary {
+  & .backyard-welcome-button.primary {
     color: var(--vscode-textLink-foreground);
     font-weight: 600;
   }
 
-  & .boxteam-welcome-button[aria-disabled="true"] {
+  & .backyard-welcome-button[aria-disabled="true"] {
     cursor: default;
     opacity: 0.65;
   }
 
-  & .boxteam-welcome-button:focus-visible {
-    outline: 1px solid var(--bt-focus-border, var(--vscode-focusBorder));
+  & .backyard-welcome-button:focus-visible {
+    outline: 1px solid var(--bkyd-focus-border, var(--vscode-focusBorder));
     outline-offset: -1px;
   }
 
@@ -69,71 +69,71 @@
   }
 }
 
-.boxteam-welcome-header,
-.boxteam-welcome-workspace,
-.boxteam-welcome-content,
-.boxteam-welcome-settings,
-.boxteam-welcome-footer {
+.backyard-welcome-header,
+.backyard-welcome-workspace,
+.backyard-welcome-content,
+.backyard-welcome-settings,
+.backyard-welcome-footer {
   display: flex;
   flex-wrap: wrap;
 }
 
-.boxteam-welcome-header {
+.backyard-welcome-header {
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
 }
 
-.boxteam-welcome-workspace {
+.backyard-welcome-workspace {
   align-items: center;
   gap: 6px;
 }
 
-.boxteam-welcome-workspace-name {
+.backyard-welcome-workspace-name {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.boxteam-welcome-status {
+.backyard-welcome-status {
   display: block;
-  color: var(--bt-reading-muted, var(--vscode-descriptionForeground));
+  color: var(--bkyd-reading-muted, var(--vscode-descriptionForeground));
 }
 
-.boxteam-welcome-content {
+.backyard-welcome-content {
   align-items: start;
   gap: 24px clamp(24px, 6%, 64px);
 }
 
-.boxteam-welcome-start,
-.boxteam-welcome-recent {
+.backyard-welcome-start,
+.backyard-welcome-recent {
   flex: 1 1 200px;
   min-width: 0;
 }
 
-.boxteam-welcome-actions {
+.backyard-welcome-actions {
   display: grid;
   justify-items: start;
   gap: 2px;
 }
 
-.monaco-workbench .part.editor > .content .gettingStartedContainer .boxteam-welcome-recent li {
+.monaco-workbench .part.editor > .content .gettingStartedContainer .backyard-welcome-recent li {
   margin-block: 2px;
   white-space: normal;
   overflow: visible;
 }
 
-.boxteam-welcome-settings {
+.backyard-welcome-settings {
   gap: 2px 8px;
 }
 
-.boxteam-welcome-footer {
+.backyard-welcome-footer {
   align-items: center;
   justify-content: end;
   gap: 8px 16px;
   padding-block-start: 12px;
-  border-top: 1px solid var(--bt-settings-divider, var(--vscode-widget-border, transparent));
+  border-top: 1px solid var(--bkyd-settings-divider, var(--vscode-widget-border, transparent));
 }
 
-.boxteam-welcome-footer .showOnStartup {
+.backyard-welcome-footer .showOnStartup {
   margin: 0;
 }

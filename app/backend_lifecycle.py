@@ -73,7 +73,7 @@ class BackendLifespan:
 
     def _acquire_workspace_access(self, mount: MountedWorkspace) -> None:
         lock = AttachmentMaintenanceLock(
-            mount.workspace_root / ".boxteam" / ATTACHMENT_ROOT_DIRECTORY_NAME, exclusive=False,
+            mount.workspace_root / ".bkyd" / ATTACHMENT_ROOT_DIRECTORY_NAME, exclusive=False,
         )
         lock.acquire()
         self._access[mount.workspace_id] = lock

@@ -29,7 +29,7 @@ export { invalidateGatewayToken } from './src/clients/web/src/api/http.js';`;
    if(url.pathname==='/fixture.mjs')return new Response(Bun.file(join(artifacts,'provider.fixture.mjs')),{headers:{'Content-Type':'text/javascript'}});
    if(url.pathname==='/api/gateway/auth/local-credential')return Response.json({data:{token:'provider-test'},request_id:'provider-credential'});
    if(url.pathname==='/api/v1/workspace/files/raw'){
-    const path=url.searchParams.get('path');requests.push({path,range:req.headers.get('Range'),gateway:req.headers.get('X-BoxTeam-Target-Gateway-Id'),workspace:req.headers.get('X-BoxTeam-Workspace-Id')});
+    const path=url.searchParams.get('path');requests.push({path,range:req.headers.get('Range'),gateway:req.headers.get('X-Backyard-Target-Gateway-Id'),workspace:req.headers.get('X-Backyard-Workspace-Id')});
     if(req.headers.get('Range'))return new Response(new Uint8Array([111]),{status:206});
     return new Response(new ReadableStream({start(c){controls.set(path,c);c.enqueue(first);}}),{headers:{'Content-Type':'application/octet-stream'}});
    }
@@ -44,8 +44,8 @@ export { invalidateGatewayToken } from './src/clients/web/src/api/http.js';`;
    const observations=await page.evaluate(async()=>{
     globalThis._VSCODE_FILE_ROOT=location.origin+'/';const m=await import('/fixture.mjs');
     const files=new m.FileService(new m.NullLogService()),identity=new m.UriIdentityService(files);m.installBackendFiles(files,identity);
-    const provider=files.getProvider('boxteam-file'),owner={gatewayId:'gateway-stream',workspaceId:'00000000-0000-4000-8000-000000000099'};
-    const root=`boxteam://workspace/${owner.workspaceId}/resources/files/root`;
+    const provider=files.getProvider('backyard-file'),owner={gatewayId:'gateway-stream',workspaceId:'00000000-0000-4000-8000-000000000099'};
+    const root=`backyard://workspace/${owner.workspaceId}/resources/files/root`;
     m.workspaceContext.publish({gatewayId:owner.gatewayId,workspaces:[],activeId:null,settings:null,loading:false,error:null});
     const resource=name=>m.workspaceFileUri(owner,root+'/'+name,root);
     function read(name,options={}){

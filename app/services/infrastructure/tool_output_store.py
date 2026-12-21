@@ -101,7 +101,7 @@ class ToolOutputStore:
             raise ValueError("tool output max_bytes 不能小于 1024")
         self._workspace_root = workspace_root.resolve()
         self._path_resolver = get_session_path_resolver(
-            self._workspace_root / ".boxteam" / "sessions"
+            self._workspace_root / ".bkyd" / "sessions"
         )
         self._max_lines = max_lines
         self._max_bytes = max_bytes

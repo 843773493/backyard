@@ -101,7 +101,7 @@ async def test_backend_keeps_original_watcher_during_close_timeout_and_retry(
         assert backend._close_owner is owner and not owner.done()
         assert main.app.state.workspace_container_registry is registry
         with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-            selected.workspace_root / ".boxteam/attachments", exclusive=True,
+            selected.workspace_root / ".bkyd/attachments", exclusive=True,
         ):
             pytest.fail("监听原任务未完成前不能归还维护锁")
         release.set()
@@ -111,7 +111,7 @@ async def test_backend_keeps_original_watcher_during_close_timeout_and_retry(
         assert backend._close_owner is owner and backend.closed and not interrupted
         assert selected_lifetime.closed and selected.resource_platform.process_root_scope.is_closed
         assert main.app.state.workspace_container_registry is None
-        with AttachmentMaintenanceLock(selected.workspace_root / ".boxteam/attachments", exclusive=True):
+        with AttachmentMaintenanceLock(selected.workspace_root / ".bkyd/attachments", exclusive=True):
             pass
     finally:
         release.set()

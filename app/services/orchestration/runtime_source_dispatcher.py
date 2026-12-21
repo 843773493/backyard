@@ -8,7 +8,7 @@ from contextlib import closing
 from dataclasses import asdict
 from typing import cast
 
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -370,7 +370,7 @@ class RuntimeSourceDispatcher:
                 execution_id, agent_id, model = frozen
                 if execution_id != intent.execution_id:
                     raise RuntimeError("runtime wakeup lease 与冻结执行身份不一致")
-                message_metadata = {**message.metadata, "boxteam_model_plan_id": model}
+                message_metadata = {**message.metadata, "backyard_model_plan_id": model}
                 if original_wakeup is None:
                     # 模型选择可以等待；从这里到 source 与队列落盘均同步执行。
                     if authorize is not None:

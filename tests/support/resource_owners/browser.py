@@ -70,7 +70,7 @@ class BrowserTransportFake:
         assert self.records[resource_id]["transport_owner_revision"] == owner_revision
         instance = {
             "gateway_id": "gateway_00000000000040008000000000000001", "workspace_id": WORKSPACE_ID,
-            "package_id": "boxteam.developer-tools", "package_version": "0.1.0",
+            "package_id": "backyard.developer-tools", "package_version": "0.1.0",
             "plugin_id": "browser", "instance_id": "fixture-browser-instance",
         }
         return {"resource_id": resource_id, "owner_revision": owner_revision, "grant_token": "once",
@@ -109,7 +109,7 @@ class BrowserOwnerFixture:
     owner: BrowserResourceOwner | None = field(init=False)
 
     def restart(self) -> BrowserResourceOwner:
-        self.leases = ExternalResourceLeaseLedger(state_path=self.root / ".boxteam" / "resources.sqlite")
+        self.leases = ExternalResourceLeaseLedger(state_path=self.root / ".bkyd" / "resources.sqlite")
         self.owner = BrowserResourceOwner(
             workspace_root=self.root, workspace_id=WORKSPACE_ID, sessions=self.sessions,
             threads=self.sessions, transport=self.transport, leases=self.leases,

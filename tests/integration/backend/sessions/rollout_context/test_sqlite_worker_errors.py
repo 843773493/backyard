@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from boxteam_process_runtime import OwnedProcess
+from backyard_process_runtime import OwnedProcess
 from fastapi import FastAPI
 
 from app.api import sessions
@@ -158,7 +158,7 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
     app.dependency_overrides[sessions.verify_local_token] = lambda: 'test-local-token'
     app.dependency_overrides[sessions.get_session_context_fork_service] = lambda: container.session_context_fork_service
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://workspace',
-                                 headers={'X-BoxTeam-Gateway-Id': get_current_gateway_id()}) as client:
+                                 headers={'X-Backyard-Gateway-Id': get_current_gateway_id()}) as client:
         with monkeypatch.context() as patch:
             patch.setattr(worker, 'spawn_owned_process', inject_spawn)
             if fault in {'child_exit', 'combined', 'capture_cleanup'}:

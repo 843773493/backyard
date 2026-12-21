@@ -70,7 +70,7 @@ async def test_public_fork_detail_failure_preserves_product_history_hash_and_ret
     app.dependency_overrides[sessions.verify_local_token] = lambda: 'test-local-token'
     app.dependency_overrides[sessions.get_session_context_fork_service] = lambda: container.session_context_fork_service
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://workspace',
-                                 headers={'X-BoxTeam-Gateway-Id': get_current_gateway_id()}) as client:
+                                 headers={'X-Backyard-Gateway-Id': get_current_gateway_id()}) as client:
         try:
             failed = await client.post(f'/api/v1/sessions/{source.session_id}/fork-context', json=request.model_dump(mode='json'))
         finally:

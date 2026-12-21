@@ -2,7 +2,7 @@
 
 本目录是工作区上下文压缩策略的唯一基础设施 owner，负责有界本地观测、
 派生策略快照、版本化目录预览／采用／恢复，以及
-`.boxteam/state/compaction-policy.sqlite` 的读写。
+`.bkyd/state/compaction-policy.sqlite` 的读写。
 
 # 可修改内容
 

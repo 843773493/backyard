@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { readLauncherLock } from "./instance-lock.mjs";
 import { captureRuntimeCommand } from "./runtime-command.mjs";
 
-export async function buildDoctorReport({ runtime, boxteamHome }) {
+export async function buildDoctorReport({ runtime, backyardHome }) {
   const { stdout } = await captureRuntimeCommand(
     [runtime.nodeExecutable, "--version"], { cwd: runtime.applicationRoot },
   );
@@ -17,7 +17,7 @@ export async function buildDoctorReport({ runtime, boxteamHome }) {
     version: runtime.version,
     platform: process.platform,
     architecture: process.arch,
-    boxteam_home: boxteamHome,
+    backyard_home: backyardHome,
     manifest_path: runtime.manifestPath,
     runtime_root: runtime.runtimeRoot,
     python: {
@@ -44,7 +44,7 @@ export async function buildDoctorReport({ runtime, boxteamHome }) {
             executable: runtime.chromiumExecutable,
             exists: existsSync(runtime.chromiumExecutable),
           },
-    launcher_lock: readLauncherLock(boxteamHome),
+    launcher_lock: readLauncherLock(backyardHome),
   };
 }
 
@@ -53,9 +53,9 @@ export function printDoctorReport(report, { json, stdout = process.stdout }) {
     stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return;
   }
-  stdout.write(`BoxTeam ${report.version} (${report.distribution})\n`);
+  stdout.write(`Backyard ${report.version} (${report.distribution})\n`);
   stdout.write(`平台: ${report.platform}-${report.architecture}\n`);
-  stdout.write(`BOXTEAM_HOME: ${report.boxteam_home}\n`);
+  stdout.write(`BACKYARD_HOME: ${report.backyard_home}\n`);
   stdout.write(`Manifest: ${report.manifest_path}\n`);
   stdout.write(`Python: ${report.python.executable}\n`);
   stdout.write(`Node: ${report.node.executable} ${report.node.version}\n`);

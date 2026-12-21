@@ -5,14 +5,14 @@ import { WorkspaceMcpCatalog, type McpWorkspaceRequestTarget } from '../../src/m
 import { WorkspaceMcpServer } from '../../src/mcp/server.js';
 import { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import * as gatewayApi from '../../../web/src/gatewayApi.js';
 import * as browserSettings from '../../../web/src/hooks/settings/browserUiSettings.js';
 import { createDefaultWebUiSettings } from '../../../web/src/state/uiSettings/preferences.js';
 import type { GatewayWorkspaceList } from '../../../web/src/types/backend.js';
 import { workspaceContext } from '../../src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
-import { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { McpConnectionState } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';

@@ -24,15 +24,15 @@ _EXPECTED_GATEWAY_DROPPED_HEADERS = frozenset(
         "host",
         "x-request-id",
         "x-local-token",
-        "x-boxteam-federation-token",
-        "x-boxteam-workspace-id",
-        "x-boxteam-gateway-id",
-        "x-boxteam-target-gateway-id",
-        "x-boxteam-navigation-actor",
-        "x-boxteam-resource-owner",
-        "x-boxteam-gateway-connection-id",
-        "x-boxteam-extension-client-id",
-        "x-boxteam-error-context",
+        "x-backyard-federation-token",
+        "x-backyard-workspace-id",
+        "x-backyard-gateway-id",
+        "x-backyard-target-gateway-id",
+        "x-backyard-navigation-actor",
+        "x-backyard-resource-owner",
+        "x-backyard-gateway-connection-id",
+        "x-backyard-extension-client-id",
+        "x-backyard-error-context",
     }
 )
 
@@ -141,9 +141,9 @@ def test_gateway_proxy_headers_drop_hop_and_credential_headers() -> None:
             "headers": [
                 (b"connection", b"keep-alive"),
                 (b"x-local-token", b"attacker"),
-                (b"x-boxteam-workspace-id", b"gw_attacker"),
+                (b"x-backyard-workspace-id", b"gw_attacker"),
                 (b"cookie", b"session=1"),
-                (b"x-boxteam-service-plugin-runtime-manage", b"true"),
+                (b"x-backyard-service-plugin-runtime-manage", b"true"),
                 (b"x-end-to-end", b"kept"),
             ],
         }
@@ -155,9 +155,9 @@ def test_gateway_proxy_headers_drop_hop_and_credential_headers() -> None:
     assert headers["x-end-to-end"] == "kept"
     assert "connection" not in {key.lower() for key in headers}
     assert "cookie" not in {key.lower() for key in headers}
-    assert "x-boxteam-service-plugin-runtime-manage" not in {key.lower() for key in headers}
+    assert "x-backyard-service-plugin-runtime-manage" not in {key.lower() for key in headers}
     assert headers["X-Local-Token"] == "local-dev-token"
-    assert "X-BoxTeam-Workspace-Id" not in headers
+    assert "X-Backyard-Workspace-Id" not in headers
 
 
 def test_gateway_proxy_dropped_header_set_is_exactly_the_shared_contract() -> None:
@@ -168,9 +168,9 @@ def test_gateway_proxy_dropped_header_set_is_exactly_the_shared_contract() -> No
     assert GATEWAY_PROXY_DROPPED_HEADERS == _EXPECTED_GATEWAY_DROPPED_HEADERS
     # 工作区 API 代理额外剥离后端 UUID proof、会话加载策略和浏览器 Cookie。
     assert PROXY_ONLY_DROPPED_HEADERS == GATEWAY_PROXY_DROPPED_HEADERS | {
-        "x-boxteam-history-loading",
-        "x-boxteam-backend-workspace-id",
-        "x-boxteam-service-plugin-runtime-manage",
+        "x-backyard-history-loading",
+        "x-backyard-backend-workspace-id",
+        "x-backyard-service-plugin-runtime-manage",
         "cookie",
     }
 
@@ -214,16 +214,16 @@ def test_authoritative_header_replaces_upstream_case_variant() -> None:
     """变异：不先剔除同名条目，上游值会与本机权威值并存，本用例必须红。
 
     httpx 把上游响应头名统一小写；嵌套 Gateway 也会带自己的
-    X-BoxTeam-Route-Revision。若直接赋值，响应里会出现两个仅大小写不同的同名
+    X-Backyard-Route-Revision。若直接赋值，响应里会出现两个仅大小写不同的同名
     头部，浏览器的大小写不敏感 get() 只读第一条，拿到的是上游值。
     """
-    headers = {"x-boxteam-route-revision": "gw_stream:REMOTE", "content-type": "text/plain"}
+    headers = {"x-backyard-route-revision": "gw_stream:REMOTE", "content-type": "text/plain"}
 
-    _set_authoritative_header(headers, "X-BoxTeam-Route-Revision", "gw_stream:LOCAL")
+    _set_authoritative_header(headers, "X-Backyard-Route-Revision", "gw_stream:LOCAL")
 
-    assert headers["X-BoxTeam-Route-Revision"] == "gw_stream:LOCAL"
+    assert headers["X-Backyard-Route-Revision"] == "gw_stream:LOCAL"
     assert [
         value
         for key, value in headers.items()
-        if key.lower() == "x-boxteam-route-revision"
+        if key.lower() == "x-backyard-route-revision"
     ] == ["gw_stream:LOCAL"]

@@ -92,7 +92,7 @@ def prepare_test_workspace(
     if shared_skill_root is not None:
         if not shared_skill_root.is_dir():
             raise FileNotFoundError(f"共享 Skill 源目录不存在: {shared_skill_root}")
-        target_skill_root = workspace_root / ".boxteam" / "skills"
+        target_skill_root = workspace_root / ".bkyd" / "skills"
         target_skill_root.mkdir(parents=True, exist_ok=True)
         for skill_source in sorted(shared_skill_root.iterdir()):
             if skill_source.is_dir():
@@ -120,7 +120,7 @@ def prepare_default_test_workspace(
         shared_skill_root=shared_skill_root,
     )
     if fresh_identity:
-        (workspace / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
+        (workspace / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
     return workspace
 
 
@@ -139,7 +139,7 @@ def install_test_workspace_config(
     if not resolved_schema_path.is_file():
         raise FileNotFoundError(f"测试配置 schema 不存在: {resolved_schema_path}")
 
-    target_path = workspace_root / ".boxteam" / "workspace.jsonc"
+    target_path = workspace_root / ".bkyd" / "workspace.jsonc"
     target_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(resolved_config_path, target_path)
     shutil.copy2(resolved_schema_path, target_path.parent / "workspace_schema.jsonc")

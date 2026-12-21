@@ -46,8 +46,8 @@ def test_submit_execution_interruption_reminder_submits_pending_source_intent() 
     assert decision.content is not None
     assert "<system_reminder>" in decision.content
     assert "文本生成" in decision.content
-    assert decision.extensions["boxteam.checkpoint.annotations"]["value"]["source"] == "interrupt"
-    assert decision.extensions["boxteam.checkpoint.annotations"]["value"]["internal"] is True
+    assert decision.extensions["backyard.checkpoint.annotations"]["value"]["source"] == "interrupt"
+    assert decision.extensions["backyard.checkpoint.annotations"]["value"]["internal"] is True
 
 
 def test_submit_execution_interruption_reminder_submits_tool_reminder_without_checkpoint_mutation() -> (
@@ -69,5 +69,5 @@ def test_submit_execution_interruption_reminder_submits_tool_reminder_without_ch
     assert decision.content is not None
     assert "<system_reminder>" in decision.content
     assert "python_exec" in decision.content
-    assert decision.extensions["boxteam.checkpoint.annotations"]["value"]["phase"] == "tool"
-    assert decision.extensions["boxteam.checkpoint.annotations"]["value"]["tool_name"] == "python_exec"
+    assert decision.extensions["backyard.checkpoint.annotations"]["value"]["phase"] == "tool"
+    assert decision.extensions["backyard.checkpoint.annotations"]["value"]["tool_name"] == "python_exec"

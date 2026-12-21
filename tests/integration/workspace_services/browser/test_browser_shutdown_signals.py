@@ -44,7 +44,7 @@ async def browser_service(
         artifacts = run.artifacts_dir / uuid4().hex
         async with developer_tools_gateway_for_workspace(
             root, artifacts, integration_service_ports.port(60),
-            run.boxteam_home_for_node(request.node.nodeid),
+            run.backyard_home_for_node(request.node.nodeid),
             plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
         ) as handle:
             client = BrowserPluginClient(
@@ -109,7 +109,7 @@ async def test_signal_shutdown_failure_keeps_the_original_owner_for_retry_and_co
     try:
         await asyncio.wait_for(arrived.wait(), 5)
         before = await client.get_resource(browser_id)
-        state_file = root / ".boxteam/browser-manager/browsers.json"
+        state_file = root / ".bkyd/browser-manager/browsers.json"
         state_before = state_file.read_bytes()
         started = time.monotonic()
         process.send_signal(requested_signal)

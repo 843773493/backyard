@@ -59,7 +59,7 @@ _INSTALLED_UPGRADE_SOURCE = "installed-upgrade"
 
 def installed_upgrade_inline_uri(config: GatewayConfig) -> str | None:
     """比较已生效来源与当前安装包的身份，只接受同一发行类型的版本前进。"""
-    distribution = os.environ.get("BOXTEAM_DISTRIBUTION")
+    distribution = os.environ.get("BACKYARD_DISTRIBUTION")
     if distribution not in {"standalone", "npm", "source-installed"}:
         return None
     previous = next((source.uri for source in config.source_details if source.layer == "inline"), None)

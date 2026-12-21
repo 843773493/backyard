@@ -121,7 +121,7 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
       if (entry?.resource_id !== resourceId || !mounted || !frame?.contentWindow || frame.parentElement !== slotRef.current || frame.src !== mounted.source || !frameUrl) {
         throw new Error(t("workbench.resource.sourceMismatch"));
       }
-      frame.contentWindow.postMessage({ type: "boxteam.terminal.action", terminalId: resourceId, action }, new URL(frameUrl).origin);
+      frame.contentWindow.postMessage({ type: "backyard.terminal.action", terminalId: resourceId, action }, new URL(frameUrl).origin);
       if (action === "connect" || action === "disconnect") {
         connectionIntent?.setDisconnected(resourceId, action === "disconnect");
       }
@@ -162,7 +162,7 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
             {attach && "error" in attach ? null : (
               <button
                 type="button"
-                className="bt-error-action"
+                className="bkyd-error-action"
                 onClick={() => setFrameReloadToken((token) => token + 1)}
               >
                 {t("bottom.terminal.retryConnection")}

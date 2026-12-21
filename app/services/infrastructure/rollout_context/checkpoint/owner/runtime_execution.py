@@ -652,7 +652,7 @@ class RuntimeExecutionOwnerMixin:
             raise ValueError("runtime source wakeup 必须绑定真实 notice")
         queue_input = ExecutionQueueInput(
             execution_binding=intent, message_id=intent.message_id, agent_id=wakeup.agent_id,
-            model_plan_id=message.response_metadata["boxteam_model_plan_id"],
+            model_plan_id=message.response_metadata["backyard_model_plan_id"],
             queue_dispatch_policy=wakeup.queue_dispatch_policy, gateway_id=wakeup.gateway_id,
             request_id=wakeup.request_id, created_at=wakeup.message_created_at,
             background=background, interrupt_dependency=interrupt_dependency,
@@ -722,7 +722,7 @@ class RuntimeExecutionOwnerMixin:
             decision_kind="observe_pending", revision=sha256_jcs(message.content), pending_only=True,
             content=message.content, item_id=f"item-{message_id}",
             execution_id=admission.execution_id, turn_scope="ambient",
-            extensions={"boxteam.checkpoint.annotations": {
+            extensions={"backyard.checkpoint.annotations": {
                 "extension_version": "1", "protection": "public", "value": dict(message.metadata),
             }},
         )

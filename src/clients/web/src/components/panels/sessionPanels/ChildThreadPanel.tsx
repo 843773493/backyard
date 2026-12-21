@@ -233,7 +233,7 @@ export default function ChildThreadPanel({
         </div>
       ) : null}
       {!loading && !error && loaded && conversation.selectionIntent && !conversation.selectedThread
-        ? <p className="bt-error-notice" role="alert">{t("child.unavailable")}</p> : null}
+        ? <p className="bkyd-error-notice" role="alert">{t("child.unavailable")}</p> : null}
       {conversation.selectedThread ? <ChildThreadConversation thread={conversation.selectedThread} conversation={conversation}
         onFork={onForkFromThread} /> : null}
     </section>

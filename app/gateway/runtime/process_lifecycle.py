@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TextIO
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_process_runtime import (
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_process_runtime import (
     OwnedProcess,
     open_linux_process_descriptor,
     process_supervisor_path,
@@ -705,18 +705,18 @@ def _spawn_logged_process(
     stage = "prepare_log"
     try:
         child_environment = dict(os.environ if env is None else env)
-        child_environment.pop("BOXTEAM_RUNTIME_LOG_SINK", None)
-        child_environment.pop("BOXTEAM_GATEWAY_PROCESS_JOB", None)
-        child_environment.pop("BOXTEAM_LAUNCHER_CONTROL", None)
+        child_environment.pop("BACKYARD_RUNTIME_LOG_SINK", None)
+        child_environment.pop("BACKYARD_GATEWAY_PROCESS_JOB", None)
+        child_environment.pop("BACKYARD_LAUNCHER_CONTROL", None)
         if isinstance(log_file, ProcessLogFile):
             if owned_by_gateway:
                 # 回执未交付时保留原记录，由继承的 flock 确认能否重开。
                 log_file.child_started = True
             else:
                 log_file.begin_spawn()
-                child_environment["BOXTEAM_RUNTIME_LOG_SINK"] = json.dumps(log_file.sink)
+                child_environment["BACKYARD_RUNTIME_LOG_SINK"] = json.dumps(log_file.sink)
         stage = "spawn"
-        windows_breakaway = os.name == "nt" and os.environ.get("BOXTEAM_GATEWAY_PROCESS_JOB") == "1"
+        windows_breakaway = os.name == "nt" and os.environ.get("BACKYARD_GATEWAY_PROCESS_JOB") == "1"
         child_directory = process_working_directory(cwd) if os.name == "nt" else cwd
         if external_restart:
             flags = 0
@@ -730,7 +730,7 @@ def _spawn_logged_process(
                 text=True, start_new_session=os.name == "posix", creationflags=flags,
             )
         else:
-            launcher_control = None if owned_by_gateway else os.environ.get("BOXTEAM_LAUNCHER_CONTROL")
+            launcher_control = None if owned_by_gateway else os.environ.get("BACKYARD_LAUNCHER_CONTROL")
             launcher_pid = None if launcher_control is None else json.loads(launcher_control)["pid"]
             process = spawn_owned_process(
                 process_supervisor_path(Path.cwd()), command,

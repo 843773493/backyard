@@ -196,7 +196,7 @@ def _verify_attachment_schema(connection: sqlite3.Connection) -> None:
 
 def _external_owner_sources(workspace: Path, workspace_id: str) -> list[BackupSource]:
     """只读复用原 owner 格式；通用账本不覆盖领域记录先落盘的崩溃窗口。"""
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     sources = []
     kinds: tuple[ResourceKind, ...] = ("terminal", "browser")
     for kind in kinds:
@@ -225,7 +225,7 @@ def _external_owner_sources(workspace: Path, workspace_id: str) -> list[BackupSo
 def plan_backup(workspace: Path) -> tuple[str, int, list[BackupSource]]:
     """调用方持独占维护锁；排队输入保留，未知操作和外部任务不猜测终态。"""
     workspace_id = read_workspace_id(workspace)
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     sources: dict[str, BackupSource] = {}
 
     def add(source: BackupSource) -> None:

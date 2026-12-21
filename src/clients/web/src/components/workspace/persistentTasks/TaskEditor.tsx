@@ -56,7 +56,7 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
   const problem = configurationProblem(draft);
   busy = busy || resolving;
   const { trigger, condition, context, action, policies } = draft;
-  if (problem || !trigger || !condition || !context || !action || !policies) return <div className="bt-error-notice" role="alert">{problem ?? t("tasks.editor.missingPolicies")}<button type="button" className="button-with-icon bt-error-action" onClick={onCancel}>{t("tasks.editor.close")}</button></div>;
+  if (problem || !trigger || !condition || !context || !action || !policies) return <div className="bkyd-error-notice" role="alert">{problem ?? t("tasks.editor.missingPolicies")}<button type="button" className="button-with-icon bkyd-error-action" onClick={onCancel}>{t("tasks.editor.close")}</button></div>;
 
   const changeCondition = (typeId: string) => {
     if (typeId === "builtin.rule") setRuleValue("true");

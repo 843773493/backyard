@@ -21,7 +21,7 @@ export { IConfigurationService } from './src/clients/workbench/upstream/src/vs/p
   tsconfig: join(root, 'tsconfig.jsonc'), logLevel: 'silent' });
 const m = await import(pathToFileURL(bundle).href);
 const owner = { gatewayId: 'gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workspaceId: '019a0000-0000-7000-8000-000000000001', sessionId: 'file-menu' };
-const rootUri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
+const rootUri = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
 const path = `${rootUri}/file.txt`;
 
 // 执行真实菜单 Action；仅组服务、编辑器 writer 和打开方式选择结果为边界装具。
@@ -49,7 +49,7 @@ function fixture(direction = 'right', existing = true, kind = 'file') {
   groups.activeGroup = other;
   return { source, side, other, groups, configuration, accessor, live, opened, located, added, picking, created,
     actions: menu.getActions(),
-    action: name => menu.getActions().find(action => action.id === `boxteam.file.${name}`),
+    action: name => menu.getActions().find(action => action.id === `backyard.file.${name}`),
     dispose: () => menu.onHide() };
 }
 
@@ -58,10 +58,10 @@ test('文件编辑和文件操作同级展示，目录仅提供文件操作', as
   const directory = fixture('right', true, 'directory');
   try {
     const ids = file.actions.map(action => action.id);
-    expect(ids).toContain('boxteam.file.openWith');
-    expect(ids).toContain('boxteam.fileTree.createFile');
-    expect(directory.actions.map(action => action.id)).toEqual(['boxteam.fileTree.createFile']);
-    await file.actions.find(action => action.id === 'boxteam.fileTree.createFile').run();
+    expect(ids).toContain('backyard.file.openWith');
+    expect(ids).toContain('backyard.fileTree.createFile');
+    expect(directory.actions.map(action => action.id)).toEqual(['backyard.fileTree.createFile']);
+    await file.actions.find(action => action.id === 'backyard.fileTree.createFile').run();
     expect(file.created).toEqual([path]);
   } finally { file.dispose(); directory.dispose(); }
 });

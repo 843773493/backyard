@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import path from "node:path";
 
-const projectRoot = path.resolve(process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd());
+const projectRoot = path.resolve(process.env.BACKYARD_PROJECT_ROOT ?? process.cwd());
 const arguments_ = process.argv.slice(2);
 const outputRootIndex = arguments_.indexOf("--output-root");
 const outputRoot = outputRootIndex < 0 ? projectRoot : path.resolve(arguments_[outputRootIndex + 1]);

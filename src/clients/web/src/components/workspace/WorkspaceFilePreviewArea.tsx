@@ -122,7 +122,7 @@ export default function WorkspaceFilePreviewArea({
       hidden={!visible}
       style={{ flexBasis: 0, flexGrow: flexRatio }}
       aria-label={t("workspace.preview.fileRegion")}
-      data-bt-surface="workspace"
+      data-bkyd-surface="workspace"
     >
       <div className="workspace-preview-content">
         {activeTab?.previewType === "file" ? (
@@ -246,7 +246,7 @@ export default function WorkspaceFilePreviewArea({
           <div className="workspace-preview-status">{t("workspace.preview.readingFile", loadingPath)}</div>
         ) : null}
         {error ? (
-          <div className="workspace-preview-error failure-summary bt-error-notice" role="alert">
+          <div className="workspace-preview-error failure-summary bkyd-error-notice" role="alert">
             {failureSummary(error)}
           </div>
         ) : null}

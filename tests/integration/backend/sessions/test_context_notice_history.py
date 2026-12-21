@@ -475,7 +475,7 @@ async def test_context_marker_after_metadata_first_page_is_located_in_original_h
                         {**reference, "model_call_id": case.model_dispatches[0].snapshot.model_call_id}):
             response = await notice_client.post(base + "/history", json={**window, "anchor_context": missing})
             assert response.status_code == 404, response.text
-            context = json.loads(response.headers["X-BoxTeam-Error-Context"])
+            context = json.loads(response.headers["X-Backyard-Error-Context"])
             assert context["stage"] == "history_locate"
             assert context["target"]["model_call_id"] == missing["model_call_id"]
         # 定点补读的 continuation 仍只服务这个请求／标记，不越界到后面的消费请求。

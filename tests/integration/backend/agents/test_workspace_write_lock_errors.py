@@ -23,8 +23,8 @@ async def test_http_save_lock_open_failure_keeps_uri_and_original_then_recovers(
     response = await integration_client.get("/api/v1/workspace/files/content", params={"path": str(target)})
     assert response.status_code == 200, response.text
     before = response.json()["data"]
-    assert before["path"].startswith("boxteam://")
-    lock_path = root / ".boxteam/locks/files.write.lock"
+    assert before["path"].startswith("backyard://")
+    lock_path = root / ".bkyd/locks/files.write.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     backup = lock_path.with_suffix(".test-backup")
     if lock_path.exists():

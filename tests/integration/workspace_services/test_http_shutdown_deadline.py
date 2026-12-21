@@ -69,10 +69,10 @@ async def test_signal_exit_bounds_http_drain_and_reports_timeout(
             assert elapsed < 5
             assert "http_server_drain_timeout" not in diagnostics
         if kind == "terminal":
-            state = read_terminal_state(root / ".boxteam/terminal-manager/terminals.sqlite")
+            state = read_terminal_state(root / ".bkyd/terminal-manager/terminals.sqlite")
             assert state["terminals"] == [], "不完整的创建请求不得产生资源或恢复记录"
         else:
-            state = json.loads((root / f".boxteam/{kind}-manager/{kind}s.json").read_text())
+            state = json.loads((root / f".bkyd/{kind}-manager/{kind}s.json").read_text())
             assert state[f"{kind}s"] == [], "不完整的创建请求不得产生资源或恢复记录"
         (run.artifacts_dir / "http-shutdown.json").write_text(json.dumps({
             "kind": kind, "incomplete_body": incomplete_body, "exit_code": exit_code,

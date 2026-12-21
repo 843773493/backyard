@@ -25,7 +25,7 @@ async def test_emit_system_time_messages_tool_emits_periodic_messages(
     session_bundle_factory,
 ):
     workspace_root = empty_workspace_scope[1]
-    sessions_dir = workspace_root / ".boxteam" / "sessions"
+    sessions_dir = workspace_root / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, "ses_019bca51019973818b63e9d44c0e94f5")
     background_mailbox = BackgroundMailbox(store=BackgroundWorkStore(sessions_dir=sessions_dir))
     background_task_registry = build_background_registry(sessions_dir)

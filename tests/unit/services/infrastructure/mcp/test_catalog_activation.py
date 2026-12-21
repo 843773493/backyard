@@ -7,7 +7,7 @@ import json
 from dataclasses import replace
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.base import empty_checkpoint
@@ -84,7 +84,7 @@ from tests.support.rollout.context_registry import (
 
 @pytest.fixture
 def catalog_selection(catalog_workspace):
-    return ToolSelectionStore(boxteam_root=catalog_workspace / ".boxteam")
+    return ToolSelectionStore(backyard_root=catalog_workspace / ".bkyd")
 
 
 @pytest.fixture

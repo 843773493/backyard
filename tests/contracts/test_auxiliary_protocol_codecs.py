@@ -1,8 +1,8 @@
 from typing import cast
 
 import pytest
-from boxteam.browser.v1 import browser_pb2
-from boxteam.terminal.v1 import terminal_pb2
+from backyard.browser.v1 import browser_pb2
+from backyard.terminal.v1 import terminal_pb2
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
 from app.gateway.protocol.control import gateway_health_to_proto
@@ -45,7 +45,7 @@ def test_terminal_snapshot_round_trip_preserves_extended_json_fields(terminal_sn
 def extended_terminal_type(monkeypatch: pytest.MonkeyPatch) -> type[terminal_pb2.TerminalSession]:
     """在测试命名空间扩展标量，验证映射不需要另加字段名。"""
     shape = descriptor_pb2.FileDescriptorProto(
-        name="test/terminal_codec_extended.proto", package="boxteam.test.terminal_codec",
+        name="test/terminal_codec_extended.proto", package="backyard.test.terminal_codec",
         syntax="proto3", dependency=[terminal_pb2.DESCRIPTOR.name],
     )
     session = shape.message_type.add()
@@ -63,7 +63,7 @@ def extended_terminal_type(monkeypatch: pytest.MonkeyPatch) -> type[terminal_pb2
                           proto3_optional=True, oneof_index=index)
     pool = descriptor_pool.Default()
     pool.Add(shape)
-    message_type = message_factory.GetMessageClass(pool.FindMessageTypeByName("boxteam.test.terminal_codec.TerminalSession"))
+    message_type = message_factory.GetMessageClass(pool.FindMessageTypeByName("backyard.test.terminal_codec.TerminalSession"))
     monkeypatch.setattr(terminal_pb2, "TerminalSession", message_type)
     return cast(type[terminal_pb2.TerminalSession], message_type)
 
@@ -194,7 +194,7 @@ def test_browser_snapshot_round_trip_preserves_extended_json_fields(browser_snap
 def extended_browser_type(monkeypatch: pytest.MonkeyPatch) -> type[browser_pb2.BrowserPage]:
     """扩展真实页面 descriptor；新增同形字段不能再维护一份手工映射。"""
     shape = descriptor_pb2.FileDescriptorProto(
-        name="test/browser_codec_extended.proto", package="boxteam.test.browser_codec",
+        name="test/browser_codec_extended.proto", package="backyard.test.browser_codec",
         syntax="proto3", dependency=[browser_pb2.DESCRIPTOR.name],
     )
     page = shape.message_type.add()
@@ -211,7 +211,7 @@ def extended_browser_type(monkeypatch: pytest.MonkeyPatch) -> type[browser_pb2.B
                        proto3_optional=True, oneof_index=index)
     pool = descriptor_pool.Default()
     pool.Add(shape)
-    message_type = message_factory.GetMessageClass(pool.FindMessageTypeByName("boxteam.test.browser_codec.BrowserPage"))
+    message_type = message_factory.GetMessageClass(pool.FindMessageTypeByName("backyard.test.browser_codec.BrowserPage"))
     monkeypatch.setattr(browser_pb2, "BrowserPage", message_type)
     return cast(type[browser_pb2.BrowserPage], message_type)
 

@@ -37,10 +37,10 @@ WORKSPACE_UNIT_OWNERS = {
 
 @pytest.fixture
 def maintenance_case(request: pytest.FixtureRequest):
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     primary, secondary = (context.workspace_root / name for name in ("primary", "secondary"))
     for root in (primary, secondary):
         prepare_test_workspace(
@@ -57,11 +57,11 @@ def maintenance_case(request: pytest.FixtureRequest):
     (fixture / "job-blocked").touch()
     gateway = start_gateway_process(
         workspace_root=primary, default_backend_url=None, port=ports.port("gateway"),
-        boxteam_home=home, artifacts_dir=context.artifacts_dir,
+        backyard_home=home, artifacts_dir=context.artifacts_dir,
         asgi_app="tests.integration.gateway.maintenance_status_app:create_gateway_app",
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(assets),
-            "BOXTEAM_MAINTENANCE_TEST_FIXTURE": str(fixture),
+            "BACKYARD_WEB_ASSETS": str(assets),
+            "BACKYARD_MAINTENANCE_TEST_FIXTURE": str(fixture),
             "LITELLM_LOCAL_MODEL_COST_MAP": "true",
         },
     )
@@ -127,8 +127,8 @@ def test_gateway_reports_units_and_maintenance_actions(maintenance_case) -> None
         result = subprocess.run(
             command, cwd=context.project_root, check=False, text=True, capture_output=True, timeout=120,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                 "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
-                 "BOXTEAM_MAINTENANCE_TEST_BROWSER": json.dumps({
+                 "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+                 "BACKYARD_MAINTENANCE_TEST_BROWSER": json.dumps({
                      "baseUrl": str(client.base_url), "cdpPort": cdp_port,
                  })},
         )

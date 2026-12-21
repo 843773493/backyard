@@ -11,8 +11,8 @@
 
 # 不可修改内容
 
-- 不要提交测试运行时生成的 `.boxteam/checkpoints`、`.boxteam/logs` 或缓存产物。
-- `.boxteam/sessions` 仅可提交明确标注的静态 rollout fixture，不能写入运行时变更；其中可以包含预生成、明确标注用途的真实模型响应快照。
+- 不要提交测试运行时生成的 `.bkyd/checkpoints`、`.bkyd/logs` 或缓存产物。
+- `.bkyd/sessions` 仅可提交明确标注的静态 rollout fixture，不能写入运行时变更；其中可以包含预生成、明确标注用途的真实模型响应快照。
 - 不要把真实用户工作区数据放入该模板；真实模型快照必须是专门生成的测试资源，不得包含用户隐私或运行时状态。
 
 # 规范

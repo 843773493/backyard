@@ -1,5 +1,5 @@
 {
-  "name": "@boxteam/runtime-node-dependencies",
+  "name": "@backyard/runtime-node-dependencies",
   "private": true,
   "type": "module",
   "dependencies": {

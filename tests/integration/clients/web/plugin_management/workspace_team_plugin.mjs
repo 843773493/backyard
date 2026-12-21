@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { selectPluginWorkspace, waitForPluginWorkbench } from '../../../../support/workbench/service_plugin_controls.mjs';
 
-const input = JSON.parse(process.env.BOXTEAM_TEAM_WORKBENCH_INPUT);
+const input = JSON.parse(process.env.BACKYARD_TEAM_WORKBENCH_INPUT);
 const result = { phase: 'open', pluginLists: [], restarts: [], transitions: [], sessions: [], contrast: [], pageErrors: [] };
 const browser = await chromium.launch({
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
@@ -15,7 +15,7 @@ const browser = await chromium.launch({
   args: ['--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${input.cdpPort}`],
 });
 const run = promisify(execFile);
-const row = page => page.locator('.service-plugin-packages-view [data-plugin-runtime-row][data-package-id="boxteam.team"]');
+const row = page => page.locator('.service-plugin-packages-view [data-plugin-runtime-row][data-package-id="backyard.team"]');
 const status = page => row(page).locator('[data-plugin-runtime-value]');
 const command = (page, id, ...args) => page.evaluate(
   ({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args },
@@ -68,7 +68,7 @@ async function openPage(colorScheme, name) {
 async function checkContrast(page, theme) {
   const { stdout, stderr } = await run('bun', ['run', 'check:theme-contrast', '--', page.url(),
     '--cdp', `http://127.0.0.1:${input.cdpPort}`,
-    '--selector', '.service-plugin-packages-view [data-plugin-runtime-row][data-package-id="boxteam.team"]',
+    '--selector', '.service-plugin-packages-view [data-plugin-runtime-row][data-package-id="backyard.team"]',
   ], { timeout: 30_000 });
   result.contrast.push({ theme, stdout, stderr });
 }
@@ -86,7 +86,7 @@ async function openSession(page) {
     const started = performance.now();
     await command(page, 'workbench.action.quickOpen', input.sessionUri);
     await page.locator(`[data-quick-input-id="link:${input.sessionUri}"]`).click();
-    await expect(page.locator(`section.boxteam-thread[data-thread-id="${input.threadId}"]`)
+    await expect(page.locator(`section.backyard-thread[data-thread-id="${input.threadId}"]`)
       .getByTestId('composer-input')).toBeEditable();
     result.sessions.push({ composerEditableMs: performance.now() - started, requests });
     assert(requests.some(receipt => receipt.status === 200 && receipt.requestId));
@@ -102,7 +102,7 @@ async function teamAction(page, label) {
 
 async function toggle(page, observer, enabled) {
   await teamAction(page, enabled ? '启用此范围' : '停用此范围');
-  const label = enabled ? /确认保存工作区插件绑定.*boxteam\.team\/team.*启用/ : /确认保存工作区插件绑定.*boxteam\.team\/team.*停用/;
+  const label = enabled ? /确认保存工作区插件绑定.*backyard\.team\/team.*启用/ : /确认保存工作区插件绑定.*backyard\.team\/team.*停用/;
   const started = performance.now();
   const confirmed = page.waitForResponse(response => {
     const request = response.request();

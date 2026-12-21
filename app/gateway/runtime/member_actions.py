@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import replace
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.failures import failure_detail, mark_public_failure
 from app.core.gateway_credentials import get_gateway_local_token

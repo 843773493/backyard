@@ -2633,10 +2633,10 @@
       }
     }
   },
-  "$id": "https://boxteam.dev/schemas/workspace-config-v7.json",
-  "title": "BoxTeam Workspace Config Schema",
-  "x-boxteam-config-domain": "workspace",
-  "x-boxteam-policy-manifest": [
+  "$id": "https://backyard.dev/schemas/workspace-config-v7.json",
+  "title": "Backyard Workspace Config Schema",
+  "x-backyard-config-domain": "workspace",
+  "x-backyard-policy-manifest": [
     {
       "pattern": "/network",
       "policy": "next_job",

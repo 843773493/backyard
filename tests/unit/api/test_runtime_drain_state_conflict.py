@@ -60,7 +60,7 @@ def pending_checkpoint_inspector():
 
 def _build_runtime(tmp_path: Path, session_lifecycle_guard, *, pending_checkpoint_inspector) -> WorkspaceRuntimeLifecycleService:
     """真实 WorkspaceRuntimeLifecycleService；只替换 executor/bus 这些外部边界。"""
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     jobs = JobService(
         job_event_bus=_RecordingJobEventBus(),
         job_executor=_NeverFinishExecutor(),

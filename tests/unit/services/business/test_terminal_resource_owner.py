@@ -136,7 +136,7 @@ async def test_creation_uses_catalog_main_or_real_child_and_one_owner(terminal_o
     assert main["source_thread"] == {"session_id": SESSION_A, "thread_id": THREAD_A}
     assert child["source_thread_id"] == CHILD_THREAD_A
     assert terminal_owner.leases.leases_for_resource(str(main["resource_id"])) == []
-    saved = json.loads((terminal_owner.root / ".boxteam" / "terminal-resources.json").read_text())
+    saved = json.loads((terminal_owner.root / ".bkyd" / "terminal-resources.json").read_text())
     assert str(terminal_owner.root) not in json.dumps(saved)
     assert "thread_associations" not in terminal_owner.transport.records[str(main["resource_id"])]
     with pytest.raises(KeyError, match="Thread"):
@@ -386,7 +386,7 @@ async def test_management_and_grant_have_real_request_leases_and_do_not_add_asso
 
     async def sync_checked(terminal_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
         record_lease()
-        saved = json.loads((terminal_owner.root / ".boxteam" / "terminal-resources.json").read_text())
+        saved = json.loads((terminal_owner.root / ".bkyd" / "terminal-resources.json").read_text())
         assert saved["records"][0]["owner_revision"] == revision
         await sync(terminal_id, revision, for_stop=for_stop, **revision_options)
 
@@ -486,7 +486,7 @@ async def test_unknown_error_preserves_record_without_persisting_absolute_error_
     result = (await terminal_owner.owner.list_resources())[0]
     assert result["reconciliation_status"] == "unknown"
     assert str(terminal_owner.root) not in result["error"]
-    assert str(terminal_owner.root) not in (terminal_owner.root / ".boxteam" / "terminal-resources.json").read_text(encoding="utf-8")
+    assert str(terminal_owner.root) not in (terminal_owner.root / ".bkyd" / "terminal-resources.json").read_text(encoding="utf-8")
 
 @pytest.mark.asyncio
 async def test_lost_transport_grant_receipt_is_discoverable_unknown(terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch) -> None:

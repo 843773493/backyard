@@ -193,10 +193,10 @@ async def test_only_explicit_a_b_receive_same_request_and_original_owner_cursor(
         payload = json.loads(request.content)
         assert request.url.path == "/api/v1/search"
         assert request.headers["X-Request-ID"] == "req_search"
-        assert request.headers["X-BoxTeam-Gateway-Id"] == GATEWAY
+        assert request.headers["X-Backyard-Gateway-Id"] == GATEWAY
         assert TARGET_GATEWAY_ID_HEADER not in request.headers
-        assert "X-BoxTeam-Federation-Token" not in request.headers
-        assert request.headers["X-BoxTeam-Workspace-Id"] == payload["workspace_id"]
+        assert "X-Backyard-Federation-Token" not in request.headers
+        assert request.headers["X-Backyard-Workspace-Id"] == payload["workspace_id"]
         assert payload["deadline_at"] is not None and payload["limit"] == 50
     pages = [event for event in result if event.type == "page"]
     assert len(pages) == 2 and all(page.page.catalog.cursor == f"{page.branch.branch.owner.workspace_id}-cursor" for page in pages)
@@ -233,9 +233,9 @@ async def test_remote_search_keeps_target_owner_separate_from_sender_with_same_w
     outgoing, = search_http.requests
     assert outgoing.url.host == "remote.test"
     assert outgoing.headers[TARGET_GATEWAY_ID_HEADER] == remote_gateway_id
-    assert outgoing.headers["X-BoxTeam-Gateway-Id"] == GATEWAY
-    assert outgoing.headers["X-BoxTeam-Workspace-Id"] == json.loads(outgoing.content)["workspace_id"] == owner["workspace_id"]
-    assert outgoing.headers["X-BoxTeam-Federation-Token"] == credential.token
+    assert outgoing.headers["X-Backyard-Gateway-Id"] == GATEWAY
+    assert outgoing.headers["X-Backyard-Workspace-Id"] == json.loads(outgoing.content)["workspace_id"] == owner["workspace_id"]
+    assert outgoing.headers["X-Backyard-Federation-Token"] == credential.token
     assert "X-Local-Token" not in outgoing.headers
     assert outgoing.headers["X-Request-ID"] == "req_search"
     page, = [event for event in result if event.type == "page"]

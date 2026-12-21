@@ -23,11 +23,11 @@ for (const language of ["node", "python"]) {
       cpSync(path.join(projectRoot, "scripts/plugins", file), path.join(root, "scripts/plugins", file));
     }
     cpSync(path.join(projectRoot, "resources/logging/runtime-contract.json"), path.join(root, "resources/logging/runtime-contract.json"));
-    writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "1.2.3", dependencies: { "@boxteam/plugin-sdk": "file:stale.tgz" } }));
-    writeFileSync(path.join(root, "pyproject.toml"), '[project]\nname = "sdk-consumer"\nversion = "1.2.3"\ndependencies = ["boxteam-plugin-sdk==1.2.3"]\n[tool.uv.sources]\nboxteam-plugin-sdk = { path = "stale.whl" }\n');
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "1.2.3", dependencies: { "@backyard/plugin-sdk": "file:stale.tgz" } }));
+    writeFileSync(path.join(root, "pyproject.toml"), '[project]\nname = "sdk-consumer"\nversion = "1.2.3"\ndependencies = ["backyard-plugin-sdk==1.2.3"]\n[tool.uv.sources]\nbackyard-plugin-sdk = { path = "stale.whl" }\n');
     // 发行入口从隔离项目的默认 out/sdk 取制品，不在另一个输出目录重复编译。
     const options = { projectRoot: root, language };
-    const source = path.join(root, "sdk", language, "src", language === "node" ? "index.ts" : "boxteam_plugin_sdk/__init__.py");
+    const source = path.join(root, "sdk", language, "src", language === "node" ? "index.ts" : "backyard_plugin_sdk/__init__.py");
     // checkout 的权限受 umask 影响；内容相同的 SDK 不能因权限位不同而拒绝冻结安装。
     if (process.platform !== "win32") chmodSync(source, 0o600);
     // 删除输入缓存后再次真正构建，不能以缓存命中证明可复现。
@@ -40,24 +40,24 @@ for (const language of ["node", "python"]) {
       import { createRequire } from 'node:module';
       import { readFileSync, realpathSync } from 'node:fs';
       import { fileURLToPath, pathToFileURL } from 'node:url';
-      import { loadRuntimeLogContract } from '@boxteam/plugin-sdk/logging';
+      import { loadRuntimeLogContract } from '@backyard/plugin-sdk/logging';
       const applicationRequire = createRequire(new URL('./package.json', import.meta.url));
       for (const name of ['logging', 'control']) {
-        const specifier = '@boxteam/plugin-sdk/' + name;
+        const specifier = '@backyard/plugin-sdk/' + name;
         assert.strictEqual(await import(pathToFileURL(applicationRequire.resolve(specifier)).href), await import(specifier));
       }
-      const source = realpathSync(fileURLToPath(import.meta.resolve('@boxteam/plugin-sdk')));
+      const source = realpathSync(fileURLToPath(import.meta.resolve('@backyard/plugin-sdk')));
       console.log(JSON.stringify({ source, text: readFileSync(source, 'utf8'), version: loadRuntimeLogContract().version }));
     `);
     function prepare(args) {
       const result = spawnSync(process.execPath, [...command, ...args, language], { cwd: root,
-        env: { ...process.env, BOXTEAM_PROJECT_ROOT: root }, encoding: "utf8", timeout: 30_000 });
+        env: { ...process.env, BACKYARD_PROJECT_ROOT: root }, encoding: "utf8", timeout: 30_000 });
       writeFileSync(path.join(artifacts, `${args.includes("--check") ? "check" : "prepare"}-${observations.length}.json`), JSON.stringify({ command: [...command, ...args, language], ...result }));
       observations.push(result.status);
       return result;
     }
     function buildLocal() {
-      const result = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", [path.join(root, "sdk/node/build.mjs")],
+      const result = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", [path.join(root, "sdk/node/build.mjs")],
         { cwd: root, encoding: "utf8", timeout: 30_000 });
       expect(result.status, result.stderr).toBe(0);
     }
@@ -69,8 +69,8 @@ for (const language of ["node", "python"]) {
       if (language === "node") buildLocal();
       const installed = path.join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
       const probe = language === "node"
-        ? spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", [nodeProbe], { cwd: artifacts, encoding: "utf8" })
-        : spawnSync(installed, ["-I", "-c", "import boxteam_plugin_sdk; from pathlib import Path; from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract; assert load_runtime_log_contract().root_parts; print(Path(boxteam_plugin_sdk.__file__).read_text())"], { cwd: artifacts, encoding: "utf8" });
+        ? spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", [nodeProbe], { cwd: artifacts, encoding: "utf8" })
+        : spawnSync(installed, ["-I", "-c", "import backyard_plugin_sdk; from pathlib import Path; from backyard_plugin_sdk.logging_contract import load_runtime_log_contract; assert load_runtime_log_contract().root_parts; print(Path(backyard_plugin_sdk.__file__).read_text())"], { cwd: artifacts, encoding: "utf8" });
       writeFileSync(path.join(artifacts, `loaded-${label}.json`), JSON.stringify(probe));
       expect(probe.status).toBe(0);
       if (language === "node") {
@@ -87,7 +87,7 @@ for (const language of ["node", "python"]) {
       const originalSource = readFileSync(source, "utf8");
       writeFileSync(source, originalSource + '\nexport const invalidType: string = 42;\n');
       buildLocal();
-      const checked = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", [path.join(root, "sdk/node/build.mjs"), "--check"],
+      const checked = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", [path.join(root, "sdk/node/build.mjs"), "--check"],
         { cwd: root, encoding: "utf8", timeout: 30_000 });
       writeFileSync(path.join(artifacts, "type-error.json"), JSON.stringify(checked));
       expect(checked.status).toBe(1);
@@ -125,7 +125,7 @@ for (const language of ["node", "python"]) {
           console.log(JSON.stringify({ edited, value, declaration }));
         } finally { ts.sys.readFile = read; writeFileSync(source, original); }
       `);
-      const snapshot = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", [snapshotProbe],
+      const snapshot = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", [snapshotProbe],
         { cwd: root, encoding: "utf8", timeout: 30_000 });
       writeFileSync(path.join(artifacts, "release-snapshot.json"), JSON.stringify(snapshot));
       expect(snapshot.status, snapshot.stdout + snapshot.stderr).toBe(0);
@@ -174,9 +174,9 @@ for (const language of ["node", "python"]) {
     const python = path.join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
     if (language === "node") buildLocal();
     const changedProbe = language === "python" ? spawnSync(python, ["-I", "-c",
-      "import boxteam_plugin_sdk; from pathlib import Path; print(Path(boxteam_plugin_sdk.__file__).read_text())"],
+      "import backyard_plugin_sdk; from pathlib import Path; print(Path(backyard_plugin_sdk.__file__).read_text())"],
       { cwd: artifacts, encoding: "utf8" })
-      : spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", [nodeProbe], { cwd: artifacts, encoding: "utf8" });
+      : spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", [nodeProbe], { cwd: artifacts, encoding: "utf8" });
     writeFileSync(path.join(artifacts, "loaded-without-reinstall.json"), JSON.stringify(changedProbe));
     expect(changedProbe.status).toBe(0);
     const afterInstall = language === "node" ? JSON.parse(changedProbe.stdout).text : changedProbe.stdout;
@@ -184,13 +184,13 @@ for (const language of ["node", "python"]) {
     expect(afterInstall).toContain("updated SDK content");
     const lock = readFileSync(path.join(root, language === "node" ? "bun.lock" : "uv.lock"), "utf8");
     const resource = path.join(root, language === "node" ? "sdk/node/src/resources/logging/runtime-contract.json"
-      : "sdk/python/src/boxteam_plugin_sdk/resources/runtime-contract.json");
+      : "sdk/python/src/backyard_plugin_sdk/resources/runtime-contract.json");
     writeFileSync(resource, "stale generated resource\n");
     expect(prepare(["--check"]).status).toBe(1);
     expect(readFileSync(resource, "utf8")).toBe("stale generated resource\n");
     expect(prepare([]).status).toBe(0);
     if (language === "node") {
-      expect(lock).toContain('"@boxteam/plugin-sdk@workspace:sdk/node"');
+      expect(lock).toContain('"@backyard/plugin-sdk@workspace:sdk/node"');
       expect(lock).not.toContain("out/sdk/node/");
       mkdirSync(path.join(root, "packaging/runtime"), { recursive: true });
       cpSync(path.join(projectRoot, "packaging/runtime/node-package.json"), path.join(root, "packaging/runtime/node-package.json"));
@@ -198,7 +198,7 @@ for (const language of ["node", "python"]) {
       writeApplicationNodeManifest(root, application);
       const manifest = JSON.parse(readFileSync(path.join(application, "package.json"), "utf8"));
       expect(manifest.workspaces).toBeUndefined();
-      expect(manifest.dependencies["@boxteam/plugin-sdk"]).toContain(`file:vendor/sdk/${changed.digest}/`);
+      expect(manifest.dependencies["@backyard/plugin-sdk"]).toContain(`file:vendor/sdk/${changed.digest}/`);
       const installed = spawnSync(process.execPath, ["install", "--cwd", application, "--production", "--ignore-scripts"],
         { env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" }, encoding: "utf8", timeout: 30_000 });
       writeFileSync(path.join(artifacts, "release-installed.json"), JSON.stringify(installed));
@@ -214,7 +214,7 @@ for (const language of ["node", "python"]) {
       renameSync(path.join(root, "sdk/node"), path.join(root, "sdk/node-hidden"));
       const releaseProbe = path.join(application, "release-probe.mjs");
       cpSync(nodeProbe, releaseProbe);
-      const probe = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", [releaseProbe], { cwd: artifacts, encoding: "utf8" });
+      const probe = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", [releaseProbe], { cwd: artifacts, encoding: "utf8" });
       writeFileSync(path.join(artifacts, "release-without-source.json"), JSON.stringify(probe));
       expect(probe.status).toBe(0);
       const loaded = JSON.parse(probe.stdout);
@@ -222,16 +222,16 @@ for (const language of ["node", "python"]) {
       expect(loaded.text).toContain("updated SDK content");
       expect(loaded.version).toBe(1);
       const typesProbe = path.join(application, "public-types.mts");
-      writeFileSync(typesProbe, `import { startMaintenance } from '@boxteam/plugin-sdk';
-        import { processExists } from '@boxteam/plugin-sdk/process-lifecycle';
-        import { createPluginRuntimeManagement } from '@boxteam/plugin-sdk/runtime';
-        import type { PluginCommandHandlers } from '@boxteam/plugin-sdk/commands';
-        import { createRuntimeLogger } from '@boxteam/plugin-sdk/logging';
-        import { createJsonRequestReader } from '@boxteam/plugin-sdk/http';
-        import { verifyRuntimeControlToken } from '@boxteam/plugin-sdk/control';
-        import type { RuntimeObservationStatus } from '@boxteam/plugin-sdk/observation';
-        import { PluginInstanceStatusSchema } from '@boxteam/plugin-sdk/generated/boxteam/gateway/v2/service_plugin_pb.js';
-        import type { PluginInstanceStatus } from '@boxteam/plugin-sdk/generated-json/boxteam/gateway/v2/service_plugin.js';
+      writeFileSync(typesProbe, `import { startMaintenance } from '@backyard/plugin-sdk';
+        import { processExists } from '@backyard/plugin-sdk/process-lifecycle';
+        import { createPluginRuntimeManagement } from '@backyard/plugin-sdk/runtime';
+        import type { PluginCommandHandlers } from '@backyard/plugin-sdk/commands';
+        import { createRuntimeLogger } from '@backyard/plugin-sdk/logging';
+        import { createJsonRequestReader } from '@backyard/plugin-sdk/http';
+        import { verifyRuntimeControlToken } from '@backyard/plugin-sdk/control';
+        import type { RuntimeObservationStatus } from '@backyard/plugin-sdk/observation';
+        import { PluginInstanceStatusSchema } from '@backyard/plugin-sdk/generated/backyard/gateway/v2/service_plugin_pb.js';
+        import type { PluginInstanceStatus } from '@backyard/plugin-sdk/generated-json/backyard/gateway/v2/service_plugin.js';
         const logger = createRuntimeLogger("probe", "types");
         const commands: PluginCommandHandlers = { async probe(args, context) {
           context.signal.throwIfAborted(); await context.progress(1, 1); return args;
@@ -248,7 +248,7 @@ for (const language of ["node", "python"]) {
           interval_ms: 1000, run_immediately: false, async run(signal) { signal.throwIfAborted(); }}],
           identity: {}, reportError(_id, _identity, _duration, error) { console.error(error); }});
         void exists; void scheduler;`);
-      const types = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", [typescript, "--strict", "--noEmit",
+      const types = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", [typescript, "--strict", "--noEmit",
         "--target", "es2022", "--module", "nodenext", "--moduleResolution", "nodenext",
         "--typeRoots", path.join(root, "sdk/node-hidden/node_modules/@types"), typesProbe],
         { cwd: application, encoding: "utf8", timeout: 30_000 });
@@ -257,13 +257,13 @@ for (const language of ["node", "python"]) {
       const developmentPath = `vendor/sdk/${development.digest}/${path.basename(development.archive)}`;
       mkdirSync(path.dirname(path.join(application, developmentPath)), { recursive: true });
       cpSync(development.archive, path.join(application, developmentPath));
-      manifest.dependencies["@boxteam/plugin-sdk"] = `file:${developmentPath}`;
+      manifest.dependencies["@backyard/plugin-sdk"] = `file:${developmentPath}`;
       writeFileSync(path.join(application, "package.json"), JSON.stringify(manifest));
       const developmentInstall = spawnSync(process.execPath, ["install", "--cwd", application, "--production", "--ignore-scripts"],
         { env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" }, encoding: "utf8", timeout: 30_000 });
       writeFileSync(path.join(artifacts, "development-installed.json"), JSON.stringify(developmentInstall));
       expect(developmentInstall.status).toBe(0);
-      const developmentProbe = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", [releaseProbe], { cwd: artifacts, encoding: "utf8" });
+      const developmentProbe = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", [releaseProbe], { cwd: artifacts, encoding: "utf8" });
       writeFileSync(path.join(artifacts, "development-without-source.json"), JSON.stringify(developmentProbe));
       expect(developmentProbe.status).toBe(0);
       expect(JSON.parse(developmentProbe.stdout).text).toContain("updated SDK content");
@@ -272,7 +272,7 @@ for (const language of ["node", "python"]) {
       expect(lock).not.toContain("out/sdk/python/");
       const requirements = path.join(root, "requirements.txt");
       const exported = spawnSync(process.execPath, [path.join(root, "scripts/plugins/export-python-requirements.mjs"), requirements],
-        { cwd: root, env: { ...process.env, BOXTEAM_PROJECT_ROOT: root }, encoding: "utf8", timeout: 30_000 });
+        { cwd: root, env: { ...process.env, BACKYARD_PROJECT_ROOT: root }, encoding: "utf8", timeout: 30_000 });
       writeFileSync(path.join(artifacts, "exported.json"), JSON.stringify(exported));
       expect(exported.status).toBe(0);
       expect(readFileSync(requirements, "utf8")).toContain(`--hash=sha256:${changed.digest}`);
@@ -284,7 +284,7 @@ for (const language of ["node", "python"]) {
       writeFileSync(path.join(artifacts, "release-installed.json"), JSON.stringify(installed));
       expect(installed.status).toBe(0);
       renameSync(path.join(root, "sdk/python"), path.join(root, "sdk/python-hidden"));
-      const probe = spawnSync(python, ["-S", "-c", "import boxteam_plugin_sdk; from pathlib import Path; from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract; assert load_runtime_log_contract().root_parts; print(Path(boxteam_plugin_sdk.__file__).read_text())"],
+      const probe = spawnSync(python, ["-S", "-c", "import backyard_plugin_sdk; from pathlib import Path; from backyard_plugin_sdk.logging_contract import load_runtime_log_contract; assert load_runtime_log_contract().root_parts; print(Path(backyard_plugin_sdk.__file__).read_text())"],
         { cwd: artifacts, env: { ...process.env, PYTHONPATH: dependencies }, encoding: "utf8" });
       writeFileSync(path.join(artifacts, "release-without-source.json"), JSON.stringify(probe));
       expect(probe.status).toBe(0);

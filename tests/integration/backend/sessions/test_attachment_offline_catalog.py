@@ -123,7 +123,7 @@ async def test_cli_prepares_independent_resources_and_complete_legacy_bindings(s
     assert catalog.verify_converted_catalog(case.output) == response
     assert frozen_files(case.output / "converted") == complete
     assert frozen_files(case.output / "data") == source
-    with closing(sqlite3.connect(case.workspace / ".boxteam/attachments/catalog.sqlite")) as connection:
+    with closing(sqlite3.connect(case.workspace / ".bkyd/attachments/catalog.sqlite")) as connection:
         assert connection.execute("PRAGMA user_version").fetchone() == (3,)
     # 线上 owner 只接受新目录 catalog；同一数据库直接取得转换后的原件记录。
     with closing(AttachmentBlobCatalog(path, workspace_id=response["workspace_id"])) as online:
@@ -140,7 +140,7 @@ async def test_versions_and_retention_survive_catalog_conversion(
     until = released + timedelta(days=90)
     if state != "preview":
         # 仅调整迁移输入的保留事实，不替代真实 unload/GC 验收。
-        with closing(sqlite3.connect(case.workspace / ".boxteam/attachments/catalog.sqlite")) as connection:
+        with closing(sqlite3.connect(case.workspace / ".bkyd/attachments/catalog.sqlite")) as connection:
             connection.execute("UPDATE attachment_owner_refs SET state='released', updated_at=?, retention_until=?",
                                (released.isoformat(), until.isoformat()))
             if state == "tombstoned":
@@ -222,7 +222,7 @@ async def test_mismatched_inputs_or_catalog_are_rejected_without_repair(backup_c
     path = prepare_directories(case)
     catalog.prepare_converted_catalog(case.output)
     if damage == "source":
-        (case.output / "data" / case.original.relative_to(case.workspace / ".boxteam")).write_bytes(b"damaged source")
+        (case.output / "data" / case.original.relative_to(case.workspace / ".bkyd")).write_bytes(b"damaged source")
     elif damage in {"directory", "version"}:
         original, = (path.parent / "attachments").rglob("content")
         target = original if damage == "directory" else resolve_file_version(path.parent / "attachments", "sha256:" + file_digest(original))
@@ -263,7 +263,7 @@ async def test_product_execution_and_two_forks_preserve_frozen_payloads_and_capt
     assert all(row[1]["state"] == "committed" for row in original_payloads if row[0] == "claim")
     captures = evidence["captures"]
     assert all(capture is not None for capture in captures)
-    capture_root = workspace / ".boxteam/navigation/fork-source-captures"
+    capture_root = workspace / ".bkyd/navigation/fork-source-captures"
     frozen_captures = frozen_files(capture_root)
     assert frozen_captures
     assert captures[0]["state"] == captures[1]["state"] == "materialized"
@@ -292,7 +292,7 @@ async def test_product_execution_and_two_forks_preserve_frozen_payloads_and_capt
                 preimage = metadata["copy_operation_id"] + metadata["source_snapshot_id"] + metadata["operation_preimage_hash"] + raw
                 assert hashlib.sha256(preimage.encode()).hexdigest() == metadata["preimage_hash"]
         # 关键历史由产品生成；新解析仅依赖新 catalog 和新目录，来源与备份正文均可离线。
-        originals = [workspace / ".boxteam/attachments", output / "data/attachments"]
+        originals = [workspace / ".bkyd/attachments", output / "data/attachments"]
         for original in originals:
             original.rename(original.with_name("attachments.offline"))
         try:

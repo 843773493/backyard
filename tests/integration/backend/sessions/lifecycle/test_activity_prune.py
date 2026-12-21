@@ -48,7 +48,7 @@ pytestmark = pytest.mark.usefixtures("maintenance_case")
 def exclude_unrelated_custom_tools(maintenance_case: MountedCase) -> None:
     """周期维护验收不装配与被测生命周期无关的自定义模型工具。"""
     for root in maintenance_case.roots.values():
-        path = root / ".boxteam/workspace.jsonc"
+        path = root / ".bkyd/workspace.jsonc"
         config = json.loads(path.read_text())
         for agent in config["settings"]["workspace"]["agents"].values():
             tools = agent.get("tools")
@@ -92,7 +92,7 @@ async def test_periodic_prune_wait_keeps_original_task_and_dependencies(
 ) -> None:
     deadlines: list[asyncio.Timeout] = []
     token = secrets.token_hex(32)
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", token)
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", token)
     monkeypatch.setattr(main, "_model_stream_controller", None)
 
     def capture_deadline(seconds: float) -> asyncio.Timeout:
@@ -190,7 +190,7 @@ async def test_periodic_prune_wait_keeps_original_task_and_dependencies(
         assert backend._close_owner is owner and not owner.done()
         assert main.app.state.workspace_container_registry is backend.registry and locator.is_dir()
         with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-            selected.workspace_root / ".boxteam/attachments", exclusive=True,
+            selected.workspace_root / ".bkyd/attachments", exclusive=True,
         ):
             pytest.fail("原裁剪未结算前不能释放工作区维护锁")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://workspace.test") as client:
@@ -214,7 +214,7 @@ async def test_periodic_prune_wait_keeps_original_task_and_dependencies(
             assert retained in records and old not in records
         finally:
             cold.close()
-        with AttachmentMaintenanceLock(selected.workspace_root / ".boxteam/attachments", exclusive=True):
+        with AttachmentMaintenanceLock(selected.workspace_root / ".bkyd/attachments", exclusive=True):
             pass
     finally:
         release.set()
@@ -291,7 +291,7 @@ async def test_periodic_retention_in_mounted_workspace(
             assert path.exists()
             detail_paths.append(path)
         snapshot = await selected.html_snapshot_store.write_html_snapshot(HtmlSnapshotInput(session_id=None, html="过期快照"))
-        metadata = selected.workspace_root / f".boxteam/logs/webview/{snapshot.snapshot_id}.json"
+        metadata = selected.workspace_root / f".bkyd/logs/webview/{snapshot.snapshot_id}.json"
         payload = json.loads(metadata.read_text())
         payload["created_at"] = (datetime.now(UTC) - timedelta(days=40)).isoformat()
         metadata.write_text(json.dumps(payload))
@@ -403,7 +403,7 @@ async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads
 
             broken_payload = write_detail(broken.session_id, "缺失正文")
             healthy_payload = write_detail(healthy.session_id, "过期详情")
-            reopened = RolloutHistorySchedule(selected.workspace_root / ".boxteam/state/rollout-history-prune.sqlite")
+            reopened = RolloutHistorySchedule(selected.workspace_root / ".bkyd/state/rollout-history-prune.sqlite")
             due = reopened.due(datetime.now(UTC))
             assert {(item.session_id, item.thread_id) for item in due} == {
                 (session.session_id, threads[session.session_id]) for session in (healthy, broken)

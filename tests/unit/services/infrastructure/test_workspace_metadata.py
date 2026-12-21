@@ -27,7 +27,7 @@ async def test_workspace_owner_publishes_identity_and_its_data_display_location(
     assert workspace["name"] == Path(metadata_service.root_path).name
     assert "root_path" not in workspace and "root_path" not in context
     assert "root" not in workspace["git"]
-    assert workspace.pop("data_directory") == str(Path(metadata_service.root_path) / ".boxteam")
+    assert workspace.pop("data_directory") == str(Path(metadata_service.root_path) / ".bkyd")
     assert metadata_service.root_path not in str(workspace) + str(context)
 
 
@@ -44,7 +44,7 @@ def test_removed_root_field_is_rejected_instead_of_silently_dropped(model: type[
 def test_metadata_serialization_keeps_business_text_and_resource_uris(model: type[WorkspaceDTO] | type[WorkspaceContextDTO]) -> None:
     text = {"branch": "feature/metadata", "content": "/tmp/user-example", "command": ["/usr/bin/python", "/tmp/input"],
         "log_path": "/tmp/build.log", "cwd": r"C:\Users\owner\workspace",
-        "message": r"C:\Users\owner\example", "source": "boxteam://workspace/workspace-unit/resources/files/root",
+        "message": r"C:\Users\owner\example", "source": "backyard://workspace/workspace-unit/resources/files/root",
         "endpoint": "https://example.test/api", "changed_paths": ["/agent/provider"],
         "applied_paths": ["/ui/theme"], "deferred_paths": ["/backend/port"]}
     metadata = model.model_validate({"workspace_id": "workspace-unit", "git": text,

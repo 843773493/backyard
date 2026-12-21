@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -89,8 +89,8 @@ from tests.support.rollout.itemized_projection import (
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
-RULES_URI = "boxteam://workspace/agent-spec/epoch-test"
-SKILL_URI = "boxteam://workspace/test/resources/skills/debugging/SKILL.md"
+RULES_URI = "backyard://workspace/agent-spec/epoch-test"
+SKILL_URI = "backyard://workspace/test/resources/skills/debugging/SKILL.md"
 SKILL_FRONTMATTER = "---\nname: debugging\ndescription: 调试规则\n---\n"
 
 
@@ -300,7 +300,7 @@ class EpochCase:
         return self.prepare("second")
 
     def load_snapshot(self, *, root_eligible: bool = False) -> SkillCatalogBinding:
-        uri = "boxteam://workspace/test/resources/skills/one-shot/SKILL.md"
+        uri = "backyard://workspace/test/resources/skills/one-shot/SKILL.md"
         self.manager.register(ContextSourceDescriptor(
             source_id="skill:one-shot", source_kind="skill", name="one-shot",
             description="仅本次加载", internal_locator="/绝不读取/one-shot/SKILL.md",
@@ -321,7 +321,7 @@ class EpochCase:
 @pytest.fixture
 def epoch_db(request, session_bundle_factory):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = context.workspace_root / ".boxteam" / "sessions"
+    sessions = context.workspace_root / ".bkyd" / "sessions"
     session = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session)
     with RolloutCheckpointSaver(sessions) as saver:
@@ -574,7 +574,7 @@ def test_rewind_before_registration_preserves_only_automatic_source_tracking(
     descriptor = ContextSourceDescriptor(
         source_id="late:source", source_kind=source_kind, name="late-source",
         description="目标 checkpoint 之后登记的来源", internal_locator="/绝不读取/late",
-        resource_uri="boxteam://workspace/test/resources/late", root_placement="root_eligible",
+        resource_uri="backyard://workspace/test/resources/late", root_placement="root_eligible",
     )
     case.manager.register(descriptor, tracking_status="tracked")
     case.manager.observe(descriptor.source_id, "后来的正文", revision="late:1")
@@ -608,7 +608,7 @@ async def test_frozen_catalog_can_prepare_after_rewind_before_its_registration(
     case = epoch_case
     binding = SkillCatalogBinding(
         "catalog-only", "resource:catalog-only", "entry:catalog-only",
-        "boxteam://workspace/test/skills/catalog-only/SKILL.md", "body:1",
+        "backyard://workspace/test/skills/catalog-only/SKILL.md", "body:1",
         "目录说明不应激活此正文", description="回退前的目录说明",
     )
     tools = ToolSetSnapshot(selection_revision=sha256_jcs({"skill_load": True}), policy_keys=("skill_catalog",),

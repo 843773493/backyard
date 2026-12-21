@@ -46,7 +46,7 @@ const task = {task_id:'task-raw', application_type:'persistent_task', configurat
   trigger:{type_id:'builtin.interval',version:'1', interval_seconds:12345, timezone:'UTC'},
   condition:{type_id:'builtin.script',version:'1', script:{command:['/home/alice/程序.js'], timeout_seconds:30}},
   context:{type_id:'builtin.literal',version:'1',content:'用户提示 {0}'},
-  action:{type_id:'builtin.runtime_source',version:'1',target_uri:'boxteam://workspace/raw/resources/session/raw/threads/raw'},
+  action:{type_id:'builtin.runtime_source',version:'1',target_uri:'backyard://workspace/raw/resources/session/raw/threads/raw'},
   policies:{completion:'continuous',match_mode:'each_match',misfire:'skip'}}};
 const editor = renderToStaticMarkup(React.createElement(TaskEditor, {apiPort:0,
   target:{gateway_id:'gateway-raw',workspace_id:'workspace-raw'}, configuration:task.configuration, busy:false, onSave:noop, onCancel:noop}));

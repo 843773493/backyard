@@ -10,7 +10,7 @@ interface ForkTaskChoice {
 }
 
 const localUri = (uri: string | undefined, gatewayId: string) =>
-  uri?.replace(`boxteam://${gatewayId}/workspace/`, "boxteam://workspace/");
+  uri?.replace(`backyard://${gatewayId}/workspace/`, "backyard://workspace/");
 
 function taskForSource(task: PersistentTaskDTO, sourceUri: string, gatewayId: string, workspaceId: string): ForkTaskChoice[] {
   if (task.workspace_id !== workspaceId || task.application_type !== "persistent_task"

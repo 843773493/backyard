@@ -34,7 +34,7 @@ def observe_test_path(path: Path, kind: str) -> None:
 
 def _run_directory_name() -> str:
     run_identity = (
-        os.getenv("BOXTEAM_TEST_RUN_ID")
+        os.getenv("BACKYARD_TEST_RUN_ID")
         or os.getenv("PYTEST_XDIST_TESTRUNUID")
         or _PROCESS_RUN_ID
     )
@@ -83,7 +83,7 @@ class TestRunContext:
     output_root: Path
     run_root: Path
     workspace_root: Path
-    boxteam_home: Path
+    backyard_home: Path
     _cleanups: list[tuple[str, Callable[[], None]]] = field(default_factory=list)
     _closed: bool = False
 
@@ -112,7 +112,7 @@ class TestRunContext:
             output_root=output_root,
             run_root=run_root,
             workspace_root=output_root / "workspace",
-            boxteam_home=output_root / "boxteam-home",
+            backyard_home=output_root / "backyard-home",
         )
 
     @property
@@ -121,7 +121,7 @@ class TestRunContext:
         return self.performance_dir_for_node(_pytest_node_id())
 
     def performance_dir_for_node(self, node_id: str | None) -> Path:
-        started = datetime.fromisoformat(os.getenv("BOXTEAM_TEST_RUN_STARTED_AT", _PROCESS_STARTED_AT))
+        started = datetime.fromisoformat(os.getenv("BACKYARD_TEST_RUN_STARTED_AT", _PROCESS_STARTED_AT))
         root = self.output_root / "artifacts" / started.strftime("%Y/%m/%d") / self.run_root.name
         return root / _node_directory_name(node_id) if node_id is not None else root
 
@@ -135,11 +135,11 @@ class TestRunContext:
     def prepare(self) -> TestRunContext:
         observe_test_path(self.run_root, "artifact")
         observe_test_path(self.workspace_root, "workspace")
-        observe_test_path(self.boxteam_home, "workspace")
+        observe_test_path(self.backyard_home, "workspace")
         observe_test_path(self.run_root / "runtime", "runtime")
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
-        self.boxteam_home.mkdir(parents=True, exist_ok=True)
+        self.backyard_home.mkdir(parents=True, exist_ok=True)
         return self
 
     def runtime_root_for_node(self, node_id: str) -> Path:
@@ -152,9 +152,9 @@ class TestRunContext:
             / _node_directory_name(node_id)
         )
 
-    def boxteam_home_for_node(self, node_id: str) -> Path:
+    def backyard_home_for_node(self, node_id: str) -> Path:
         """返回同一测试文件内按 pytest 节点隔离的全局配置目录。"""
-        return self.runtime_root_for_node(node_id) / "boxteam-home"
+        return self.runtime_root_for_node(node_id) / "backyard-home"
 
     def add_cleanup(self, label: str, cleanup: Callable[[], None]) -> None:
         if self._closed:

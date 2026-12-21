@@ -82,7 +82,7 @@ while True: signal.pause()
                 await asyncio.sleep(0.02)
         async with asyncio.timeout(8):
             while True:
-                record = read_terminal_state(root / ".boxteam/terminal-manager/terminals.sqlite")["terminals"][0]
+                record = read_terminal_state(root / ".bkyd/terminal-manager/terminals.sqlite")["terminals"][0]
                 if record["status"] == "exited":
                     break
                 await asyncio.sleep(0.02)
@@ -159,7 +159,7 @@ while not Path({str(control / 'exit-pty')!r}).exists(): time.sleep(0.02)
         assert all(snapshot[key] == original[key] for key in (
             "os_pid", "process_session_id", "process_start_time", "transport_owner_revision", "created_at",
         ))
-        record = read_terminal_state(root / ".boxteam/terminal-manager/terminals.sqlite")["terminals"][0]
+        record = read_terminal_state(root / ".bkyd/terminal-manager/terminals.sqlite")["terminals"][0]
         assert all(snapshot[key] == value for key, value in record.items() if key != "buffer_dimensions")
         assert backend.poll() is None
         run.write_result("passed", {"identities": identities, "scope": "真实HTTP/PTY和监督器实际退出及缺失回执恢复；不代Gateway/Web或Windows"})

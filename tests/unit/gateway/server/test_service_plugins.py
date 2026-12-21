@@ -174,9 +174,9 @@ async def test_plugin_service_rejects_connection_to_same_gateway_without_workspa
     assert registry.remote_gateway_connection(second.connection_id).remote_gateway_id == gateway_id
     async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
-            "/api/gateway/service-plugins/boxteam.developer-tools/terminal/instances/original/services/http/api/terminals/events",
+            "/api/gateway/service-plugins/backyard.developer-tools/terminal/instances/original/services/http/api/terminals/events",
             params={"workspace_id": workspace_id, "package_version": "1.0.0"},
-            headers={TARGET_GATEWAY_ID_HEADER: gateway_id, "X-BoxTeam-Gateway-Connection-Id": second.connection_id,
+            headers={TARGET_GATEWAY_ID_HEADER: gateway_id, "X-Backyard-Gateway-Connection-Id": second.connection_id,
                      "X-Request-ID": "terminal-unassociated"},
         )
     assert response.status_code == 409 and "明确 Gateway 连接不属于所选工作区" in response.text
@@ -287,16 +287,16 @@ async def test_native_service_publishes_identity_and_filters_hop_headers(
     owner = app.state.service_plugins
     await owner.client.aclose()
     owner.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200,
-        headers={"X-BoxTeam-Plugin-Package-Digest": "forged", "X-BoxTeam-Plugin-Instance-Id": "forged",
+        headers={"X-Backyard-Plugin-Package-Digest": "forged", "X-Backyard-Plugin-Instance-Id": "forged",
                  header: "upstream-hop", "X-Kept": "end-to-end"},
         json={"result": "ready"})))
     async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
             "/api/gateway/service-plugins/probe.tools/probe/instances/original/services/echo/read?package_version=1.0.0")
     assert response.status_code == 200
-    assert response.headers["X-BoxTeam-Plugin-Package-Digest"] == "a" * 64
-    assert response.headers["X-BoxTeam-Plugin-Instance-Id"] == "original"
-    assert response.headers["X-BoxTeam-Plugin-Gateway-Id"] == owner.gateway_id
+    assert response.headers["X-Backyard-Plugin-Package-Digest"] == "a" * 64
+    assert response.headers["X-Backyard-Plugin-Instance-Id"] == "original"
+    assert response.headers["X-Backyard-Plugin-Gateway-Id"] == owner.gateway_id
     assert header not in response.headers
     assert response.headers["X-Kept"] == "end-to-end"
     assert response.json() == {"result": "ready"}
@@ -306,9 +306,9 @@ async def test_service_replaces_duplicate_request_ids_and_drops_caller_credentia
     plugin_proxy: tuple[FastAPI, list[httpx.Request]],
 ) -> None:
     app, calls = plugin_proxy
-    private_headers = ["X-Local-Token", "X-BoxTeam-Federation-Token", "Cookie",
-        "X-BoxTeam-Resource-Owner", "X-BoxTeam-Navigation-Actor", "X-BoxTeam-Service-Plugin-Runtime-Manage",
-        "X-BoxTeam-Error-Context"]
+    private_headers = ["X-Local-Token", "X-Backyard-Federation-Token", "Cookie",
+        "X-Backyard-Resource-Owner", "X-Backyard-Navigation-Actor", "X-Backyard-Service-Plugin-Runtime-Manage",
+        "X-Backyard-Error-Context"]
     async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
             "/api/gateway/service-plugins/probe.tools/probe/instances/original/services/echo/read?package_version=1.0.0",
@@ -343,10 +343,10 @@ async def test_gateway_service_keeps_caller_workspace_separate_from_instance(
         response = await client.get(
             "/api/gateway/service-plugins/probe.tools/probe/instances/original/services/echo/read",
             params={"package_version": "1.0.0", **({"workspace_id": binding_workspace} if binding_workspace else {})},
-            headers={"X-BoxTeam-Workspace-Id": workspace_id})
+            headers={"X-Backyard-Workspace-Id": workspace_id})
     assert response.status_code == expected_status
     if expected_status == 502:
-        assert calls[0].headers.get_list("X-BoxTeam-Workspace-Id") == [workspace_id]
+        assert calls[0].headers.get_list("X-Backyard-Workspace-Id") == [workspace_id]
     else:
         assert calls == []
 
@@ -354,8 +354,8 @@ async def test_gateway_service_keeps_caller_workspace_separate_from_instance(
 @pytest.mark.parametrize("instance_id", ["", "original", "wrong-instance"])
 async def test_relay_preserves_native_service_identity(instance_id: str) -> None:
     request = Request({"type": "http", "headers": []})
-    response = httpx.Response(200, headers={"X-BoxTeam-Plugin-Gateway-Id": "native-gateway",
-        "X-BoxTeam-Plugin-Instance-Id": "original", "X-BoxTeam-Plugin-Package-Digest": "b" * 64})
+    response = httpx.Response(200, headers={"X-Backyard-Plugin-Gateway-Id": "native-gateway",
+        "X-Backyard-Plugin-Instance-Id": "original", "X-Backyard-Plugin-Package-Digest": "b" * 64})
     body = UpstreamResponseBody(response)
     route = _ServiceRoute(httpx.URL("http://native/services/mcp"), {}, asyncio.Event(),
         instance_id, "native-gateway", True)
@@ -365,9 +365,9 @@ async def test_relay_preserves_native_service_identity(instance_id: str) -> None
                 _ServiceResponse(body, request=request, auth=GatewayAuthContext(kind="local"), route=route, response=response)
         else:
             result = _ServiceResponse(body, request=request, auth=GatewayAuthContext(kind="local"), route=route, response=response)
-            assert result.headers["X-BoxTeam-Plugin-Instance-Id"] == "original"
-            assert result.headers["X-BoxTeam-Plugin-Gateway-Id"] == "native-gateway"
-            assert result.headers["X-BoxTeam-Plugin-Package-Digest"] == "b" * 64
+            assert result.headers["X-Backyard-Plugin-Instance-Id"] == "original"
+            assert result.headers["X-Backyard-Plugin-Gateway-Id"] == "native-gateway"
+            assert result.headers["X-Backyard-Plugin-Package-Digest"] == "b" * 64
     finally:
         await body.aclose()
 
@@ -545,7 +545,7 @@ async def test_handoff_reports_failed_binding_without_rejecting_authenticated_sn
     runtime.apply_scope.return_value = [PluginSlotStatusDTO.model_validate(slot.describe())]
     request = cast(Request, SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator, service_plugins=runtime)),
-        headers={"X-BoxTeam-Backend-Generation": "original-generation"},
+        headers={"X-Backyard-Backend-Generation": "original-generation"},
         state=SimpleNamespace(request_id="original-request"),
     ))
     response = await management_plugins.refresh_workspace(target.workspace_id, WorkspacePluginRefreshRequest(bindings=[]), request, wait_for_handoff=startup)
@@ -608,7 +608,7 @@ async def test_refresh_delivers_exact_static_service_ui_without_waiting_for_runt
     coordinator.refresh_startup = AsyncMock(return_value=state)
     request = cast(Request, SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator, service_plugins=runtime)),
-        headers={"X-BoxTeam-Backend-Generation": "original-generation"},
+        headers={"X-Backyard-Backend-Generation": "original-generation"},
         state=SimpleNamespace(request_id="activity-ui"),
     ))
     response = await management_plugins.refresh_workspace(target.workspace_id,

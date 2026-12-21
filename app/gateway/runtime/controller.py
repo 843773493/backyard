@@ -365,8 +365,8 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         return {
             "X-Local-Token": LOCAL_TOKEN,
             "X-Request-ID": request_id,
-            "X-BoxTeam-Workspace-Id": workspace_id,
-            "X-BoxTeam-Gateway-Id": self._registry.gateway_id,
+            "X-Backyard-Workspace-Id": workspace_id,
+            "X-Backyard-Gateway-Id": self._registry.gateway_id,
         }
 
     @staticmethod
@@ -535,7 +535,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 ),
                 headers={
                     **self._registry.target_request_headers(target),
-                    "X-BoxTeam-Gateway-Id": self._registry.gateway_id,
+                    "X-Backyard-Gateway-Id": self._registry.gateway_id,
                 },
             )
             response.raise_for_status()
@@ -564,7 +564,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 json=self._remote_group_request(target, group_request, connection_id=connection_id),
                 headers={
                     **self._registry.target_request_headers(target, gateway_connection_id=connection_id),
-                    "X-BoxTeam-Gateway-Id": self._registry.gateway_id,
+                    "X-Backyard-Gateway-Id": self._registry.gateway_id,
                     "X-Request-ID": request_id,
                 },
             )
@@ -595,7 +595,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 json=self._remote_group_request(target, group_request, connection_id=connection_id),
                 headers={
                     **self._registry.target_request_headers(target, gateway_connection_id=connection_id),
-                    "X-BoxTeam-Gateway-Id": self._registry.gateway_id,
+                    "X-Backyard-Gateway-Id": self._registry.gateway_id,
                     "X-Request-ID": request_id,
                 },
             )

@@ -63,7 +63,7 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
     config_path.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     root = Path(integration_workspace_root_path)
-    boxteam_home = root.resolve().parent / "boxteam-home"
+    backyard_home = root.resolve().parent / "backyard-home"
     outside = context.runtime_root_for_node(request.node.nodeid) / "external-source"
     outside.mkdir(parents=True)
     cases = []
@@ -81,13 +81,13 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             )
             cases.append((scope, form, source, code, entry))
     reset_gateway_persistent_state(workspace_root=root)
-    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, backyard_home)
     evidence = []
     with ExitStack() as processes:
         backend = start_backend_process(
             workspace_root=str(root), port=ports.port(0), log_name="source-url-backend",
             env_overrides={
-                "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
+                "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
             },
         )
         processes.callback(close_backend_process, backend)
@@ -109,9 +109,9 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             )
             assert installed["debugging"]["state"] == "ready"
             client.headers.update({
-                "X-BoxTeam-Target-Gateway-Id": gateway_id,
-                "X-BoxTeam-Gateway-Id": gateway_id,
-                "X-BoxTeam-Workspace-Id": workspace_id,
+                "X-Backyard-Target-Gateway-Id": gateway_id,
+                "X-Backyard-Gateway-Id": gateway_id,
+                "X-Backyard-Workspace-Id": workspace_id,
             })
             contributions = await client.get(
                 "/api/v1/debug/node/debugger-contributions",
@@ -143,7 +143,7 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
                     assert state["script_path"] == entry.name
                     top = state["call_stack"][0]
                     assert top["function_name"] == "uriSourceMarker"
-                    assert top["url"].startswith("boxteam://"), top
+                    assert top["url"].startswith("backyard://"), top
                     assert top["path"] == (source.name if scope == "workspace" else None)
                     assert (top["line"], top["column"]) == (1, 30)
                     assert state["last_stopped_frame"]["url"] == top["url"]

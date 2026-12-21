@@ -35,7 +35,7 @@
 - [x] 4.1 接入 Linux x64 GNU 的原生 npm 构建、平台选择及精确版本依赖，发布 Windows x64 的后台 npm 组件及平台包。核对首批发布的主包平台元数据和依赖只包含这两个目标，并用真实 npm 验证正确选择及不匹配平台的报错。
 - [x] 4.2 将 Linux 的 npm 整包 `postinstall` 和包目录运行时定位迁移到按组件准备、原子发布运行时代的入口。覆盖常规 npm、共享或提升安装、禁用脚本、缺失平台包及失败重试，确保同一个精确版本清单控制准备和启动。
 - [x] 4.3 让常驻 Launcher 和服务固定从已发布的完整代运行。沿同 Home 实例归属实现 `start`、显式 `restart` 的预检、就绪和可回滚恢复。诊断显示 npm 所选、已准备及当前运行版本。核对两个 npm prefix 的精确目标，以及停旧至启动期间的并发入口、进程中断和回收保护。
-- [x] 4.4 接入安装范围内的有界回收，保护准备中、在用及回滚所需的代和组件。验证 npm 移除包后仍能按文档停止和清理 BoxTeam 安装资源，保留 Home 和业务数据。记录首个组件化版本及旧 Linux 整包版的停止和覆盖边界。
+- [x] 4.4 接入安装范围内的有界回收，保护准备中、在用及回滚所需的代和组件。验证 npm 移除包后仍能按文档停止和清理 Backyard 安装资源，保留 Home 和业务数据。记录首个组件化版本及旧 Linux 整包版的停止和覆盖边界。
 
 ## 5. 真实验收
 
@@ -59,8 +59,8 @@
 
 - [x] 6.1 复用签名组件发布入口为 Linux x64 GNU 建立可独立推进的渠道索引和平台包信任配置。沿原组件准备、实例准入、试启动和回滚实现定时更新，记录每 Home 与 npm 入口已启用的完整代，并使固定启动入口重启后继续选择该代。验证显式版本、关闭自动以及同一目标的显式更新动作。
   - Linux 平台包的固定版本和签名渠道验证通过，同一调度逻辑由真实 Launcher 使用。`start` 与 `restart` 均沿原 npm 入口选择已启用代，npm 清单切换仍由显式重启处理。真实签名包的重启和启用验收见 6.4。
-  - 显式安装 0.0.80 后，原实例继续运行，显式重启才切换。关闭自动更新的 0.0.80 已运行 315.198 秒且未访问渠道，随后显式 `boxteam update` 实际访问同一签名渠道一次并返回 `current`。两次探针均通过，证据在 6.4 同目录的 `linux-explicit-version-evidence.json` 和 `verify-disabled-update.log`。
-- [x] 6.2 用 Windows 共用安装事务实现按用户首次安装和更新。默认程序位置为 `%LOCALAPPDATA%\Programs\BoxTeam`，支持选择其他可写目录，折叠高级设置提供独立 Home。核对实际权限、当前位置登记、快捷方式和卸载。下载进 Home，解包和临时执行器放在实际安装盘；用原位替换、就绪及失败恢复完成免 UAC 安装。
+  - 显式安装 0.0.80 后，原实例继续运行，显式重启才切换。关闭自动更新的 0.0.80 已运行 315.198 秒且未访问渠道，随后显式 `bkyd update` 实际访问同一签名渠道一次并返回 `current`。两次探针均通过，证据在 6.4 同目录的 `linux-explicit-version-evidence.json` 和 `verify-disabled-update.log`。
+- [x] 6.2 用 Windows 共用安装事务实现按用户首次安装和更新。默认程序位置为 `%LOCALAPPDATA%\Programs\Backyard`，支持选择其他可写目录，折叠高级设置提供独立 Home。核对实际权限、当前位置登记、快捷方式和卸载。下载进 Home，解包和临时执行器放在实际安装盘；用原位替换、就绪及失败恢复完成免 UAC 安装。
   - 仅按用户安装的回归覆盖默认位置、Q 盘原位升级、系统目录及旧系统级登记拒绝，以及 Home 保留。真实 NSIS 模板通过编译，隔离 Wine 事务 322 条断言通过，提升令牌由测试替身提供。本次原生验证待 3.5。
   - 真实 NSIS 安装器在隔离 Wine 中通过 227 条断言（`windows-user-directories.RGTG6w.log`）。覆盖默认位置、带空格和中文的自定义程序目录与独立 Home、不可写目录、当前用户快捷方式与卸载、同版修复、空闲应用、忙时保留和事务回退。Restart Manager 和应用就绪由装具提供，Windows 实际权限及 UAC 边界仍需 6.5 验收。
   - Windows 隔离虚拟机的标准账户用原生 0.0.85（`8cecb535a`）完成默认目录首装及卸载。核对当前用户卸载登记、桌面与开始菜单快捷方式、默认 Home 和卸载后 Home 保留。向不可写的系统目录安装时以退出码 2 拒绝，目录和安装登记均未生成。见 `windows-native-user-qa/guest-default-result.json` 与 `run-unwritable.log`。自定义盘与原位更新留待 6.5。
@@ -71,7 +71,7 @@
 - [x] 6.4 在隔离 Linux x64 GNU 用两个真实发行候选、npm 安装和独立签名渠道验收自动更新。仅推进渠道，观察后台请求、变化组件、试启动及自动启用。用原 npm 入口重新启动复核已启用代、实际 Gateway、工作台和原有会话，核实 npm 安装内容未变。另验收不适用签名与试启动失败时旧代保留。
   - 隔离容器从 npm 安装 0.0.79（`a5c7b2955`），签名渠道推进后自动启用 0.0.80（`b79603ad4`）。仅下载应用和 Workbench，共 122389067 字节，复用 Chromium、Node、Python 和 Python 依赖。原 npm 入口显式重启后仍运行 0.0.80，入口及平台包清单字节相同，原 Workspace 和会话可读。错误公钥在切换前被拒绝。单独 Home 注入 Workbench 就绪失败，显式更新返回失败并恢复 0.0.79，启用记录未提交；恢复页面文件后，关闭自动更新的实例仍可通过显式更新启用 0.0.80。完整运行退出 0，证据见 `out/tests/temp/2026/12/16/openspec_followthrough/artifacts/linux-fixed.0dUFot/` 下的 `linux-update-evidence.json` 和 `publish-and-verify-r3.log`。
 - [x] 6.5 在原生 Windows 的非管理员账户用两个真实桌面候选及独立签名渠道验收默认首装和自定义盘静默更新。自定义程序和 Home 分开，从渠道自动下载，正常退出后无 UAC 原位应用；核对快捷方式、实际执行路径、原 Home、会话、下载与解包、原进程释放及新工作台就绪。覆盖不可写目录、可回退失败和 Home 保留，记录安装与事务日志。
-  - 隔离 Windows 标准账户在 `Q:\Custom Programs\BoxTeam` 首装 0.0.85，并使用独立的 C 盘 Home。20:09:53 UTC 启动后，20:15:28 首次自动检查并下载 0.0.86，仅获取应用、桌面、Workbench 和执行器，共 374168443 字节。从托盘退出后，执行器在 Q 盘准备候选，未出现 UAC。旧 Backend 报告 ASGI 关闭完成，Gateway 仍未在 8 秒内等到整组退出。安装器中止替换并重启 0.0.85，原工作区和会话可读。证据见 `windows-native-user-qa/` 下的 `automatic-origin.log`、`guest-stop-trace.log`、`guest-trial-evidence.log` 和 `guest-recovered-session.json`。
+  - 隔离 Windows 标准账户在 `Q:\Custom Programs\Backyard` 首装 0.0.85，并使用独立的 C 盘 Home。20:09:53 UTC 启动后，20:15:28 首次自动检查并下载 0.0.86，仅获取应用、桌面、Workbench 和执行器，共 374168443 字节。从托盘退出后，执行器在 Q 盘准备候选，未出现 UAC。旧 Backend 报告 ASGI 关闭完成，Gateway 仍未在 8 秒内等到整组退出。安装器中止替换并重启 0.0.85，原工作区和会话可读。证据见 `windows-native-user-qa/` 下的 `automatic-origin.log`、`guest-stop-trace.log`、`guest-trial-evidence.log` 和 `guest-recovered-session.json`。
 
   - 原生重试进入新版试启动。配置初始化失败后，候选桌面等待用户关闭错误弹窗，自动更新回滚也只等待其退出，Restart Manager 最终仍报告占用。见 `guest-trial-startup-error.mXzi1O.png` 和 `guest-trial-cutover.qugz33.ps1.log`。桌面现通过原事务回执报告试启动错误并退出，回滚复用安装退出请求。Electron 类型检查及安装装具 17 项通过，含实际 NSIS 编译和失败回执（`windows-trial-failure.mHSBOj.log`）。修复后升级仍待原生验证。
 

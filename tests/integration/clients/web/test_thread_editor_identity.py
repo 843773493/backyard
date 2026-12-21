@@ -47,10 +47,10 @@ async def test_thread_editor_stable_owner_and_restore(
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None,
         port=thread_identity_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir / "gateway",
         # 本场景不调用 Provider，不让在线模型目录刷新阻塞编辑器身份验收。
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
         command = ["bun", "tests/integration/clients/web/thread_editor_identity.mjs"]
@@ -58,9 +58,9 @@ async def test_thread_editor_stable_owner_and_restore(
             result = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary,
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=150, check=False,
             )

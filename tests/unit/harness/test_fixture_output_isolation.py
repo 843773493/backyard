@@ -17,7 +17,7 @@ from tests.harness.python.run_context import TestRunContext
 def test_unit_workspace_setup_does_not_delete_another_active_workspace(
     monkeypatch: pytest.MonkeyPatch, difference: str,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "first")
+    monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "first")
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
 
     def request(node: str) -> pytest.FixtureRequest:
@@ -31,7 +31,7 @@ def test_unit_workspace_setup_does_not_delete_another_active_workspace(
         marker = first / "active.txt"
         marker.write_bytes(b"still in use")
         if difference == "run":
-            monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "second")
+            monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "second")
         elif difference == "worker":
             monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw1")
         with scope(prepare_tmp_path(request("second" if difference == "node" else "first"))) as (_, second):
@@ -43,7 +43,7 @@ def test_unit_workspace_setup_does_not_delete_another_active_workspace(
 def test_runtime_manifests_are_private_even_with_the_same_run_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "shared-parent-run")
+    monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "shared-parent-run")
     manifest_scope = contextmanager(root_fixtures.runtime_manifest_path._get_wrapped_function())
     with manifest_scope(None) as first:
         original = first.read_bytes()
@@ -74,7 +74,7 @@ def test_docker_setup_resets_workspace_but_preserves_previous_evidence(
     first = prepare(request)
     evidence = first.artifacts / "current.log"
     evidence.write_bytes(b"first run")
-    monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "second-docker-run")
+    monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "second-docker-run")
     second = prepare(request)
 
     assert first.artifacts == context.run_root / "artifacts"

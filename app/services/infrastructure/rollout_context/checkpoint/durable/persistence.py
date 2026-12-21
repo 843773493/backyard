@@ -139,7 +139,7 @@ class RolloutCheckpointPersistenceMixin:
                 ).fetchone()
                 if binding is None:
                     raise RuntimeError("internal checkpoint 缺少同 owner 的真实 execution admission")
-                metadata = {**metadata, "boxteam_execution_binding": {
+                metadata = {**metadata, "backyard_execution_binding": {
                     "execution_id": admission.execution_id,
                     "job_id": admission.job_id,
                     "admission_idempotency_key": admission.admission_idempotency_key,

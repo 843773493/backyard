@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.paths import chromium_temporary_environment
@@ -27,7 +27,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
     return str(prepare_test_workspace(
         workspace_root=context.output_root / "workspace",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     ))
 
 
@@ -58,7 +58,7 @@ async def test_dirty_file_coverage_keeps_other_owner_and_paginated_matches(
                   for name in ("A", "B")]
     for target in workspaces:
         install_test_workspace_config(workspace_root=target, config_path=Path(e2e_workspace_config_path),
-                                      schema_path=root / ".boxteam/workspace_schema.jsonc")
+                                      schema_path=root / ".bkyd/workspace_schema.jsonc")
         (target / "00-dirty.txt").write_text(f"{target.name} disk coverageword\n", encoding="utf-8")
     (workspaces[0] / "10-first.txt").write_text("A first coverageword\n", encoding="utf-8")
     (workspaces[0] / "20-tail.txt").write_text("A tail coverageword\n", encoding="utf-8")
@@ -69,8 +69,8 @@ async def test_dirty_file_coverage_keeps_other_owner_and_paginated_matches(
         (workspaces[0] / name).write_text(body, encoding="utf-8")
     gateway = start_gateway_process(
         workspace_root=workspaces[0], default_backend_url=None, port=coverage_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     result_path = context.artifacts_dir / "file-coverage.json"
     command = ["bun", "tests/e2e/clients/web/quick_access_file_coverage.mjs"]
@@ -80,8 +80,8 @@ async def test_dirty_file_coverage_keeps_other_owner_and_paginated_matches(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(
                 subprocess.run, supervised_command, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_COVERAGE_WORKSPACE_B": str(workspaces[1]),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_COVERAGE_WORKSPACE_B": str(workspaces[1]),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=180, check=False,
             )
@@ -96,7 +96,7 @@ async def test_dirty_file_coverage_keeps_other_owner_and_paginated_matches(
         assert receipt["coverageBindsCursor"] is True
         assert receipt["partitioned"] and receipt["filteredModel"] and receipt["onlyOpenEditors"]
         assert receipt["pageErrors"] == []
-        logs = context.boxteam_home_for_node(request.node.nodeid) / "state/logs/backend"
+        logs = context.backyard_home_for_node(request.node.nodeid) / "state/logs/backend"
         backend_logs = [log.read_text() for log in logs.glob("*.log")]
         owner_logs = {
             (owner["gateway_id"], owner["workspace_id"]): [log for log in backend_logs

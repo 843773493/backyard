@@ -231,7 +231,7 @@ async def test_resource_creation_receipt_failure_preserves_origin_and_stop_recon
             assert pending.status == "reconcile_required" and pending.operation_id == request_id
             assert pending.turn_stream_id == f"request:{request_id}" and pending.resource_id == rid
             assert pending.holder_session_id == sid and pending.holder_thread_id == record.source_thread.thread_id
-            ledger_path = root / ".boxteam/resources.sqlite"
+            ledger_path = root / ".bkyd/resources.sqlite"
             assert ExternalResourceLeaseLedger(state_path=ledger_path).get_lease(pending.lease_id) == pending
             assert "/private/" not in owner._store.path.read_text()
             found = await client.get(f"/api/v1/resources/{rid}")

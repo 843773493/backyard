@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Literal, cast
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from watchfiles import Change, watch
 from watchfiles._rust_notify import WatchfilesRustInternalError
 
@@ -113,14 +113,14 @@ class FileWatchRuntime:
                 return
             context = multiprocessing.get_context("spawn")
             connection, child = context.Pipe()
-            process = context.Process(target=_serve, args=(child,), name="boxteam-file-watch")
+            process = context.Process(target=_serve, args=(child,), name="backyard-file-watch")
             try:
                 await run_sync_shielded(process.start)
             finally:
                 child.close()
                 if process.pid is not None:
                     self._process, self._connection = process, connection
-                    self._reader = asyncio.create_task(self._read(), name="boxteam-file-watch-reader")
+                    self._reader = asyncio.create_task(self._read(), name="backyard-file-watch-reader")
                 else:
                     connection.close()
                     process.close()
@@ -201,7 +201,7 @@ class FileWatchRuntime:
 
     async def close(self) -> None:
         if self._close_owner is None:
-            self._close_owner = asyncio.create_task(self._close(), name="boxteam-file-watch-close")
+            self._close_owner = asyncio.create_task(self._close(), name="backyard-file-watch-close")
         await asyncio.shield(self._close_owner)
 
     async def _close(self) -> None:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -33,10 +33,10 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def test_resource_actions_only_change_selected_thread_draft(
@@ -53,11 +53,11 @@ async def test_resource_actions_only_change_selected_thread_draft(
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
         fresh_identity=True,
     )
-    install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
+    install_test_workspace_config(workspace_root=other, config_path=workspace / ".bkyd/workspace.jsonc",
                                   schema_path=context.project_root / "configs/workspace_schema.jsonc")
     (other / "selection.txt").write_text("原选定正文😀\n下一行", encoding="utf-8")
     (other / "AGENTS.md").write_text("来源选择不应读取 AGENTS 正文", encoding="utf-8")
-    skill = other / ".boxteam/skills/source-reference-skill/SKILL.md"
+    skill = other / ".bkyd/skills/source-reference-skill/SKILL.md"
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text("来源选择不应读取 Skill 正文", encoding="utf-8")
     result_path = context.artifacts_dir / "composer-resource-actions.json"
@@ -65,9 +65,9 @@ async def test_resource_actions_only_change_selected_thread_draft(
                "node", "tests/integration/clients/web/quick_access/composer_resource_actions.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_COMPOSER_OTHER_WORKSPACE": str(other),
-                 "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png"),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_COMPOSER_OTHER_WORKSPACE": str(other),
+                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

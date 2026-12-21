@@ -126,7 +126,7 @@ export async function createQqQr({ flow, proxyUrl, signal, runtimeLogger, sdk: s
       wake();
     },
   }, {
-    source: "boxteam",
+    source: "backyard",
     signal: AbortSignal.any([controller.signal, signal]),
     displayQrCodeToConsole: false,
   });

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.workspace_identity import read_workspace_id
 from app.testing.model_stream import ModelStreamCassette, load_cassette
@@ -69,7 +69,7 @@ def integration_workspace_root_path(
     # 每种协议独立初始化业务状态，避免上个替身的 active 配置快照跨参数复用。
     workspace = Path(integration_workspace_root_path)
     reset_gateway_persistent_state(workspace_root=workspace)
-    state = workspace / ".boxteam"
+    state = workspace / ".bkyd"
     if state.exists():
         shutil.rmtree(state)
     return str(workspace)
@@ -141,13 +141,13 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
     output = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
     output.mkdir(parents=True, exist_ok=True)
     ports = integration_ports_for_file(Path(request.node.path))
-    boxteam_home = Path(os.environ["BOXTEAM_HOME"])
-    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    backyard_home = Path(os.environ["BACKYARD_HOME"])
+    seed_developer_tools_package(prepared_developer_tools_package, backyard_home)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=ports.port(21),
-        boxteam_home=boxteam_home, artifacts_dir=output,
+        backyard_home=backyard_home, artifacts_dir=output,
         extra_env=shutdown_environment | shutdown_replay.environment | {
-            "BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(10)),
+            "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(10)),
         },
         asgi_app="tests.support.e2e_control.gateway_app:app",
     )
@@ -184,8 +184,8 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
             for pid in pids.values():
                 pid_instances[pid] = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
             client.headers.update({
-                "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                "X-BoxTeam-Workspace-Id": owner["workspace_id"],
+                "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                "X-Backyard-Workspace-Id": owner["workspace_id"],
             })
             url = target["services"]["workspace_api"]["local_url"]
             health = await client.get(url + "/api/v1/health")
@@ -251,7 +251,7 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
         assert gateway.process.returncode == 0
         after = []
         for kind in ("terminal", "browser"):
-            records = json.loads((workspace / ".boxteam" / f"{kind}-resources.json").read_text())["records"]
+            records = json.loads((workspace / ".bkyd" / f"{kind}-resources.json").read_text())["records"]
             for original in (item for item in before if item["kind"] == kind):
                 record = next(item for item in records if item["resource_id"] == original["resource_id"])
                 assert record["reconciliation_status"] == "verified", record
@@ -260,7 +260,7 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
                 assert record["status"] == ("deleted" if original["retention_scope"] == "thread" else "running"), record
                 if original["retention_scope"] == "workspace":
                     if kind == "terminal":
-                        database = workspace / ".boxteam/terminal-manager/terminals.sqlite"
+                        database = workspace / ".bkyd/terminal-manager/terminals.sqlite"
                         with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
                             row = connection.execute(
                                 "SELECT payload FROM terminal_records WHERE terminal_id = ?",
@@ -269,11 +269,11 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
                         assert row is not None, record
                         observed = json.loads(row[0])
                     else:
-                        node_state = json.loads((workspace / ".boxteam/browser-manager/browsers.json").read_text())
+                        node_state = json.loads((workspace / ".bkyd/browser-manager/browsers.json").read_text())
                         observed = next(item for item in node_state["browsers"] if item["browser_id"] == record["resource_id"])
                     assert observed["transport_owner_revision"] == record["owner_revision"], observed
                 after.append(record)
-        log_root = load_runtime_log_contract().root_for(boxteam_home)
+        log_root = load_runtime_log_contract().root_for(backyard_home)
         runtime_logs = sorted(log_root.rglob("*.log"))
         assert runtime_logs, f"缺少本次受管进程日志: {log_root}"
         combined = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in [

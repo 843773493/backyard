@@ -10,7 +10,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from boxteam.workspace.v2 import public_pb2
+from backyard.workspace.v2 import public_pb2
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 from jsonschema import ValidationError as SchemaValidationError
 from jsonschema import validate
@@ -103,7 +103,7 @@ def test_http_schema_checks_real_request_and_response_and_preserves_business_con
     response = operation["responses"]["200"]["content"]["application/json"]["schema"]
     envelope = components["schemas"][response["$ref"].rsplit("/", 1)[1]]
     assert envelope["properties"]["data"]["anyOf"][0]["$ref"].endswith("/ResourceNavigationResultDTO")
-    validate({"uri": "boxteam://gateway/workspaces/workspace/files/root", "operation": "read"}, request)
+    validate({"uri": "backyard://gateway/workspaces/workspace/files/root", "operation": "read"}, request)
     with pytest.raises(SchemaValidationError):
         validate({"uri": "resource", "operation": "read", "limit": 0}, request)
     # JSON 结构校验不代替 Pydantic 的字段关系和 URI 业务校验。
@@ -390,7 +390,7 @@ def test_session_structure_checks_keep_pydantic_uri_origin_and_length_rules(http
     assert http_openapi == original
     session = {
         "session_id": create_prefixed_id("ses"), "workspace_id": "workspace", "resource_identity": "session:identity",
-        "uri": "boxteam://workspace/workspace/resources/session/session", "scope": "workspace", "title": "会话",
+        "uri": "backyard://workspace/workspace/resources/session/session", "scope": "workspace", "title": "会话",
         "created_at": "2026-10-31T00:00:00Z", "updated_at": "2026-10-31T00:00:00Z",
     }
     assert SessionDTO.model_validate(session).uri == session["uri"]
@@ -575,7 +575,7 @@ def test_file_http_schema_keeps_native_inputs_and_business_constraints(http_open
     schemas = components["schemas"]
     references = {**schemas["WorkspaceFileReferencesRequest"], "components": components}
     # 请求原生路径仍是合法输入；输出 URI 语义不由 proto 的基础字符串类型代替。
-    paths = ["src/main.py", "/etc/hosts", r"C:\work\main.py", "boxteam://workspace/ws-1/resources/files/root/main.py"]
+    paths = ["src/main.py", "/etc/hosts", r"C:\work\main.py", "backyard://workspace/ws-1/resources/files/root/main.py"]
     validate({"paths": paths}, references)
     with pytest.raises(SchemaValidationError):
         validate({"paths": []}, references)
@@ -623,7 +623,7 @@ def test_text_mutation_structure_checks_preserve_command_uri_and_postcondition_r
     original = deepcopy(http_openapi)
     assert_public_http_schemas(http_openapi)
     assert http_openapi == original
-    uri = "boxteam://workspace/ws-1/resources/files/root/result.txt"
+    uri = "backyard://workspace/ws-1/resources/files/root/result.txt"
     command = CreateText(target=uri, content="/etc/hosts")
     assert TextMutationRequest(create=command).command == command
     with pytest.raises(ValidationError, match="恰好提供"):

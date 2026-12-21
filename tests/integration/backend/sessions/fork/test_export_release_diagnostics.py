@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,

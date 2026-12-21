@@ -4,8 +4,8 @@
 .service-plugin-search .monaco-inputbox { width: 100%; }
 .service-plugin-controls:not([hidden]) { margin: 0 12px 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
 .service-plugin-target { grid-column: 1 / -1; min-width: 0; }
-.service-plugin-controls .boxteam-search-trigger { width: 100%; }
-.service-plugin-target .boxteam-search-trigger:not(:hover) { background: transparent; }
+.service-plugin-controls .backyard-search-trigger { width: 100%; }
+.service-plugin-target .backyard-search-trigger:not(:hover) { background: transparent; }
 .service-plugin-controls .action-label:hover { background-color: var(--vscode-toolbar-hoverBackground); }
 .service-plugin-packages-content { overflow: auto; min-height: 0; flex: 1; }
 .service-plugin-packages-content > p { margin: 6px 12px 6px 20px; color: var(--vscode-descriptionForeground); }
@@ -18,13 +18,13 @@
 .service-plugin-package-list .extension-list-item > .details > .header-container { flex: 0 0 20px; }
 .service-plugin-package-list .extension-list-item > .details > .description { flex: 0 0 18px; line-height: 18px; }
 .service-plugin-package-list .extension-list-item > .details > .footer { flex: 0 0 24px; padding-top: 0; }
-.service-plugin-package-list [data-plugin-runtime-error]:not([hidden]) { display: block; flex: 0 0 18px; line-height: 18px; padding-inline: 6px 8px; background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.service-plugin-package-list [data-plugin-runtime-error]:not([hidden]) { display: block; flex: 0 0 18px; line-height: 18px; padding-inline: 6px 8px; background: var(--bkyd-error-background); color: var(--bkyd-error-foreground); border-inline-start: 2px solid currentColor; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .service-plugin-package-list .publisher-name { font-size: 12px; color: var(--vscode-descriptionForeground); }
 .service-plugin-editor {
   container-type: inline-size;
-  font-family: var(--bt-font-family);
+  font-family: var(--bkyd-font-family);
 }
-.service-plugin-editor > .body > .navbar .action-label:not(.checked, :hover) { color: var(--bt-reading-muted); }
+.service-plugin-editor > .body > .navbar .action-label:not(.checked, :hover) { color: var(--bkyd-reading-muted); }
 .service-plugin-editor > .header > .details { min-width: 0; }
 .service-plugin-editor > .header > .details > .title > .version { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
 .service-plugin-editor .service-plugin-detail-actions .actions-container { flex-wrap: wrap; }
@@ -37,11 +37,11 @@
 }
 .service-plugin-document { box-sizing: border-box; height: 100%; overflow: auto; padding: 10px 20px 20px; line-height: 1.5; }
 .service-plugin-document h2 { font-weight: 600; font-size: 20px; }
-.service-plugin-document pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bt-code-background); padding: 12px; }
-.service-plugin-owner { color: var(--bt-reading-muted); overflow-wrap: anywhere; }
+.service-plugin-document pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bkyd-code-background); padding: 12px; }
+.service-plugin-owner { color: var(--bkyd-reading-muted); overflow-wrap: anywhere; }
 .service-plugin-document .monaco-button { width: fit-content; }
-.service-plugin-document [role=alert] { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding-inline-start: 8px; }
+.service-plugin-document [role=alert] { background: var(--bkyd-error-background); color: var(--bkyd-error-foreground); border-inline-start: 2px solid currentColor; padding-inline-start: 8px; }
 
-.service-plugin-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 40%; overflow: auto; padding: 6px 8px; background: var(--bt-error-background); border: 1px solid currentColor; border-inline-start: 2px solid currentColor; color: var(--bt-error-foreground); font-size: 12px; overflow-wrap: anywhere; }
+.service-plugin-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 40%; overflow: auto; padding: 6px 8px; background: var(--bkyd-error-background); border: 1px solid currentColor; border-inline-start: 2px solid currentColor; color: var(--bkyd-error-foreground); font-size: 12px; overflow-wrap: anywhere; }
 .service-plugin-feedback > span { display: block; }
 .service-plugin-feedback > button { margin: 4px 6px 0 0; padding: 3px 6px; border: 1px solid currentColor; font: inherit; cursor: pointer; }

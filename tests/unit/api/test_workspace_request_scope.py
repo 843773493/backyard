@@ -35,7 +35,7 @@ def invalid_workspace_carrier(
     request: pytest.FixtureRequest, invalid_workspace_identity: str,
 ) -> Request:
     value = invalid_workspace_identity
-    headers = [] if request.param == "path" else [(b"x-boxteam-workspace-id", value.encode())]
+    headers = [] if request.param == "path" else [(b"x-backyard-workspace-id", value.encode())]
     path_params = {} if request.param == "header" else {
         "workspace_id": value if request.param == "path" else "00000000-0000-4000-8000-000000000001",
     }
@@ -107,7 +107,7 @@ async def test_concurrent_requests_keep_workspace_context_through_child_tasks(
             workspace_id=mount.workspace_id,
             workspace_root=mount.workspace_root,
             session_catalog=get_session_catalog_components(
-                mount.workspace_root / ".boxteam" / "sessions", workspace_id=mount.workspace_id,
+                mount.workspace_root / ".bkyd" / "sessions", workspace_id=mount.workspace_id,
             ),
         )
 
@@ -163,7 +163,7 @@ async def test_concurrent_requests_keep_workspace_context_through_child_tasks(
             requests = [
                 client.get(
                     "/scope",
-                    headers={"X-BoxTeam-Workspace-Id": workspace_ids[index % 2]},
+                    headers={"X-Backyard-Workspace-Id": workspace_ids[index % 2]},
                 )
                 for index in range(40)
             ]
@@ -183,7 +183,7 @@ async def test_concurrent_requests_keep_workspace_context_through_child_tasks(
 
             path_and_header_mismatch = await client.get(
                 f"/workspaces/{workspace_ids[0]}/scope",
-                headers={"X-BoxTeam-Workspace-Id": workspace_ids[1]},
+                headers={"X-Backyard-Workspace-Id": workspace_ids[1]},
             )
             missing_identity = await client.get("/scope")
 
@@ -194,14 +194,14 @@ async def test_concurrent_requests_keep_workspace_context_through_child_tasks(
             for workspace_id, root in zip(workspace_ids, roots, strict=True):
                 with websocket_client.websocket_connect(
                     f"/workspaces/{workspace_id}/scope",
-                    headers={"X-BoxTeam-Workspace-Id": workspace_id},
+                    headers={"X-Backyard-Workspace-Id": workspace_id},
                 ) as websocket:
                     assert websocket.receive_json() == {"workspace_id": workspace_id, "root": str(root)}
             with (
                 pytest.raises(WebSocketDenialResponse) as denied,
                 websocket_client.websocket_connect(
                     f"/workspaces/{workspace_ids[0]}/scope",
-                    headers={"X-BoxTeam-Workspace-Id": workspace_ids[1]},
+                    headers={"X-Backyard-Workspace-Id": workspace_ids[1]},
                 ),
             ):
                 pytest.fail("归属冲突的 WebSocket 不得进入路由")

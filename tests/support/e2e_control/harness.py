@@ -179,7 +179,7 @@ class E2ETestControlHarness:
     @property
     def environment(self) -> dict[str, str]:
         host, port = self._server.server_address
-        return {"BOXTEAM_E2E_TEST_CONTROL": json.dumps({"host": host, "port": port, "token": self._token})}
+        return {"BACKYARD_E2E_TEST_CONTROL": json.dumps({"host": host, "port": port, "token": self._token})}
 
     def start(self) -> None:
         with self._cleanup as cleanup:

@@ -1,4 +1,4 @@
-"""只用于读取拆分前 v1-v4 `boxteam.jsonc` 的内容迁移。"""
+"""只用于读取拆分前 v1-v4 `backyard.jsonc` 的内容迁移。"""
 
 from __future__ import annotations
 

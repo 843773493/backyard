@@ -132,7 +132,7 @@ async def test_failure_publishes_facts_and_preserves_recovery(
                 expected_note += ", sqlite_errorcode=None"
             if sink_failed:
                 expected_note += ", diagnostic_sink_error=OSError"
-            store = BackgroundWorkStore(sessions_dir=owner.workspace_root / ".boxteam/sessions")
+            store = BackgroundWorkStore(sessions_dir=owner.workspace_root / ".bkyd/sessions")
             with store.control(session_id, read_only=True) as control:
                 persisted = control.get_background_task(handle.task_id)
                 assert persisted is not None

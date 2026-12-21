@@ -52,10 +52,10 @@ import gzip, json, os
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import Response, StreamingResponse
 import asyncio, uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='stream-probe')
-identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
+identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])
 app = FastAPI()
 stream_state = {'active': False, 'sent': 0, 'cancelled': 0}
 observation_revision = 0
@@ -64,7 +64,7 @@ observation_count = 0
 observation_padding = ''
 @app.middleware('http')
 async def token(request, call_next):
-    if request.headers.get('X-Local-Token') != os.environ['BOXTEAM_RUNTIME_CONTROL_TOKEN']:
+    if request.headers.get('X-Local-Token') != os.environ['BACKYARD_RUNTIME_CONTROL_TOKEN']:
         from fastapi.responses import Response
         return Response(status_code=403)
     return await call_next(request)
@@ -90,7 +90,7 @@ async def observations(request: Request):
     revision, changed = observation_revision, observation_changed
     def frame(event, revision):
         data = {'instance_id': identity['instance_id'], 'revision': revision,
-                'actor': request.headers.get('X-BoxTeam-Observation-Actor')}
+                'actor': request.headers.get('X-Backyard-Observation-Actor')}
         if observation_padding:
             data['padding'] = observation_padding
         return (json.dumps({'type': 'event', 'event': event, 'data': data}) + '\\n').encode()
@@ -133,11 +133,11 @@ async def compressed(request: Request):
     if request.headers.get('content-encoding') == 'gzip': body = gzip.decompress(body)
     return Response(gzip.compress(body), media_type='application/octet-stream', headers={
         'content-encoding':'gzip', 'X-Local-Token':request.headers.get('X-Local-Token',''),
-        'X-BoxTeam-Federation-Token':'must-not-leak', 'X-BoxTeam-Target-Gateway-Id':'must-not-leak',
+        'X-Backyard-Federation-Token':'must-not-leak', 'X-Backyard-Target-Gateway-Id':'must-not-leak',
         'Set-Cookie':'must-not-leak'})
 @app.websocket('/services/socket/echo')
 async def socket(websocket: WebSocket):
-    if websocket.headers.get('X-Local-Token') != os.environ['BOXTEAM_RUNTIME_CONTROL_TOKEN']:
+    if websocket.headers.get('X-Local-Token') != os.environ['BACKYARD_RUNTIME_CONTROL_TOKEN']:
         await websocket.close(code=1008); return
     await websocket.accept()
     await websocket.send_json({'instance_id':identity['instance_id'],
@@ -169,7 +169,7 @@ async def socket(websocket: WebSocket):
             return
         elif message.get('text') is not None: await websocket.send_text(message['text'])
         else: await websocket.send_bytes(message['bytes'])
-server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=int(os.environ['BOXTEAM_PLUGIN_PORT']),
+server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=int(os.environ['BACKYARD_PLUGIN_PORT']),
     log_config=None,timeout_graceful_shutdown=1))
 server.run()
 '''

@@ -7,8 +7,8 @@ from dataclasses import replace
 
 import pytest
 
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
     chat_wire_params,
     chat_wire_profile,
@@ -39,7 +39,7 @@ __all__ = ["inspection_resource_registry", "native_dispatch_workspace"]
 
 @pytest.fixture
 def activation_case(native_dispatch_workspace, session_bundle_factory, inspection_resource_registry):
-    sessions = native_dispatch_workspace / ".boxteam/sessions"
+    sessions = native_dispatch_workspace / ".bkyd/sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     policy = ResourceActivationPolicySnapshot(
@@ -151,8 +151,8 @@ async def test_mixed_activation_survives_lost_execution_and_cold_resume(
             second, attempt_key=second.plan_id, callback_model_call_id=second_call,
         )
         model_type = {
-            "responses": BoxteamOpenAIResponsesModel,
-            "chat_completions": BoxteamLiteLLMChatModel,
+            "responses": BackyardOpenAIResponsesModel,
+            "chat_completions": BackyardLiteLLMChatModel,
         }[target_format]
         model = model_type(
             model="openai/gpt-4.1", api_key=api_key, api_base=endpoint,

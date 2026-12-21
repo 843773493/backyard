@@ -97,7 +97,7 @@ def e2e_backend_composition(request: pytest.FixtureRequest, e2e_workspace_config
     configuration["settings"]["workspace"]["logging"] = {"llm_requests": {"retention": {"max_records": 128}}}
     configuration_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     port = e2e_ports_for_file(Path(request.node.fspath)).port(1)
-    return "app.main:app", {"BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port}"}
+    return "app.main:app", {"BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{port}"}
 
 
 @pytest.fixture
@@ -660,10 +660,10 @@ async def test_real_provider_provenance_survives_cold_history(
     # 只选择隔离 Session 已配置的真实 Responses Provider，不改全局配置或增加请求覆盖。
     session = _response(await patch_main_thread_selection(client, session_id, model_plan_id="backup-3"), artifacts / "selected-model.json")["data"]
     assert session["model_plan_id"] == "backup-3"
-    resolver = get_session_path_resolver(workspace / ".boxteam" / "sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd" / "sessions")
     session_node = resolver.resolve_session_node(session_id)
     thread_node = resolver.resolve_thread_node(session_id, thread_id)
-    desired = ToolSelectionStore(boxteam_root=workspace / ".boxteam").snapshot("default")
+    desired = ToolSelectionStore(backyard_root=workspace / ".bkyd").snapshot("default")
     snapshots = []
     receipts = []
     response_mismatches = []
@@ -733,7 +733,7 @@ async def test_real_provider_provenance_survives_cold_history(
             assert new.prefix.state.epoch.ordinal == old.prefix.state.epoch.ordinal + 1
             assert old.root is not None and new.root is not None
             assert (new.root.content, new.root.sources) == (old.root.content, old.root.sources)
-    assert ToolSelectionStore(boxteam_root=workspace / ".boxteam").snapshot("default").revision == desired.revision
+    assert ToolSelectionStore(backyard_root=workspace / ".bkyd").snapshot("default").revision == desired.revision
     before = _checkpoint_state(thread_node)
     _save(artifacts / "before-cold-checkpoint-state.json", before)
     live_history = _response(await client.post(f"/api/v1/sessions/{session_id}/history", json={

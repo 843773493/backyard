@@ -52,7 +52,7 @@ def blocked_removal() -> dict[str, object]:
 def management_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed_list: dict[str, object]):
     from app.gateway.main import gateway_http_exception_handler
 
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
     registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "workspaces.json")
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").issue(
         connection_id="rgw_management", peer_gateway_id="gateway_local",
@@ -80,7 +80,7 @@ def management_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed_li
     incoming = client_class(transport=httpx.ASGITransport(app=application), base_url="http://gateway")
 
     def respond(request: httpx.Request) -> httpx.Response:
-        assert request.headers["X-BoxTeam-Federation-Token"] == credential.token
+        assert request.headers["X-Backyard-Federation-Token"] == credential.token
         reply.requests.append(request)
         if reply.error is not None:
             raise reply.error

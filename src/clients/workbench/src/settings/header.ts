@@ -38,7 +38,7 @@ export class SettingsContextHeader extends Disposable {
       const status = document.createElement('details'); content.append(status);
       const summary = document.createElement('summary');
       summary.setAttribute('aria-label', t('workbench.settings.configurationStatus'));
-      summary.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;list-style:none;color:var(--bt-text-muted)';
+      summary.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;list-style:none;color:var(--bkyd-text-muted)';
       const chevron = document.createElement('span'); chevron.className = 'codicon codicon-chevron-right';
       const label = document.createElement('span'); label.textContent = t('workbench.settings.configurationStatus');
       summary.append(chevron, label);
@@ -107,7 +107,7 @@ export class SettingsContextHeader extends Disposable {
       ...(children.get(parentId) ?? []).map(node => createElement('li', { key: node.node_id },
         createElement(TooltipButton, { type: 'button', disabled: !node.source_uri, tooltip: node.reference,
           'aria-current': node.source_key === source.location.source_key ? 'true' : undefined,
-          onClick: () => this.run(() => this.commands.executeCommand('boxteam.settings.openSource', {
+          onClick: () => this.run(() => this.commands.executeCommand('backyard.settings.openSource', {
             location: { ...source.location, source_key: node.source_key }, definitionPath: node.definition_path,
           })) }, node.source_key + node.definition_path),
         children.has(node.node_id) ? tree(node.node_id) : null)));

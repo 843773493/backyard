@@ -79,7 +79,7 @@ def test_unknown_builtin_error_never_becomes_public_text_or_loses_its_lease(
     diagnostic, = diagnostics
     assert f"{error_type.__name__}: {error}" in diagnostic
     assert f"原因: {type(cause).__name__}: {cause}" in diagnostic
-    saved = json.loads((browser_owner_bundle.root / ".boxteam/browser-resources.json").read_text())
+    saved = json.loads((browser_owner_bundle.root / ".bkyd/browser-resources.json").read_text())
     assert saved["records"][0]["error"] == detail
     assert "resource-state.json" not in json.dumps(saved)
     browser_owner_bundle.restart()
@@ -130,4 +130,4 @@ def test_known_transport_timeout_keeps_recovery_message_when_diagnostics_fail(
     assert current["error"] == detail and current["reconciliation_status"] == "unknown"
     pending, = browser_owner_bundle.leases.leases_for_resource(rid)
     assert pending.status == "reconcile_required"
-    assert attempts == [f"http://browser.test/api/gateway/service-plugins/boxteam.developer-tools/browser/services/http/api/browsers/{rid}/run?package_version=0.1.0&workspace_id={WORKSPACE_ID}"]
+    assert attempts == [f"http://browser.test/api/gateway/service-plugins/backyard.developer-tools/browser/services/http/api/browsers/{rid}/run?package_version=0.1.0&workspace_id={WORKSPACE_ID}"]

@@ -37,5 +37,5 @@
 - 业务与存储：`AgentService`、`SessionService`、session catalog／创建 intent／导航投影、工作区默认值、消息队列冻结输入／Job metadata、执行准入和既有冻结派生计划。改变格式的 owner 分别登记版本，不机械提升无变化数据库版本。
 - 执行：沿 `prepare_agent_model`／`AgentModelSetup` 接入方案候选，正式对话、普通派生与压缩使用共同候选路由和原模型派发。跨请求冷却由原工作区后端运行时持有，跳过与恢复探测结算进入工作区运行日志，真实模型调用继续沿现有 Trace 记录。迁齐运行时和初始执行种子的冻结字段，保留跨协议封存、窗口缩小、真实代理及冷读回归。
 - 前端：`src/clients/workbench/src/settings/`、`modelPicker.ts`、`react/chatView.tsx`，以及 `src/clients/web` 的 Composer、会话镜像、API、展示偏好与类型。
-- 协议：Python DTO、`proto/boxteam/workspace/v2/`、OpenAPI、SDK 和 Web 生成结果、所有直接／间接调用方及相关测试。既有公共模型探测接口不改成方案探测。
+- 协议：Python DTO、`proto/backyard/workspace/v2/`、OpenAPI、SDK 和 Web 生成结果、所有直接／间接调用方及相关测试。既有公共模型探测接口不改成方案探测。
 - 迁移：当前发布基线工具未登记已验收 release；不据开发数据补造自动迁移。实施前复核支持来源，保留原数据并按各 owner 的正式升级约定处理，本变更不授权转换真实 dev／用户 Home。

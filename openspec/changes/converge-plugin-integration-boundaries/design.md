@@ -38,19 +38,19 @@ Workspace 的 Terminal／Browser client 已复用 `GatewayTransportConnection`�
 
 - 在 Workspace 现有 Gateway transport 周边收敛路径、目标和版本参数、身份头及回复到服务引用的读取。各领域继续确定自己的绑定、业务参数、事件、超时和错误回执。Debug 保留专用控制协议，只消费适用且语义相同的公共接线。
 - 在产品的共享 attach 层集中消费精确服务身份及打开时选择的 Gateway 连接。WebSocket 保留原 socket 服务和附加授权；Browser 在已有附加结果中另取经 Gateway 核实、与 socket 属于同一实例的 HTTP 下载服务引用，HTTP 请求仍使用原读取授权。任一服务及连接不匹配时拒绝对应操作。该引用随现有响应交付，页面无需额外请求或保存第二份路由。
-- 会话内 `/downloads` 文件仍由 Browser 实例服务提供。已发布截图和录制继续通过 Workspace 浏览器产物 owner 的 `browser-captures` URI 和原文件交付入口操作。用从插件生成到 Workspace 解析、列举、下载、删除的合同验收锁住标识和相对布局，继续识别既有已发布产物。公开标识和 URI 规则沿原资源身份合同维护。`.boxteam/browser-manager/captures` 和 `.pending` 是实现所需的本地约定，路径编码、暂存和发布留在产物接入链。
+- 会话内 `/downloads` 文件仍由 Browser 实例服务提供。已发布截图和录制继续通过 Workspace 浏览器产物 owner 的 `browser-captures` URI 和原文件交付入口操作。用从插件生成到 Workspace 解析、列举、下载、删除的合同验收锁住标识和相对布局，继续识别既有已发布产物。公开标识和 URI 规则沿原资源身份合同维护。`.bkyd/browser-manager/captures` 和 `.pending` 是实现所需的本地约定，路径编码、暂存和发布留在产物接入链。
 
 ### 4. 命名随实际接线迁移
 
 将 `developer_tools_entries.py` 移入 `app/gateway/server/` 并以 `developer_tools_proxy_policy.py` 命名，规则类型称 `PluginServiceProxyPolicy`。它描述 Terminal／Browser 服务入口的方法、授权及流式属性。开发工具插件中承担进程装配的 `backend.js` 随对应切片统一为包内的 `entry.js`，并迁齐清单、构建和测试。Browser 大入口触及 HTTP／WebSocket 分发时，沿包内已有 `transport/` 下沉相应分发逻辑。Workspace client 随接线迁移命名为 Browser／Terminal 插件 client，避免与实际 Node Manager 混淆。
 
-`BundledPackageRetention` 随现有后台清理与卸载接线移至 `app/gateway/plugins/`，继续复用原引用核对和卸载临界区。纯 Skill 文法移至 `app/domain/skill_frontmatter.py`，供 Gateway 安装校验、贡献发布、Agent 工具与 Workspace 读取共同引用。沿用 BoxTeam 和 Codex 来源的各自文法、错误码及原正文偏移。来源发现、覆盖优先级及 activation 留在各自的 owner。
+`BundledPackageRetention` 随现有后台清理与卸载接线移至 `app/gateway/plugins/`，继续复用原引用核对和卸载临界区。纯 Skill 文法移至 `app/domain/skill_frontmatter.py`，供 Gateway 安装校验、贡献发布、Agent 工具与 Workspace 读取共同引用。沿用 Backyard 和 Codex 来源的各自文法、错误码及原正文偏移。来源发现、覆盖优先级及 activation 留在各自的 owner。
 
 `app/gateway/server/attach_assets.py` 从产品发行目录读取 Terminal／Browser attach 页面及协议资产，handler 用 `serve_attach_asset()` 和 `serve_attach_protocol_asset()`。保留 `/api/gateway/attach/*`、原资产范围和路径校验；联邦 manifest 的能力字符串 `auxiliary_proxy` 继续沿现有协议。[静态资产入口](../../../app/gateway/server/attach_assets.py) · [联邦能力](../../../app/gateway/routes/federation.py#L93)
 
 ### 5. 通道配置归属与注册回执
 
-通道配置 owner 消费插件目录已有的安装声明，以确切的 `package_id/plugin_id/provider_id` 通道贡献确定待解析的配置。当前已交付的 QQ 和飞书在包缺失时，仍按原稳定贡献身份识别原配置来源中的既存账号，包为 `boxteam.gateway-channels`、插件为 `channels`、provider 为 `channels.qq` 或 `channels.feishu`。这覆盖从未绑定聊天或没有私有输入引用的账号，且只支持查看和清理。运行仍要求当前有效声明及登记。其它插件的同名字段交其自身 schema 解释。管理快照和运行协调共享同一账号解析规则，普通快照只消费允许公开的配置事实，实际秘密在原 Gateway 凭据交付边界解析。
+通道配置 owner 消费插件目录已有的安装声明，以确切的 `package_id/plugin_id/provider_id` 通道贡献确定待解析的配置。当前已交付的 QQ 和飞书在包缺失时，仍按原稳定贡献身份识别原配置来源中的既存账号，包为 `backyard.gateway-channels`、插件为 `channels`、provider 为 `channels.qq` 或 `channels.feishu`。这覆盖从未绑定聊天或没有私有输入引用的账号，且只支持查看和清理。运行仍要求当前有效声明及登记。其它插件的同名字段交其自身 schema 解释。管理快照和运行协调共享同一账号解析规则，普通快照只消费允许公开的配置事实，实际秘密在原 Gateway 凭据交付边界解析。
 
 注册入口的操作回执携带本次 `flow_id` 及现有同步快照，`begin` 返回 Gateway 已核实并登记的流程，后续动作回执交付同一 ID。联邦代理核对原请求和目标 Gateway，再经原选定连接返回回执。页面凭该 ID 及打开时的目标选择注册面板，沿原快照／实时订阅按 ID 接续最新状态。先到的实时终态或更新后的状态不能被迟到的操作回执覆盖。该 ID 只在操作回执中标记本次流程，快照和事件保持原业务形状。Gateway 路由、联邦代理、Workbench 和生成协议同批迁移。
 

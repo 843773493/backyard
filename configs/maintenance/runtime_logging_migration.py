@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, cast
 
-from boxteam_plugin_sdk.logging_contract import (
+from backyard_plugin_sdk.logging_contract import (
     RuntimeLogContract,
     load_runtime_log_contract,
 )
@@ -36,10 +36,10 @@ from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
 )
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import (
     legacy_team_nodes,
-    # boxteam.migrations:workspace.config:7:7
-    # boxteam.plan:runtime-config
-    # boxteam.source:_CONFIG_0_0_83_SOURCE
-    # boxteam.artifact:jsonc
+    # backyard.migrations:workspace.config:7:7
+    # backyard.plan:runtime-config
+    # backyard.source:_CONFIG_0_0_83_SOURCE
+    # backyard.artifact:jsonc
     retain_removed_inline_models,
     without_legacy_team,
 )
@@ -404,7 +404,7 @@ def _read_shared_source_owner(
             "SELECT DISTINCT workspace_id FROM config_source_fanout WHERE (status='applying' AND result='restart_required' OR status='failed' AND result='failed')"
         )}
         for root in workspaces if unsettled_workspaces else ():
-            database = root / ".boxteam/state/workspace.sqlite"
+            database = root / ".bkyd/state/workspace.sqlite"
             if not database.is_file() or not workspace_identity_path(root).is_file():
                 continue
             workspace_id = read_workspace_id(root)
@@ -644,7 +644,7 @@ def _retained_workspace_model_files(
 
 
 def preview_runtime_logging_migration(
-    *, boxteam_home: Path, workspaces: tuple[Path, ...] = (),
+    *, backyard_home: Path, workspaces: tuple[Path, ...] = (),
     level: str | None = None, pretty: bool | None = None,
     project_root: Path | None = None, gateway_sqlite_path: Path | None = None,
     planned_files: Mapping[Path, bytes] | None = None,
@@ -655,7 +655,7 @@ def preview_runtime_logging_migration(
         {**({"level": level} if level is not None else {}), **({"pretty": pretty} if pretty is not None else {})},
         contract=contract, source="迁移命令显式选择",
     )
-    home = boxteam_home.expanduser().resolve()
+    home = backyard_home.expanduser().resolve()
     workspaces = tuple(dict.fromkeys(path.expanduser().resolve() for path in workspaces))
     files: list[tuple[ConfigDomain, Path]] = [
         ("gateway", home / "config/gateway.jsonc"),
@@ -666,13 +666,13 @@ def preview_runtime_logging_migration(
     databases: list[tuple[ConfigDomain, Path]] = [
         ("gateway", gateway_sqlite_path.expanduser().resolve() if gateway_sqlite_path is not None else home / "state/gateway/gateway.sqlite"),
     ]
-    legacy_files = [home / "config/boxteam.jsonc"]
+    legacy_files = [home / "config/backyard.jsonc"]
     for root in workspaces:
         if not root.is_dir():
             raise NotADirectoryError(f"显式迁移工作区不存在: {root}")
-        files.append(("workspace", root / ".boxteam/workspace.jsonc"))
-        databases.append(("workspace", root / ".boxteam/state/workspace.sqlite"))
-        legacy_files.append(root / ".boxteam/boxteam.jsonc")
+        files.append(("workspace", root / ".bkyd/workspace.jsonc"))
+        databases.append(("workspace", root / ".bkyd/state/workspace.sqlite"))
+        legacy_files.append(root / ".bkyd/backyard.jsonc")
     inputs: list[LoggingMigrationInput] = []
     unsettled: list[dict[str, str]] = []
     recoveries: list[dict[str, str]] = []
@@ -683,7 +683,7 @@ def preview_runtime_logging_migration(
         snapshot = read_stable_config_file(path)
         payload = (_json_payload(planned_files[path].decode("utf-8"), source=str(path))
                    if planned_files is not None and path in planned_files else parse_stable_config_file(snapshot))
-        key = "workspace_root_mutable_override" if domain == "workspace" and path.parent.name == ".boxteam" else path.name
+        key = "workspace_root_mutable_override" if domain == "workspace" and path.parent.name == ".bkyd" else path.name
         inputs.append(LoggingMigrationInput(domain, path, "file", key, payload, snapshot.digest))
     if any(item.domain == "gateway" and item.config_version == 5 for item in inputs):
         for index, item in enumerate(inputs):

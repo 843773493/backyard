@@ -37,7 +37,7 @@ async function waitForStatus(url, process, token) {
 test("Terminal 仅以 Gateway 插件身份启动，并保护 HTTP 与 WebSocket 服务", async (t) => {
   const workspaceRoot = testWorkspace(import.meta.url);
   cpSync(path.join(import.meta.dirname, "../fixtures/terminal_cwd_workspace"), workspaceRoot, { recursive: true });
-  const { workspace_id: workspaceId } = JSON.parse(readFileSync(path.join(workspaceRoot, ".boxteam/workspace-identity.json"), "utf8"));
+  const { workspace_id: workspaceId } = JSON.parse(readFileSync(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), "utf8"));
   const port = await reservePort();
   const token = `terminal-plugin-test-${randomUUID()}`;
   const instanceId = randomUUID();
@@ -45,20 +45,20 @@ test("Terminal 仅以 Gateway 插件身份启动，并保护 HTTP 与 WebSocket 
     cwd: packageRoot,
     env: {
       ...process.env,
-      BOXTEAM_PROJECT_ROOT: packageRoot,
+      BACKYARD_PROJECT_ROOT: packageRoot,
       WORKSPACE_ROOT: workspaceRoot,
-      BOXTEAM_WORKSPACE_ID: workspaceId,
-      BOXTEAM_RUNTIME_CONTROL_TOKEN: token,
-      BOXTEAM_RUNTIME_OBSERVATION: JSON.stringify({
+      BACKYARD_WORKSPACE_ID: workspaceId,
+      BACKYARD_RUNTIME_CONTROL_TOKEN: token,
+      BACKYARD_RUNTIME_OBSERVATION: JSON.stringify({
         instance_id: instanceId,
         revision: "test",
         telemetry: { enabled: false, sample_ratio: 1, sample_buffer_limit: 256 },
         statistics: { enabled: false, collection_interval_ms: 5000 },
       }),
-      BOXTEAM_PLUGIN_PORT: String(port),
-      BOXTEAM_PLUGIN_INSTANCE: JSON.stringify({
+      BACKYARD_PLUGIN_PORT: String(port),
+      BACKYARD_PLUGIN_INSTANCE: JSON.stringify({
         gateway_id: "test-gateway",
-        package_id: "boxteam.developer-tools",
+        package_id: "backyard.developer-tools",
         package_version: "0.1.0",
         plugin_id: "terminal",
         workspace_id: workspaceId,
@@ -92,7 +92,7 @@ test("Terminal 仅以 Gateway 插件身份启动，并保护 HTTP 与 WebSocket 
     error.message += `\n${output}`;
     throw error;
   });
-  assert.equal(status.package_id, "boxteam.developer-tools");
+  assert.equal(status.package_id, "backyard.developer-tools");
   assert.equal(status.plugin_id, "terminal");
   assert.equal(status.workspace_id, workspaceId);
   assert.ok(status.capabilities.includes("observation"));
@@ -129,7 +129,7 @@ test("Terminal 仅以 Gateway 插件身份启动，并保护 HTTP 与 WebSocket 
 
   const websocketUrl = `ws://127.0.0.1:${port}/services/socket/terminal?workspace_id=${workspaceId}`;
   const socket = new WebSocket(websocketUrl, {
-    headers: { "x-local-token": token, "x-boxteam-workspace-id": workspaceId },
+    headers: { "x-local-token": token, "x-backyard-workspace-id": workspaceId },
   });
   await once(socket, "open");
   const socketClosed = once(socket, "close");

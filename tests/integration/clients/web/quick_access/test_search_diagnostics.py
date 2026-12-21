@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -30,7 +30,7 @@ from tests.support.workbench.metadata import (
 
 @pytest.fixture(autouse=True)
 def diagnostic_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SEARCH_DIAGNOSTIC_ASSETS")
+    prepared = os.getenv("BACKYARD_SEARCH_DIAGNOSTIC_ASSETS")
     assets = source_workbench_assets(request, prepared)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as main:
@@ -38,7 +38,7 @@ def diagnostic_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "assets": str(assets), "main_sha256": fingerprint, "prepared": bool(prepared),
     }) + "\n", encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def test_plain_info_warning_and_limited_state_reach_original_search_ui(
@@ -56,8 +56,8 @@ async def test_plain_info_warning_and_limited_state_reach_original_search_ui(
     result_path = context.artifacts_dir / "diagnostics.json"
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=135, check=False)
     (context.artifacts_dir / "driver.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")
     (context.artifacts_dir / "driver.json").write_text(json.dumps({"command": command, "exit_code": completed.returncode}) + "\n")

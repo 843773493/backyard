@@ -48,8 +48,8 @@ class DeveloperToolsPluginProcess:
     def headers(self) -> dict[str, str]:
         return {
             "X-Local-Token": self.token,
-            "X-BoxTeam-Workspace-Id": self.workspace_id,
-            "X-BoxTeam-Resource-Owner": f"workspace-{self.plugin_id}",
+            "X-Backyard-Workspace-Id": self.workspace_id,
+            "X-Backyard-Resource-Owner": f"workspace-{self.plugin_id}",
         }
 
 
@@ -97,13 +97,13 @@ def start_developer_tools_plugin(
     }
     env = {
         **os.environ,
-        "BOXTEAM_PROJECT_ROOT": str(project_root),
+        "BACKYARD_PROJECT_ROOT": str(project_root),
         "WORKSPACE_ROOT": str(workspace),
-        "BOXTEAM_WORKSPACE_ID": workspace_id,
-        "BOXTEAM_RUNTIME_CONTROL_TOKEN": token,
-        "BOXTEAM_PLUGIN_PORT": str(backend_port),
-        "BOXTEAM_PLUGIN_INSTANCE": json.dumps(identity),
-        "BOXTEAM_RUNTIME_OBSERVATION": json.dumps({"instance_id": instance_id, "revision": "test-startup",
+        "BACKYARD_WORKSPACE_ID": workspace_id,
+        "BACKYARD_RUNTIME_CONTROL_TOKEN": token,
+        "BACKYARD_PLUGIN_PORT": str(backend_port),
+        "BACKYARD_PLUGIN_INSTANCE": json.dumps(identity),
+        "BACKYARD_RUNTIME_OBSERVATION": json.dumps({"instance_id": instance_id, "revision": "test-startup",
             "telemetry": {"enabled": False, "sample_ratio": 1, "sample_buffer_limit": 256},
             "statistics": {"enabled": False, "collection_interval_ms": 5000}}),
     }

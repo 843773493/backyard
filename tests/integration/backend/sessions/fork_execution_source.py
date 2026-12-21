@@ -74,7 +74,7 @@ async def fork_execution_message(
             if gateway_id is not None:
                 # 仅隔离无关 Skill HTTP 传输；发布与接受仍走原 Gateway/Workspace owner。
                 context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-                skills = GatewaySkillSourceOwner(gateway_id=gateway_id, skills_root=context.boxteam_home / "skills")
+                skills = GatewaySkillSourceOwner(gateway_id=gateway_id, skills_root=context.backyard_home / "skills")
                 await skills.start()
                 cleanup.push_async_callback(skills.close)
                 sources = container.resource_platform.gateway_skill_sources

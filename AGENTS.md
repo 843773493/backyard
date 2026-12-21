@@ -96,7 +96,7 @@
 2. 仓库中的 JavaScript 代码必须始终使用 ESM（ES 模块）通过 `import`/`export`，避免使用 CommonJS。
 3. `src/clients/` 按运行面组织客户端：`workbench` 是 Web 与 Electron 共用的完整 Code OSS 入口和外层布局，`web` 是其复用的 React 会话产品，`electron` 是 Electron 的 main/preload 原生宿主，`electron-web` 是 Electron renderer 的浏览器可运行 parity 客户端，`mobile` 是 React Native 客户端，`mobile-web` 是移动布局的浏览器 parity 客户端；可复用的纯客户端核心和桌面 DOM 组件分别位于 `src/clients/shared/core`、`src/clients/shared/web-ui`，移动 Web DOM 组件可放入 `src/clients/shared/mobile-web-ui`。
 4. 后端目录按 Workspace 业务与 Gateway 控制面分工，具体入口见[后端目录指引](app/AGENTS.md)。
-5. **当前完整工作台入口为 `src/clients/workbench`，会话 React 组件、业务 hook 和共享状态继续在 `src/clients/web` 维护（浏览器前端默认 8011，由 `scripts/launch/dev.mjs` 统一传入）。** Web 与 Electron 构建同一 Workbench；私有 Code OSS 宿主启动原生空窗口，业务目标由 BoxTeam 的入口选择。Electron 只承担窗口、生命周期和固定存储位置。`electron-web` 与 `mobile-web` 的浏览器 parity 不能替代原生验收；原生能力必须经对应 OpenSpec 变更进入。用户未指定客户端时，“UI”仍指浏览器中的这一工作台。
+5. **当前完整工作台入口为 `src/clients/workbench`，会话 React 组件、业务 hook 和共享状态继续在 `src/clients/web` 维护（浏览器前端默认 8011，由 `scripts/launch/dev.mjs` 统一传入）。** Web 与 Electron 构建同一 Workbench；私有 Code OSS 宿主启动原生空窗口，业务目标由 Backyard 的入口选择。Electron 只承担窗口、生命周期和固定存储位置。`electron-web` 与 `mobile-web` 的浏览器 parity 不能替代原生验收；原生能力必须经对应 OpenSpec 变更进入。用户未指定客户端时，“UI”仍指浏览器中的这一工作台。
 6. 编写纯 Web 代码时应保持共享协议和纯业务模型不绑定浏览器全局对象，但不要为尚未实现的客户端预写 adapter、bridge 或兼容层。
 7. 自有插件的清单、运行源码、资源、锁和包内测试按发行包归入 `plugins/<package>/`。产品发布的终端与浏览器 attach 页面归 `src/clients/shared/web-ui/attach/`，跨宿主协议归公开 SDK，独立消费的公共控件归 `packages/ui/`。
 
@@ -144,19 +144,19 @@
 
 ### 工作区安全性
 
-1. 全局安装、配置和 Gateway 控制面数据统一存储在 `${BOXTEAM_HOME:-~/.boxteams}/`，禁止新增对旧目录 `~/.boxteam/` 的写入。
-2. 工作区业务数据必须存储在独立的 `${workspace_abs_path}/.boxteam/` 目录中；不得把会话、检查点、工具结果或 Agent 日志写入全局目录。
-3. Gateway 管理多个工作区的注册表、激活状态、SSH 重连信息和自身日志属于全局控制面数据，不得存放在默认工作区或任意工作区的 `.boxteam/` 中。
+1. 全局安装、配置和 Gateway 控制面数据统一存储在 `${BACKYARD_HOME:-~/.backyard}/`，工作区元数据由各工作区单独管理。
+2. 工作区业务数据必须存储在独立的 `${workspace_abs_path}/.bkyd/` 目录中；不得把会话、检查点、工具结果或 Agent 日志写入全局目录。
+3. Gateway 管理多个工作区的注册表、激活状态、SSH 重连信息和自身日志属于全局控制面数据，不得存放在默认工作区或任意工作区的 `.bkyd/` 中。
 4. 同一会话的 manifest、检查点、LLM 请求日志、Trace、后台任务、上下文历史、变更和工具结果必须统一聚合在该会话节点目录中；thread 所属事实按 `(session_id, thread_id)` 归属。导航子会话关系不得形成物理 `children/` 树。
-5. 会话物理节点位于 `${workspace_abs_path}/.boxteam/sessions/YYYY/MM/DD/{session_id}/`，日期来自创建 intent 冻结的 UTC `created_at`。业务代码必须通过稳定 ID 和统一路径解析器取得 catalog 登记的绝对路径，不得按当前日期、显示名或导航父链拼接路径。
+5. 会话物理节点位于 `${workspace_abs_path}/.bkyd/sessions/YYYY/MM/DD/{session_id}/`，日期来自创建 intent 冻结的 UTC `created_at`。业务代码必须通过稳定 ID 和统一路径解析器取得 catalog 登记的绝对路径，不得按当前日期、显示名或导航父链拼接路径。
 6. 会话目录叶名严格等于 `session_id`；folder 是 SQLite-only 导航节点，无物理目录或 manifest。显示名只存入权威 catalog，不参与路径命名；`session.json` 只保存不可变创建 metadata。
-7. `${workspace_abs_path}/.boxteam/navigation/session-catalog.sqlite` 是会话 locator、导航父子关系和不可变 `main_thread_id` 的唯一权威来源。移动和重命名只修改 catalog，不搬物理目录、不改变 locator；创建和删除由各自 owner 协调 catalog 与物理存储。检测到绕过软件修改目录结构时必须明确报错，不得扫描磁盘并静默吸收改动。旧 JSON 索引只作显式一次性迁移输入，生产读写链路不双读、不扫盘重建。
+7. `${workspace_abs_path}/.bkyd/navigation/session-catalog.sqlite` 是会话 locator、导航父子关系和不可变 `main_thread_id` 的唯一权威来源。移动和重命名只修改 catalog，不搬物理目录、不改变 locator；创建和删除由各自 owner 协调 catalog 与物理存储。检测到绕过软件修改目录结构时必须明确报错，不得扫描磁盘并静默吸收改动。旧 JSON 索引只作显式一次性迁移输入，生产读写链路不双读、不扫盘重建。
 8. `parent_session_id` 仅从权威 catalog 中最近的祖先会话派生，不回写 manifest；fork、delegation 和上下文来源 lineage 与导航父链分离。不得维护第二套可变父子关系或把 catalog 降级为可重建缓存。
 
 ### 架构原则
 
 1. 浏览器前端默认请求同源 `/api`，开发模式由 Vite 转发到 Workspace Gateway。前端把显式选择的连接随请求交给入口 Gateway，由 Gateway 判定连接归属、可用性和歧义。工作区及资源身份继续使用来源 Gateway 和工作区 UUID。涉及跨端上下游时阅读[跨端路由与资源归属](docs/architecture/cross-end-routing.md)。
-2. Gateway 负责自身控制面、受管目标生命周期和工作区路由及透明代理。Agent 业务规则与工作区 `.boxteam/` 数据归 Workspace 后端。
+2. Gateway 负责自身控制面、受管目标生命周期和工作区路由及透明代理。Agent 业务规则与工作区 `.bkyd/` 数据归 Workspace 后端。
 3. 工作区后端中，`JobService` 调度 `AgentExecutionService`，`AgentExecutionService` 驱动 `DeepAgent` 执行内置工具。
 4. Gateway 自有接口使用 `/api/gateway/*`，工作区业务接口使用 `/api/v1/*`；浏览器访问后者时仍先经过 Gateway。
 5. Gateway 与工作区后端都必须安装 `TraceMiddleware`。Gateway 生成或接受本次请求唯一的 `request_id`，自有 API 在响应体和 `X-Request-ID` 响应头中返回它，代理 API 通过 `X-Request-ID` 向工作区后端透传同一值；任何一层不得补造第二个请求 ID。
@@ -170,7 +170,7 @@
 ### 前端组件、布局与主题
 
 1. 新增或修改按钮、页签、工具栏、列表、表单、菜单和浮层时，先复用当前宿主的同类控件或已有公共组件。只重复视觉规则时共享基础样式，结构和交互也重复时再提取小组件。基础控件负责对齐、间距和交互状态，容器按实际可用宽度安排截断、紧凑和溢出，业务视图负责内容、状态和动作。跨宿主公共组件沿用 `packages/ui` 的公开入口，主题和业务留在各自归属模块。
-2. 界面按用途继承主题。阅读区、输入区、菜单和对话框使用匹配的前景、底色和状态色，禁止在业务组件里另写一套默认配色。产品共享组件消费主题语义变量（Web 使用 `--bt-*`），宿主集中映射并向实际渲染根发布，包括独立挂载的浮层和产品管理的嵌入界面。局部颜色和纹理通过已有外观入口按稳定用途覆盖，未指定项继续继承。高对比模式优先保证文字、选中和焦点可辨。
+2. 界面按用途继承主题。阅读区、输入区、菜单和对话框使用匹配的前景、底色和状态色，禁止在业务组件里另写一套默认配色。产品共享组件消费主题语义变量（Web 使用 `--bkyd-*`），宿主集中映射并向实际渲染根发布，包括独立挂载的浮层和产品管理的嵌入界面。局部颜色和纹理通过已有外观入口按稳定用途覆盖，未指定项继续继承。高对比模式优先保证文字、选中和焦点可辨。
 3. 装饰由所属控件绘制，由所属布局约束裁剪范围。菜单、提示与对话框挂到当前窗口中所属的浮层容器，沿触发关系确定覆盖顺序和回焦。主题可以改变配色与材质，层级、裁剪和点击区域由组件及布局负责。
 4. 紧凑界面常驻名称、关键状态和主要操作，长路径、精确数值和补充说明按需查看。重要错误有可见反馈，重要详情和操作通过键盘及触屏可达。悬停提示也遵循共享控件规则。Workbench 使用控件已有的 `tooltip` 或 `IHoverService`，共享 React 使用已有主题化提示或宿主绑定。HTML `title` 仅保留适用的元素语义，例如 `iframe` 命名。图标按钮保留独立的可访问名称。
 5. 在实际渲染入口验证本次涉及的明暗配色、可读性、交互状态和普通／窄容器布局。按改动影响核对装饰裁剪、浮层覆盖、键盘操作、高对比、主题切换和局部覆盖。详细设计见 OpenSpec `unify-workbench-theme-surfaces`。
@@ -206,9 +206,9 @@
 
 1. 对所有 JS/TS 相关工具使用 `bun`。
 2. 对所有 Python 相关工具使用 `uv`。
-3. Gateway 内置默认配置位于发行包 `configs/gateway_inline.jsonc`，用户覆盖位于 `${BOXTEAM_HOME:-~/.boxteams}/config/gateway.jsonc`；Workspace 内置默认配置位于发行包 `configs/workspace_inline.jsonc`，用户覆盖位于同目录 `workspace.jsonc`；两者 schema 与配置文件同目录；使用 `python -m configs.boxteam` 安装或迁移配置。
-4. 工作区级配置入口位于 `${workspace_abs_path}/.boxteam/workspace.jsonc`，只沿显式 `extends` 单父链解析。安装器写入 inline → user → user_local → 工作区的默认父边；自定义父链可跳过来源，运行时不得按固定文件顺序补齐。Gateway 不得读取该文件。
-5. 工作区后端初始化只能创建当前显式工作区的 `.boxteam/` 数据目录，不得顺带创建用户默认工作区或修改 Gateway 全局状态。
+3. Gateway 内置默认配置位于发行包 `configs/gateway_inline.jsonc`，用户覆盖位于 `${BACKYARD_HOME:-~/.backyard}/config/gateway.jsonc`；Workspace 内置默认配置位于发行包 `configs/workspace_inline.jsonc`，用户覆盖位于同目录 `workspace.jsonc`；两者 schema 与配置文件同目录；使用 `python -m configs.backyard` 安装或迁移配置。
+4. 工作区级配置入口位于 `${workspace_abs_path}/.bkyd/workspace.jsonc`，只沿显式 `extends` 单父链解析。安装器写入 inline → user → user_local → 工作区的默认父边；自定义父链可跳过来源，运行时不得按固定文件顺序补齐。Gateway 不得读取该文件。
+5. 工作区后端初始化只能创建当前显式工作区的 `.bkyd/` 数据目录，不得顺带创建用户默认工作区或修改 Gateway 全局状态。
 
 ### 已验收版本与迁移边界
 

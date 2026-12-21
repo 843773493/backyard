@@ -45,9 +45,9 @@ import panelStyle from '../../../web/src/styles/workspace/terminalPanel.css?text
 type PanelKind = 'terminal' | 'browser' | 'persistentTasks' | 'transfers';
 const panelKinds: Record<string, PanelKind> = {
   [workspaceTerminalViewId]: 'terminal',
-  'boxteam.browser.view': 'browser',
-  'boxteam.persistentTasks.tasks': 'persistentTasks',
-  'boxteam.transfers.view': 'transfers',
+  'backyard.browser.view': 'browser',
+  'backyard.persistentTasks.tasks': 'persistentTasks',
+  'backyard.transfers.view': 'transfers',
 };
 const panelViewIds = Object.fromEntries(Object.entries(panelKinds).map(([id, kind]) => [kind, id])) as Record<PanelKind, string>;
 const panelLabelKeys: Record<PanelKind, string> = {
@@ -158,7 +158,7 @@ function WorkspaceConnections({ workspace, route, input, active, kind, editors, 
       inputTerminalName={name => inputTerminalName(quickInput, name)}
       pickTerminalIcon={() => pickTerminalIcon(instantiation)}
       showTerminalMenu={(anchor, controls) => {
-        const actions = controls.map(control => toAction({ id: `boxteam.terminal.${control.id}`, label: control.label, tooltip: control.tooltip,
+        const actions = controls.map(control => toAction({ id: `backyard.terminal.${control.id}`, label: control.label, tooltip: control.tooltip,
           enabled: !control.disabled, run: async () => { await control.run(); } }));
         menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
       }} />

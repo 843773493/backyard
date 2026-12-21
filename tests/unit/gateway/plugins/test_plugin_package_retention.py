@@ -16,7 +16,7 @@ from app.gateway.server.maintenance_coordinator import (
 )
 from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 
-PACKAGE_ID = "boxteam.bundled.demo"
+PACKAGE_ID = "backyard.bundled.demo"
 CURRENT = "0.2.0"
 ROLLBACK = "0.1.0"
 REMOVABLE = "0.0.9"

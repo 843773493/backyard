@@ -57,18 +57,18 @@ def _write_codex_auth(path: Path, *, access_token: str = "") -> None:
     )
 
 
-def test_chatgpt_auth_defaults_to_boxteam_user_directory(
+def test_chatgpt_auth_defaults_to_backyard_user_directory(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
     _set_test_home(monkeypatch, tmp_path / "home")
 
     files = resolve_chatgpt_auth_files({})
 
-    assert files.installed == (tmp_path / "boxteam-home" / "auth" / "chatgpt" / "auth.json").resolve()
+    assert files.installed == (tmp_path / "backyard-home" / "auth" / "chatgpt" / "auth.json").resolve()
     assert "CHATGPT_TOKEN_DIR" not in os.environ
 
 
@@ -96,8 +96,8 @@ def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path, cu
     source = codex_home / "auth.json"
     _write_codex_auth(source)
     original = source.read_bytes()
-    boxteam_home = tmp_path / "boxteam-home"
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    backyard_home = tmp_path / "backyard-home"
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
 
@@ -118,7 +118,7 @@ def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path, cu
         assert target.stat().st_mode & 0o777 == 0o600
         assert target.parent.stat().st_mode & 0o777 == 0o700
 
-    installed = {**migrated, "refresh_token": "rotated-by-boxteam"}
+    installed = {**migrated, "refresh_token": "rotated-by-backyard"}
     target.write_text(json.dumps(installed), encoding="utf-8")
     _write_codex_auth(source, access_token=_access_token(2_100_000_000))
     ensure_chatgpt_oauth_ready(files)
@@ -149,7 +149,7 @@ def test_chatgpt_auth_derives_missing_account_id_from_current_codex_jwt(
         encoding="utf-8",
     )
     _set_test_home(monkeypatch, home)
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
 
@@ -173,9 +173,9 @@ def test_expired_chatgpt_auth_is_replaced_by_valid_codex_auth(
 ) -> None:
     now = int(time.time())
     home = tmp_path / "home"
-    boxteam_home = tmp_path / "boxteam-home"
+    backyard_home = tmp_path / "backyard-home"
     _set_test_home(monkeypatch, home)
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
     files = resolve_chatgpt_auth_files({})
@@ -237,9 +237,9 @@ def test_expired_chatgpt_auth_fails_fast_without_valid_codex_auth(
 
 def test_cooldown_account_read_never_imports_or_replaces_codex_credentials(monkeypatch, tmp_path: Path) -> None:
     home = tmp_path / "home"
-    boxteam_home = tmp_path / "boxteam-home"
+    backyard_home = tmp_path / "backyard-home"
     _set_test_home(monkeypatch, home)
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
     _write_codex_auth(home / ".codex" / "auth.json")

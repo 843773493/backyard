@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import cast
 
 import pytest
-from boxteam.workspace.v2 import public_pb2
+from backyard.workspace.v2 import public_pb2
 from google.protobuf.descriptor import Descriptor
 
 from app.protocol.openapi import assert_public_http_schemas

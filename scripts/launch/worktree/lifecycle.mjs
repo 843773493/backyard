@@ -8,12 +8,12 @@ import { readUnitState } from "../development/systemd.mjs";
 
 export function assertSystemdUnitIdle(target, metadata, { readState = readUnitState, platform = process.platform } = {}) {
   if (platform !== "linux") return null;
-  const home = path.join(target, "out", "development-runtime", "boxteam-home");
+  const home = path.join(target, "out", "development-runtime", "backyard-home");
   const layout = resolveDevelopmentLayout({
     environment: {
-      BOXTEAM_PROJECT_ROOT: target,
-      BOXTEAM_HOME: home,
-      BOXTEAM_DEV_PORT_OFFSET: String(Number.isSafeInteger(metadata.port_offset) ? metadata.port_offset : 0),
+      BACKYARD_PROJECT_ROOT: target,
+      BACKYARD_HOME: home,
+      BACKYARD_DEV_PORT_OFFSET: String(Number.isSafeInteger(metadata.port_offset) ? metadata.port_offset : 0),
     },
     cwd: target,
   });
@@ -52,15 +52,15 @@ export function inventory(context) {
     const metadata = readMetadata(target);
     const layout = metadata?.role === "release" || (!metadata && target !== context.root) ? null : resolveDevelopmentLayout({
       environment: {
-        BOXTEAM_PROJECT_ROOT: target,
-        BOXTEAM_HOME: path.join(target, "out", "development-runtime", "boxteam-home"),
-        BOXTEAM_DEV_PORT_OFFSET: String(metadata?.port_offset ?? parseDevelopmentPortOffset(process.env.BOXTEAM_DEV_PORT_OFFSET)),
+        BACKYARD_PROJECT_ROOT: target,
+        BACKYARD_HOME: path.join(target, "out", "development-runtime", "backyard-home"),
+        BACKYARD_DEV_PORT_OFFSET: String(metadata?.port_offset ?? parseDevelopmentPortOffset(process.env.BACKYARD_DEV_PORT_OFFSET)),
       }, cwd: target,
     });
     return { target, metadata,
     commit: gitText(target, ["rev-parse", "HEAD"]), dirty: !!gitText(target, ["status", "--porcelain"]),
     systemd_unit: layout ? developmentSystemdUnitName(layout) : null,
-    runtime_records: ["out/development-runtime/detached-ready.json", "out/development-runtime/manager-operation.lock", "out/development-runtime/boxteam-home/state/launcher.lock"].filter((file) => existsSync(path.join(target, file))),
+    runtime_records: ["out/development-runtime/detached-ready.json", "out/development-runtime/manager-operation.lock", "out/development-runtime/backyard-home/state/launcher.lock"].filter((file) => existsSync(path.join(target, file))),
   }; });
 }
 
@@ -68,7 +68,7 @@ export function archiveWorktree(context, target, metadata, name, { assertIdle = 
   if (metadata.archived) throw new Error("该 worktree 已归档");
   // 未知进程与其它任务引用无法靠 Git 判断；必须先由调用者明确核验，再通过 --checked-references。
   const runtime = path.join(target, "out/development-runtime");
-  for (const file of ["detached-ready.json", "manager-operation.lock", "boxteam-home/state/launcher.lock"]) {
+  for (const file of ["detached-ready.json", "manager-operation.lock", "backyard-home/state/launcher.lock"]) {
     const recordPath = path.join(runtime, file);
     if (!existsSync(recordPath)) continue;
     const record = JSON.parse(readFileSync(recordPath, "utf8"));

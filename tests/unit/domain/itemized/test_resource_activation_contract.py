@@ -69,7 +69,7 @@ def binding(
     ordinal: int = 1,
     boundary: str = "turn",
     lineage_ref: SourceLineageRef | None = None,
-    display_uri: str | None = "boxteam://workspace/ws/resources/skills/demo/SKILL.md",
+    display_uri: str | None = "backyard://workspace/ws/resources/skills/demo/SKILL.md",
 ) -> ResourceProvenanceRef:
     resolved = lineage() if lineage_ref is None else lineage_ref
     return ResourceProvenanceRef(
@@ -433,14 +433,14 @@ def test_unregistered_field_is_schema_invalid() -> None:
 def test_provenance_value_shape_rejections(field: str, code: str, value: str) -> None:
     hostile = {
         "display_uri": "https://provider.internal/resources/skills/demo",
-        "resource_id": "/home/agent/.boxteams/skills/demo/SKILL.md",
+        "resource_id": "/home/agent/.backyard/skills/demo/SKILL.md",
     }[field]
     with pytest.raises(ResourceActivationContractError) as excinfo:
         replace(binding(), **{field: hostile})
     assert excinfo.value.code in {code, "resource-activation-legacy-field-rejected"}
 
 
-@pytest.mark.parametrize("value", ["", "https://provider.invalid/skill", "boxteam://workspace/ws/.boxteam/skills/demo/SKILL.md"])
+@pytest.mark.parametrize("value", ["", "https://provider.invalid/skill", "backyard://workspace/ws/.bkyd/skills/demo/SKILL.md"])
 def test_provenance_display_uri_rejects_empty_and_illegal_values(value: str) -> None:
     with pytest.raises(ResourceActivationContractError):
         ResourceProvenanceRef.from_dict({**binding(display_uri=None).to_dict(), "display_uri": value})
@@ -455,13 +455,13 @@ def test_provenance_restore_requires_explicit_nullable_display_uri() -> None:
 
 
 @pytest.mark.parametrize(("uri", "children"), [
-    ("boxteam://workspace/ws/resources/files/root/%E6%8C%87%E5%8D%97%20%25%40.md", ("指南 %@.md",)),
-    ("boxteam://workspace/ws/resources/skills/demo/references/read_file_path-%25.md", ("read_file_path-%.md",)),
-    ("boxteam://workspace/ws/resources/files/root/.boxteam-notes.md", (".boxteam-notes.md",)),
-    ("boxteam://gateway/gateway_00000000000070008000000000000002/resources/files/019c13b18bcc7288beace1cd3b7c4c84/note%40target.md", ("note@target.md",)),
-    ("boxteam://workspace/ws/resources/files/root/notes!draft.md", ("notes!draft.md",)),
-    ("boxteam://workspace/ws/resources/files/root/%e6%8c%87%e5%8d%97.md", ("指南.md",)),
-    ("boxteam://workspace/ws/resources/files/root/%252e%252e.txt", ("%2e%2e.txt",)),
+    ("backyard://workspace/ws/resources/files/root/%E6%8C%87%E5%8D%97%20%25%40.md", ("指南 %@.md",)),
+    ("backyard://workspace/ws/resources/skills/demo/references/read_file_path-%25.md", ("read_file_path-%.md",)),
+    ("backyard://workspace/ws/resources/files/root/.backyard-notes.md", (".backyard-notes.md",)),
+    ("backyard://gateway/gateway_00000000000070008000000000000002/resources/files/019c13b18bcc7288beace1cd3b7c4c84/note%40target.md", ("note@target.md",)),
+    ("backyard://workspace/ws/resources/files/root/notes!draft.md", ("notes!draft.md",)),
+    ("backyard://workspace/ws/resources/files/root/%e6%8c%87%e5%8d%97.md", ("指南.md",)),
+    ("backyard://workspace/ws/resources/files/root/%252e%252e.txt", ("%2e%2e.txt",)),
 ])
 def test_provenance_accepts_central_file_uri_grammar_without_rewriting_frozen_bytes(
     uri: str, children: tuple[str, ...],
@@ -473,14 +473,14 @@ def test_provenance_accepts_central_file_uri_grammar_without_rewriting_frozen_by
 
 
 @pytest.mark.parametrize("uri", [
-    "boxteam://workspace/ws/resources/files/root/%2Fetc",
-    "boxteam://workspace/ws/resources/files/root/%5Csecret",
-    "boxteam://workspace/ws/resources/files/root/%2E%2E/secret",
-    "boxteam://workspace/ws/resources/files/root/%00secret",
-    "boxteam://workspace/ws/resources/files/root/%ZZsecret",
-    "boxteam://workspace/%77s/resources/files/root/secret",
-    "boxteam://workspace/ws/resources/files/root/file?secret=1",
-    "boxteam://workspace/ws/resources/files/root/file#secret",
+    "backyard://workspace/ws/resources/files/root/%2Fetc",
+    "backyard://workspace/ws/resources/files/root/%5Csecret",
+    "backyard://workspace/ws/resources/files/root/%2E%2E/secret",
+    "backyard://workspace/ws/resources/files/root/%00secret",
+    "backyard://workspace/ws/resources/files/root/%ZZsecret",
+    "backyard://workspace/%77s/resources/files/root/secret",
+    "backyard://workspace/ws/resources/files/root/file?secret=1",
+    "backyard://workspace/ws/resources/files/root/file#secret",
 ])
 def test_provenance_keeps_unsafe_uri_rejections_and_original_codes(uri: str) -> None:
     with pytest.raises(ResourceActivationContractError) as caught:
@@ -496,7 +496,7 @@ def test_provenance_rejects_credential_shaped_identity_and_uri() -> None:
     with pytest.raises(ResourceActivationContractError) as excinfo:
         replace(
             binding(),
-            display_uri="boxteam://token@workspace/ws/resources/skills/demo/SKILL.md",
+            display_uri="backyard://token@workspace/ws/resources/skills/demo/SKILL.md",
         )
     assert excinfo.value.code == "resource-activation-credential-rejected"
 
@@ -505,7 +505,7 @@ def test_legacy_path_uri_is_rejected() -> None:
     with pytest.raises(ResourceActivationContractError) as excinfo:
         replace(
             binding(),
-            display_uri="boxteam://workspace/ws/.boxteam/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/ws/.bkyd/skills/demo/SKILL.md",
         )
     assert excinfo.value.code == "resource-activation-legacy-field-rejected"
 

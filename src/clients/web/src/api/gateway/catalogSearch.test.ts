@@ -1,7 +1,7 @@
 import { gatewayWorkspaceKey } from "../workspaceIdentity";
 import { afterEach, expect, test } from "bun:test";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../session/sessionApiFetchMock";
-import { FederatedSearchEventDTO } from "../../types/protocol_generated/boxteam/search/v1/public";
+import { FederatedSearchEventDTO } from "../../types/protocol_generated/backyard/search/v1/public";
 import { resolveCatalogSearchTarget, searchCatalogView, type CatalogSearchView } from "./catalogSearch";
 
 const owners = ["A", "B"].map(workspace_id => ({ gateway_id: "gateway", workspace_id }));

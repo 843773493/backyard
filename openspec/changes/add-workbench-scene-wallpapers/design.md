@@ -40,7 +40,7 @@
 
 「设置 → 外观 → 背景」仍是唯一入口。用现有控件呈现跟随主题、已安装场景、自定义图片、关闭背景四种来源。「已安装场景」复用入口 Gateway 的插件库存和主题稳定身份：先按现有规则选出每个包的有效版本，再筛选场景；不逐版重复，不能从旧版本复活已移除的场景。候选显示场景名称、来源和已有静态缩略图，不下载场景包，也不在设置页挂播放器。只在有效来源是场景时展示动态／静态预览及铺满／完整显示；通过主窗口看到实时效果。用已有设置表面及反馈展示正在加载、因无障碍偏好显示静态、所选场景不可用或渲染失败，不把状态作为偏好保存。
 
-选择与播放偏好保存在同一个 `boxteam.appearance.overrides.background`，经已有 profile 配置入口保存；不写 Gateway／Workspace 配置，不新增壁纸数据库。
+选择与播放偏好保存在同一个 `backyard.appearance.overrides.background`，经已有 profile 配置入口保存；不写 Gateway／Workspace 配置，不新增壁纸数据库。
 
 | 来源 | 保存规则 |
 | --- | --- |
@@ -78,7 +78,7 @@ app/
     │   └── theme_assets.py                        + 包内主题资产校验
     ├── routes/ui_assets.py                        ~ 精确版本的主题资产响应
     └── theme/assets.py                              用户图片存储不变
-proto/boxteam/gateway/v2/service_plugin.proto       ~ 库存协议，沿现有入口生成客户端产物
+proto/backyard/gateway/v2/service_plugin.proto       ~ 库存协议，沿现有入口生成客户端产物
 src/clients/
 ├── electron/main/main.mjs                          ~ Windows 原生窗口恢复后的可见性通知
 ├── workbench/

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 
-MODEL_SOURCE_EXTENSION = "boxteam.model-source"
+MODEL_SOURCE_EXTENSION = "backyard.model-source"
 
 
 @dataclass(frozen=True, slots=True)

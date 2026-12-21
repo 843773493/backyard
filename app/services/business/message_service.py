@@ -320,7 +320,7 @@ class MessageService:
         """普通根输入与非 root 补充共用唯一正文、附件预览及标注构造。"""
         metadata = dict(message.metadata)
         metadata.pop("display_content", None)
-        metadata.pop("boxteam_model_plan_id", None)
+        metadata.pop("backyard_model_plan_id", None)
         metadata.pop("message_skills", None)
         built = UserContentBuilder(attachment_service=AttachmentContentService(
             workspace_root=self._workspace_root, attachment_store=self._attachment_store,

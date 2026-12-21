@@ -52,14 +52,14 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     references = await target.client.post("/api/v1/workspace/files/references", json={"paths": [str(external)]})
     assert references.status_code == 200, references.text
     native_root = references.json()["data"]["uris"][0]
-    assert native_root.startswith(f"boxteam://gateway/{target.gateway_id}/resources/files/")
+    assert native_root.startswith(f"backyard://gateway/{target.gateway_id}/resources/files/")
     child = target.workspace / "src/联邦 文件.v2.md"
     child.write_text("跨 Gateway 正文 Ω\n")
     search_file = target.workspace / "src/联邦 搜索%.txt"
     search_file.write_text("needle-on-target\nneedle-on-target second\n")
     decoy = source.workspace / "src/联邦 搜索%.txt"
     decoy.write_text("SOURCE DECOY\n")
-    skill = target.workspace / ".boxteam/skills/navigation/references"
+    skill = target.workspace / ".bkyd/skills/navigation/references"
     skill.mkdir(parents=True)
     (skill.parent / "SKILL.md").write_text("---\nname: navigation\ndescription: 导航验证\n---\n正文\n")
     (skill / "远端.md").write_text("工作区技能 child\n")
@@ -68,7 +68,7 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     gateway_skill.mkdir(parents=True)
     (gateway_skill.parent / "SKILL.md").write_text("---\nname: navigation\ndescription: 导航验证\n---\n正文\n")
     (gateway_skill / "run.py").write_text("print('远端')\n")
-    before = _tracking_counts(target.workspace / ".boxteam")
+    before = _tracking_counts(target.workspace / ".bkyd")
     evidence = []
 
     def uri(kind: str, *tail: str, scope: str = "workspace", authority: str | None = target.gateway_id, workspace_id: str = target.workspace_id) -> str:
@@ -86,13 +86,13 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
         evidence.append({"source": node.gateway_id, "uri": address, "operation": operation, "data": data})
         return data
 
-    native_uri = native_root.replace("boxteam://", f"boxteam://{target.gateway_id}/")
+    native_uri = native_root.replace("backyard://", f"backyard://{target.gateway_id}/")
     native_listing = await navigate(source, native_uri, "list")
     assert len(native_listing["entries"]) == 1
     assert (await navigate(source, native_listing["entries"][0]["uri"], "read"))["content"] == "目标原生目录正文 Ω\n"
     assert (await navigate(target, native_root, "list"))["node"]["uri"] == native_root
     assert str(external) not in json.dumps(native_listing, ensure_ascii=False)
-    assert not (external / ".boxteam").exists()
+    assert not (external / ".bkyd").exists()
     assert registry_snapshot() == registered_before
 
     root = uri("files", "root", "src")
@@ -114,7 +114,7 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     assert first["truncated"] and first["next_cursor"]
     following = await navigate(source, root, "list", limit=1, cursor=first["next_cursor"])
     assert following["entries"][0]["uri"] != first["entries"][0]["uri"]
-    assert following["entries"][0]["uri"].startswith(f"boxteam://{target.gateway_id}/")
+    assert following["entries"][0]["uri"].startswith(f"backyard://{target.gateway_id}/")
     for address in (root, uri("skills", "navigation", scope="gateway")):
         limited = await source.client.post("/api/v1/resources/navigation", json={
             "uri": address, "operation": "list", "scan_limit": 1,
@@ -133,12 +133,12 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     credential = FederationCredentialStore(storage_path=hub.gateway_root / "credentials/federation.json").get("rgw_c3_c")
     for path in ("/api/v1/resources/navigation", canonical_path):
         rejected = await target.client.post(path, json={"uri": local_root, "operation": "list"}, headers={
-            "X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token,
+            "X-Local-Token": "", "X-Backyard-Federation-Token": credential.token,
         })
         assert rejected.status_code == 400, rejected.text
         assert rejected.json()["detail"] == "联邦资源导航必须通过原 read grant relay"
     entry = next(item for item in relayed["entries"] if item["uri"].endswith("%E8%81%94%E9%82%A6%20%E6%96%87%E4%BB%B6.v2.md"))
-    assert entry["uri"].startswith(f"boxteam://{target.gateway_id}/")
+    assert entry["uri"].startswith(f"backyard://{target.gateway_id}/")
     assert (await navigate(source, entry["uri"], "read"))["content"] == "跨 Gateway 正文 Ω\n"
     found = await navigate(source, root, "search", query="联邦", limit=1)
     assert len(found["entries"]) == 1 and found["truncated"]
@@ -180,9 +180,9 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
         assert str(target.workspace) not in response.text
         missing_codes.append(response.json()["detail"])
-    boxteam_file = uri("files", "root", ".boxteam", "workspace-identity.json")
-    assert json.loads((await navigate(source, boxteam_file, "read"))["content"])["workspace_id"] == target.workspace_id
-    assert _tracking_counts(target.workspace / ".boxteam") == before
+    backyard_file = uri("files", "root", ".bkyd", "workspace-identity.json")
+    assert json.loads((await navigate(source, backyard_file, "read"))["content"])["workspace_id"] == target.workspace_id
+    assert _tracking_counts(target.workspace / ".bkyd") == before
     assert not case.requests()
     assert {(peer, direction) for peer, direction in source.channels()} == {(hub.gateway_id, "inbound")}
     assert {(peer, direction) for peer, direction in target.channels()} == {(hub.gateway_id, "inbound")}
@@ -192,7 +192,7 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     })
     sibling_id = sibling.raise_for_status().json()["data"]["created_workspace_id"]
     remote_headers = {
-        TARGET_GATEWAY_ID_HEADER: target.gateway_id, "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c",
+        TARGET_GATEWAY_ID_HEADER: target.gateway_id, "X-Backyard-Gateway-Connection-Id": "rgw_c3_c",
     }
     # 远端登记由选定连接的管理入口更新，普通目录读取只消费当前投影。
     inventory = (await hub.client.get("/api/gateway/managed-workspaces",
@@ -215,7 +215,7 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     assert remote_rejected.status_code == 409, remote_rejected.text
     assert remote_rejected.json()["detail"]["code"] == "target_not_resolvable"
     assert (await navigate(target, native_root, "list"))["entries"] == [
-        {**entry, "uri": entry["uri"].replace(f"boxteam://{target.gateway_id}/", "boxteam://")}
+        {**entry, "uri": entry["uri"].replace(f"backyard://{target.gateway_id}/", "backyard://")}
         for entry in native_listing["entries"]
     ]
     assert await navigate(hub, native_uri, "list") == native_listing
@@ -239,7 +239,7 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
         tail_segments=("root", "src"), gateway_authority=target.gateway_id)
     file_uri, missing_uri = root + "/remote-model.txt", root + "/missing-remote.txt"
     session = await create_session(source.client, "模型远端文件导航")
-    before = _tracking_counts(target.workspace / ".boxteam")
+    before = _tracking_counts(target.workspace / ".bkyd")
     calls = await case.plan(source, session, [
         _tool("glob", {"path": root}, "call_remote_ls"),
         _tool("glob", {"path": root, "pattern": "remote-model.txt"}, "call_remote_glob"),
@@ -275,11 +275,11 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
     assert len(receipt.model_dump_json().encode()) <= 32768
     assert "SOURCE DECOY" not in json.dumps(tool_results) and "LOCAL FALLBACK" not in json.dumps(tool_results)
     assert (source.workspace / "src/remote-model.txt").read_text() == "SOURCE DECOY\n"
-    assert _tracking_counts(target.workspace / ".boxteam") == before
+    assert _tracking_counts(target.workspace / ".bkyd") == before
     wire = json.dumps(case.requests(), ensure_ascii=False)
     assert all(str(node.workspace) not in wire for node in nodes.values())
     (artifacts / "model-federated-files.json").write_text(json.dumps({"results": tool_results,
-        "target_tracking_before": before, "target_tracking_after": _tracking_counts(target.workspace / ".boxteam")},
+        "target_tracking_before": before, "target_tracking_after": _tracking_counts(target.workspace / ".bkyd")},
         ensure_ascii=False, indent=2) + "\n")
 
 
@@ -365,9 +365,9 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
     edits = [edit for event in events for edit in event["payload"].get("file_edits", [])]
     assert {edit["file_path"] for edit in edits} == {root + "/" + name for name in expected_names}
     from app.core.path_utils import get_session_path_resolver
-    session_path = get_session_path_resolver(source.workspace / ".boxteam/sessions").resolve_session_node(session)
+    session_path = get_session_path_resolver(source.workspace / ".bkyd/sessions").resolve_session_node(session)
     assert not (session_path / "changes").exists()
-    assert not (source.workspace / ".boxteam/cache/text_mutations").exists()
+    assert not (source.workspace / ".bkyd/cache/text_mutations").exists()
     await asyncio.to_thread(source.restart_backend)
     cold = await source.client.get("/api/v1/workspace/git/status")
     assert cold.status_code == 200 and expected <= {change["path"] for change in cold.json()["data"]["repositories"][0]["changes"]}, cold.text
@@ -448,15 +448,15 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
     assert response.status_code == 200, response.text
     assert not any(change["path"].rsplit("/", 1)[-1] in names for change in response.json()["data"]["repositories"][0]["changes"])
     from app.core.path_utils import get_session_path_resolver
-    session_path = get_session_path_resolver(source.workspace / ".boxteam/sessions").resolve_session_node(session)
+    session_path = get_session_path_resolver(source.workspace / ".bkyd/sessions").resolve_session_node(session)
     assert not (session_path / "changes").exists()
-    assert not (target.workspace / ".boxteam/cache/text_mutations").exists()
+    assert not (target.workspace / ".bkyd/cache/text_mutations").exists()
     wire = json.dumps(case.requests(), ensure_ascii=False)
     assert all(str(node.workspace) not in wire for node in nodes.values())
     credential = FederationCredentialStore(storage_path=nodes["a"].gateway_root / "credentials/federation.json").get("rgw_c3_c")
     for path in ("/api/v1/resources/text-mutations", f"/api/v1/workspaces/{target.workspace_id}/resources/text-mutations"):
         denied = await target.client.post(path, json={"create": {"target": root + "/bypass.txt", "content": "forbidden"}},
-            headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token})
+            headers={"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token})
         assert denied.status_code == 400, denied.text
         assert denied.json()["detail"] == "联邦文本修改必须通过独立 file_write grant relay"
     assert not (target.workspace / "src/bypass.txt").exists()
@@ -498,7 +498,7 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
 
 def _prepare_media_workspace(context, model_port, gateway_port):
     workspace = prepare_communication_workspace(context, model_port, gateway_port)
-    config_path = workspace / ".boxteam/workspace.jsonc"
+    config_path = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(config_path.read_text())
     for provider in config["settings"]["workspace"]["llm"]["providers"].values():
         profile_name = provider["config_ref"].removeprefix("#/profiles/")
@@ -556,7 +556,7 @@ async def test_model_attachment_uri_reads_media_through_original_owner(communica
                 {"content": "附件原件经原 owner 读取并完整投影给支持图像的 Provider。"},
             ])
         finally:
-            control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": "attachment-ready"})
+            control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": "attachment-ready"})
         await _completed(source.client, accepted.json()["data"]["job_id"])
     first_wire = json.dumps(case.request(calls[0])["messages"], ensure_ascii=False)
     assert "artifact-media-trigger" in first_wire and file_id in first_wire

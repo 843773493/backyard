@@ -6,7 +6,7 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`缺少 ${name}`); return value; };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH'), screenshot = required('BOXTEAM_BROWSER_SCREENSHOT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH'), screenshot = required('BACKYARD_BROWSER_SCREENSHOT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_agent_spec.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], discoveries: [], parses: [], reads: [], receipts: [], forbiddenWrites: [],
   boundary: '真实Gateway／托管Backend、正式Workbench；只准备普通AGENTS输入，不编译runtime、不预写来源registry／浏览器存储，不替换HTTP；model_stream仅供服务启动' };
@@ -23,8 +23,8 @@ try {
   page.on('pageerror', cause => result.pageErrors.push(String(cause)));
   page.on('request', request => {
     const path = new URL(request.url()).pathname, headers = request.headers(), method = request.method();
-    const observed = { phase: result.phase, path, method, gatewayId: headers['x-boxteam-target-gateway-id'],
-      workspaceId: headers['x-boxteam-workspace-id'], body: method === 'GET' ? undefined : request.postDataJSON() };
+    const observed = { phase: result.phase, path, method, gatewayId: headers['x-backyard-target-gateway-id'],
+      workspaceId: headers['x-backyard-workspace-id'], body: method === 'GET' ? undefined : request.postDataJSON() };
     if (path === '/api/v1/resources/agent-spec') result.discoveries.push(observed);
     if (path === '/api/gateway/resource-addresses/parse') result.parses.push(observed);
     if (path === '/api/v1/resources/navigation') result.reads.push(observed);
@@ -41,13 +41,13 @@ try {
         header: response.headers()['x-request-id'], request_id: body.request_id, data: body.data, detail: body.detail });
     })().catch(cause => responseErrors.push(String(cause))));
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = (path, owner, body) => page.evaluate(async ({ path, owner, body }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', body: body === undefined ? undefined : JSON.stringify(body),
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) } });
+        'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}) } });
     const payload = await response.json();
     if (!response.ok || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, status: response.status, payload }));
     return payload.data;
@@ -57,7 +57,7 @@ try {
   const a = registered.active_workspace;
   expect(a.gateway_id).toBe(health.gateway_id); expect((await api('/api/v1/workspace', a)).workspace_id).toBe(a.workspace_id);
   await phase('prepare');
-  const managed = await api('/api/gateway/managed-workspaces', undefined, { root_path: required('BOXTEAM_SOURCE_OTHER_WORKSPACE'), name: 'Resource B' });
+  const managed = await api('/api/gateway/managed-workspaces', undefined, { root_path: required('BACKYARD_SOURCE_OTHER_WORKSPACE'), name: 'Resource B' });
   const b = managed.items.find(item => item.name === 'Resource B'); expect(b?.workspace_id).toBeTruthy();
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
@@ -80,8 +80,8 @@ try {
     await expect(item).toHaveClass(/(?:^|\s)focused(?:\s|$)/);
   };
   const show = async owner => {
-    if (owner) await command('boxteam.quickAccess.resources', camelOwner(owner));
-    else await command('boxteam.quickAccess.resources');
+    if (owner) await command('backyard.quickAccess.resources', camelOwner(owner));
+    else await command('backyard.quickAccess.resources');
     await expect(input).toHaveValue('resource ');
     await focusCandidate(owner ?? b);
   };
@@ -136,7 +136,7 @@ try {
   await page.screenshot({ path: join(dirname(screenshot), 'source-isolation.png'), fullPage: false });
   await command('workbench.action.closeAllEditors');
   await phase('deleted-source'); await show(b);
-  await unlink(join(required('BOXTEAM_SOURCE_OTHER_WORKSPACE'), 'AGENTS.md'));
+  await unlink(join(required('BACKYARD_SOURCE_OTHER_WORKSPACE'), 'AGENTS.md'));
   const countBefore = await groups.count(); await input.focus(); await page.keyboard.press('Alt+Enter');
   await expect.poll(() => result.receipts.some(item => item.phase === result.phase && item.path === '/api/v1/resources/navigation' && item.status === 404)).toBe(true);
   expect(result.receipts.find(item => item.phase === result.phase && item.path === '/api/v1/resources/navigation')).toMatchObject({
@@ -145,7 +145,7 @@ try {
   expect(currentReads()).toHaveLength(1);
   await expect(page.locator('.notification-list-item-message').filter({ hasText: '资源不存在' })).toBeVisible();
   await expect(groups).toHaveCount(countBefore); await expect(page.locator('.tab').filter({ hasText: 'AGENTS.md' })).toHaveCount(0);
-  await command('boxteam.quickAccess.resources', camelOwner(b));
+  await command('backyard.quickAccess.resources', camelOwner(b));
   await expect(quick).toContainText('AGENTS 来源不可用'); await page.keyboard.press('Escape'); result.deletedSource = true;
   await Promise.all(pending); expect(responseErrors).toEqual([]);
   expect(result.receipts.every(item => item.header && item.header === item.request_id)).toBe(true);

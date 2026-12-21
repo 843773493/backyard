@@ -11,7 +11,7 @@ export function transformFileDialog(root, path, source, replaceOnce) {
     let contents = replaceOnce(source, `\t\t} catch (error) {
 
 \t\t\t// Specially handle file not found case as file operation result`, `\t\t} catch (error) {
-      if (resource.scheme === 'boxteam-file') throw ensureFileSystemProviderError(error);
+      if (resource.scheme === 'backyard-file') throw ensureFileSystemProviderError(error);
 
 \t\t\t// Specially handle file not found case as file operation result`);
     // 只有查找本身缺失才能作为新文件候选；readdir 的 404 保留原 provider 错误。
@@ -21,7 +21,7 @@ export function transformFileDialog(root, path, source, replaceOnce) {
     try {
       stat = await provider.stat(resource);
     } catch (error) {
-      if (resource.scheme === 'boxteam-file' && toFileSystemProviderErrorCode(error) === FileSystemProviderErrorCode.FileNotFound) {
+      if (resource.scheme === 'backyard-file' && toFileSystemProviderErrorCode(error) === FileSystemProviderErrorCode.FileNotFound) {
         throw Object.assign(new FileOperationError(error.message, FileOperationResult.FILE_NOT_FOUND), { cause: error });
       }
       throw error;
@@ -30,13 +30,13 @@ export function transformFileDialog(root, path, source, replaceOnce) {
 \t\tlet trie:`);
     contents = replaceOnce(contents, `\t\t\t\t\t} catch (error) {
 \t\t\t\t\t\tthis.logService.trace(error);`, `\t\t\t\t\t} catch (error) {
-            if (resource.scheme === 'boxteam-file') throw error;
+            if (resource.scheme === 'backyard-file') throw error;
 \t\t\t\t\t\tthis.logService.trace(error);`);
     return replaceOnce(contents, `\t\t\t} catch (error) {
 \t\t\t\tthis.logService.trace(error);
 
 \t\t\t\tfileStat.children = [];`, `\t\t\t} catch (error) {
-        if (resource.scheme === 'boxteam-file') throw error;
+        if (resource.scheme === 'backyard-file') throw error;
 \t\t\t\tthis.logService.trace(error);
 
 \t\t\t\tfileStat.children = [];`);
@@ -63,7 +63,7 @@ export function transformFileDialog(root, path, source, replaceOnce) {
     return Array.isArray(result) ? result[0] : result;`);
   contents = replaceOnce(contents, `\t\t\t} catch (e) {
 \t\t\t\t// The file or folder doesn't exist`, `\t\t\t} catch (e) {
-        if (this.scheme === 'boxteam-file' && toFileSystemProviderErrorCode(e) !== FileSystemProviderErrorCode.FileNotFound) throw e;
+        if (this.scheme === 'backyard-file' && toFileSystemProviderErrorCode(e) !== FileSystemProviderErrorCode.FileNotFound) throw e;
 \t\t\t\t// The file or folder doesn't exist`);
   contents = replaceOnce(contents, 'return new Promise<URI[] | URI | undefined>((resolve) => {', 'return new Promise<URI[] | URI | undefined>((resolve, reject) => {');
   contents = replaceOnce(contents, '\t\t\tlet isResolving: number = 0;', '\t\t\tlet settled = false;\n      let isHandingOff = false;');
@@ -140,7 +140,7 @@ export function transformFileDialog(root, path, source, replaceOnce) {
 \tprivate async handleValueChange`);
   contents = replaceOnce(contents, `\t\t} catch {
 \t\t\t// Since any text can be entered`, `\t\t} catch (error) {
-      if (this.scheme === 'boxteam-file') this.onDidErrorEmitter.fire(error);
+      if (this.scheme === 'backyard-file') this.onDidErrorEmitter.fire(error);
 \t\t\t// Since any text can be entered`);
   contents = replaceOnce(contents, '\tprivate async handleValueChange(value: string) {', '\tprivate async handleValueChange(value: string) {\n    if (this._store.isDisposed) return;');
   contents = replaceOnce(contents, '\t\t\t\t\t\tupdated = await this.tryUpdateItems(value, filePickBoxUri);', '\t\t\t\t\t\tupdated = await this.tryUpdateItems(value, filePickBoxUri);\n            if (this._store.isDisposed || this.filePickBox.value !== value) return;');
@@ -151,17 +151,17 @@ export function transformFileDialog(root, path, source, replaceOnce) {
   contents = replaceOnce(contents, `\t\t\t\t} catch (e) {
 \t\t\t\t\t// do nothing`, `\t\t\t\t} catch (e) {
           if (this._store.isDisposed || this.filePickBox.value !== value) return UpdateResult.NotUpdated;
-          if (this.scheme === 'boxteam-file' && toFileSystemProviderErrorCode(e) !== FileSystemProviderErrorCode.FileNotFound) throw e;
+          if (this.scheme === 'backyard-file' && toFileSystemProviderErrorCode(e) !== FileSystemProviderErrorCode.FileNotFound) throw e;
 \t\t\t\t\t// do nothing`);
   contents = replaceOnce(contents, `\t\t\t\t\t\t} catch (e) {
 \t\t\t\t\t\t\t// do nothing`, `\t\t\t\t\t\t} catch (e) {
               if (this._store.isDisposed || this.filePickBox.value !== value) return UpdateResult.NotUpdated;
-              if (this.scheme === 'boxteam-file' && toFileSystemProviderErrorCode(e) !== FileSystemProviderErrorCode.FileNotFound) throw e;
+              if (this.scheme === 'backyard-file' && toFileSystemProviderErrorCode(e) !== FileSystemProviderErrorCode.FileNotFound) throw e;
 \t\t\t\t\t\t\t// do nothing`);
   contents = replaceOnce(contents, '\t\t\t\tif (stat?.isDirectory', '\t\t\t\tif (this._store.isDisposed || this.filePickBox.value !== value) return UpdateResult.NotUpdated;\n\t\t\t\tif (stat?.isDirectory');
   contents = replaceOnce(contents, '\t\t\t\t\t\tif (statWithoutTrailing?.isDirectory)', '\t\t\t\t\t\tif (this._store.isDisposed || this.filePickBox.value !== value) return UpdateResult.NotUpdated;\n\t\t\t\t\t\tif (statWithoutTrailing?.isDirectory)');
   contents = replaceOnce(contents, `\t\tconst statDirname = parentResult.status === 'fulfilled' ? parentResult.value : undefined;`, `    if (this._store.isDisposed) return false;
-    if (this.scheme === 'boxteam-file' && targetResult.status === 'rejected') {
+    if (this.scheme === 'backyard-file' && targetResult.status === 'rejected') {
       if (toFileSystemProviderErrorCode(targetResult.reason) !== FileSystemProviderErrorCode.FileNotFound) throw targetResult.reason;
       if (parentResult.status === 'rejected' && toFileSystemProviderErrorCode(parentResult.reason) !== FileSystemProviderErrorCode.FileNotFound) throw parentResult.reason;
     }
@@ -191,7 +191,7 @@ export function transformFileDialog(root, path, source, replaceOnce) {
   contents = replaceOnce(contents, '\t\tlet candidate = uri;\n\t\twhile (true) {', '\t\tlet candidate = uri;\n\t\twhile (true) {\n      if (this._store.isDisposed) return false;');
   contents = replaceOnce(contents, `\t\t\t\tif (toFileSystemProviderErrorCode(e instanceof Error ? e : undefined) !== FileSystemProviderErrorCode.FileNotFound) {
 \t\t\t\t\treturn false;`, `\t\t\t\tif (toFileSystemProviderErrorCode(e instanceof Error ? e : undefined) !== FileSystemProviderErrorCode.FileNotFound) {
-          if (this.scheme === 'boxteam-file') throw e;
+          if (this.scheme === 'backyard-file') throw e;
 \t\t\t\t\treturn false;`);
   // 接受验证可能在关闭后才返回；继续沿 busy setter 消费原取消生命周期。
   const acceptStart = '\tprivate async onDidAccept(): Promise<URI | URI[] | undefined> {';
@@ -204,7 +204,7 @@ export function transformFileDialog(root, path, source, replaceOnce) {
   let update = replaceOnce(originalUpdate, `\t\t\t} catch (e) {
 \t\t\t\t// The file/directory doesn't exist`, `\t\t\t} catch (e) {
         if (token.isCancellationRequested || this._store.isDisposed) return false;
-        if (this.scheme === 'boxteam-file' && !(e instanceof FileOperationError && e.fileOperationResult === FileOperationResult.FILE_NOT_FOUND)) throw e;
+        if (this.scheme === 'backyard-file' && !(e instanceof FileOperationError && e.fileOperationResult === FileOperationResult.FILE_NOT_FOUND)) throw e;
 \t\t\t\t// The file/directory doesn't exist`);
   update = replaceOnce(update, `${updateStart}\n`, `${updateStart}\n    if (this._store.isDisposed) return false;\n`);
   update = replaceOnce(update, `\t\t\tconst newValue =`, `      if (token.isCancellationRequested || this._store.isDisposed) return false;
@@ -235,7 +235,7 @@ export function transformFileDialog(root, path, source, replaceOnce) {
 	}
 
 	private async createBackItem(currFolder: URI): Promise<FileQuickPickItem | undefined> {
-		if (currFolder.scheme === 'boxteam-file' && currFolder.path.replace(/\\/$/, '').split('/').length === 3) return undefined;`);
+		if (currFolder.scheme === 'backyard-file' && currFolder.path.replace(/\\/$/, '').split('/').length === 3) return undefined;`);
   for (const [method, resource] of [
     ['stat', 'valueUri'], ['stat', 'inputUriDirname'], ['stat', 'resources.dirname(uri)'], ['stat', 'uri'],
     ['stat', 'parent'], ['createFolder', 'uri'], ['resolve', 'newFolder'], ['resolve', 'currentFolder'], ['exists', 'parentFolder'],
@@ -249,7 +249,7 @@ export function transformFileDialog(root, path, source, replaceOnce) {
 \t\t\t// ignore
 \t\t\tconsole.log(e);`, `\t\t} catch (e) {
       if (token.isCancellationRequested || this._store.isDisposed) return [];
-      if (this.scheme === 'boxteam-file' && !(e instanceof FileOperationError && e.fileOperationResult === FileOperationResult.FILE_NOT_FOUND)) throw e;
+      if (this.scheme === 'backyard-file' && !(e instanceof FileOperationError && e.fileOperationResult === FileOperationResult.FILE_NOT_FOUND)) throw e;
 \t\t\t// ignore
 \t\t\tconsole.log(e);`);
   // 每次公共入口创建的原 owner 在同一 finally 释放，包括尚未创建 picker 的失败。

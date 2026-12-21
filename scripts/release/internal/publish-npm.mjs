@@ -62,7 +62,7 @@ export async function publishNpmRelease({ launcher, records, edition, version })
     const components = await Promise.all(record.component_tarballs.map(async archive => ({
       archive, ...await packageMetadata(archive),
     })));
-    const runtimeDependencies = Object.entries(platform.dependencies ?? {}).filter(([name]) => name.startsWith("@boxteam/"));
+    const runtimeDependencies = Object.entries(platform.dependencies ?? {}).filter(([name]) => name.startsWith("@backyard/"));
     if (platform.version !== version || !components.length || runtimeDependencies.length !== components.length ||
         new Set(components.map(component => component.name)).size !== components.length ||
         components.some(component => !component.name.startsWith(platform.name + "-") ||

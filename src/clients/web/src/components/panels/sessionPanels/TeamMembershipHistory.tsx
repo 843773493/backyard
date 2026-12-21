@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { listTeamMembershipChanges } from "../../../api/session/teams";
-import type { TeamThreadDTO } from "../../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { TeamThreadDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public";
 import { formatDateTime } from "../../../utils/format";
 import { errorMessage } from "../../../utils/errorMessage";
 import TooltipButton from "../../overlays/TooltipButton";

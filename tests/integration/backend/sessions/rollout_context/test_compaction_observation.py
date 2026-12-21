@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.messages import AIMessage, AIMessageChunk
 
 from app.agents.providers.request_budget import estimate_wire_input

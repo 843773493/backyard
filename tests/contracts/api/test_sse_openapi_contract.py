@@ -13,10 +13,10 @@ def test_sse_endpoints_publish_event_contracts() -> None:
     task_response = paths["/api/v1/workspaces/{workspace_id}/persistent-tasks/events"]["get"]["responses"]["200"]
     assert task_response["x-realtime-events"] == {
         "changed": {"$ref": "#/components/schemas/PersistentTaskChangedDTO",
-                    "x-protobuf-message": "boxteam.workspace.v2.PersistentTaskChangedDTO"},
-        "error": {"$ref": "#/components/schemas/SseErrorDTO", "x-protobuf-message": "boxteam.workspace.v2.SseError"},
+                    "x-protobuf-message": "backyard.workspace.v2.PersistentTaskChangedDTO"},
+        "error": {"$ref": "#/components/schemas/SseErrorDTO", "x-protobuf-message": "backyard.workspace.v2.SseError"},
         "snapshot": {"$ref": "#/components/schemas/PersistentTaskListDTO",
-                     "x-protobuf-message": "boxteam.workspace.v2.PersistentTaskListDTO"},
+                     "x-protobuf-message": "backyard.workspace.v2.PersistentTaskListDTO"},
     }
     assert set(task_response["content"]) == {"application/x-ndjson"}
 
@@ -26,15 +26,15 @@ def test_sse_endpoints_publish_event_contracts() -> None:
     assert workspace_response["x-realtime-events"] == {
         "changes": {
             "$ref": "#/components/schemas/WorkspaceFileChangeBatchDTO",
-            "x-protobuf-message": "boxteam.workspace.v2.WorkspaceFileChangeBatch",
+            "x-protobuf-message": "backyard.workspace.v2.WorkspaceFileChangeBatch",
         },
         "error": {
             "$ref": "#/components/schemas/SseErrorDTO",
-            "x-protobuf-message": "boxteam.workspace.v2.SseError",
+            "x-protobuf-message": "backyard.workspace.v2.SseError",
         },
         "ready": {
             "$ref": "#/components/schemas/WorkspaceFileChangeBatchDTO",
-            "x-protobuf-message": "boxteam.workspace.v2.WorkspaceFileChangeBatch",
+            "x-protobuf-message": "backyard.workspace.v2.WorkspaceFileChangeBatch",
         },
     }
     assert "application/x-ndjson" in workspace_response["content"]
@@ -46,13 +46,13 @@ def test_sse_endpoints_publish_event_contracts() -> None:
     assert trace_response["x-realtime-events"] == {
         "trace": {
             "$ref": "#/components/schemas/TraceEventDTO",
-            "x-protobuf-message": "boxteam.workspace.v2.TraceEvent",
+            "x-protobuf-message": "backyard.workspace.v2.TraceEvent",
         }
     }
     assert set(trace_response["content"]) == {"application/x-ndjson"}
 
     tool_response = paths["/api/v1/workspaces/{workspace_id}/tools/tests/{run_id}/events"]["get"]["responses"]["200"]
-    tool_run = {"$ref": "#/components/schemas/ToolTestRunDTO", "x-protobuf-message": "boxteam.workspace.v2.ToolTestRunDTO"}
+    tool_run = {"$ref": "#/components/schemas/ToolTestRunDTO", "x-protobuf-message": "backyard.workspace.v2.ToolTestRunDTO"}
     assert tool_response["x-sse-events"] == {
         "ready": tool_run, "progress": tool_run, "unconfirmed": {"$ref": "#/components/schemas/ToolTestUnconfirmedDTO"},
     }

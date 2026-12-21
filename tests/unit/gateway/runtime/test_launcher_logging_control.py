@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging import RuntimeLoggingApply, RuntimeLoggingConflictError
+from backyard_plugin_sdk.logging import RuntimeLoggingApply, RuntimeLoggingConflictError
 
 from app.gateway.runtime.logging_control import RuntimeLoggingProcessControl
 from tests.harness.python.run_context import TestRunContext
@@ -33,8 +33,8 @@ import { pathToFileURL } from 'node:url';
 const [root, home] = process.argv.slice(2);
 const { createGatewaySupervisorControl, gatewaySupervisorControlAddress } = await import(
   pathToFileURL(path.join(root, 'packages/launcher/src/gateway/control-channel.mjs')));
-const { runtimeLoggingControl } = await import('@boxteam/plugin-sdk/control');
-const { createRuntimeLogger, loadRuntimeLogContract } = await import('@boxteam/plugin-sdk/logging');
+const { runtimeLoggingControl } = await import('@backyard/plugin-sdk/control');
+const { createRuntimeLogger, loadRuntimeLogContract } = await import('@backyard/plugin-sdk/logging');
 const contract = loadRuntimeLogContract();
 const logger = createRuntimeLogger('launcher', 'control-fixture', process.stderr, contract);
 const address = gatewaySupervisorControlAddress(home);
@@ -51,7 +51,7 @@ process.stdin.once('end', async () => { await control.close(); });
 """, encoding="utf-8")
     with (context.artifacts_dir / "launcher.stderr.raw").open("wb") as stderr:
         process = await asyncio.create_subprocess_exec(
-            "node", str(script), str(context.project_root), str(context.boxteam_home_for_node(request.node.nodeid)),
+            "node", str(script), str(context.project_root), str(context.backyard_home_for_node(request.node.nodeid)),
             cwd=context.workspace_root, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=stderr,
         )
         try:

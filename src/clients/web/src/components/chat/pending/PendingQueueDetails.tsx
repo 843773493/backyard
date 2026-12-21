@@ -13,7 +13,7 @@ import AnchoredOverlay from "../../overlays/AnchoredOverlay";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import PendingAttachmentBadge from "./PendingAttachmentBadge";
 
-const QUEUE_DRAG_TYPE = "application/x-boxteam-pending-message";
+const QUEUE_DRAG_TYPE = "application/x-backyard-pending-message";
 const DELIVERY_HINTS = {
   after_execution: "composer.actions.sendHint.after_execution",
   after_execution_interrupt: "composer.execution.passiveDeliveryHint",

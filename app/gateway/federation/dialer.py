@@ -81,7 +81,7 @@ async def dial_spoke_channel(
         raise FederationError(FEDERATION_CHANNEL_CLOSED, "channel epoch 必须为正")
     url = channel_websocket_url(request.gateway_url)
     private_key = load_or_create_signing_key(gateway_root)
-    headers = {"X-BoxTeam-Federation-Token": request.credential_token}
+    headers = {"X-Backyard-Federation-Token": request.credential_token}
     connection = await connect(url, additional_headers=headers, proxy=None)
     try:
         await connection.send(

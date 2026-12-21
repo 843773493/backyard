@@ -216,7 +216,7 @@ class ResourceProvenance:
     """随 context/activation 封存的资源来源事实；不含任何 locator 字段。
 
     路径隐藏由构造保证：identity 字段拒绝路径/URI/credential 形态，
-    display_uri 经 grammar 校验只可能是 boxteam:// 逻辑地址。
+    display_uri 经 grammar 校验只可能是 backyard:// 逻辑地址。
     """
 
     display_uri: str

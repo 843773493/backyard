@@ -107,7 +107,7 @@ async def test_session_stop_revokes_only_its_shared_resource_connections(
                     "workspace_id": service["workspace_id"], "package_version": service["package_version"],
                     "token": get_gateway_local_token(), "target_gateway_id": service["gateway_id"],
                 })
-                gateway = os.environ["BOXTEAM_GATEWAY_URL"].replace("http://", "ws://", 1)
+                gateway = os.environ["BACKYARD_GATEWAY_URL"].replace("http://", "ws://", 1)
                 url = (f"{gateway}/api/gateway/service-plugins/{service['package_id']}/{service['plugin_id']}"
                        f"/instances/{service['instance_id']}/services/socket/{kind}?{query}")
                 socket = await sockets.enter_async_context(connect(url, proxy=None))
@@ -240,7 +240,7 @@ async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original
             external = await owner._transport.get_resource(rid)
             assert external["status"] == "deleted" and external["reconciliation_status"] == "verified"
             assert external["transport_owner_revision"] == 2
-            stored = json.loads((root / f".boxteam/{kind}-manager/{kind}s.json").read_text())
+            stored = json.loads((root / f".bkyd/{kind}-manager/{kind}s.json").read_text())
             persisted = {item[f"{kind}_id"]: item for item in stored[f"{kind}s"]}
             assert set(persisted) == {rid, peer}
             assert all(item["status"] == "deleted" and item["reconciliation_status"] == "verified"

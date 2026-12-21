@@ -119,7 +119,7 @@ async def test_http_search_locate_rejects_deleted_and_other_session(catalog, req
 
     owner, other, path = http_log_record
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=request_log_http), base_url="http://test",
-        headers={"X-Request-ID": "log-search-http", "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": "log-search-http", "X-Backyard-Gateway-Id": GATEWAY}) as client:
         response = await client.post("/api/v1/search", json={"workspace_id": catalog.workspace_id,
             "category": "llm_request", "operation": "content", "match_mode": "literal", "query": "位置😀"})
         assert response.status_code == 200, response.text
@@ -163,7 +163,7 @@ async def test_http_cursor_rejections_keep_original_owner_and_machine_reason(
     request = {"workspace_id": catalog.workspace_id, "category": "llm_request", "operation": "content",
                "match_mode": "literal", "query": "cursor😀", "limit": 1}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=request_log_http), base_url="http://test",
-        headers={"X-Request-ID": "log-cursor-http", "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": "log-cursor-http", "X-Backyard-Gateway-Id": GATEWAY}) as client:
         first = await client.post("/api/v1/search", json=request)
         assert first.status_code == 200, first.text
         cursor = first.json()["data"]["llm_requests"]["cursor"]

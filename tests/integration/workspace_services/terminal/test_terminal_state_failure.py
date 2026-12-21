@@ -65,7 +65,7 @@ def test_state_write_failure_keeps_native_details_in_logs_and_allows_explicit_re
     })
     assert created.status_code == 200, created.text
     assert created.json()["data"]["status"] == "running"
-    state_file = run.workspace_root / ".boxteam/terminal-manager/terminals.sqlite"
+    state_file = run.workspace_root / ".bkyd/terminal-manager/terminals.sqlite"
     original = read_terminal_state(state_file)
     payload = {"cols": 101, "rows": 31}
     with sqlite3.connect(state_file) as connection:

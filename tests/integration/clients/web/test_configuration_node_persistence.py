@@ -36,7 +36,7 @@ from tests.support.processes.gateway import (
 
 @pytest.fixture
 def node_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_NODE_PERSISTENCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_NODE_PERSISTENCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file()
     return assets
@@ -81,7 +81,7 @@ async def test_configuration_nodes_survive_restart_without_changing_shared_origi
     gateway_url = f"http://127.0.0.1:{gateway_port}"
     business.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
     source.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "配置节点验收需要 Chromium"
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
@@ -90,8 +90,8 @@ async def test_configuration_nodes_survive_restart_without_changing_shared_origi
 
     def start_gateway():
         return start_gateway_process(workspace_root=workspace, default_backend_url=None, port=gateway_port,
-            boxteam_home=home, artifacts_dir=context.artifacts_dir / "gateway",
-            extra_env={"BOXTEAM_WEB_ASSETS": str(node_web_assets), "BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port),
+            backyard_home=home, artifacts_dir=context.artifacts_dir / "gateway",
+            extra_env={"BACKYARD_WEB_ASSETS": str(node_web_assets), "BACKYARD_DEFAULT_BACKEND_PORT": str(backend_port),
                 "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
 
     gateway = await asyncio.to_thread(start_gateway)
@@ -110,7 +110,7 @@ async def test_configuration_nodes_survive_restart_without_changing_shared_origi
                 completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                     capture_output=True, text=True, check=False, timeout=195,
                     env=os.environ | temporary | {"PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                        "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir), "BOXTEAM_NODE_FIXTURE": json.dumps(fixture | {"phase": phase})})
+                        "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir), "BACKYARD_NODE_FIXTURE": json.dumps(fixture | {"phase": phase})})
             (context.artifacts_dir / f"{phase}.stdout.raw").write_text(completed.stdout, encoding="utf-8")
             (context.artifacts_dir / f"{phase}.stderr.raw").write_text(completed.stderr, encoding="utf-8")
             (context.artifacts_dir / f"{phase}-process.json").write_text(json.dumps({

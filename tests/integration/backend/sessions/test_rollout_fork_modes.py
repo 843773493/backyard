@@ -26,7 +26,7 @@ from xml.etree.ElementTree import fromstring
 import httpx
 import portalocker
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -388,10 +388,10 @@ def production_fork_container(request: pytest.FixtureRequest,
         (Path.cwd() / "configs/tests/workspace/default.jsonc").read_text(encoding="utf-8"),
     ))
     clear_test_provider_api_keys(config, endpoint="http://127.0.0.1:1/v1")
-    (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
+    (workspace / ".bkyd/workspace.jsonc").write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
     container = _build_owned_container(workspace, monkeypatch, request)
     fork_deadlines = ForkDeadlineRegistry(context.artifacts_dir)
     original_fork = SessionContextForkService.fork
@@ -1097,12 +1097,12 @@ async def remote_fork_target(
         workspace_root=production_fork_container.workspace_root / "fork-recovery-target",
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
-    shutil.rmtree(workspace / ".boxteam")
+    shutil.rmtree(workspace / ".bkyd")
     workspace_id = (bind_workspace_id(workspace, production_fork_container.workspace_id)
                     if getattr(request, "param", False) else load_or_create_workspace_id(workspace))
     shutil.copyfile(
-        production_fork_container.workspace_root / ".boxteam/workspace.jsonc",
-        workspace / ".boxteam/workspace.jsonc",
+        production_fork_container.workspace_root / ".bkyd/workspace.jsonc",
+        workspace / ".bkyd/workspace.jsonc",
     )
     async with AsyncExitStack() as cleanup:
         registry = WorkspaceContainerRegistry(
@@ -2829,7 +2829,7 @@ async def test_successor_fork_keeps_original_a_and_b_history_after_both_sources_
         registry = ResourceRegistry()
         registry.publish(ResourceSnapshot(
             resource_id=f"skill:successor-{key}", resource_kind="skills", facet="activation",
-            display_uri=f"boxteam://workspace/test/resources/skills/successor-{key}/SKILL.md",
+            display_uri=f"backyard://workspace/test/resources/skills/successor-{key}/SKILL.md",
             revision=sha256_jcs(resource_payload), payload=resource_payload,
             source_lineage=((f"successor-{key}", f"successor-{key}-revision"),), generation=1,
         ))
@@ -4523,8 +4523,8 @@ async def test_compaction_fork_keeps_only_required_body_backing(
     )
     async with main.lifespan(main.app) as lifespan, httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://workspace",
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": production_fork_container.workspace_id,
-                 "X-BoxTeam-Gateway-Id": get_current_gateway_id(), "X-Request-ID": "compaction-target-context"},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": production_fork_container.workspace_id,
+                 "X-Backyard-Gateway-Id": get_current_gateway_id(), "X-Request-ID": "compaction-target-context"},
     ) as client:
         await lifespan["after_http_startup"]()
         response = await client.post("/api/v1/context/read", json={
@@ -5051,7 +5051,7 @@ async def test_production_http_pinned_fork_and_preflight_have_exact_side_effects
     catalog = context.sessions.path_resolver.catalog_store
     async with main.lifespan(main.app) as _main_lifespan_state, httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://workspace",
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": context.sessions.workspace_id, "X-BoxTeam-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84", "X-Request-ID": "fork-http-proof"},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": context.sessions.workspace_id, "X-Backyard-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84", "X-Request-ID": "fork-http-proof"},
     ) as client:
         await _main_lifespan_state["after_http_startup"]()
         before = (await context.sessions.list(limit=100)).total
@@ -5720,7 +5720,7 @@ async def test_main_fork_conflicting_capture_is_preserved_before_abort(
     attachment_catalog_path = production_fork_container.attachment_blob_store._catalog.database_path
     source_node = _main_thread_node(context, source.session_id)
     assert len(claims) == 1
-    with sqlite3.connect(context.workspace / ".boxteam/navigation/session-catalog.sqlite") as connection:
+    with sqlite3.connect(context.workspace / ".bkyd/navigation/session-catalog.sqlite") as connection:
         if fault == "operation_id":
             connection.execute("UPDATE fork_source_captures SET copy_operation_id=? WHERE creation_key=?", (key + "-foreign", key))
         elif fault == "target_session":
@@ -5946,7 +5946,7 @@ async def test_remote_source_intent_rejects_response_rebinding_before_creation(
             elif fault.startswith("missing_"):
                 del intent[fault.removeprefix("missing_")]
             elif fault == "malformed_source_uri":
-                intent["source_uri"] = "boxteam://invalid"
+                intent["source_uri"] = "backyard://invalid"
             elif fault == "bad_source_point":
                 intent["source_point"] = {"source_view_id": request.source_view_id}
             elif fault == "bad_source_point_type":
@@ -7666,7 +7666,7 @@ async def test_fork_startup_rejects_corrupted_capture_proof(
             pytest.fail("损坏 capture proof 不得让 startup ready")
     assert type(recovery_error.value) is RuntimeError
     if creation_kind == "new_session_main":
-        with sqlite3.connect(context.workspace / ".boxteam/navigation/session-catalog.sqlite") as connection:
+        with sqlite3.connect(context.workspace / ".bkyd/navigation/session-catalog.sqlite") as connection:
             assert connection.execute(
                 "SELECT state FROM session_creation_records WHERE session_creation_idempotency_key=?", (key,),
             ).fetchone()[0] != "published"
@@ -8016,7 +8016,7 @@ async def test_completed_turn_fork_excludes_later_internal_input_header(
         ).fetchall()
         assert headers[0][1] == headers[1][1]
         assert headers[0][2] < headers[1][2]
-        assert json.loads(headers[1][3])["boxteam_execution_binding"]["execution_id"] == internal.execution_id
+        assert json.loads(headers[1][3])["backyard_execution_binding"]["execution_id"] == internal.execution_id
     request = await _fork_request(context, source.session_id, mode=mode, creation_kind="new_session_main")
     result = await context.forks.fork(request)
     target = result.session
@@ -8037,7 +8037,7 @@ async def test_completed_turn_fork_excludes_later_internal_input_header(
     assert restored.checkpoint["channel_versions"] == completed.checkpoint["channel_versions"]
     assert restored.checkpoint["versions_seen"] == completed.checkpoint["versions_seen"]
     assert restored.checkpoint["pending_sends"] == completed.checkpoint["pending_sends"]
-    assert "boxteam_execution_binding" not in restored.metadata
+    assert "backyard_execution_binding" not in restored.metadata
     historical = await _get_tuple(context, target.session_id, checkpoint_id="cp-retry-final")
     assert historical is not None
     assert historical.checkpoint == completed.checkpoint
@@ -8442,7 +8442,7 @@ def _fork_intent_state(context: ForkIntegrationContext) -> tuple[object, ...]:
     with context.sessions.path_resolver.catalog_store.read_transaction() as connection:
         rows = tuple(tuple(tuple(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY rowid"))
                      for table in ("session_creation_records", "fork_retention_claims", "nodes", "catalog_metadata"))
-    root = context.workspace / ".boxteam"
+    root = context.workspace / ".bkyd"
     entries = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
@@ -8799,8 +8799,8 @@ async def test_http_live_fork_serializes_complete_owner_and_partial_failure_with
     )
     async with main.lifespan(main.app) as _main_lifespan_state, httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://workspace",
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": source.workspace_id,
-                 "X-BoxTeam-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84", "X-Request-ID": "live-fork-wire"},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": source.workspace_id,
+                 "X-Backyard-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84", "X-Request-ID": "live-fork-wire"},
     ) as client:
         await _main_lifespan_state["after_http_startup"]()
         point = await client.get(f"/api/v1/sessions/{source.session_id}/fork-source-point", params={"mode": "last_completed_turn_fork"})
@@ -8866,8 +8866,8 @@ async def test_http_live_fork_retries_task_copy_after_publication_and_attachment
     fork_path = f"/api/v1/sessions/{source.session_id}/fork-context"
     async with main.lifespan(main.app) as lifespan, httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://workspace",
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": source.workspace_id,
-                 "X-BoxTeam-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": source.workspace_id,
+                 "X-Backyard-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"},
     ) as client:
         await lifespan["after_http_startup"]()
         created = await client.post(task_path, json={
@@ -9261,8 +9261,8 @@ async def test_http_fork_reply_preserves_committed_copy_across_target_delete(
 
     async with main.lifespan(main.app) as _main_lifespan_state, httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://workspace",
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": context.sessions.workspace_id,
-                 "X-BoxTeam-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84", "X-Request-ID": "copy-delete-order"},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": context.sessions.workspace_id,
+                 "X-Backyard-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84", "X-Request-ID": "copy-delete-order"},
     ) as client:
         await _main_lifespan_state["after_http_startup"]()
         if replay:
@@ -9303,7 +9303,7 @@ async def test_http_fork_reply_preserves_committed_copy_across_target_delete(
         source_content = await client.get(
             f"/api/v1/sessions/{source.session_id}/attachments/content",
             params={"file_id": expected_resources[0]["resource_uri"], "variant": "original"},
-            headers={"X-BoxTeam-Gateway-Id": source_gateway},
+            headers={"X-Backyard-Gateway-Id": source_gateway},
         )
         assert source_content.status_code == 200 and source_content.content == body
         assert "sha256:" + hashlib.sha256(source_content.content).hexdigest() == digest
@@ -9458,8 +9458,8 @@ async def test_http_published_fork_without_attachment_claim_rejects_deleting_tar
 
     async with main.lifespan(main.app) as _main_lifespan_state, httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://workspace",
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": context.sessions.workspace_id,
-                 "X-BoxTeam-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84", "X-Request-ID": "unclaimed-copy-delete"},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": context.sessions.workspace_id,
+                 "X-Backyard-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84", "X-Request-ID": "unclaimed-copy-delete"},
     ) as client:
         await _main_lifespan_state["after_http_startup"]()
         if resource_case == "unavailable":
@@ -10083,7 +10083,7 @@ async def test_fork_of_imported_internal_lineage_uses_local_committed_proof(
     registry = ResourceRegistry()
     registry.publish(ResourceSnapshot(
         resource_id="skill:refork-turn", resource_kind="skills", facet="activation",
-        display_uri="boxteam://workspace/test/resources/skills/refork-turn/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/refork-turn/SKILL.md",
         revision=sha256_jcs(payload), payload=payload,
         source_lineage=(("refork-turn", "refork-turn-revision"),), generation=1,
     ))

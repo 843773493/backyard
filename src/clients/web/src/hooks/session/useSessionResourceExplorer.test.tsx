@@ -166,7 +166,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
         event_seq_watermark: 0, generation: 1, projection_revision: "config-new",
       });
       if (request.path !== "/api/v1/session-catalog/children" && request.path !== "/api/v1/session-catalog/export") return undefined;
-      const known = new Headers(request.init?.headers).get("X-BoxTeam-Catalog-Revision");
+      const known = new Headers(request.init?.headers).get("X-Backyard-Catalog-Revision");
       requested.push({ path: request.path, revision: known });
       // Gateway 的旧镜像仍在；携带新 token 才会走原权威有界页。
       const fresh = published && known === "config-new";
@@ -768,7 +768,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
       const { path, init } = request;
       if (path.includes("/api/v1/session-catalog/breadcrumb/")) {
         const headers = new Headers(init?.headers);
-        reads.push({ gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id"), workspaceId: headers.get("X-BoxTeam-Workspace-Id") });
+        reads.push({ gatewayId: headers.get("X-Backyard-Target-Gateway-Id"), workspaceId: headers.get("X-Backyard-Workspace-Id") });
         return catalogReadResponse(request, { items: [] });
       }
       if (path === "/api/v1/session-catalog/export") return catalogReadResponse(request, { revision: "r1", catalog_revision: 1, items: [] });

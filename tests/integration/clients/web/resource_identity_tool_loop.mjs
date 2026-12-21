@@ -10,11 +10,11 @@ const required = name => {
   assert(process.env[name], `缺少环境变量 ${name}`);
   return process.env[name];
 };
-const baseUrl = required("BOXTEAM_BROWSER_BASE_URL");
-const owner = JSON.parse(required("BOXTEAM_BROWSER_OWNER"));
-const resultPath = required("BOXTEAM_BROWSER_RESULT_PATH");
-const final = required("BOXTEAM_BROWSER_FINAL");
-const modelCalls = JSON.parse(required("BOXTEAM_BROWSER_MODEL_CALL_IDS"));
+const baseUrl = required("BACKYARD_BROWSER_BASE_URL");
+const owner = JSON.parse(required("BACKYARD_BROWSER_OWNER"));
+const resultPath = required("BACKYARD_BROWSER_RESULT_PATH");
+const final = required("BACKYARD_BROWSER_FINAL");
+const modelCalls = JSON.parse(required("BACKYARD_BROWSER_MODEL_CALL_IDS"));
 const safeError = "ResourceIdentity resource_identity 不得携带路径/URI/credential 形态";
 const run = await TestRunContext.fromTestFile("tests/integration/clients/web/test_resource_identity_tool_loop.py").prepare();
 let page;
@@ -39,7 +39,7 @@ async function inspectTurn(thread, turnId) {
     if (!credential.ok) throw new Error(`本地凭据 HTTP ${credential.status}`);
     const response = await fetch(`/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/history`, {
       method: "POST", headers: { "Content-Type": "application/json", "X-Local-Token": (await credential.json()).data.token,
-        "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId },
+        "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId },
       body: JSON.stringify({ turn_ids: [turnId], include: ["tool_call", "tool_result"] }),
     });
     return { status: response.status, requestId: response.headers.get("x-request-id"), body: await response.json() };
@@ -120,7 +120,7 @@ try {
   await thread.locator(webSelectors.sendButton).click();
   const response = await sent;
   assert.equal(response.status(), 200, await response.text());
-  assert.equal(response.request().headers()["x-boxteam-workspace-id"], owner.workspaceId);
+  assert.equal(response.request().headers()["x-backyard-workspace-id"], owner.workspaceId);
   assert.equal(response.request().postDataJSON().message.content, message);
   const body = await response.json();
   assert.equal(body.request_id, response.headers()["x-request-id"]);
@@ -134,7 +134,7 @@ try {
     const url = new URL(response.url());
     return response.request().method() === "GET" && url.pathname === `/api/v1/sessions/${owner.sessionId}/bootstrap`
       && url.searchParams.get("thread_id") === owner.threadId
-      && response.request().headers()["x-boxteam-workspace-id"] === owner.workspaceId;
+      && response.request().headers()["x-backyard-workspace-id"] === owner.workspaceId;
   });
   await page.reload({ waitUntil: "domcontentloaded" });
   thread = await selectThread(page, owner, 0);
@@ -156,7 +156,7 @@ try {
   executionError = error;
   const diagnostics = await Promise.allSettled([
     writeFile(resultPath, JSON.stringify({ ...actual, error: String(error) }, null, 2)),
-    ...(page ? [page.screenshot({ path: required("BOXTEAM_BROWSER_SCREENSHOT_PATH"), fullPage: true })] : []),
+    ...(page ? [page.screenshot({ path: required("BACKYARD_BROWSER_SCREENSHOT_PATH"), fullPage: true })] : []),
   ]);
   const failures = diagnostics.filter(entry => entry.status === "rejected").map(entry => entry.reason);
   if (failures.length) executionError = new AggregateError([error, ...failures], "身份验收与诊断保存失败");

@@ -38,7 +38,7 @@ async def test_dirty_model_coverage_reaches_target_before_page_allocation(
     ) for name in ("A", "B", "C")]
     for target in targets:
         install_test_workspace_config(workspace_root=target, config_path=Path(integration_workspace_config_path),
-                                      schema_path=root / ".boxteam/workspace_schema.jsonc")
+                                      schema_path=root / ".bkyd/workspace_schema.jsonc")
         (target / "a.coverage.txt").write_text("coverageword " * 20, encoding="utf-8")
     (targets[0] / "b.coverage.txt").write_text("A remaining coverageword", encoding="utf-8")
     (targets[0] / "preview.txt").write_text(
@@ -49,16 +49,16 @@ async def test_dirty_model_coverage_reaches_target_before_page_allocation(
     result_path = context.artifacts_dir / "model-coverage.json"
     gateway = await asyncio.to_thread(start_gateway_process,
         workspace_root=targets[0], default_backend_url=None, port=search_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(file_search_web_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(file_search_web_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     command = ["node", "tests/integration/clients/web/quick_access/file_model_coverage.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "model-coverage-failure.png"),
-                     "BOXTEAM_COVERAGE_OTHER": str(targets[1]), "BOXTEAM_COVERAGE_STOPPED": str(targets[2]),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "model-coverage-failure.png"),
+                     "BACKYARD_COVERAGE_OTHER": str(targets[1]), "BACKYARD_COVERAGE_STOPPED": str(targets[2]),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=150, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(process.stdout)

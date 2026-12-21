@@ -87,7 +87,7 @@ async def test_persisted_failed_session_retries_after_model_configuration_reload
             asgi_app="tests.support.e2e_control.backend_app:app",
             env_overrides={
                 **retry_model.environment,
-                "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(1)}",
+                "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(1)}",
                 "LITELLM_LOCAL_MODEL_COST_MAP": "true",
             },
         )
@@ -159,7 +159,7 @@ async def test_persisted_failed_session_retries_after_model_configuration_reload
 
             prior_pid = backend.process.pid
             await asyncio.to_thread(close_backend_process, backend)
-            resolver = get_session_path_resolver(workspace_root / ".boxteam" / "sessions")
+            resolver = get_session_path_resolver(workspace_root / ".bkyd" / "sessions")
             trace = resolver.resolve_session_node(session_id) / "logs" / "traces" / "trace.sqlite"
             # 缺失诊断记录时，重启后的重试仍应依据原已提交终态。
             assert trace.is_file()

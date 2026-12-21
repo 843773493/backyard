@@ -53,7 +53,7 @@ class FederatedSearchNetwork:
     def start(self):
         return start_gateway_process(
             workspace_root=self.workspace, default_backend_url=f"http://127.0.0.1:{self.backend_port}",
-            port=self.gateway_port, boxteam_home=self.gateway_home, artifacts_dir=self.artifacts,
+            port=self.gateway_port, backyard_home=self.gateway_home, artifacts_dir=self.artifacts,
         )
 
 
@@ -70,8 +70,8 @@ def federated_search_network(request: pytest.FixtureRequest, integration_workspa
     secondary, stopped = workspace / "secondary-b", workspace / "stopped-c"
     for root in (secondary, stopped):
         prepare_default_test_workspace(workspace_root=root, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
-        install_test_workspace_config(workspace_root=root, config_path=workspace / ".boxteam/workspace.jsonc",
-                                      schema_path=workspace / ".boxteam/workspace_schema.jsonc")
+        install_test_workspace_config(workspace_root=root, config_path=workspace / ".bkyd/workspace.jsonc",
+                                      schema_path=workspace / ".bkyd/workspace_schema.jsonc")
     for root in (workspace, secondary):
         for directory in ("search-one", "search-two"):
             target = root / directory
@@ -95,7 +95,7 @@ def federated_search_network(request: pytest.FixtureRequest, integration_workspa
             json.dumps({"ports": service_ports}) + "\n", encoding="utf-8",
         )
         gateway_url = f"http://127.0.0.1:{service_ports['gateway']}"
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", gateway_url)
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", gateway_url)
         model = cleanup.enter_context(model_stream_replay(
             context.artifacts_dir, runtime_root=runtime,
             business_assertion="agent-discovers-selected-workspaces-and-searches-canonical-messages",
@@ -105,12 +105,12 @@ def federated_search_network(request: pytest.FixtureRequest, integration_workspa
                           prepared_developer_tools_package.name, model)
         for index, root in enumerate((workspace, secondary)):
             # 独立 Backend 的配置校验和运行时交接均须指向本装具的 Gateway。
-            config_path = root / ".boxteam/workspace.jsonc"
+            config_path = root / ".bkyd/workspace.jsonc"
             config = commentjson.loads(config_path.read_text(encoding="utf-8"))
             config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
             config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             backend = start_backend_process(workspace_root=str(root), port=service_ports[f"backend-{index}"], log_name=f"backend-{index}",
-                                            boxteam_home=fixture.gateway_home, artifacts_dir=fixture.artifacts,
+                                            backyard_home=fixture.gateway_home, artifacts_dir=fixture.artifacts,
                                             asgi_app="tests.support.e2e_control.communication_backend_app:app" if model else "app.main:app",
                                             env_overrides=model.environment if model else None,
                                             )

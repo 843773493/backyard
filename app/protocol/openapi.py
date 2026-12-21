@@ -2,25 +2,25 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from boxteam.gateway.v2 import (
+from backyard.gateway.v2 import (
     channels_pb2,
     plugin_commands_pb2,
     secrets_pb2,
     service_plugin_pb2,
 )
-from boxteam.gateway.v2 import public_pb2 as gateway_public_pb2
-from boxteam.gateway.v2 import (
+from backyard.gateway.v2 import public_pb2 as gateway_public_pb2
+from backyard.gateway.v2 import (
     skill_sources_pb2 as gateway_skill_sources_pb2,
 )
-from boxteam.search.v1 import public_pb2 as search_public_pb2
-from boxteam.workspace.message.v1 import message_stream_pb2
-from boxteam.workspace.v2 import (
+from backyard.search.v1 import public_pb2 as search_public_pb2
+from backyard.workspace.message.v1 import message_stream_pb2
+from backyard.workspace.v2 import (
     file_events_pb2,
     public_pb2,
     skill_sources_pb2,
     trace_pb2,
 )
-from boxteam_plugin_sdk.commands import (
+from backyard_plugin_sdk.commands import (
     PluginCommandCancelDTO,
     PluginCommandContribution,
     PluginCommandDescriptor,
@@ -311,7 +311,7 @@ def protobuf_message_name_for_model(model_name: str) -> str | None:
 
 def _runtime_service_projection(schema: JsonSchemaValue, message: Descriptor) -> JsonSchemaValue | None:
     """运行描述省略 wire 中的可选展示字段，路由仍按原字段逐项核对。"""
-    if (message.full_name != "boxteam.gateway.v2.PluginServiceContribution"
+    if (message.full_name != "backyard.gateway.v2.PluginServiceContribution"
             or schema.get("title") != PluginServiceDescriptor.__name__):
         return schema
     ui = message.fields_by_name.get("ui")
@@ -345,7 +345,7 @@ def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool 
     descriptor_pool = pool if pool is not None else Default()
     for name in channels_pb2.DESCRIPTOR.message_types_by_name:
         model = getattr(channel_schemas, name)
-        message = descriptor_pool.FindMessageTypeByName(f"boxteam.gateway.v2.{name}")
+        message = descriptor_pool.FindMessageTypeByName(f"backyard.gateway.v2.{name}")
         assert_public_schema(model.model_json_schema(), message, message_adapter=_runtime_service_projection)
     for model in (
         PluginExtensionRequirement, PluginServiceContribution, PluginServiceDescriptor, PluginRuntimeIdentity,
@@ -366,7 +366,7 @@ def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool 
         PluginCommandEventDTO,
         PluginContributionTarget, PluginCommandPublication, PluginCommandSnapshotDTO,
     ):
-        message = descriptor_pool.FindMessageTypeByName(f"boxteam.gateway.v2.{model.__name__}")
+        message = descriptor_pool.FindMessageTypeByName(f"backyard.gateway.v2.{model.__name__}")
         assert_public_schema(model.model_json_schema(), message, message_adapter=_runtime_service_projection)
     name = "GatewayRuntimeGroupRequest"
     components = document["components"]

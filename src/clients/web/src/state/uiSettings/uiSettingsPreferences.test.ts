@@ -71,11 +71,11 @@ describe("持久化 id 集合切换", () => {
 describe("文件树展开态归一化", () => {
   test("合法载荷去重、稳定排序并保持每个工作区独立", () => {
     expect(normalizeExpandedPathsByWorkspace({
-      "workspace-b": ["boxteam://workspace/workspace-b/resources/files/root/src", "boxteam://workspace/workspace-b/resources/files/root", "boxteam://workspace/workspace-b/resources/files/root/src"],
-      "workspace-a": ["boxteam://workspace/workspace-a/resources/files/root/lib"],
+      "workspace-b": ["backyard://workspace/workspace-b/resources/files/root/src", "backyard://workspace/workspace-b/resources/files/root", "backyard://workspace/workspace-b/resources/files/root/src"],
+      "workspace-a": ["backyard://workspace/workspace-a/resources/files/root/lib"],
     })).toEqual({
-      "workspace-a": ["boxteam://workspace/workspace-a/resources/files/root/lib"],
-      "workspace-b": ["boxteam://workspace/workspace-b/resources/files/root", "boxteam://workspace/workspace-b/resources/files/root/src"],
+      "workspace-a": ["backyard://workspace/workspace-a/resources/files/root/lib"],
+      "workspace-b": ["backyard://workspace/workspace-b/resources/files/root", "backyard://workspace/workspace-b/resources/files/root/src"],
     });
   });
 

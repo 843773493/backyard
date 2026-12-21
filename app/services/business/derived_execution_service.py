@@ -8,8 +8,8 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 
-from boxteam_plugin_sdk.failures import bounded_failure_text
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.failures import bounded_failure_text
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol

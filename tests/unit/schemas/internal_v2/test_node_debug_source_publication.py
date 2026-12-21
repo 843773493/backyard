@@ -18,8 +18,8 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugStateDTO,
 )
 
-FILE = "boxteam://workspace/22222222-2222-4222-8222-222222222222/resources/files/root/entry.mjs"
-EXTERNAL = "boxteam://gateway/gateway_" + "a" * 32 + "/resources/files/00000000000070008000000000000002/entry.mjs"
+FILE = "backyard://workspace/22222222-2222-4222-8222-222222222222/resources/files/root/entry.mjs"
+EXTERNAL = "backyard://gateway/gateway_" + "a" * 32 + "/resources/files/00000000000070008000000000000002/entry.mjs"
 NATIVE = (
     "/private/inspector-secret.mjs", r"C:\private\inspector-secret.mjs",
     r"\\target\private\inspector-secret.mjs", "file:///private/inspector-secret.mjs",
@@ -199,7 +199,7 @@ def test_path_remains_optional_and_relative(state: NodeDebugStateDTO) -> None:
 
 
 @pytest.mark.parametrize("url", [
-    "boxteam://workspace//resources/files/root/entry.mjs",
+    "backyard://workspace//resources/files/root/entry.mjs",
     FILE.replace("/files/root/entry.mjs", "/config/workspace_inline"),
     FILE + "?revision=1", FILE + "#L1", "FILE:///private/inspector-secret.mjs",
 ])

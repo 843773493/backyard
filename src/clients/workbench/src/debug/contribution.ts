@@ -23,7 +23,7 @@ import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/co
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { DebugModel } from '../../upstream/src/vs/workbench/contrib/debug/common/debugModel.js';
 import { IDebugService, VIEWLET_ID, type IDebugAdapterFactory } from '../../upstream/src/vs/workbench/contrib/debug/common/debug.js';
-import type { NodeDebugCapabilitiesDTO, NodeDebugConfigurationDTO, NodeDebugDebuggerContributionsDTO, NodeDebugStartRequest, NodeDebugStateDTO, NodeDebugRunReferenceDTO, NodeDebugConfigurationDraftRequest, WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { NodeDebugCapabilitiesDTO, NodeDebugConfigurationDTO, NodeDebugDebuggerContributionsDTO, NodeDebugStartRequest, NodeDebugStateDTO, NodeDebugRunReferenceDTO, NodeDebugConfigurationDraftRequest, WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { ThreadPane } from '../sessions/threadPane.js';
@@ -44,7 +44,7 @@ function factoryFor(debug: IDebugService): IDebugAdapterFactory {
   return factory;
 }
 
-const manageDebugId = 'boxteam.debug.manage';
+const manageDebugId = 'backyard.debug.manage';
 registerAction2(class ManagePluginDebug extends Action2 {
   constructor() {
     super({
@@ -107,14 +107,14 @@ function reportProgress<T>(progress: IProgressService, title: string, task: () =
 }
 
 registerAction2(class StartPluginDebug extends Action2 {
-  constructor() { super({ id: 'boxteam.debug.start', title: { value: t('workbench.debug.startScript'), original: actionTitles['workbench.debug.startScript'] }, f1: true }); }
+  constructor() { super({ id: 'backyard.debug.start', title: { value: t('workbench.debug.startScript'), original: actionTitles['workbench.debug.startScript'] }, f1: true }); }
 
   run(accessor: ServicesAccessor): Promise<void> { return openPluginDebug(accessor, 'launch'); }
 });
 
 registerAction2(class AttachPluginDebug extends Action2 {
   constructor() {
-    super({ id: 'boxteam.debug.attach', title: { value: t('workbench.debug.attachRun'), original: actionTitles['workbench.debug.attachRun'] },
+    super({ id: 'backyard.debug.attach', title: { value: t('workbench.debug.attachRun'), original: actionTitles['workbench.debug.attachRun'] },
       f1: true });
   }
 
@@ -248,7 +248,7 @@ async function selectAndAttach(debug: IDebugService, notification: INotification
     return context?.owner.workspaceKey === owner.workspaceKey && context.runId === run.run_id;
   });
   if (existing) { await debug.focusStackFrame(undefined, undefined, existing, { explicit: true }); return; }
-  const config: PluginDebugConfiguration = { type: `boxteam-plugin:${binding.package_id}/${binding.plugin_id}/${binding.type}`, request: 'attach',
+  const config: PluginDebugConfiguration = { type: `backyard-plugin:${binding.package_id}/${binding.plugin_id}/${binding.type}`, request: 'attach',
     name: `${name} · ${owner.title}`, pluginDebuggerRegistration: binding.registration_id,
     pluginDebug: { launchId: crypto.randomUUID(), owner, debugger: binding, rootUris: [roots.workspace_uri, roots.filesystem_uri], runId: run.run_id } };
   const resources = new DisposableStore();
@@ -271,7 +271,7 @@ async function startSavedConfiguration(owner: DebugTarget, configuration: NodeDe
     { method: 'POST' }, workspaceRequestKey(owner));
 }
 
-CommandsRegistry.registerCommand('boxteam.debug.restartFocusedRun', async (accessor, config: PluginDebugConfiguration) => {
+CommandsRegistry.registerCommand('backyard.debug.restartFocusedRun', async (accessor, config: PluginDebugConfiguration) => {
   const { debug, notification, progress } = debugServices(accessor);
   const { owner, debugger: binding, runId } = launchContext(config);
   await reportProgress(progress, t('workbench.debug.startingRun', config.name), async () => {
@@ -292,7 +292,7 @@ CommandsRegistry.registerCommand('boxteam.debug.restartFocusedRun', async (acces
 
 registerAction2(class ManageWorkspaceDebug extends Action2 {
   constructor() {
-    super({ id: 'boxteam.debug.workspace', title: { value: t('workbench.debug.workspace'), original: actionTitles['workbench.debug.workspace'] },
+    super({ id: 'backyard.debug.workspace', title: { value: t('workbench.debug.workspace'), original: actionTitles['workbench.debug.workspace'] },
       f1: true });
   }
 

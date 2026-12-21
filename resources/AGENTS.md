@@ -1,6 +1,6 @@
 # 目录用途
 
-`resources/` 存放随 BoxTeam 源码和发行包分发的只读运行时资源。
+`resources/` 存放随 Backyard 源码和发行包分发的只读运行时资源。
 
 # 可修改内容
 

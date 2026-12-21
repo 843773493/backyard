@@ -38,7 +38,7 @@ def agent_spec_api(empty_workspace_scope: tuple[str, Path]) -> Iterator[tuple[Te
     application.dependency_overrides[verify_local_token] = lambda: "agent-spec-test-token"
     application.dependency_overrides[get_resource_navigation] = lambda: owner
     application.dependency_overrides[get_workspace_service] = lambda: SimpleNamespace(workspace_id=workspace_id)
-    with TestClient(application, headers={"X-BoxTeam-Gateway-Id": "gateway_" + "a" * 32,
+    with TestClient(application, headers={"X-Backyard-Gateway-Id": "gateway_" + "a" * 32,
                     "X-Request-ID": "agent-spec-discovery"}) as client:
         yield client, root, workspace_agent_spec_display_uri(workspace_id)
 

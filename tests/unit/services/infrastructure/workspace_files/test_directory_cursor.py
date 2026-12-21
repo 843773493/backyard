@@ -18,7 +18,7 @@ from app.services.infrastructure.workspace_files.store import (
 
 @pytest.fixture
 def directory_key():
-    root = "boxteam://workspace/00000000-0000-4000-8000-000000000001/resources/files/root"
+    root = "backyard://workspace/00000000-0000-4000-8000-000000000001/resources/files/root"
     return WorkspaceDirectoryKeyDTO(
         workspace_id="00000000-0000-4000-8000-000000000001",
         scope="workspace", root=root, path=root + "/%E7%9B%AE%E5%BD%95",

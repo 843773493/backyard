@@ -40,7 +40,7 @@ def test_declared_observation_uses_one_stream_and_releases_retired_instance(
         assert response.status_code == status, response.text
     assert client.post(OBSERVATION_BASE + "/state/events").status_code == 404
     mismatched = client.get(OBSERVATION_BASE + "/state/events",
-        headers={"X-BoxTeam-Workspace-Id": "b9963253-ccac-4fcd-81fb-5d4dca670f4d"})
+        headers={"X-Backyard-Workspace-Id": "b9963253-ccac-4fcd-81fb-5d4dca670f4d"})
     assert mismatched.status_code == 422, mismatched.text
     unavailable = client.get(OBSERVATION_BASE + "/probe/events?mode=unavailable",
         headers={"X-Request-ID": "observation-retry-original"})
@@ -139,7 +139,7 @@ def test_service_streams_remain_bound_and_retire_with_original_instance(
         headers={'Content-Encoding': 'gzip', 'X-Request-ID': 'plugin-compression-original'}).raise_for_status()
     assert compressed.content == payload
     assert compressed.headers['X-Request-ID'] == 'plugin-compression-original'
-    assert not {'x-local-token', 'x-boxteam-federation-token', 'x-boxteam-target-gateway-id',
+    assert not {'x-local-token', 'x-backyard-federation-token', 'x-backyard-target-gateway-id',
         'set-cookie', 'content-encoding'} & set(compressed.headers)
     socket_url = str(client.base_url).replace("http:", "ws:").rstrip("/") + base + "/socket/echo?package_version=1.0.0&marker=original"
     evidence: dict[str, object] = {"original_instance": instance_id}

@@ -73,8 +73,8 @@ async def private_header_access(
 
     home = tmp_path / "home"
     gateway_root = home / "gateway"
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
     gateway_id = load_or_create_gateway_id(gateway_root / "identity.json")
     backend_id = load_or_create_backend_id(home)
     workspace_id, root = empty_workspace_scope
@@ -116,7 +116,7 @@ async def private_header_access(
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=backend)) as upstream:
             app.state.http_client = app.state.streaming_http_client = upstream
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://native-gateway.test",
-                headers={"X-BoxTeam-Federation-Token": token, "X-Request-ID": "mcp-private-header-access"}) as client:
+                headers={"X-Backyard-Federation-Token": token, "X-Request-ID": "mcp-private-header-access"}) as client:
                 case = PrivateHeaderAccess(client, registry, policy, owner, workspace_id, gateway_id, backend_id)
 
                 @backend.middleware("http")

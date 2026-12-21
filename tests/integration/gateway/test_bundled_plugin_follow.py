@@ -35,7 +35,7 @@ from tests.support.workspaces import (
 @pytest.fixture
 def upgrade_home(request: pytest.FixtureRequest):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     root = prepare_test_workspace(workspace_root=context.workspace_root / "project",
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", template_items=())
     workspace_config = install_test_workspace_config(workspace_root=root, config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
@@ -57,7 +57,7 @@ def upgrade_home(request: pytest.FixtureRequest):
 
 def test_bundled_upgrade_switches_only_following_binding(upgrade_home, unused_tcp_port: int) -> None:
     context, home, root = upgrade_home
-    source = root / ".boxteam/workspace.jsonc"
+    source = root / ".bkyd/workspace.jsonc"
     previous_identity = None
     previous_process: psutil.Process | None = None
     previous_exact_instance: str | None = None
@@ -72,7 +72,7 @@ def test_bundled_upgrade_switches_only_following_binding(upgrade_home, unused_tc
             for candidate in versions:
                 archive = _package(artifacts / f"{package_id}-{candidate}.zip", package_id=package_id, version=candidate)
                 entry = {"package_id": package_id, "package_version": candidate, "archive": str(archive)}
-                install_bundled_plugins(boxteam_home=home, packages=[entry])
+                install_bundled_plugins(backyard_home=home, packages=[entry])
                 if candidate == version:
                     current.append(entry)
         document = read_jsonc_object(manifest)
@@ -80,7 +80,7 @@ def test_bundled_upgrade_switches_only_following_binding(upgrade_home, unused_tc
         manifest.write_text(json.dumps(document), encoding="utf-8")
 
         gateway = start_gateway_process(workspace_root=root, default_backend_url=None, port=unused_tcp_port,
-            boxteam_home=home, artifacts_dir=artifacts, extra_env={"BOXTEAM_RUNTIME_MANIFEST": str(manifest)})
+            backyard_home=home, artifacts_dir=artifacts, extra_env={"BACKYARD_RUNTIME_MANIFEST": str(manifest)})
         try:
             with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
                               timeout=10, trust_env=False) as client:

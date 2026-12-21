@@ -69,7 +69,7 @@ async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_sessio
                                      base_url="http://workspace.test", headers=LOCAL_TOKEN_HEADERS) as client:
             async def edit_agent(*, remove: bool, key: str) -> None:
                 # 此进程内场景没有 Gateway；来源协议的发起身份不能冒充执行的 Gateway 绑定。
-                headers = {"X-BoxTeam-Gateway-Id": "gateway_" + "8" * 32}
+                headers = {"X-Backyard-Gateway-Id": "gateway_" + "8" * 32}
                 response = await client.get(source, headers=headers)
                 assert response.status_code == 200, response.text
                 document = response.json()["data"]

@@ -16,11 +16,11 @@ from uuid import uuid4
 
 import portalocker
 import psutil
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.logging import (
     runtime_log_file_identity,
     runtime_log_path_identity,
 )
-from boxteam_plugin_sdk.logging_contract import (
+from backyard_plugin_sdk.logging_contract import (
     RuntimeLogContract,
     load_runtime_log_contract,
 )

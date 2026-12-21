@@ -1,5 +1,5 @@
 import type { APIResponse } from "../types/backend";
-import type { UserQuestionPageDTO, UserQuestionSummaryDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { UserQuestionPageDTO, UserQuestionSummaryDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import { validateUserQuestionSummaryDTO } from "../../../../shared/sseRuntimeValidators.js";
 import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { validateSseError } from "../sse/sseRuntimeSchemas";

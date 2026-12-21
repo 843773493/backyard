@@ -1308,7 +1308,7 @@ def test_current_git_changes_use_real_worktree_and_do_not_update_index(workspace
     assert repository is not None
     assert repository.root == workspace
     assert set(repository.status().changes) == {"src/暂存 文件.txt", "src/new.txt", "src/deleted.txt", "sibling.txt"}
-    root_uri = "boxteam://workspace/workspace/resources/files/root"
+    root_uri = "backyard://workspace/workspace/resources/files/root"
 
     def compare(name, group, *, original_only=False):
         return repository.compare("workspace", uri=file_uri_child(root_uri, "src", name),
@@ -1354,14 +1354,14 @@ def test_staged_rename_uses_both_paths_and_target_git_ignore_rules(workspace: Pa
     git(workspace, "mv", "--", name, renamed)
     (workspace / renamed).write_text("disk\n" * 100, encoding="utf-8")
     (workspace / "ignored.log").touch()
-    (workspace / ".boxteam").mkdir()
-    (workspace / ".boxteam" / "included.txt").touch()
+    (workspace / ".bkyd").mkdir()
+    (workspace / ".bkyd" / "included.txt").touch()
     repo = WorkspaceGitRepository.open(workspace)
     assert repo is not None
     entries = repo.status().changes
-    assert set(entries) == {renamed, ".boxteam/included.txt"}
+    assert set(entries) == {renamed, ".bkyd/included.txt"}
     assert (entries[renamed].staged, entries[renamed].unstaged, entries[renamed].original) == ("R", "M", name)
-    path = file_uri_child("boxteam://workspace/workspace/resources/files/root", renamed)
+    path = file_uri_child("backyard://workspace/workspace/resources/files/root", renamed)
     for group, modified in (("staged", "base\n"), ("unstaged", "disk\n")):
         diff = repo.compare("workspace", uri=path, parts=(renamed,), comparison=group, original=name)
         assert (diff.original, diff.modified) == ("base\n" * 100, modified * 100)
@@ -1478,7 +1478,7 @@ async def test_parent_discovery_and_open_use_real_root_not_subdirectory(workspac
     (child / "inside.txt").write_text("inside\n")
     (workspace / "outside.txt").write_text("outside\n")
     git(workspace, "add", "outside.txt")
-    gateway_root = "boxteam://gateway/gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/resources/files/019a0000000070008000000000000001"
+    gateway_root = "backyard://gateway/gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/resources/files/019a0000000070008000000000000001"
 
     class Binding:
         def bind(self, root: Path) -> str:
@@ -1672,7 +1672,7 @@ async def test_git_default_status_and_application_writes_without_native_registra
     service, watcher = git_observation
     owner = service.git
     git(workspace, "init", "--initial-branch=main")
-    (workspace / ".git/info/exclude").write_text(".boxteam/\n")
+    (workspace / ".git/info/exclude").write_text(".bkyd/\n")
     tracked = workspace / "tracked.txt"
     tracked.write_text("base\n")
     git(workspace, "add", tracked.name)
@@ -1722,7 +1722,7 @@ async def test_git_prunes_native_registration_and_shares_repository_reads(
         (generated / "generated.txt").touch()
         ignored_dirs += 3
     (workspace / ".gitignore").write_text("out/\n")
-    (workspace / ".git/info/exclude").write_text("other/\nrepo-scratch/\n.boxteam/\n")
+    (workspace / ".git/info/exclude").write_text("other/\nrepo-scratch/\n.backyard/\n")
     (workspace / "repo-scratch/deep").mkdir(parents=True)
     (workspace / "source/ignore-me/deep").mkdir(parents=True)
     (workspace / "source/.gitignore").write_text("ignore-me/\n")

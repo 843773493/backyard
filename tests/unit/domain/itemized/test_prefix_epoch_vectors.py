@@ -252,7 +252,7 @@ def test_consecutive_revision_golden_chain() -> None:
             _ref(
                 "source_item",
                 "src-agents-1",
-                source_identity="boxteam://resources/agents-md",
+                source_identity="backyard://resources/agents-md",
                 source_revision=revision,
                 source_tracking_at_seal="tracked",
             ),
@@ -311,7 +311,7 @@ def test_untracked_source_repeats_without_conflict() -> None:
         _ref(
             "source_item",
             "src-skill-1",
-            source_identity="boxteam://resources/skills/report",
+            source_identity="backyard://resources/skills/report",
             source_revision="skill-rev-7",
             source_tracking_at_seal="untracked",
         ),
@@ -323,7 +323,7 @@ def test_untracked_source_repeats_without_conflict() -> None:
         _ref(
             "source_item",
             "src-skill-2",
-            source_identity="boxteam://resources/skills/report",
+            source_identity="backyard://resources/skills/report",
             source_revision="skill-rev-7",
             source_tracking_at_seal="untracked",
         ),
@@ -340,7 +340,7 @@ def test_untracked_source_repeats_without_conflict() -> None:
         _ref(
             "source_item",
             "src-skill-3",
-            source_identity="boxteam://resources/skills/report",
+            source_identity="backyard://resources/skills/report",
             source_tracking_at_seal="tracked",
         )
 
@@ -356,7 +356,7 @@ def test_source_identity_conflict_and_duplicate_body() -> None:
         _ref(
             "source_item",
             "src-1",
-            source_identity="boxteam://resources/agents-md",
+            source_identity="backyard://resources/agents-md",
             source_revision="rev-9",
             source_tracking_at_seal="tracked",
         ),
@@ -372,7 +372,7 @@ def test_source_identity_conflict_and_duplicate_body() -> None:
         _ref(
             "source_item",
             "src-2",
-            source_identity="boxteam://resources/agents-md",
+            source_identity="backyard://resources/agents-md",
             source_revision="rev-9",
             source_tracking_at_seal="tracked",
         ),
@@ -393,7 +393,7 @@ def test_source_identity_conflict_and_duplicate_body() -> None:
         _ref(
             "source_item",
             "src-3",
-            source_identity="boxteam://resources/agents-md",
+            source_identity="backyard://resources/agents-md",
             source_revision="rev-9",
             source_tracking_at_seal="tracked",
         ),

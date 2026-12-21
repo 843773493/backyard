@@ -8,7 +8,7 @@ from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 
 
 def test_tool_selection_persists_explicit_runtime_overrides(tmp_path: Path) -> None:
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
     store.apply_changes(
         agent_id="default",
         changes={"apply_patch": (False, False), "source_debug": (True, True)},
@@ -25,7 +25,7 @@ def test_tool_selection_persists_explicit_runtime_overrides(tmp_path: Path) -> N
 
 
 def test_runtime_override_can_enable_a_config_hidden_tool(tmp_path: Path) -> None:
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
 
     store.apply_changes(
         agent_id="default",
@@ -37,7 +37,7 @@ def test_runtime_override_can_enable_a_config_hidden_tool(tmp_path: Path) -> Non
 
 
 def test_tool_selection_keeps_agent_settings_independent(tmp_path: Path) -> None:
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
 
     store.apply_changes(
         agent_id="default",
@@ -53,7 +53,7 @@ def test_tool_selection_keeps_agent_settings_independent(tmp_path: Path) -> None
 
 
 def test_execution_disabled_tool_cannot_be_model_visible(tmp_path: Path) -> None:
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
 
     with pytest.raises(ValueError, match="不能对模型可见"):
         store.apply_changes(
@@ -63,14 +63,14 @@ def test_execution_disabled_tool_cannot_be_model_visible(tmp_path: Path) -> None
 
 
 def test_tool_selection_rejects_retired_disabled_tool_lists(tmp_path: Path) -> None:
-    settings_dir = tmp_path / ".boxteam" / "settings"
+    settings_dir = tmp_path / ".bkyd" / "settings"
     settings_dir.mkdir(parents=True)
     (settings_dir / "tool_selection.json").write_text(
         '{"default": ["apply_patch"]}',
         encoding="utf-8",
     )
 
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
 
     with pytest.raises(TypeError, match="Agent 项格式错误"):
         store.snapshot("default")
@@ -98,7 +98,7 @@ def test_tool_selection_lock_times_out_when_file_lock_is_busy(
         "_TOOL_SELECTION_LOCK_TIMEOUT_SECONDS",
         0.01,
     )
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
 
     with pytest.raises(TimeoutError, match="工具选择配置锁获取超时"):
         store.snapshot("default")
@@ -117,7 +117,7 @@ def test_tool_selection_uses_shared_reads_and_exclusive_writes(
         original_lock(lock_file, flags)
 
     monkeypatch.setattr(tool_selection_store.portalocker, "lock", record_lock)
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
 
     store.snapshot("default")
     store.apply_changes(agent_id="default", changes={"read_file": (True, True)})
@@ -138,7 +138,7 @@ def test_tool_selection_lock_exposes_non_contention_errors(
         raise error
 
     monkeypatch.setattr(tool_selection_store.portalocker, "lock", fail_lock)
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
 
     with pytest.raises(portalocker.LockException) as captured:
         store.snapshot("default")
@@ -149,7 +149,7 @@ def test_tool_selection_lock_exposes_non_contention_errors(
 
 
 def test_snapshot_is_frozen_across_later_selection_changes(tmp_path: Path) -> None:
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
     store.apply_changes(agent_id="default", changes={"read_file": (True, True)})
     first = store.snapshot("default")
     first.execution_overrides["read_file"] = False
@@ -166,7 +166,7 @@ def test_snapshot_is_frozen_across_later_selection_changes(tmp_path: Path) -> No
 
 
 def test_selection_subscribers_observe_committed_state_and_release_by_agent(tmp_path):
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
     seen = []
     other = []
     release = store.subscribe("default", lambda: seen.append(store.snapshot("default")))
@@ -182,7 +182,7 @@ def test_selection_subscribers_observe_committed_state_and_release_by_agent(tmp_
 
 
 def test_selection_callback_failure_does_not_hide_commit_or_skip_peer(tmp_path):
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
     observed = []
     fail = False
 

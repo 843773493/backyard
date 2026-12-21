@@ -1,8 +1,8 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../workspaceIdentity";
 import type { APIResponse, WorkspaceNavigationTree } from "../../types/backend";
-import type { GatewaySearchScopeResolutionDTO, GatewaySearchWorkspaceOwnerDTO, GatewayWorkspaceDiscoveryResultsDTO } from "../../types/protocol_generated/boxteam/gateway/v2/public";
-import type { FederatedSearchBranchDTO, FederatedSearchSourceDTO } from "../../types/protocol_generated/boxteam/search/v1/public";
+import type { GatewaySearchScopeResolutionDTO, GatewaySearchWorkspaceOwnerDTO, GatewayWorkspaceDiscoveryResultsDTO } from "../../types/protocol_generated/backyard/gateway/v2/public";
+import type { FederatedSearchBranchDTO, FederatedSearchSourceDTO } from "../../types/protocol_generated/backyard/search/v1/public";
 import { requestJson, unwrapApiData } from "../http";
 import { searchBranchKey, streamFederatedSearch } from "../stream/federatedSearch";
 

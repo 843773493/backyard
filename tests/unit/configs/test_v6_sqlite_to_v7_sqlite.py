@@ -34,10 +34,10 @@ from configs.runtime import read_jsonc_object
 def workspace_v6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
     home, root = tmp_path / "home", tmp_path / "workspace"
     root.mkdir()
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     user = home / "config/workspace.jsonc"
     install_user_configuration(config_root=user.parent, profile="default", workspace_root=root)
-    entry = root / ".boxteam/workspace.jsonc"
+    entry = root / ".bkyd/workspace.jsonc"
     entry.write_text('// 旧工作区配置\n{"config_version": 6, "extends": "./gateway-provider.jsonc", "settings": {}}\n', encoding="utf-8")
     parent = entry.with_name("gateway-provider.jsonc")
     source = {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
@@ -113,7 +113,7 @@ def gateway_v6(workspace_v6: tuple[Path, Path, Path], request: pytest.FixtureReq
         inline = inline_layer["document"]["settings"]["gateway"]
         skill_groups = _SKILL_DEFAULT
         if request.param == "frozen-0.0.65-inline":
-            inline_layer["uri"] = "boxteam://inline/standalone-0_0_65/resources/config/gateway_inline"
+            inline_layer["uri"] = "backyard://inline/standalone-0_0_65/resources/config/gateway_inline"
             skill_groups = _FROZEN_0_0_65_SKILL_DEFAULT
         for gateway in (inline, payload):
             gateway["features"]["session_history"] = deepcopy(_HISTORY_DEFAULT)
@@ -139,7 +139,7 @@ def test_workspace_v6_upgrade_and_restore(workspace_v6: tuple[Path, Path, Path],
     original_gateway = (home / "config/gateway_local.jsonc").read_bytes()
     transferred = b"default_skill_groups" in original_gateway
     gateway = home / "state/gateway"
-    options = {"boxteam_home": home, "workspaces": (root,), "project_root": Path.cwd()}
+    options = {"backyard_home": home, "workspaces": (root,), "project_root": Path.cwd()}
     preview = prepare_startup_migrations(gateway_root=gateway, preview=True, **options)
     assert preview["configuration"] == {"state": "migration_required"}
     assert parent.read_bytes() == original
@@ -192,7 +192,7 @@ def test_gateway_v6_custom_value_blocks_without_rewriting(workspace_v6, gateway_
     original = json.dumps(document)
     local.write_text(original, encoding="utf-8")
     with pytest.raises(ValueError, match="需要用户决定.*default_skill_groups"):
-        prepare_startup_migrations(boxteam_home=home, gateway_root=gateway_v6.parent, workspaces=(root,),
+        prepare_startup_migrations(backyard_home=home, gateway_root=gateway_v6.parent, workspaces=(root,),
                                    project_root=Path.cwd(), preview=True)
     assert local.read_text(encoding="utf-8") == original
 
@@ -208,7 +208,7 @@ def test_workspace_v6_blocks_ambiguous_inherited_team_rules(workspace_v6) -> Non
     original = json.dumps(document)
     parent.write_text(original, encoding="utf-8")
     with pytest.raises(ValueError, match="团队工具规则合并后优先级冲突"):
-        prepare_startup_migrations(boxteam_home=home, gateway_root=home / "state/gateway", workspaces=(root,),
+        prepare_startup_migrations(backyard_home=home, gateway_root=home / "state/gateway", workspaces=(root,),
                                    project_root=Path.cwd(), preview=True)
     assert parent.read_text(encoding="utf-8") == original
 
@@ -217,10 +217,10 @@ def test_workspace_v6_blocks_ambiguous_inherited_team_rules(workspace_v6) -> Non
 def imported_v6_edit(tmp_path, monkeypatch):
     home, root = tmp_path / "home", tmp_path / "workspace"
     root.mkdir()
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     install_user_configuration(config_root=home / "config", profile="default", workspace_root=root)
     user = home / "config/workspace.jsonc"
-    entry = root / ".boxteam/workspace.jsonc"
+    entry = root / ".bkyd/workspace.jsonc"
     source_key = "workspace_root_mutable_override"
     original = read_jsonc_object(entry)
     changed = {**original, "settings": {"workspace": {"runtime": {"agent": {"run": {"max_steps": 37}}}}}}
@@ -269,7 +269,7 @@ def imported_v6_edit(tmp_path, monkeypatch):
             effective_digest=candidate.revision, target_generation=None, fencing_token=None, state="candidate_validated",
             base_active_revision=active.active_revision, source_generation=generation, source_edit=intent,
         )
-        with closing(sqlite3.connect(root / ".boxteam/state/workspace.sqlite")) as connection, connection:
+        with closing(sqlite3.connect(root / ".bkyd/state/workspace.sqlite")) as connection, connection:
             connection.execute(
                 "UPDATE config_active_snapshot SET schema_version=6,payload_json=?,source_baseline_json=?,layer_digests_json=?",
                 (json.dumps(active_payload), json.dumps(active.source_baseline), json.dumps(active.layer_digests)),
@@ -289,13 +289,13 @@ async def test_workspace_v6_imported_edit_retries_the_original_candidate(
     home, root, request, candidate_id = imported_v6_edit
     manifest = tmp_path / "candidate-manifest.json"
     manifest.write_text(json.dumps({**json.loads(runtime_manifest_path.read_bytes()), "version": "0.0.77"}), encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
-    prepare_startup_migrations(boxteam_home=home, gateway_root=home / "state/gateway",
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
+    prepare_startup_migrations(backyard_home=home, gateway_root=home / "state/gateway",
                                workspaces=(root,), project_root=Path.cwd())
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(config_path=home / "config/workspace.jsonc", workspace_root=root, workspace_state_store=store)
         service.validate_workspace_config()
-        entry = root / ".boxteam/workspace.jsonc"
+        entry = root / ".bkyd/workspace.jsonc"
         migrated = entry.read_bytes()
         entry.write_bytes(migrated + b"\n// concurrent edit\n")
         with pytest.raises(ConfigConflictError, match="CAS 基线已改变"):

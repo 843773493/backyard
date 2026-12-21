@@ -18,11 +18,11 @@ from langchain_core.messages import (
 
 from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.providers.litellm_chat import (
-    BoxteamLiteLLMChatModel,
+    BackyardLiteLLMChatModel,
     _StreamPartState,
 )
 from app.agents.providers.openai_responses import (
-    BoxteamOpenAIResponsesModel,
+    BackyardOpenAIResponsesModel,
 )
 from app.agents.providers.wire_finalize import (
     chat_send_params,
@@ -101,7 +101,7 @@ def _provider(api_mode: str, direct_proxy_routes: ProxyRoutes) -> dict[str, obje
 
 def test_chat_completions_mode_uses_litellm_chat_model(direct_proxy_routes):
     model = build_model_from_provider(_provider("chat_completions", direct_proxy_routes), {})
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
 
 
 async def test_chat_wire_params_use_sdk_mapped_reasoning_effort(direct_proxy_routes):
@@ -180,7 +180,7 @@ async def test_capacity_uses_final_wire_output_after_existing_overrides(
 
 
 def test_litellm_output_projection_preserves_reasoning_and_provider_summary():
-    normalized = BoxteamLiteLLMChatModel.normalize_output_content(
+    normalized = BackyardLiteLLMChatModel.normalize_output_content(
         [
             {"type": "reasoning", "reasoning": "模型推理"},
             {
@@ -200,7 +200,7 @@ def test_litellm_output_projection_preserves_reasoning_and_provider_summary():
 
 
 def test_litellm_output_projection_preserves_redacted_reasoning_payload_marker():
-    normalized = BoxteamLiteLLMChatModel.normalize_output_content(
+    normalized = BackyardLiteLLMChatModel.normalize_output_content(
         [
             {
                 "type": "redacted_thinking",
@@ -218,7 +218,7 @@ def test_litellm_output_projection_preserves_redacted_reasoning_payload_marker()
 
 
 def test_litellm_unified_reasoning_fields_use_ordered_carrier_blocks(direct_proxy_routes):
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         proxy_routes=direct_proxy_routes,
         model="openai/test-model",
         api_key="test-key",
@@ -301,7 +301,7 @@ def test_chat_completions_mode_forwards_stable_prompt_cache_key(direct_proxy_rou
         prompt_cache_key="session-chat-cache",
     )
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert model._client_params["prompt_cache_key"] == "session-chat-cache"
 
 
@@ -312,7 +312,7 @@ def test_chat_completions_mode_omits_cache_key_without_capability(direct_proxy_r
         prompt_cache_key="session-chat-cache",
     )
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert "extra_body" not in model._client_params
 
 
@@ -321,7 +321,7 @@ def test_chat_completions_reasoning_replay_capability_configures_model(direct_pr
 
     model = build_model_from_provider(provider, {})
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert model.reasoning_content_replay is True
 
 
@@ -335,7 +335,7 @@ def test_chat_completions_thinking_blocks_configures_model_projection(direct_pro
 
     model = build_model_from_provider(provider, {})
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert model.reasoning_content_replay is False
     assert model.thinking_blocks_replay is True
 
@@ -363,7 +363,7 @@ def test_anthropic_messages_mode_uses_litellm_chat_model(direct_proxy_routes):
 
     model = build_model_from_provider(provider, {})
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert model.custom_llm_provider == "anthropic"
     assert model.thinking_blocks_replay is True
 
@@ -403,7 +403,7 @@ def test_anthropic_history_projects_direct_content_to_thinking_blocks(direct_pro
 def test_anthropic_history_keeps_public_thinking_text_without_replaying_private_blocks(direct_proxy_routes):
     from langchain_core.messages import AIMessage
 
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         proxy_routes=direct_proxy_routes,
         model="claude-test",
         api_key="test-key",
@@ -453,8 +453,8 @@ def test_responses_mode_uses_encrypted_reasoning_and_stable_cache_key(direct_pro
         {},
         prompt_cache_key="session-123",
     )
-    assert isinstance(model, BoxteamOpenAIResponsesModel)
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardOpenAIResponsesModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert is_chat_model_run_name(type(model).__name__)
     assert model.responses_store is False
     assert model.responses_include == ["reasoning.encrypted_content"]
@@ -489,7 +489,7 @@ def test_chatgpt_oauth_responses_uses_stable_litellm_session_id(direct_proxy_rou
         invocation_purpose="tool_test",
     )
 
-    assert isinstance(model, BoxteamOpenAIResponsesModel)
+    assert isinstance(model, BackyardOpenAIResponsesModel)
     assert model._client_params["custom_llm_provider"] == "chatgpt"
     assert model._client_params["litellm_session_id"] == "ses_chatgpt_cache_affinity"
     assert "prompt_cache_key" not in model._client_params
@@ -541,7 +541,7 @@ async def test_chatgpt_wire_uses_renewed_token_and_rejects_a_different_account(
         "auth": {"type": "oauth", "method": "chatgpt"}, "auth_proxy_routes": direct_proxy_routes, "api_key": "",
     }
     model = build_model_from_provider(provider, {}, invocation_purpose="tool_test", gateway_id="gateway-test")
-    assert isinstance(model, BoxteamOpenAIResponsesModel)
+    assert isinstance(model, BackyardOpenAIResponsesModel)
     assert model.model_source is not None
     try:
         payload = model._responses_payload([HumanMessage(content="OAuth 受控出站")], None, {})
@@ -1137,7 +1137,7 @@ def test_responses_history_recovers_from_persisted_orphan_tool_result(direct_pro
         [
             HumanMessage(content="历史任务"),
             AIMessage(
-                content=["...[BoxTeam list items 已截断]"],
+                content=["...[Backyard list items 已截断]"],
                 tool_calls=[],
             ),
             ToolMessage(
@@ -1269,7 +1269,7 @@ def test_responses_payload_converts_image_and_replays_encrypted_reasoning(direct
 
 
 def test_responses_output_keeps_direct_reasoning_item():
-    block = BoxteamOpenAIResponsesModel._normalize_response_block(
+    block = BackyardOpenAIResponsesModel._normalize_response_block(
         {
             "type": "reasoning",
             "id": "rs_server",
@@ -1296,7 +1296,7 @@ def test_responses_output_keeps_direct_reasoning_item():
 
 
 def test_responses_output_text_only_normalizes_type_without_dropping_fields():
-    block = BoxteamOpenAIResponsesModel._normalize_response_block(
+    block = BackyardOpenAIResponsesModel._normalize_response_block(
         {
             "type": "output_text",
             "text": "完成",
@@ -1316,7 +1316,7 @@ def test_responses_output_text_only_normalizes_type_without_dropping_fields():
 
 
 def test_responses_stream_keeps_one_portable_reasoning_item(direct_proxy_routes) -> None:
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
@@ -1372,7 +1372,7 @@ def test_responses_stream_keeps_one_portable_reasoning_item(direct_proxy_routes)
 
 
 def test_responses_summary_delta_emits_reasoning_text_block(direct_proxy_routes) -> None:
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
@@ -1413,7 +1413,7 @@ def test_responses_summary_delta_emits_reasoning_text_block(direct_proxy_routes)
 
 
 def test_responses_empty_added_summary_does_not_emit_empty_reasoning_block(direct_proxy_routes) -> None:
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
@@ -1442,7 +1442,7 @@ def test_responses_empty_added_summary_does_not_emit_empty_reasoning_block(direc
 
 
 def test_responses_interleaved_function_call_deltas_keep_call_identity(direct_proxy_routes) -> None:
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
@@ -1542,7 +1542,7 @@ def test_responses_interleaved_function_call_deltas_keep_call_identity(direct_pr
 
 @pytest.mark.asyncio
 async def test_responses_empty_function_call_arguments_remain_incomplete_after_model_finish(direct_proxy_routes) -> None:
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
@@ -1665,7 +1665,7 @@ def test_responses_stream_terminal_event_records_complete_upstream_response():
 
 @pytest.mark.parametrize("event_type", ["response.failed", "error"])
 def test_responses_failure_events_are_marked_as_provider_failures(event_type: str, monkeypatch):
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-test",
         api_key="test-key",
         custom_llm_provider="openai",

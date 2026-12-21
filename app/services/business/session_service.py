@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_context import ForkTargetAgentUnavailableError

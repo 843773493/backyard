@@ -39,7 +39,7 @@ async def test_native_creation_before_ready_keeps_cold_unknown_intent(
     headers = plugin.headers
     payload = {"terminal_id": terminal_id, "workspace_id": workspace_id, "owner_revision": 7,
                "command": sys.executable, "args": ["-c", workload(control, ignore_sigterm=False)]}
-    state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
+    state_file = root / ".bkyd/terminal-manager/terminals.sqlite"
     async with httpx.AsyncClient(base_url=url, headers=headers, timeout=15, trust_env=False) as client:
         creating = asyncio.create_task(client.post("/api/terminals", json=payload))
         restarted = None

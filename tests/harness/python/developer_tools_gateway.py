@@ -71,7 +71,7 @@ class ConfigSnapshotReader(Protocol):
 class DeveloperToolsGatewayContext:
     workspace_root: Path
     artifacts_dir: Path
-    boxteam_home: Path
+    backyard_home: Path
 
 
 @dataclass(slots=True)
@@ -233,7 +233,7 @@ async def install_developer_tools_gateway_components(
     app: FastAPI,
     registry: GatewayWorkspaceRegistry,
     gateway_id: str,
-    boxteam_home: Path,
+    backyard_home: Path,
     workspace_root: Callable[[str], Path],
     artifacts_dir: Path,
     workspace_id: str | None = None,
@@ -245,13 +245,13 @@ async def install_developer_tools_gateway_components(
     node_bin = shutil.which("node")
     if node_bin is None:
         raise RuntimeError("开发工具插件 Gateway 组件测试需要 PATH 中存在 node")
-    node_environment = {key: os.environ.get(key) for key in ("BOXTEAM_NODE_BIN",)}
+    node_environment = {key: os.environ.get(key) for key in ("BACKYARD_NODE_BIN",)}
     runtime_config = commentjson.loads((Path.cwd() / "configs/gateway_inline.jsonc").read_text(encoding="utf-8"))["settings"]["gateway"]
     runtime_config["logging"]["runtime"] = {"level": "WARNING", "pretty": False}
     try:
-        os.environ["BOXTEAM_NODE_BIN"] = node_bin
+        os.environ["BACKYARD_NODE_BIN"] = node_bin
         artifacts_dir.mkdir(parents=True, exist_ok=True)
-        seed_developer_tools_package(prepared_package_root, boxteam_home)
+        seed_developer_tools_package(prepared_package_root, backyard_home)
         register_service_plugin_proxy(app, DEVELOPER_TOOLS_PROXY_POLICIES)
         app.include_router(service_plugins_router)
         if not any(middleware.cls is TraceMiddleware for middleware in app.user_middleware):
@@ -259,9 +259,9 @@ async def install_developer_tools_gateway_components(
         app.state.registry = registry
         app.state.federation_policy_store = FederationPolicyStore()
         async with GatewaySkillSourceOwner(
-            gateway_id=gateway_id, skills_root=boxteam_home / "skills", update_policy=SourceUpdatePolicy(mode="manual"),
+            gateway_id=gateway_id, skills_root=backyard_home / "skills", update_policy=SourceUpdatePolicy(mode="manual"),
         ).lifespan() as skill_sources, plugin_runtime_lifespan(
-            home=boxteam_home, gateway_id=gateway_id, skill_sources=skill_sources,
+            home=backyard_home, gateway_id=gateway_id, skill_sources=skill_sources,
             payload=lambda: runtime_config,
             revision=lambda: "service-plugin-test", preserve=lambda: "none",
             workspace_root=workspace_root,
@@ -291,7 +291,7 @@ async def developer_tools_gateway_for_workspace(
     workspace_root: Path,
     artifacts_dir: Path,
     gateway_port: int,
-    boxteam_home: Path,
+    backyard_home: Path,
     *,
     prepared_package_root: Path,
     read_config_snapshot: ConfigSnapshotReader | None = None,
@@ -308,9 +308,9 @@ async def developer_tools_gateway_for_workspace(
     ensure_local_port_available(gateway_port, service_name="开发工具插件测试 Gateway")
     workspace_root = workspace_root.resolve(strict=True)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    boxteam_home.mkdir(parents=True, exist_ok=True)
+    backyard_home.mkdir(parents=True, exist_ok=True)
     project_root = Path.cwd().resolve()
-    gateway_root = boxteam_home / "state" / "gateway"
+    gateway_root = backyard_home / "state" / "gateway"
     gateway_id = load_or_create_gateway_id(gateway_root / "identity.json")
     workspace_id = load_or_create_workspace_id(workspace_root)
     gateway_url = f"http://127.0.0.1:{gateway_port}"
@@ -324,20 +324,20 @@ async def developer_tools_gateway_for_workspace(
 
     # get_gateway_root() 和插件子进程都必须看见这个隔离 Home。
     env_values = {
-        "BOXTEAM_HOME": str(boxteam_home.resolve()),
-        "BOXTEAM_GATEWAY_URL": gateway_url,
-        "BOXTEAM_GATEWAY_ID": gateway_id,
-        "BOXTEAM_BACKEND_GENERATION": backend_generation,
-        "BOXTEAM_NODE_BIN": shutil.which("node") or "",
-        "BOXTEAM_PROJECT_ROOT": str(project_root),
+        "BACKYARD_HOME": str(backyard_home.resolve()),
+        "BACKYARD_GATEWAY_URL": gateway_url,
+        "BACKYARD_GATEWAY_ID": gateway_id,
+        "BACKYARD_BACKEND_GENERATION": backend_generation,
+        "BACKYARD_NODE_BIN": shutil.which("node") or "",
+        "BACKYARD_PROJECT_ROOT": str(project_root),
     }
-    if not env_values["BOXTEAM_NODE_BIN"]:
+    if not env_values["BACKYARD_NODE_BIN"]:
         raise RuntimeError("开发工具插件测试需要 PATH 中存在 node")
-    previous_environment = {key: os.environ.get(key) for key in (*env_values, "BOXTEAM_GATEWAY_ROOT")}
+    previous_environment = {key: os.environ.get(key) for key in (*env_values, "BACKYARD_GATEWAY_ROOT")}
     with ExitStack() as environment_cleanup:
         environment_cleanup.callback(_restore_environment, previous_environment)
         os.environ.update(env_values)
-        os.environ.pop("BOXTEAM_GATEWAY_ROOT", None)
+        os.environ.pop("BACKYARD_GATEWAY_ROOT", None)
         token_path = gateway_root / "credentials" / "local-token"
         token_path.parent.mkdir(parents=True, exist_ok=True)
         token_path.write_text("local-dev-token\n", encoding="utf-8")
@@ -388,7 +388,7 @@ async def developer_tools_gateway_for_workspace(
                 app=app,
                 registry=registry,
                 gateway_id=gateway_id,
-                boxteam_home=boxteam_home,
+                backyard_home=backyard_home,
                 workspace_root=lambda _workspace_id: workspace_root,
                 artifacts_dir=artifacts_dir,
                 prepared_package_root=prepared_package_root,
@@ -413,7 +413,7 @@ async def developer_tools_gateway_for_workspace(
                     trust_env=False,
                 )
                 resources.push_async_callback(client.aclose)
-                context = DeveloperToolsGatewayContext(workspace_root, artifacts_dir, boxteam_home)
+                context = DeveloperToolsGatewayContext(workspace_root, artifacts_dir, backyard_home)
                 owner_name = f"workspace-{plugin_id}"
                 handle = DeveloperToolsGateway(
                     gateway_url=gateway_url,
@@ -421,14 +421,14 @@ async def developer_tools_gateway_for_workspace(
                     workspace_id=workspace_id,
                     workspace_headers={
                         "X-Local-Token": token,
-                        "X-BoxTeam-Workspace-Id": workspace_id,
-                        "X-BoxTeam-Resource-Owner": owner_name,
+                        "X-Backyard-Workspace-Id": workspace_id,
+                        "X-Backyard-Resource-Owner": owner_name,
                     },
                     instance=instance,
                     client=client,
                     context=context,
-                    logs_dir=boxteam_home / "state" / "logs",
-                    environment={**env_values, "BOXTEAM_GATEWAY_LOCAL_TOKEN": token},
+                    logs_dir=backyard_home / "state" / "logs",
+                    environment={**env_values, "BACKYARD_GATEWAY_LOCAL_TOKEN": token},
                     runtime=components.runtime,
                     binding=slot.binding,
                     revision=slot.revision,
@@ -453,8 +453,8 @@ async def developer_tools_gateway_for_workspace(
                             f"/api/gateway/service-plugins/{slot.binding.package_id}/{plugin_id}"
                             f"/instances/{instance_id}/services/http/api/{'terminals' if plugin_id == 'terminal' else 'browsers'}",
                             headers={
-                                "X-BoxTeam-Workspace-Id": workspace_id,
-                                "X-BoxTeam-Resource-Owner": owner_name,
+                                "X-Backyard-Workspace-Id": workspace_id,
+                                "X-Backyard-Resource-Owner": owner_name,
                             },
                         )
                         response.raise_for_status()

@@ -23,7 +23,7 @@ function stoppingFixture() {
     signals: [], waits: [], removed: [],
   };
   const options = {
-    boxteamHome: fixtureHome,
+    backyardHome: fixtureHome,
     platform: "linux",
     readLockImpl: () => state.lock,
     removeLockImpl: (_home, token) => {
@@ -65,7 +65,7 @@ describe("Launcher 停止", () => {
       const lock = activeLock();
       lock.value.pid = pid;
       const result = await stopLauncher({
-        boxteamHome: fixtureHome, readLockImpl: () => lock, removeLockImpl: () => {},
+        backyardHome: fixtureHome, readLockImpl: () => lock, removeLockImpl: () => {},
         allowForce: false, timeoutMs: 1000,
       });
       expect(result).toEqual({ status: "stopped", pid });
@@ -98,7 +98,7 @@ describe("Launcher 停止", () => {
     };
     options.sleepImpl = async (milliseconds) => { state.waits.push(milliseconds); state.alive = false; };
     expect(await stopLauncher(options)).toEqual({ status: "stopped", pid: 1234 });
-    expect(requests).toEqual([{ boxteamHome: fixtureHome, targetLock: activeLock(), timeoutMs: 25 }]);
+    expect(requests).toEqual([{ backyardHome: fixtureHome, targetLock: activeLock(), timeoutMs: 25 }]);
     expect(state.signals).toEqual([]);
     expect(state.waits).toEqual([10]);
     expect(state.removed).toEqual(["lock-token"]);
@@ -180,7 +180,7 @@ describe("Launcher 停止", () => {
   test("没有锁时不操作进程", async () => {
     const signals = [];
     const result = await stopLauncher({
-      boxteamHome: fixtureHome,
+      backyardHome: fixtureHome,
     platform: "linux",
       readLockImpl: () => null,
       killImpl: (...args) => signals.push(args),
@@ -197,7 +197,7 @@ describe("Launcher 停止", () => {
     const removed = [];
     let now = 0;
     const result = await stopLauncher({
-      boxteamHome: fixtureHome,
+      backyardHome: fixtureHome,
     platform: "linux",
       readLockImpl: () => lock,
       removeLockImpl: (home, token) => {
@@ -225,7 +225,7 @@ describe("Launcher 停止", () => {
   test("活动锁对应的进程不存在时只清理锁", async () => {
     let removed = false;
     const result = await stopLauncher({
-      boxteamHome: fixtureHome,
+      backyardHome: fixtureHome,
     platform: "linux",
       readLockImpl: () => activeLock(),
       removeLockImpl: () => {

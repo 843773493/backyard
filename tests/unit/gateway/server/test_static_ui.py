@@ -15,10 +15,10 @@ from app.gateway.server.static_ui import install_static_web_ui
 
 def write_assets(root: Path) -> None:
     (root / "assets").mkdir(parents=True)
-    (root / "index.html").write_text("<main>BoxTeam UI</main>", encoding="utf-8")
+    (root / "index.html").write_text("<main>Backyard UI</main>", encoding="utf-8")
     (root / "mcp-oauth-callback.html").write_text("<main>私有回调</main>", encoding="utf-8")
     (root / "assets" / "main.js").write_text(
-        "globalThis.boxteam=true;",
+        "globalThis.backyard=true;",
         encoding="utf-8",
     )
     (root / "assets" / "font-ABC12345.ttf").write_bytes(b"font-v1")
@@ -39,9 +39,9 @@ def static_ui_client(tmp_path: Path) -> Iterator[TestClient]:
 def test_static_ui_serves_assets_and_spa_fallback(
     static_ui_client: TestClient,
 ) -> None:
-    assert static_ui_client.get("/").text == "<main>BoxTeam UI</main>"
-    assert static_ui_client.get("/assets/main.js").text == "globalThis.boxteam=true;"
-    assert static_ui_client.get("/sessions/ses_test").text == "<main>BoxTeam UI</main>"
+    assert static_ui_client.get("/").text == "<main>Backyard UI</main>"
+    assert static_ui_client.get("/assets/main.js").text == "globalThis.backyard=true;"
+    assert static_ui_client.get("/sessions/ses_test").text == "<main>Backyard UI</main>"
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
@@ -54,18 +54,18 @@ def test_attach_assets_follow_selected_frontend(
     for root in {backend, frontend}:
         root.mkdir()
         (root / "pyproject.toml").touch()
-    monkeypatch.setenv("BOXTEAM_PROJECT_ROOT", str(backend))
+    monkeypatch.setenv("BACKYARD_PROJECT_ROOT", str(backend))
     if split_frontend:
-        monkeypatch.setenv("BOXTEAM_FRONTEND_ROOT", str(frontend))
+        monkeypatch.setenv("BACKYARD_FRONTEND_ROOT", str(frontend))
     else:
-        monkeypatch.delenv("BOXTEAM_FRONTEND_ROOT", raising=False)
+        monkeypatch.delenv("BACKYARD_FRONTEND_ROOT", raising=False)
     files = {
         "index.html": frontend / f"src/clients/shared/web-ui/attach/{kind}/index.html",
         "vendor/codicon/codicon.css": frontend / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",
         "vendor/codicon/codicon.ttf": frontend / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf",
     }
-    sdk = frontend / "node_modules/@boxteam/plugin-sdk"
-    for relative in (f"boxteam/{kind}/v1/{kind}_input_pb.js", "boxteam/common/v1/error_pb.js"):
+    sdk = frontend / "node_modules/@backyard/plugin-sdk"
+    for relative in (f"backyard/{kind}/v1/{kind}_input_pb.js", "backyard/common/v1/error_pb.js"):
         files[f"protocol/generated/{relative}"] = sdk / "dist/generated" / relative
     if kind == "terminal":
         files["terminalConnection.js"] = frontend / "src/clients/shared/web-ui/attach/terminal/terminalConnection.js"
@@ -99,7 +99,7 @@ def test_static_ui_normalizes_backslash_mount_paths(
 ) -> None:
     response = static_ui_client.get("/assets%5Cmain.js")
 
-    assert response.text == "globalThis.boxteam=true;"
+    assert response.text == "globalThis.backyard=true;"
 
 
 def test_static_ui_does_not_turn_unknown_api_into_spa(
@@ -108,7 +108,7 @@ def test_static_ui_does_not_turn_unknown_api_into_spa(
     response = static_ui_client.get("/api/unknown")
 
     assert response.status_code == 404
-    assert "BoxTeam UI" not in response.text
+    assert "Backyard UI" not in response.text
 
 
 def test_static_ui_rejects_unmatched_websocket(static_ui_client: TestClient) -> None:
@@ -154,7 +154,7 @@ def test_bundle_upgrade_and_missing_worker_do_not_reuse_spa(static_ui_client: Te
     (tmp_path / "assets/worker.js").unlink()
     missing = static_ui_client.get("/assets/worker.js", headers={"If-None-Match": updated.headers["etag"]})
     assert missing.status_code == 404
-    assert "BoxTeam UI" not in missing.text
+    assert "Backyard UI" not in missing.text
     assert static_ui_client.get("/out/missing-worker").status_code == 404
 
 
@@ -190,7 +190,7 @@ def test_oauth_callback_is_not_cached_and_access_log_omits_private_query(
 def test_precompressed_asset_preserves_body_and_cache_variants(tmp_path: Path, encoding: str, compressed: bool) -> None:
     write_assets(tmp_path)
     name = "assets/chunk-ABC12345.js"
-    body = b"globalThis.boxteam=true;" * 100
+    body = b"globalThis.backyard=true;" * 100
     (tmp_path / name).write_bytes(body)
     packed = gzip.compress(body)
     (tmp_path / f"{name}.gz").write_bytes(packed)

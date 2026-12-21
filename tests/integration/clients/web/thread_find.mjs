@@ -10,7 +10,7 @@ import { planChatCalls } from '../../../support/e2e_control/browser_client.mjs';
 import { newOperationId } from '../../../support/operation_ids.mjs';
 
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_thread_find.py');
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACT_ROOT;
 const result = { phase: 'prepare', searches: [], locates: [], pageErrors: [], toHighlightMs: [] };
 let page;
 try {
@@ -23,7 +23,7 @@ try {
   run.addCleanup('Chromium', () => browser.close());
   page = browser.pages()[0];
   page.on('pageerror', error => result.pageErrors.push(String(error)));
-  await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
+  await page.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = (path, owner, data) => page.evaluate(async ({ path, owner, data }) => {
     const { data: credential } = await (await fetch('/api/gateway/auth/local-credential')).json();
@@ -31,7 +31,7 @@ try {
       method: data === undefined ? 'GET' : 'POST', body: JSON.stringify(data),
       headers: {
         'Content-Type': 'application/json', 'X-Local-Token': credential.token,
-        ...(owner ? { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}),
+        ...(owner ? { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}),
       },
     });
     const body = await response.json();
@@ -43,12 +43,12 @@ try {
   const sessionPath = `/api/v1/sessions/${sessionId}`;
   const { thread_id: threadId } = await api(sessionPath + '/main-thread', owner);
   const threadPath = `${sessionPath}/threads/${threadId}`;
-  const uri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${sessionId}/threads/${threadId}`;
+  const uri = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${sessionId}/threads/${threadId}`;
   const userQuery = '用户😀命中', modelQuery = '模型😀命中';
   const oldText = '开始\n' + '长'.repeat(66_000) + userQuery + '\n末尾' + userQuery;
   const send = async (content, responses) => {
     await planChatCalls(sessionId, threadId, responses, 'browser-chat-tool-loop-stub',
-      process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+      process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     const accepted = await api(threadPath + '/messages', owner, {
       operation_id: newOperationId(), message: { content }, run: {},
     });
@@ -74,7 +74,7 @@ try {
     if (path === threadPath + '/history' && request.postDataJSON()?.anchor_message) result.locates.push(request.postDataJSON());
   });
   await page.evaluate(target => globalThis.workbench.commands.executeCommand('_workbench.open', target), uri);
-  const thread = page.locator(`.boxteam-thread[data-thread-id="${threadId}"]`);
+  const thread = page.locator(`.backyard-thread[data-thread-id="${threadId}"]`);
   const composer = thread.getByTestId('composer-input');
   const mark = thread.locator('mark[data-message-item-id]');
   await expect(composer).toBeEnabled({ timeout: 25_000 });
@@ -120,7 +120,7 @@ try {
   await expect(gear).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(find.getByRole('button', { name: '关闭', exact: true })).toBeFocused();
-  const filters = page.locator('.boxteam-thread-find-filters');
+  const filters = page.locator('.backyard-thread-find-filters');
   const expectFilterAlignment = async () => {
     for (const column of [filters.getByRole('checkbox'), filters.locator('.checkbox-label')]) {
       const positions = await column.evaluateAll(items => items.map(item => item.getBoundingClientRect().left));
@@ -175,7 +175,7 @@ try {
   await gear.click();
   await expect(filters).toBeHidden();
 
-  if (process.env.BOXTEAM_THREAD_FIND_CONTRAST === '1') {
+  if (process.env.BACKYARD_THREAD_FIND_CONTRAST === '1') {
     result.phase = 'contrast';
     const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
     await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
@@ -191,7 +191,7 @@ try {
       await expect(filters).toBeVisible();
       await page.mouse.move(0, 0);
       const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
-        '--cdp', `http://127.0.0.1:${port}`, '--selector', '.boxteam-thread-find, .boxteam-thread-find-filters'], { timeout: 25_000 });
+        '--cdp', `http://127.0.0.1:${port}`, '--selector', '.backyard-thread-find, .backyard-thread-find-filters'], { timeout: 25_000 });
       await writeFile(join(artifacts, `contrast-${theme}.log`), stdout + stderr);
       expect(stdout + stderr).not.toContain('[低对比度]');
       await find.screenshot({ path: join(artifacts, `find-${theme}.png`) });

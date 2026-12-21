@@ -4,7 +4,7 @@ import asyncio
 from typing import cast
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )

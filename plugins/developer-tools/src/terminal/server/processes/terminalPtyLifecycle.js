@@ -1,4 +1,4 @@
-import { isProcessSessionEmpty, readProcessStat, terminateProcessTree } from "@boxteam/plugin-sdk/process-lifecycle";
+import { isProcessSessionEmpty, readProcessStat, terminateProcessTree } from "@backyard/plugin-sdk/process-lifecycle";
 import { IsolatedPtyProcess } from "./isolatedPtyProcess.js";
 import { resolveTerminalCwd, recordTerminalFailure } from "./terminalEnvironment.js";
 import { normalizeExitCode } from "../terminalExitCode.js";

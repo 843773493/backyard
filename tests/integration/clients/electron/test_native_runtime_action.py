@@ -12,7 +12,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
@@ -52,7 +52,7 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
     client, context, _workspace, _provider = metadata_case
     assert sys.platform == "linux"
     seed_developer_tools_package(prepared_developer_tools_package,
-        context.boxteam_home_for_node(request.node.nodeid))
+        context.backyard_home_for_node(request.node.nodeid))
     workspace = prepare_default_test_workspace(
         workspace_root=context.workspace_root / context.run_root.name / "native-runtime-action",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
@@ -73,8 +73,8 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
     enabled = await enable_developer_tools_plugins(client, gateway_id=owner["gateway_id"],
         workspace_id=owner["workspace_id"], package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"))
     assert all(plugin["state"] == "ready" for plugin in enabled.values())
-    owner_headers = {"X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-        "X-BoxTeam-Workspace-Id": owner["workspace_id"]}
+    owner_headers = {"X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+        "X-Backyard-Workspace-Id": owner["workspace_id"]}
     async with httpx.AsyncClient(base_url=str(client.base_url), headers=client.headers, timeout=30) as api:
         created_response = await api.post("/api/v1/sessions", headers=owner_headers,
             json={"title": "原生动作来源", "agent_id": "default"})
@@ -100,14 +100,14 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
         node, "tests/integration/clients/electron/native_runtime_action.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
         environment = {**os.environ, **temporary,
-            "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-            "BOXTEAM_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
-            "BOXTEAM_ELECTRON_PROXY_PORT": str(electron_service_ports.port(21)),
-            "BOXTEAM_ELECTRON_RUNTIME": str(runtime),
-            "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-            "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-            "BOXTEAM_NATIVE_ACTION_OWNER": json.dumps(owner),
-            "BOXTEAM_NATIVE_ACTION_RESOURCE": json.dumps(resource),
+            "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+            "BACKYARD_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
+            "BACKYARD_ELECTRON_PROXY_PORT": str(electron_service_ports.port(21)),
+            "BACKYARD_ELECTRON_RUNTIME": str(runtime),
+            "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+            "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+            "BACKYARD_NATIVE_ACTION_OWNER": json.dumps(owner),
+            "BACKYARD_NATIVE_ACTION_RESOURCE": json.dumps(resource),
         }
         exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "native-runtime-action-driver.log", timeout=195, environment=environment)

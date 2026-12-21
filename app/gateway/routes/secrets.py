@@ -3,7 +3,7 @@
 from typing import Annotated
 from urllib.parse import urlencode
 
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.core.shielded_cleanup import run_sync_shielded

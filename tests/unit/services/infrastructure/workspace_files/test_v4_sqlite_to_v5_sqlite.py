@@ -25,7 +25,7 @@ def v4_store(tmp_path):
 
 async def test_v4_waits_for_owner_then_preserves_state_and_backup(v4_store):
     workspace, workspace_id, path = v4_store
-    holder = OperationHolderGate(workspace / ".boxteam/sessions", namespace="workspace_files")
+    holder = OperationHolderGate(workspace / ".bkyd/sessions", namespace="workspace_files")
     async with holder.lock_for(workspace_id):
         with pytest.raises(RuntimeError, match="旧运行实例持有"):
             WorkspaceFileStore(workspace, workspace_id)

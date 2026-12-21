@@ -7,8 +7,8 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
 import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
-const artifact = name => join(process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT, name);
-const cdpPort = process.env.BOXTEAM_BROWSER_CDP_PORT;
+const artifact = name => join(process.env.BACKYARD_BROWSER_ARTIFACT_ROOT, name);
+const cdpPort = process.env.BACKYARD_BROWSER_CDP_PORT;
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_optimistic_transcript.py');
 const result = { phase: 'initialize', pageErrors: [], cases: [], boundary: '真实 Workbench、Gateway、工作区；模型 HTTP 回放；仅延迟真实请求或原始响应' };
 let page, failure;
@@ -31,7 +31,7 @@ try {
     if (frame.event === 'pending') pending.set(frame.data.thread_id, frame.data);
   } });
   run.addCleanup('观察', observations.dispose);
-  await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
+  await page.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   await command('workbench.action.closeAllEditors');
@@ -47,7 +47,7 @@ try {
     return envelope.data;
   }, { path, body, headers });
   const { active_workspace: owner } = await api('/api/gateway/workspaces');
-  const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
+  const headers = { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id };
   const selectTheme = async (name, scheme) => {
     await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
     const selected = command('workbench.action.selectTheme');
@@ -98,11 +98,11 @@ try {
     const id = session.thread_id, base = `/api/v1/sessions/${session.session_id}/threads/${id}`;
     const [model] = await planChatCalls(session.session_id, id, [
       { label: 'first', text: '首轮已完成。' }, { label: 'next', text: '第二条已完成。' },
-    ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     await testControl({ action: 'arm', operation_id: model, phase: 'model.response_ready' });
     run.addCleanup(`model-${order}`, () => testControl({ action: 'release', operation_id: model, phase: 'model.response_ready' }));
-    await command('_workbench.open', `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${id}`);
-    const surface = page.locator(`.boxteam-thread[data-thread-id="${id}"]`);
+    await command('_workbench.open', `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${id}`);
+    const surface = page.locator(`.backyard-thread[data-thread-id="${id}"]`);
     const composer = surface.getByTestId('composer-input');
     await expect(composer).toBeEnabled({ timeout: 30_000 });
     await expect.poll(() => controls.get(id)?.state === 'idle' && pending.get(id)?.requests?.length === 0).toBe(true);
@@ -126,12 +126,12 @@ try {
       await route.continue();
     });
     await composer.fill(message);
-    await sample(surface.locator('.boxteam-react-surface'), message);
+    await sample(surface.locator('.backyard-react-surface'), message);
     await surface.getByTestId('composer-send').click();
     await expect(bubble).toHaveAttribute('data-submission-echo', /^op_/);
     const operation = await bubble.getAttribute('data-submission-echo');
     await ticks(12);
-    await checkContrast('.boxteam-react-surface >> .chat-user-bubble', `contrast-${scheme}.log`);
+    await checkContrast('.backyard-react-surface >> .chat-user-bubble', `contrast-${scheme}.log`);
     await page.screenshot({ path: artifact(`sending-${scheme}.png`) });
     await phase('request-released');
     const responsePromise = page.waitForResponse(response => response.request().method() === 'POST'

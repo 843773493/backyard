@@ -11,7 +11,7 @@ export interface WorkspaceFileReference {
 
 // 仅拆分后端已校验的文件 URI；grammar 与真实目录绑定仍由目标 owner 负责。
 export function resourceFileRootUri(uri: string): string | null {
-  const root = uri.startsWith("boxteam://")
+  const root = uri.startsWith("backyard://")
     ? /\/resources\/(?:files|attachments)\/[^/]+/.exec(uri)
     : null;
   return root ? uri.slice(0, root.index + root[0].length) : null;
@@ -24,7 +24,7 @@ interface MarkdownNode {
   children?: MarkdownNode[];
 }
 
-const GENERATED_REFERENCE_PREFIX = "/__boxteam_workspace_file__?target=";
+const GENERATED_REFERENCE_PREFIX = "/__backyard_workspace_file__?target=";
 const PLAIN_FILE_PATH_RUN_PATTERN = /[^\s`*${}()<>,;!?、，。；：！？]+/gu;
 const TRAILING_PUNCTUATION_PATTERN = /[,.!?;，。！？；]+$/u;
 const COMMON_FILE_EXTENSIONS = new Set([
@@ -62,7 +62,7 @@ export function isLikelyWorkspaceFileReference(target: string, explicitLink = fa
     return false;
   }
   if (/^[a-z][a-z\d+.-]*:/i.test(normalized)
-      && !/^(?:boxteam|file):\/\//i.test(normalized) && !/^[A-Za-z]:/.test(normalized)) {
+      && !/^(?:backyard|file):\/\//i.test(normalized) && !/^[A-Za-z]:/.test(normalized)) {
     return false;
   }
   // 二进制仅从显式 Markdown 链接进入下载动作；裸文本和行内代码保持原来的文本识别范围。
@@ -145,7 +145,7 @@ export function parseWorkspaceFileReference(
     return { path, selection };
   }
   if (/^[a-z][a-z\d+.-]*:/i.test(pathTarget)
-      && !pathTarget.startsWith("boxteam://") && !/^[A-Za-z]:/.test(pathTarget)) {
+      && !pathTarget.startsWith("backyard://") && !/^[A-Za-z]:/.test(pathTarget)) {
     return null;
   }
   // 原生路径及 URI 保留原字节；解码、越界与目标平台语义都由后端 owner 决定。
@@ -170,7 +170,7 @@ export function plainWorkspaceFileReferences(value: string): Array<{
   const references: Array<{ start: number; end: number; target: string }> = [];
   for (const run of value.matchAll(PLAIN_FILE_PATH_RUN_PATTERN)) {
     const text = run[0];
-    if (run.index === undefined || (text.includes("://") && !text.startsWith("boxteam://"))) {
+    if (run.index === undefined || (text.includes("://") && !text.startsWith("backyard://"))) {
       continue;
     }
     // 路径形态要求点号两侧各留一个非分隔字符。原式 A+\.A+ 在整段没有点号

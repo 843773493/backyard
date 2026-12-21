@@ -35,7 +35,7 @@ bun run dev:stop
 
 默认 Backend 为 `127.0.0.1:8010`，Workbench Vite 为 `127.0.0.1:8011`，Gateway 为 `127.0.0.1:8014`，辅助服务为 8012/8013/8015/8016，调试端口为 8002。实际端口以 `scripts/launch/dev.mjs` 读取的环境布局为准；客户端随机转发端口不是本地服务配置。
 
-源码开发默认使用当前 worktree 的 `out/development-runtime/boxteam-home/`；显式设置的 `BOXTEAM_HOME` 沿用用户设置。启动器会清理其配置端口上的旧进程，不额外终止未知监听者。
+源码开发默认使用当前 worktree 的 `out/development-runtime/backyard-home/`；显式设置的 `BACKYARD_HOME` 沿用用户设置。启动器会清理其配置端口上的旧进程，不额外终止未知监听者。
 
 ## 验证真实产品链路
 
@@ -72,7 +72,7 @@ bun run test:matrix -- --suite=integration-web-chat-tool-loop
 
 ## 日志与排错
 
-通过 `bun run dev:status` 和统一启动器记录定位运行日志；Gateway 控制面数据属于开发栈的 BOXTEAM_HOME，工作区业务日志属于该工作区 `.boxteam/`，不要混写或扫描其它工作区。
+通过 `bun run dev:status` 和统一启动器记录定位运行日志；Gateway 控制面数据属于开发栈的 BACKYARD_HOME，工作区业务日志属于该工作区 `.bkyd/`，不要混写或扫描其它工作区。
 
 区分启动失败、页面初始化失败、业务请求失败和退出清理失败，保留原始错误及 request_id。需要重跑时先确认源码、配置或环境有什么可影响结果的变化；不覆盖失败原件，不吞掉错误，不恢复用户已删除的 SSE 重连提示。
 

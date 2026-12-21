@@ -36,13 +36,13 @@ async def test_goal_api_persistence_replace_events_and_clear(
     assert (await client.get(f"/api/v1/sessions/{session_id}/goal")).json()["data"]["goal"] == first
     goal_path = (
         get_session_path_resolver(
-            Path(e2e_workspace_root_path) / ".boxteam" / "sessions"
+            Path(e2e_workspace_root_path) / ".bkyd" / "sessions"
         ).resolve_session_node(session_id)
         / "goal.json"
     )
     assert not goal_path.exists()
     with WorkspaceStateStore(workspace_root=Path(e2e_workspace_root_path)) as state:
-        resolver = get_session_path_resolver(Path(e2e_workspace_root_path) / ".boxteam" / "sessions")
+        resolver = get_session_path_resolver(Path(e2e_workspace_root_path) / ".bkyd" / "sessions")
         tasks = PersistentTaskStore(state, workspace_id=resolver.workspace_id, paths=resolver)
         assert goal_public_view(tasks.goal_read(session_id)).model_dump(mode="json") == first
 

@@ -52,7 +52,7 @@ def _plan_content(
     thread_id: str,
     text_parts: tuple[str, str],
 ) -> str:
-    config = commentjson.loads((case.workspace / ".boxteam/workspace.jsonc").read_text())
+    config = commentjson.loads((case.workspace / ".bkyd/workspace.jsonc").read_text())
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     deltas = [
         {"role": "assistant", "reasoning_content": "独立的相同推理"},
@@ -75,7 +75,7 @@ def _plan_content(
 
 def _cold_assistant(case: ModelReplayCase, session_id: str, thread_id: str) -> AIMessage:
     with (
-        RolloutCheckpointSaver(sessions_dir=case.workspace / ".boxteam/sessions") as cold,
+        RolloutCheckpointSaver(sessions_dir=case.workspace / ".bkyd/sessions") as cold,
         session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
     ):
         checkpoint = cold.get_tuple(cast(RunnableConfig, build_checkpoint_config(thread_id)))
@@ -140,7 +140,7 @@ async def test_native_thinking_identity_survives_product_execution_and_cold_hist
          "text": "opaque-provider-metadata",
          "provider_extension": {"trace_group": "native-source"}},
     ]
-    config = commentjson.loads((case.workspace / ".boxteam/workspace.jsonc").read_text())
+    config = commentjson.loads((case.workspace / ".bkyd/workspace.jsonc").read_text())
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     cassette = build_cassette(
         asset_id="native-thinking-identity", model="e2e-stub-model", url=endpoint + "/chat/completions",
@@ -164,7 +164,7 @@ async def test_native_thinking_identity_survives_product_execution_and_cold_hist
     await _job(case, accepted["job_id"])
     assistant = _cold_assistant(case, session, thread)
     assert assistant.content == [*original, {"type": "text", "text": "保留原始推理身份"}]
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     rollout = resolver.resolve_thread_node(session, thread) / "rollout"
     frozen = (rollout / "rollout.jsonl").read_bytes()
     response = await case.client.post(f"/api/v1/sessions/{session}/history", json={
@@ -200,7 +200,7 @@ async def test_equal_blocks_survive_fork_source_deletion_and_backend_hard_restar
     assert isinstance(accepted["job_id"], str)
     await _job(case, accepted["job_id"])
     assistant = _cold_assistant(case, source_session, source_thread)
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     source_node = resolver.resolve_session_node(source_session)
     source_rollout = resolver.resolve_thread_node(source_session, source_thread) / "rollout"
     canonical = {item["item_id"]: item for line in (source_rollout / "rollout.jsonl").read_bytes().splitlines()
@@ -262,7 +262,7 @@ async def test_equal_blocks_survive_fork_source_deletion_and_backend_hard_restar
 
     intermediate_node = resolver.resolve_session_node(forked[0][0])
     # 直连Backend装具显式提供受信Gateway的actor；此场景不验证Gateway鉴权。
-    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:test-user"
+    case.client.headers["X-Backyard-Navigation-Actor"] = "user:test-user"
     for deleted in (source_session, forked[0][0]):
         receipt = await submit_navigation_operation(case.client, "delete_session", target_node_id=deleted, wait_for_settlement=True)
         assert (receipt["state"], receipt["settlement"]) == ("committed", "settled")

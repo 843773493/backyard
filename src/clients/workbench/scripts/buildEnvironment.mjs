@@ -7,7 +7,7 @@ export { build, stop } from 'esbuild';
 export function readProductIdentity(repository) {
   const softwarePackage = JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8'));
   // 打包阶段沿用入口已核验的同一份提交身份，不再让嵌套构建启动 Git。
-  let { BOXTEAM_RELEASE_COMMIT: commit, BOXTEAM_RELEASE_DATE: date } = process.env;
+  let { BACKYARD_RELEASE_COMMIT: commit, BACKYARD_RELEASE_DATE: date } = process.env;
   if (commit === undefined && date === undefined) {
     [commit, date] = execFileSync('git', ['show', '-s', '--format=%H%n%cI', 'HEAD'], {
       cwd: repository, encoding: 'utf8', timeout: 10_000, windowsHide: true,

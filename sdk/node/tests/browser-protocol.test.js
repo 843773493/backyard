@@ -4,7 +4,7 @@ import {
   encodeBrowserClientMessage,
   encodeBrowserServerMessage,
   normalizeBrowserClientMessage,
-} from "@boxteam/plugin-sdk/browser-protocol";
+} from "@backyard/plugin-sdk/browser-protocol";
 
 describe("Browser Protobuf JSON adapter", () => {
   test("保留 attach 与 detach 的资源标识", () => {

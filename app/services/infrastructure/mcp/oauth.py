@@ -72,7 +72,7 @@ class McpOAuthProvider(OAuthClientProvider):
         super().__init__(
             server_url=connection["url"], storage=self._credentials,
             client_metadata=OAuthClientMetadata(
-                client_name="BoxTeam", redirect_uris=[AnyUrl(server.oauth.redirect_uri)],
+                client_name="Backyard", redirect_uris=[AnyUrl(server.oauth.redirect_uri)],
                 grant_types=["authorization_code", "refresh_token"],
                 response_types=["code"], token_endpoint_auth_method="none",
             ),

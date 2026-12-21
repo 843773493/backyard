@@ -131,7 +131,7 @@ class RecoveryCase:
                 await asyncio.to_thread(terminate_process, process)
 
     def facts(self) -> dict[str, list[dict[str, object]]]:
-        path = self.mount.workspace_root / ".boxteam/state/workspace.sqlite"
+        path = self.mount.workspace_root / ".bkyd/state/workspace.sqlite"
         with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as connection:
             connection.row_factory = sqlite3.Row
             return {
@@ -146,7 +146,7 @@ def prepare_recovery_workspace(request: pytest.FixtureRequest) -> tuple[TestRunC
         workspace_root=context.workspace_root,
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
-    (root / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
+    (root / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
     return context, MountedWorkspace(load_or_create_workspace_id(root), root)
 
 
@@ -154,17 +154,17 @@ def prepare_recovery_workspace(request: pytest.FixtureRequest) -> tuple[TestRunC
 def recovery_case(request: pytest.FixtureRequest) -> Iterator[RecoveryCase]:
     context, mount = prepare_recovery_workspace(request)
     root = mount.workspace_root
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     prepare_test_home(home, force=True)
     gateway = start_gateway_process(
         workspace_root=root, default_backend_url=None,
         port=integration_ports_for_file(Path(request.node.path)).port("mcp-gateway"),
-        boxteam_home=home, artifacts_dir=context.artifacts_dir / "gateway",
+        backyard_home=home, artifacts_dir=context.artifacts_dir / "gateway",
     )
-    environment = {**os.environ, "BOXTEAM_HOME": str(home), "PYTHONUNBUFFERED": "1",
-                   "BOXTEAM_MOUNTED_WORKSPACES": json.dumps([mount.to_payload()]),
-                   "BOXTEAM_BACKEND_GENERATION": f"test_backend_{uuid4().hex}",
-                   "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway.port}"}
+    environment = {**os.environ, "BACKYARD_HOME": str(home), "PYTHONUNBUFFERED": "1",
+                   "BACKYARD_MOUNTED_WORKSPACES": json.dumps([mount.to_payload()]),
+                   "BACKYARD_BACKEND_GENERATION": f"test_backend_{uuid4().hex}",
+                   "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway.port}"}
     environment.pop("WORKSPACE_ROOT", None)
     try:
         yield RecoveryCase(context, mount, environment)

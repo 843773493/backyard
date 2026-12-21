@@ -6,8 +6,8 @@ import { testControl } from '../../../../../support/e2e_control/browser_client.m
 import { newOperationId } from '../../../../../support/operation_ids.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`缺少 ${name}`); return value; };
-const base = required('BOXTEAM_BROWSER_BASE_URL'), resultPath = required('BOXTEAM_BROWSER_RESULT_PATH');
-const screenshotPath = required('BOXTEAM_BROWSER_SCREENSHOT_PATH'), fixture = JSON.parse(required('BOXTEAM_BROWSER_FIXTURE'));
+const base = required('BACKYARD_BROWSER_BASE_URL'), resultPath = required('BACKYARD_BROWSER_RESULT_PATH');
+const screenshotPath = required('BACKYARD_BROWSER_SCREENSHOT_PATH'), fixture = JSON.parse(required('BACKYARD_BROWSER_FIXTURE'));
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_tool_results.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], toolLists: [], histories: [],
   forkSourcePoints: [], forkWrites: [], detailLoads: [], executionRequests: [], contentReads: [],
@@ -26,7 +26,7 @@ try {
   page.on('request', request => {
     const url = new URL(request.url()), path = url.pathname, headers = request.headers();
     const identity = { path, method: request.method(), phase: result.phase,
-      gatewayId: headers['x-boxteam-target-gateway-id'], workspaceId: headers['x-boxteam-workspace-id'] };
+      gatewayId: headers['x-backyard-target-gateway-id'], workspaceId: headers['x-backyard-workspace-id'] };
     if (/^\/api\/v1\/sessions\/[^/]+\/threads\/[^/]+\/tool-results$/.test(path)) {
       Object.assign(identity, { after: url.searchParams.get('after'), viewId: url.searchParams.get('view_id'),
         viewRevision: url.searchParams.get('view_revision'), limit: url.searchParams.get('limit') });
@@ -67,7 +67,7 @@ try {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+        'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
       } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const payload = await response.json();
     if (!response.ok || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, status: response.status, payload }));
@@ -110,7 +110,7 @@ try {
   });
   const threadId = fork.thread_id;
   expect(threadId).not.toBe(mainThread);
-  const ownedSourceUri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${mainThread}`;
+  const ownedSourceUri = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${mainThread}`;
   expect(fork.source_uri).toBe(ownedSourceUri);
   expect(fork.source_view_id).toBe(source.source_view_id);
   expect(fork.source_view_revision).toBe(source.source_view_revision);
@@ -148,8 +148,8 @@ try {
   result.phase = 'open-child-thread';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
-  const threadSelector = `section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${threadId}"]`;
-  const threadUri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${threadId}`;
+  const threadSelector = `section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${threadId}"]`;
+  const threadUri = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${threadId}`;
   await command('workbench.action.quickOpen', threadUri);
   await page.locator('.quick-input-widget').getByText('打开链接', { exact: true }).click();
   const thread = page.locator(threadSelector);
@@ -160,7 +160,7 @@ try {
   result.phase = 'browse-tool-results';
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   const invocationToolName = 'invoke_extension_tool';
-  await command('boxteam.quickAccess.resources', owner);
+  await command('backyard.quickAccess.resources', owner);
   await expect(input).toHaveValue('resource ');
   const expectedIdFor = itemId => JSON.stringify([owner.gatewayId, owner.workspaceId, session.session_id, threadId, 'tool-result', itemId]);
   const row = quick.locator('.monaco-list-row').filter({ hasText: invocationToolName });
@@ -194,7 +194,7 @@ try {
   result.cancelledWithoutBodyRead = true;
 
   result.phase = 'accept-tool-result';
-  await command('boxteam.quickAccess.resources', owner);
+  await command('backyard.quickAccess.resources', owner);
   await expect(input).toHaveValue('resource ');
   const acceptedRow = quick.locator('.monaco-list-row').filter({ hasText: invocationToolName });
   await expect(acceptedRow).toBeVisible();

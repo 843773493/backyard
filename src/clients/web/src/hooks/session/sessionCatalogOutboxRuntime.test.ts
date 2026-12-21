@@ -1217,7 +1217,7 @@ describe("navigation 事件的真实 runtime 消费", () => {
 describe("navigation 对账中的已打开会话 owner", () => {
   const owner: Session = {
     session_id: "ses_catalog_owner", workspace_id: WORKSPACE_ID,
-    resource_identity: "catalog-owner", uri: "boxteam://catalog-owner", scope: "workspace",
+    resource_identity: "catalog-owner", uri: "backyard://catalog-owner", scope: "workspace",
     title: "已打开 owner", title_source: "user", parent_session_id: null,
     archived_at: undefined,
     created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:00:00Z",

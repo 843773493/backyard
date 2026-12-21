@@ -261,7 +261,7 @@ async def test_fork_retention_and_subtree_delete_recover_catalog_commit_winner(
             response = await client.post(
                 f"/api/v1/sessions/{source.session_id}/fork-context", json=fork_request.model_dump(mode="json"),
                 headers={"X-Request-ID": f"retention-{first}-{committed}",
-                         "X-BoxTeam-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"},
+                         "X-Backyard-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"},
             )
             assert response.headers["X-Request-ID"] == f"retention-{first}-{committed}"
             return response

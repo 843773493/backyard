@@ -1,9 +1,9 @@
 {
   "manifest_version": 1,
-  "package_id": "boxteam.developer-tools",
+  "package_id": "backyard.developer-tools",
   "version": "0.1.1",
-  "name": "BoxTeam Developer Tools",
-  "description": "BoxTeam workspace developer tools.",
+  "name": "Backyard Developer Tools",
+  "description": "Backyard workspace developer tools.",
   "extension_contract_version": 1,
   "plugins": [
     {

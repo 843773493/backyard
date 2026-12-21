@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { PluginBinding, PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { PluginBinding, PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { comparePluginUpdateCandidates, installedPluginGroups, installedThemes, pluginDisplayVersion } from '../../src/extensions/packages/pluginInventory.js';
 
 function inventory(versions: string[]) {

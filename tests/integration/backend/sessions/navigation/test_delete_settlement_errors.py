@@ -89,10 +89,10 @@ async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
         failure = caught.value
         code = "sqlite_errorcode=1"
     elif error_kind == "terminal":
-        code = "package_version=0.1.1+boxteam.0.0.50"
+        code = "package_version=0.1.1+backyard.0.0.50"
         failure = TerminalRequestError(
             method="DELETE", path="/api/terminals/test", status=500,
-            response_body=_PRIVATE, package_version="0.1.1+boxteam.0.0.50",
+            response_body=_PRIVATE, package_version="0.1.1+backyard.0.0.50",
         )
         failure.__cause__ = RuntimeError(f"注入的终端传输故障: {_PRIVATE}")
         public_error(failure)

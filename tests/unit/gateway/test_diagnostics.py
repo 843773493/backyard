@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
@@ -133,11 +133,11 @@ def test_large_process_log_reads_only_bounded_suffix(
 async def test_diagnostics_finds_role_logs_and_launcher_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path))
     control_root = tmp_path / "原控制面覆盖"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(control_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(control_root))
     override = tmp_path / "显式路径/launcher.log"
-    monkeypatch.setenv("BOXTEAM_SERVICE_LOG_PATH", str(override))
+    monkeypatch.setenv("BACKYARD_SERVICE_LOG_PATH", str(override))
     contract = load_runtime_log_contract()
     root = contract.root_for(tmp_path)
     paths = [contract.path_for(root, "gateway"), contract.path_for(root, "backend", 12345), contract.path_for(root, "ssh-port-forward", "pf_test")]
@@ -155,7 +155,7 @@ async def test_diagnostics_finds_role_logs_and_launcher_override(
 
 
 async def test_metadata_diagnostics_does_not_open_any_log_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path))
     contract = load_runtime_log_contract()
     log_path = contract.path_for(contract.root_for(tmp_path), "gateway")
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -176,14 +176,14 @@ async def test_metadata_diagnostics_does_not_open_any_log_body(tmp_path: Path, m
 
 
 async def test_workspace_diagnostics_probes_only_selected_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path))
     gateway_id = "gateway_" + "1" * 32
     workspace_id = "00000000-0000-4000-8000-000000000001"
     requests: list[tuple[str, str | None]] = []
     original_client = httpx.AsyncClient
 
     def respond(request: httpx.Request) -> httpx.Response:
-        owner = request.headers.get("X-BoxTeam-Workspace-Id")
+        owner = request.headers.get("X-Backyard-Workspace-Id")
         requests.append((request.url.path, owner))
         assert request.url.path == "/api/v1/health"
         return httpx.Response(200, json={"status": "ok", "workspace_id": owner})
@@ -207,7 +207,7 @@ async def test_workspace_diagnostics_probes_only_selected_workspace(tmp_path: Pa
 def test_explicit_instance_log_stays_readable_outside_recent_log_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path))
     contract = load_runtime_log_contract()
     root = contract.root_for(tmp_path)
     old = contract.path_for(root, "service-plugin", "old-instance")
@@ -234,8 +234,8 @@ async def test_missing_diagnostic_selection_does_not_expand_the_raw_log_exceptio
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     native_path: str, selector: str,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("BOXTEAM_SERVICE_LOG_PATH", str(tmp_path / "launcher.log"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_SERVICE_LOG_PATH", str(tmp_path / "launcher.log"))
     registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json")
     with pytest.raises(LookupError) as caught:
         await collect_gateway_diagnostics(
@@ -315,7 +315,7 @@ async def test_remote_diagnostics_failure_keeps_raw_logs_in_their_named_boundary
     diagnostics = {
         "gateway_id": "gateway_peer", "gateway_name": "来源", "connection_kind": "local",
         "status": "ready", "checked_at": "2026-10-29T00:00:00Z",
-        "control_directory": r"C:\BoxTeam\state\gateway", "log_directory": r"C:\BoxTeam\state\logs",
+        "control_directory": r"C:\Backyard\state\gateway", "log_directory": r"C:\Backyard\state\logs",
         "logs": [{"log_id": "gateway-stderr", "source": "gateway", "service": "gateway",
                   "label": "原始日志", "status": "available", "tail": native_path}],
     }
@@ -376,7 +376,7 @@ async def test_remote_diagnostics_failure_keeps_raw_logs_in_their_named_boundary
     assert recovered.data.control_directory == diagnostics["control_directory"]
     assert recovered.data.log_directory == diagnostics["log_directory"]
     assert [request.headers["X-Request-ID"] for request in requests] == ["req_diagnostics_boundary"] * 2
-    assert all(request.headers["X-BoxTeam-Federation-Token"] == "private-test-token" for request in requests)
+    assert all(request.headers["X-Backyard-Federation-Token"] == "private-test-token" for request in requests)
     assert not responses
 
 
@@ -422,7 +422,7 @@ async def test_two_log_catalog_readers_never_trigger_health_or_full_diagnostics(
 
     from app.gateway import diagnostics
 
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path))
     registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json")
 
     async def reject_probe(*args, **kwargs):

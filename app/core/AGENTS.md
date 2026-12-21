@@ -48,12 +48,12 @@ app/core/
 
 ## 共享原语与专用子包说明
 
-- 进程内 `LifetimeScope`、异步收尾和周期调度由 `boxteam_plugin_sdk.lifecycle`／`maintenance` 唯一实现；request_id 上下文由 SDK `request_context` 持有，Trace 中间件只绑定和恢复。工作区六项维护由 `app/workspace_lifecycle.py` 静态装配，先排空再关闭依赖；fork 恢复、Terminal steering、Gateway 与 federation 自身维护继续沿原 owner。
+- 进程内 `LifetimeScope`、异步收尾和周期调度由 `backyard_plugin_sdk.lifecycle`／`maintenance` 唯一实现；request_id 上下文由 SDK `request_context` 持有，Trace 中间件只绑定和恢复。工作区六项维护由 `app/workspace_lifecycle.py` 静态装配，先排空再关闭依赖；fork 恢复、Terminal steering、Gateway 与 federation 自身维护继续沿原 owner。
 - `execution_identity.py` 持有执行作用域的 Gateway 和操作者身份。HTTP 中间件负责从传输解析并绑定，独立后台执行由创建方从原业务事实显式传入。
 - `child_process_state.py`：资源账本使用的进程身份与退出状态值；它不创建或管理进程。Gateway 的进程生命周期继续由 `app/gateway/runtime/` 负责。
 - `http_cache.py`：对显式登记的 HTTP 路由模板统一设置失败响应 no-store，Backend 与 Gateway 共用；沿 Starlette 的路由模板匹配，不解析资源 URI、不处理权限或正文校验器，不改变其它接口策略。
 - `shielded_cleanup.py`：同步 worker 结算前保留调用方准入；线程桥接以结果值传递原异常，再在原异步任务抛出，保留异常身份、cause 与 notes，避免标准库重建 TimeoutError 等异常。正常返回的异常对象仍为返回值；取消继续等待 worker 结算。
-- `turn_execution_scope.py`：Turn 注册表持有原 scope／inbox 直到资源与控制文件清理成功；失败或等待者取消保留同一身份供重试，迟到关闭须核对象身份，不得删除后继登记或文件。inbox 经异步 open 加载，控制文件读写及删除交既有受保护 worker，提交结算后才在事件循环发布命令；控制提交与关闭沿原锁串行，不新增写入链。清理执行与重试由 `boxteam_plugin_sdk.lifecycle.LifetimeScope` 单点拥有，不新增关闭任务表。
+- `turn_execution_scope.py`：Turn 注册表持有原 scope／inbox 直到资源与控制文件清理成功；失败或等待者取消保留同一身份供重试，迟到关闭须核对象身份，不得删除后继登记或文件。inbox 经异步 open 加载，控制文件读写及删除交既有受保护 worker，提交结算后才在事件循环发布命令；控制提交与关闭沿原锁串行，不新增写入链。清理执行与重试由 `backyard_plugin_sdk.lifecycle.LifetimeScope` 单点拥有，不新增关闭任务表。
 - 后台任务与邮箱的纯数据合同位于 `app/domain/background_work.py`，handler 端口位于 `app/abstractions/background_task_registry.py`，执行与恢复位于 `app/services/orchestration/background_work/`；不在 core 中增加第二套后台工作实现。
 - `thread_residency_contracts.py`：residency blocker及其source port的纯合同，供生命周期原语与编排owner共同消费；不计算idle策略、创建runtime或反向导入`app/services/orchestration/`。
 - `execution_pause.py`：原协程的进程内安全边界准入；只扣除没有在途模型/工具的静止暂停时间。Thread 调度、控制 API 和持久任务状态仍归各自 owner，不在此实现崩溃恢复或另一套状态存储。
@@ -90,16 +90,16 @@ app/core/
 - 不要放入会话、消息、Agent、工具或 Gateway 的业务流程。
 - 不要让路径初始化隐式创建默认工作区、安装用户配置或修改 Gateway 注册表。
 - 不要通过当前文件的 `parent` / `parents` 向上猜测仓库根目录。
-- 不要让新的运行时代码继续写入旧目录 `~/.boxteam/` 或已废弃的工作区顶层会话数据目录。
+- 全局控制面只能在产品 Home 内写入，工作区会话只能在工作区元数据目录内写入。
 
 # 规范
 
-- 全局根目录统一为 `${BOXTEAM_HOME:-~/.boxteams}/`，工作区业务根目录统一为 `${workspace_abs_path}/.boxteam/`。
+- 全局根目录统一为 `${BACKYARD_HOME:-~/.backyard}/`，工作区业务根目录统一为 `${workspace_abs_path}/.bkyd/`。
 - 路径函数应返回明确的绝对路径；调用方必须显式提供工作区路径或从受控运行时状态取得它。
 - 工作区目录初始化只处理当前显式工作区，不产生与该工作区无关的全局副作用。
-- 禁止业务调用方把 session ID 直接拼到 `.boxteam/sessions/` 后定位会话；会话路径必须由权威索引解析，并校验对应物理目录。
-- 存储操作必须先检查目标、不得覆盖新数据；无法可靠归属的数据应移入 `.boxteam/orphaned/` 并保留可诊断信息。
+- 禁止业务调用方把 session ID 直接拼到 `.bkyd/sessions/` 后定位会话；会话路径必须由权威索引解析，并校验对应物理目录。
+- 存储操作必须先检查目标、不得覆盖新数据；无法可靠归属的数据应移入 `.bkyd/orphaned/` 并保留可诊断信息。
 - 失败时抛出包含稳定 owner、逻辑资源与操作阶段的明确异常；原生参数、展示与诊断位置按目标机器和字段职责保留，不得作为第二权威定位关系或虚假默认路径。
 - `distribution_identity.py` 唯一读取发行 manifest 并推导 inline 身份；拒绝只公布逻辑 artifact、阶段、字段与规则，安装位置及非法原值保留诊断。原生访问保留错误类别/错误码与原因，失败不修改输入或缓存默认身份。
 - `workspace_identity.py` 独占工作区UUID文件的读取、首次创建和显式绑定；同目录候选文件写完并 fsync 后，以不覆盖的硬链接原子发布，随后同步目录。普通失败仅公布`workspace_identity`逻辑artifact、阶段、UUID或错误事实，位置及原异常留诊断。保持原生错误类别/错误码/直接cause和解码坐标，正常缺失与并发已创建仍沿原流程处理，不重建损坏身份、不覆盖并发文件，不重复包装读取失败。
-- `backend_identity.py` 独占目标 BOXTEAM_HOME 的稳定安装域身份，首次发布沿跨进程锁及原子写，正常读取不重复加锁或写盘。Backend 健康响应与 Gateway 本机启动、接管共用该身份；进程组 owner、成员、端口和 generation 不构成安装域身份，损坏记录不得重新分配。
+- `backend_identity.py` 独占目标 BACKYARD_HOME 的稳定安装域身份，首次发布沿跨进程锁及原子写，正常读取不重复加锁或写盘。Backend 健康响应与 Gateway 本机启动、接管共用该身份；进程组 owner、成员、端口和 generation 不构成安装域身份，损坏记录不得重新分配。

@@ -9,7 +9,7 @@ import { INotificationService } from '../../upstream/src/vs/platform/notificatio
 import { PickerQuickAccessProvider, TriggerAction, type IPickerQuickAccessItem } from '../../upstream/src/vs/platform/quickinput/browser/pickerQuickAccess.js';
 import type { IQuickPick } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
-import type { PluginInventoryResultDTO, PluginTarget } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO, PluginTarget } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
@@ -93,7 +93,7 @@ export class ManagePluginQuickAccessProvider extends PickerQuickAccessProvider<P
           highlights: { label: highlights ?? undefined },
           accept: () => this.report((async () => {
             this.check(query);
-            const view = await this.views.openView<ServicePluginPackagesView>('boxteam.views.extensionPackages', true);
+            const view = await this.views.openView<ServicePluginPackagesView>('backyard.views.extensionPackages', true);
             this.check(query);
             if (!view) throw new Error(t('plugins.managementViewUnavailable'));
             await view.openPlugin(query.target, manifest.package_id, manifest.version, plugin.id, scope);
@@ -118,7 +118,7 @@ export class InstallPluginQuickAccessProvider extends ManagePluginQuickAccessPro
     return [{ id: 'install-plugin-package', label: t('plugins.installCustomEllipsis'), detail: t('plugins.installationKinds', query.target.gateway_id),
       accept: () => {
         this.check(query);
-        this.report(this.commands.executeCommand('boxteam.plugins.installPackage', { ...query.target }));
+        this.report(this.commands.executeCommand('backyard.plugins.installPackage', { ...query.target }));
       } }];
   }
 }

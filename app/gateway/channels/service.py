@@ -7,7 +7,7 @@ import logging
 from typing import Literal, cast
 from uuid import uuid4
 
-from boxteam_plugin_sdk.failures import failure_message
+from backyard_plugin_sdk.failures import failure_message
 
 from app.core.failures import report_failure
 from app.gateway.channels.configuration import (

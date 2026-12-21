@@ -8,12 +8,12 @@ import { filePreviewEditor, pasteEditorText, readFilePreviewText } from "../../.
 
 import { configureChromiumTemporaryDirectory } from "./chromium-temporary-directory.mjs";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-assert.ok(output && process.env.BOXTEAM_BROWSER_BASE_URL);
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+assert.ok(output && process.env.BACKYARD_BROWSER_BASE_URL);
 const artifacts = dirname(output);
 await mkdir(artifacts, { recursive: true });
-const runtime = process.env.BOXTEAM_BROWSER_RUNTIME_PATH;
+const runtime = process.env.BACKYARD_BROWSER_RUNTIME_PATH;
 assert.ok(runtime);
 const releaseChromiumTemporaryDirectory = await configureChromiumTemporaryDirectory(runtime);
 const pageErrors = [], exchanges = [], failedRequests = [], pending = [];
@@ -58,7 +58,7 @@ try {
       })().catch(cause => { throw new Error(`读取验收响应失败: ${request.method()} ${request.url()}`, { cause }); }));
     }
   });
-  const thread = page.locator(`section.boxteam-thread[data-session-id="${fixture.session_id}"]`);
+  const thread = page.locator(`section.backyard-thread[data-session-id="${fixture.session_id}"]`);
   const selectSession = async () => {
     // 等原生编辑区恢复完成，避免启动页切换活动编辑器时撤销文件验收的打开意图。
     await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
@@ -88,7 +88,7 @@ try {
     await row.waitFor({ state: "visible" });
     return row;
   };
-  await page.goto(new URL("/", process.env.BOXTEAM_BROWSER_BASE_URL).href, { waitUntil: "domcontentloaded" });
+  await page.goto(new URL("/", process.env.BACKYARD_BROWSER_BASE_URL).href, { waitUntil: "domcontentloaded" });
   await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
   if (fixture.workspace_favorite) {
     const section = page.getByRole("button", { name: "文件部分", exact: true });
@@ -140,7 +140,7 @@ try {
       && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.session_id}/file-tree-settings`)
     : null;
   await selectSession();
-  const flushView = () => page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  const flushView = () => page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   const verifyNativeContent = async (content) => {
     const editor = page.locator(".monaco-editor:visible");
     await expect(editor).toBeVisible();
@@ -184,7 +184,7 @@ try {
     await expect(row(from)).toHaveCount(0);
     await (await revealTreeRow(row(renamed))).click({ button: "right" });
     await page.getByRole("menuitem", { name: /^剪切（移动）/ }).click({ delay: 120 });
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(renamed.slice("boxteam://".length));
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(renamed.slice("backyard://".length));
     const destination = await revealTreeRow(row(folder));
     await destination.click();
     await destination.click({ button: "right" });
@@ -219,7 +219,7 @@ try {
     await expect.poll(() => readFilePreviewText(preview)).toBe(dotText);
     await expect(thread.getByRole("button", { name: "编辑文件", exact: true })).toBeVisible();
     await thread.getByRole("button", { name: "在右侧原生编辑器打开", exact: true }).click();
-    const native = page.locator('.monaco-editor[data-uri^="boxteam-file:"]:visible');
+    const native = page.locator('.monaco-editor[data-uri^="backyard-file:"]:visible');
     await expect.poll(() => readFilePreviewText(native)).toBe(dotText);
     await pasteEditorText(page, native, dotEdited);
     const saved = page.waitForResponse(response => response.request().method() === "PUT"
@@ -355,7 +355,7 @@ try {
     await previewBody.getByRole("button", { name: "取消", exact: true }).click();
     await expect(previewBody.getByRole("button", { name: "编辑文件", exact: true })).toBeVisible();
     await openNative.click();
-    const native = page.locator('.monaco-editor[data-uri^="boxteam-file:"]:visible');
+    const native = page.locator('.monaco-editor[data-uri^="backyard-file:"]:visible');
     await expect(native).toBeVisible();
     await expect.poll(() => readFilePreviewText(native)).toBe(fixture.quick_edit);
     await expect(thread).toBeVisible();
@@ -412,7 +412,7 @@ try {
     const settings = (await added.json()).data;
     assert.equal(settings.session_shortcuts.length, 1);
     shortcut = settings.session_shortcuts[0];
-    assert.ok(shortcut.path.startsWith("boxteam://gateway/"));
+    assert.ok(shortcut.path.startsWith("backyard://gateway/"));
     await expect.poll(() => readFilePreviewText(reopened)).toBe(fixture.edited);
     await flushView();
     await page.reload({ waitUntil: "domcontentloaded" });

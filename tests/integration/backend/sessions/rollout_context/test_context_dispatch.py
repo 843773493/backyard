@@ -64,7 +64,7 @@ def dispatch_session(
     session_bundle_factory: Callable[[Path, str], Path],
 ) -> Iterator[tuple[RolloutCheckpointSaver, str, str, Path]]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = context.workspace_root / ".boxteam" / "sessions"
+    sessions = context.workspace_root / ".bkyd" / "sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     saver = RolloutCheckpointSaver(sessions)
@@ -103,7 +103,7 @@ def dispatch_manager(dispatch_session) -> ContextSourceManager:
     manager.register(ContextSourceDescriptor(
         source_id="agents:dispatch", source_kind="workspace_agents",
         name="dispatch policy", description="当前模型调用来源",
-        internal_locator="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+        internal_locator="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
     ), tracking_status="tracked")
     return manager
 

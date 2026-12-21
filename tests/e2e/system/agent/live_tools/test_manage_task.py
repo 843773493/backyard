@@ -42,7 +42,7 @@ def _tool_request_user_texts(run: ToolRun, workspace: Path, thread: str, action:
     ))
     dispatched = next(attempt for attempt in reversed(emitted["upstream"]["attempts"]) if attempt["error"] is None)
     binding = dispatched["sealed_dispatch"]
-    sessions = workspace / ".boxteam/sessions"
+    sessions = workspace / ".bkyd/sessions"
     # 大请求的 HTTP 日志正文可能被裁剪；用实际上游 attempt 的 hash 核对完整封存。
     with (
         closing(build_session_catalog_components(sessions, read_workspace_id(workspace), read_only=True)) as catalog,

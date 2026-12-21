@@ -12,14 +12,14 @@ export async function spawnDetachedProcess({
   contract,
 }) {
   const file = await openServiceLogFile(logPath, contract, {
-    source: "detached", processRuntimeRoot: environment.BOXTEAM_PROJECT_ROOT,
+    source: "detached", processRuntimeRoot: environment.BACKYARD_PROJECT_ROOT,
   });
   let child;
   const failures = [];
   try {
     child = spawn(command, args, {
       cwd,
-      env: { ...environment, [SERVICE_LOG_CAPTURED_ENV]: "1", BOXTEAM_RUNTIME_LOG_SINK: JSON.stringify(file.sink) },
+      env: { ...environment, [SERVICE_LOG_CAPTURED_ENV]: "1", BACKYARD_RUNTIME_LOG_SINK: JSON.stringify(file.sink) },
       detached: true,
       stdio: ["ignore", file.descriptor, file.descriptor],
       windowsHide: true,

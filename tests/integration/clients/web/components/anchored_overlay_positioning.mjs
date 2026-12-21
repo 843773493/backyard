@@ -9,7 +9,7 @@ import { TestRunContext } from "../../../../harness/js/run-context.mjs";
 const testFile = fileURLToPath(import.meta.url);
 const runContext = await TestRunContext.fromTestFile(
   testFile,
-  process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
+  process.env.BACKYARD_PROJECT_ROOT ?? process.cwd(),
 ).prepare();
 const projectRoot = runContext.projectRoot;
 const runtimeDirectory = runContext.runtimeDir;
@@ -25,7 +25,7 @@ const screenshotPath = join(
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 const harnessPath = dirname(testFile);
 const owner = { gatewayId: "gateway_layout", workspaceId: "00000000-0000-4000-8000-000000000021" };
-const workspaceRoot = `boxteam://workspace/${owner.workspaceId}/resources/files/root`;
+const workspaceRoot = `backyard://workspace/${owner.workspaceId}/resources/files/root`;
 const workspaceRequests = [];
 const secondFilePath = `${workspaceRoot}/second.ts`;
 
@@ -156,8 +156,8 @@ try {
       await ok({ token: "layout-token" });
       return;
     }
-    const requestOwner = { gatewayId: request.headers()["x-boxteam-target-gateway-id"],
-      workspaceId: request.headers()["x-boxteam-workspace-id"] };
+    const requestOwner = { gatewayId: request.headers()["x-backyard-target-gateway-id"],
+      workspaceId: request.headers()["x-backyard-workspace-id"] };
     if (requestOwner.gatewayId !== owner.gatewayId || requestOwner.workspaceId !== owner.workspaceId) {
       throw new Error(`布局装具收到错误工作区 owner: ${JSON.stringify(requestOwner)}`);
     }
@@ -165,7 +165,7 @@ try {
     if (url.pathname === "/api/v1/workspace/files/roots") {
       await ok({
         workspace_uri: workspaceRoot,
-        filesystem_uri: `boxteam://gateway/${owner.gatewayId}/resources/files/root`,
+        filesystem_uri: `backyard://gateway/${owner.gatewayId}/resources/files/root`,
         filesystem_label: "/",
       });
       return;

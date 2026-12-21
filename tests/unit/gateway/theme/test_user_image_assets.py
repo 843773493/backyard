@@ -75,7 +75,7 @@ def test_gateway_assets_serve_and_delete_without_theme_state(
     request: pytest.FixtureRequest,
 ):
     gateway_root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
     state = GatewayStateStore(path=gateway_root / "gateway.sqlite")
     request.addfinalizer(state.close)
     client = TestClient(app)

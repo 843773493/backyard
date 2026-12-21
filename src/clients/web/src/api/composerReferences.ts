@@ -2,7 +2,7 @@ import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { getWorkspaceFileRoots } from "./workspaceFilesystem";
 import { workspaceOwnerFromKey } from "./workspaceIdentity";
 import type { APIResponse } from "../types/backend";
-import type { ComposerSkillDTO, ResourceNavigationResultDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ComposerSkillDTO, ResourceNavigationResultDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 
 export type ComposerSkill = Pick<ComposerSkillDTO, "id" | "name">;
 

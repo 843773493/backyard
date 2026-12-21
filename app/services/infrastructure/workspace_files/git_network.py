@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from boxteam_plugin_sdk.failures import redact_failure_text
+from backyard_plugin_sdk.failures import redact_failure_text
 
 from app.core.hashing import sha256_hex
 from app.runtime.native_command import CommandOutputLimitError, run_native_command

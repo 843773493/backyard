@@ -35,7 +35,7 @@ from tests.support.workspaces import (
     prepare_test_workspace,
 )
 
-PACKAGE_ID = "boxteam.developer-tools"
+PACKAGE_ID = "backyard.developer-tools"
 PLUGIN_ID = "terminal"
 
 
@@ -57,7 +57,7 @@ def _cas_workspace_binding(
     idempotency_key: str,
 ) -> dict[str, Any]:
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id}
     document = _json(client.get(source_path, headers=headers))["data"]
     if not isinstance(document, dict):
         raise TypeError("Workspace 配置来源没有 data 对象")
@@ -171,7 +171,7 @@ def _wait_for_owner_revision(
     timeout_seconds: float = 30,
 ) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_seconds
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id}
     while time.monotonic() < deadline:
         resource = _json(client.get(f"/api/v1/resources/{resource_id}", headers=headers))["data"]
         if resource["owner_revision"] > previous_revision:
@@ -190,7 +190,7 @@ def _assert_terminal_observation_recovers(
     artifacts: Path,
 ) -> None:
     path = f"/api/gateway/service-plugins/{PACKAGE_ID}/{PLUGIN_ID}/services/http/api/terminals/events"
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Resource-Owner": "workspace-terminal",
+    headers = {"X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Resource-Owner": "workspace-terminal",
                "X-Request-ID": "terminal-observation-peer"}
     with client.stream("GET", path, headers=headers, params={"workspace_id": workspace_id,
                        "package_version": package_version}, timeout=15) as response:
@@ -245,14 +245,14 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
             config_path=workspace_config,
             schema_path=workspace_schema,
         )
-        config_path = root / ".boxteam/workspace.jsonc"
+        config_path = root / ".bkyd/workspace.jsonc"
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
         config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
             "url"
         ] = f"http://127.0.0.1:{unused_tcp_port}"
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    gateway_home = context.backyard_home_for_node(request.node.nodeid)
     package_version = prepared_developer_tools_package.name
     seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     pressure_preload = project_root / "tests/integration/gateway/terminal_observation_pressure.mjs"
@@ -260,11 +260,11 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
         workspace_root=gateway_workspace,
         default_backend_url=None,
         port=unused_tcp_port,
-        boxteam_home=gateway_home,
+        backyard_home=gateway_home,
         artifacts_dir=context.artifacts_dir,
         extra_env={
             "NODE_OPTIONS": (os.environ.get("NODE_OPTIONS", "") + " --import=" + pressure_preload.as_uri()).strip(),
-            "BOXTEAM_TEST_TERMINAL_OBSERVATION_DIR": str(context.artifacts_dir),
+            "BACKYARD_TEST_TERMINAL_OBSERVATION_DIR": str(context.artifacts_dir),
         },
     )
     try:
@@ -314,11 +314,11 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
             plugin_query = {"package_version": package_version, "workspace_id": workspace_id}
             missing_owner = client.get(
                 f"{plugin_http_root}/api/terminals", params=plugin_query,
-                headers={"X-BoxTeam-Workspace-Id": workspace_id},
+                headers={"X-Backyard-Workspace-Id": workspace_id},
             )
             assert missing_owner.status_code == 403, missing_owner.text
 
-            workspace_headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+            workspace_headers = {"X-Backyard-Workspace-Id": workspace_id}
             session = _json(client.post("/api/v1/sessions", headers=workspace_headers,
                 json={"title": "Gateway Terminal plugin lifecycle"}))["data"]
             resource = _json(client.post("/api/v1/resources/terminals", headers=workspace_headers, json={
@@ -336,7 +336,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
             for index in range(21):
                 started = time.perf_counter()
                 observed = client.get(f"{plugin_http_root}/api/terminals", params=plugin_query, headers={
-                    "X-BoxTeam-Resource-Owner": "workspace-terminal",
+                    "X-Backyard-Resource-Owner": "workspace-terminal",
                     "X-Request-ID": f"terminal-plugin-warm-{index}",
                 })
                 envelope = _json(observed)
@@ -567,7 +567,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                     f"?package_version={package_version}&workspace_id={workspace_id}"
                 )
                 assert client.get(old_http_route, headers={
-                    "X-BoxTeam-Resource-Owner": "workspace-terminal",
+                    "X-Backyard-Resource-Owner": "workspace-terminal",
                 }).status_code == 409
                 missing = _json(client.get(
                     f"/api/v1/resources/{survivor['resource_id']}", headers=workspace_headers,
@@ -582,7 +582,7 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 assert rejected.status_code == 409, rejected.text
                 current_http_route = old_http_route.replace(old_instance["instance_id"], new_instance["instance_id"])
                 records = _json(client.get(current_http_route, headers={
-                    "X-BoxTeam-Resource-Owner": "workspace-terminal",
+                    "X-Backyard-Resource-Owner": "workspace-terminal",
                 }))["data"]
                 page_resources = set(page["embeddedResult"]["createdIds"])
                 assert len(page_resources) == 5

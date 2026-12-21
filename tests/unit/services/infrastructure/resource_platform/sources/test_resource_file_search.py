@@ -248,9 +248,9 @@ async def test_independent_subtree_is_pruned_before_rules_bodies_and_pagination(
 
 @pytest.mark.parametrize("field", ["excluded_resource_uris", "excluded_subtree_uris"])
 @pytest.mark.parametrize("foreign", [
-    "boxteam://workspace/another/resources/files/root/a.txt",
-    "boxteam://another-gateway/workspace/{workspace}/resources/files/root/a.txt",
-    "boxteam://workspace/{workspace}/resources/files/root/outside.txt",
+    "backyard://workspace/another/resources/files/root/a.txt",
+    "backyard://another-gateway/workspace/{workspace}/resources/files/root/a.txt",
+    "backyard://workspace/{workspace}/resources/files/root/outside.txt",
 ])
 async def test_coverage_rejects_foreign_owner_or_root_before_body_read(navigation_case, monkeypatch, foreign, field):
     owner, workspace, uri = navigation_case
@@ -389,11 +389,11 @@ async def test_coverage_cannot_reach_query_root_through_another_entry(navigation
 
 
 def test_coverage_is_a_canonical_uri_set_only_for_content_queries():
-    uri = "boxteam://workspace/ws/resources/files/root/a.txt"
+    uri = "backyard://workspace/ws/resources/files/root/a.txt"
     request = ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="needle",
         search_options={"excluded_resource_uris": [uri, uri]})
     assert request.search_options.excluded_resource_uris == (uri,)
-    for options in ({"excluded_resource_uris": ["/tmp/native.txt"]}, {"excluded_resource_uris": ["boxteam://invalid"]}):
+    for options in ({"excluded_resource_uris": ["/tmp/native.txt"]}, {"excluded_resource_uris": ["backyard://invalid"]}):
         with pytest.raises(ValidationError):
             ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="needle", search_options=options)
     with pytest.raises(ValidationError, match="文本匹配选项"):

@@ -49,8 +49,8 @@ GATEWAY_ID = "gateway_navigation_test"
 @pytest.mark.parametrize("value", [
     "", "/private/host-root/secret", r"C:\private\host-root\secret", r"\\host\share\secret",
     "file:///private/host-root/secret",
-    "boxteam://workspace/root/resources/files/root/%2Fprivate%2Fhost-root",
-    "boxteam://workspace/root/resources/files/root/secret?revision=1",
+    "backyard://workspace/root/resources/files/root/%2Fprivate%2Fhost-root",
+    "backyard://workspace/root/resources/files/root/secret?revision=1",
 ])
 def test_navigation_response_rejects_native_or_malformed_references(field, value):
     uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="files", tail_segments=("root", "missing.txt"))
@@ -87,7 +87,7 @@ async def test_missing_artifact_uses_not_found_reason_without_native_locator(nav
 
     def missing_reader(address, max_bytes):
         calls.append((address, max_bytes))
-        raise FileNotFoundError(2, "missing original", str(workspace / ".boxteam/private-artifact"))
+        raise FileNotFoundError(2, "missing original", str(workspace / ".bkyd/private-artifact"))
 
     request = ResourceNavigationRequest(uri=uri, operation="read")
     with pytest.raises(ResourceUriResolveError) as failure:
@@ -104,21 +104,21 @@ async def test_missing_artifact_uses_not_found_reason_without_native_locator(nav
 @pytest.mark.asyncio
 async def test_files_include_dot_directory_and_alias_without_changing_skill_owner(navigation_case):
     owner, workspace, uri = navigation_case
-    private = workspace / ".boxteam"
+    private = workspace / ".bkyd"
     skill = private / "skills/example/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("skill original", encoding="utf-8")
     (workspace / "private-alias").symlink_to(private, target_is_directory=True)
     (workspace / ".github").mkdir()
-    for target in (uri + "/.boxteam/skills/example/SKILL.md", uri + "/private-alias/skills/example/SKILL.md"):
+    for target in (uri + "/.bkyd/skills/example/SKILL.md", uri + "/private-alias/skills/example/SKILL.md"):
         read = await owner.navigate(ResourceNavigationRequest(uri=target, operation="read"), local_gateway_id=GATEWAY_ID)
         assert read.content == "skill original"
     listed = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list"), local_gateway_id=GATEWAY_ID)
-    assert {child.uri for child in listed.entries} == {uri + "/.github", uri + "/.boxteam", uri + "/private-alias"}
+    assert {child.uri for child in listed.entries} == {uri + "/.github", uri + "/.bkyd", uri + "/private-alias"}
     (workspace / "private-alias").unlink()
     found = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="search", query="SKILL.md",
         search_options=ResourceNavigationSearchOptions(ignore_mode="none")), local_gateway_id=GATEWAY_ID)
-    assert uri + "/.boxteam/skills/example/SKILL.md" in {node.uri for node in found.entries}
+    assert uri + "/.bkyd/skills/example/SKILL.md" in {node.uri for node in found.entries}
     skill_uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="skills", tail_segments=("example", "SKILL.md"))
     read = await owner.navigate(ResourceNavigationRequest(uri=skill_uri, operation="read"), local_gateway_id=GATEWAY_ID)
     assert read.content == "skill original"
@@ -165,7 +165,7 @@ def navigation_case(tmp_path: Path) -> tuple[ResourceNavigation, Path, str]:
 
 
 @pytest.mark.parametrize("operation", ["describe", "read", "list"])
-@pytest.mark.parametrize("directory", ["", ".boxteam/"])
+@pytest.mark.parametrize("directory", ["", ".bkyd/"])
 async def test_missing_registered_file_is_file_operation_not_resolver_rejection(navigation_case, operation, directory):
     owner, workspace, root_uri = navigation_case
     (workspace / directory).mkdir(exist_ok=True)
@@ -204,7 +204,7 @@ async def test_pages_return_reopenable_uris_without_creating_resource_state(navi
         decoded = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
         assert str(workspace) not in decoded and "uri" not in decoded
     assert len(seen) == len(names)
-    assert not (workspace / ".boxteam").exists()
+    assert not (workspace / ".bkyd").exists()
 
 
 @pytest.mark.parametrize("synchronous", [False, True])

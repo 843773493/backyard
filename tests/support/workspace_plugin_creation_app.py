@@ -19,9 +19,9 @@ from app.gateway.plugins.workspaces import WorkspacePluginBindings
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 
-_gate = Path(os.environ["BOXTEAM_PLUGIN_CREATION_TEST_GATE"])
-_audit = Path(os.environ["BOXTEAM_PLUGIN_CREATION_TEST_AUDIT"])
-_cancel_identity = os.environ.get("BOXTEAM_PLUGIN_CREATION_TEST_MODE") == "cancelled"
+_gate = Path(os.environ["BACKYARD_PLUGIN_CREATION_TEST_GATE"])
+_audit = Path(os.environ["BACKYARD_PLUGIN_CREATION_TEST_AUDIT"])
+_cancel_identity = os.environ.get("BACKYARD_PLUGIN_CREATION_TEST_MODE") == "cancelled"
 _validated_creation_paths: set[str] = set()
 _creation_task: ContextVar[tuple[asyncio.AbstractEventLoop, asyncio.Task[object]] | None] = ContextVar(
     "creation_task", default=None)

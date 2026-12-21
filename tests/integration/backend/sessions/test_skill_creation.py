@@ -58,10 +58,10 @@ async def test_create_skill_uses_extension_catalog_and_publishes_loadable_markdo
     assert published["status"] == "success", published
     file, = published["files"]
     assert file["state"] == "published"
-    assert file["path"].endswith(f"/resources/files/root/.boxteam/skills/{name}/SKILL.md")
+    assert file["path"].endswith(f"/resources/files/root/.bkyd/skills/{name}/SKILL.md")
     duplicate = case.tool_result(f"{calls[3]}:tool-call:duplicate")
     assert duplicate["status"] == "error" and duplicate["code"] == "revision_conflict", duplicate
-    skill_path = case.workspace / ".boxteam" / "skills" / name / "SKILL.md"
+    skill_path = case.workspace / ".bkyd" / "skills" / name / "SKILL.md"
     assert skill_path.read_text(encoding="utf-8") == f"---\nname: {name}\ndescription: {description}\n---\n\n{instructions}"
 
     reader = await create_session(case.client, "读取新发布的 Skill")
@@ -76,7 +76,7 @@ async def test_create_skill_uses_extension_catalog_and_publishes_loadable_markdo
         case.request(load_calls[1])["messages"], ensure_ascii=False,
     )
 
-    config = case.workspace / ".boxteam/workspace.jsonc"
+    config = case.workspace / ".bkyd/workspace.jsonc"
     document = commentjson.loads(config.read_text(encoding="utf-8"))
     document["settings"]["workspace"]["resources"] = {
         "skill_sources": {"bundled_groups": []},

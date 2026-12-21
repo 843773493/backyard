@@ -39,7 +39,7 @@ def _binding(
     )
     return ResourceProvenanceRef(
         resource_id=resource_id,
-        display_uri=f"boxteam://workspace/test/resources/skills/{resource_id.replace(':', '-')}/SKILL.md",
+        display_uri=f"backyard://workspace/test/resources/skills/{resource_id.replace(':', '-')}/SKILL.md",
         resource_kind="skills",
         owner_scope="session",
         facet="activation",
@@ -78,7 +78,7 @@ def _execution_snapshot(*, extra_ordinals: bool = False) -> ResourceActivationSn
     )
 
 
-@pytest.mark.parametrize("display_uri", [None, "boxteam://workspace/test/resources/skills/demo/SKILL.md"])
+@pytest.mark.parametrize("display_uri", [None, "backyard://workspace/test/resources/skills/demo/SKILL.md"])
 def test_projection_exposes_only_safe_fields(display_uri) -> None:
     snapshot = _execution_snapshot(extra_ordinals=True)
     private_revision = "/abs/private/config?credential=secret"

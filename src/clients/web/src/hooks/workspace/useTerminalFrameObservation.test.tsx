@@ -33,7 +33,7 @@ test("宿主仅接收所属 iframe 的订阅，按资源和页面代际转发，
   await act(async () => { renderer = create(<Probe />); });
   function send(type: string, subscriptionId: string, origin = host.location.origin, sender: Window = child) {
     host.dispatchEvent(Object.assign(new Event("message"), {
-      origin, source: sender, data: { type: `boxteam.terminal.${type}`, terminalId: "term_a", subscriptionId },
+      origin, source: sender, data: { type: `backyard.terminal.${type}`, terminalId: "term_a", subscriptionId },
     }));
   }
   send("observe", "old", "https://another.test");
@@ -46,7 +46,7 @@ test("宿主仅接收所属 iframe 的订阅，按资源和页面代际转发，
   expect(postMessage).not.toHaveBeenCalled();
   observations[0].changed(["term_a"]);
   expect(postMessage).toHaveBeenLastCalledWith({
-    type: "boxteam.terminal.resources", terminalId: "term_a", subscriptionId: "old", error: undefined,
+    type: "backyard.terminal.resources", terminalId: "term_a", subscriptionId: "old", error: undefined,
   }, host.location.origin);
   send("observe", "new");
   expect(observations[0].signal.aborted).toBe(true);

@@ -25,7 +25,7 @@ async def navigation_lifecycle(request):
     artifacts.mkdir(parents=True)
     async with open_communication_triad(context, prepare_communication_workspace,
         backend_asgi_app="tests.integration.backend.agents.resource_navigation_lifecycle_backend:app",
-        backend_environment={"BOXTEAM_TEST_NAVIGATION_ARTIFACTS": str(artifacts)}) as nodes:
+        backend_environment={"BACKYARD_TEST_NAVIGATION_ARTIFACTS": str(artifacts)}) as nodes:
         try:
             yield nodes, artifacts
         finally:
@@ -87,7 +87,7 @@ async def test_navigation_keeps_target_across_activation_reconnect_and_read_fail
         registered = {(row["gateway_id"], row["workspace_id"]) for row in registry.json()["data"]["items"]}
         assert {(node.gateway_id, node.workspace_id) for node in nodes.values()} <= registered
         switched = await source.client.post(f"/api/gateway/workspaces/{other.workspace_id}/activate",
-            headers={"X-BoxTeam-Target-Gateway-Id": other.gateway_id})
+            headers={"X-Backyard-Target-Gateway-Id": other.gateway_id})
         assert switched.status_code == 200, switched.text
         assert switched.json()["data"]["active_workspace"] == {
             "gateway_id": other.gateway_id, "workspace_id": other.workspace_id,
@@ -103,7 +103,7 @@ async def test_navigation_keeps_target_across_activation_reconnect_and_read_fail
     channel_before = _channel(source, target.gateway_id)
     assert len(channel_before) == 1
     reconnected = await source.client.post(f"/api/gateway/workspaces/{target.workspace_id}/reconnect",
-        headers={"X-BoxTeam-Target-Gateway-Id": target.gateway_id})
+        headers={"X-Backyard-Target-Gateway-Id": target.gateway_id})
     assert reconnected.status_code == 200, reconnected.text
     await _wait(lambda: len(_channel(source, target.gateway_id)) == 1
         and _channel(source, target.gateway_id) != channel_before)

@@ -10,7 +10,7 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 
-const input = JSON.parse(process.env.BOXTEAM_CHANNEL_BROWSER_INPUT);
+const input = JSON.parse(process.env.BACKYARD_CHANNEL_BROWSER_INPUT);
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_gateway_channels.py');
 const result = { phase: 'initialize', pageErrors: [], samples: [], realtime: [], initialization: [], contrast: {} };
 const gatewayTarget = { gateway_id: input.gatewayId };
@@ -36,7 +36,7 @@ async function api(page, route, body, workspace = false, method = body ? 'POST' 
   return page.evaluate(async ({ route, body, workspace, method, input, credential }) => {
     const response = await fetch(route, { method,
       headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential,
-        ...(workspace ? { 'X-BoxTeam-Target-Gateway-Id': input.gatewayId, 'X-BoxTeam-Workspace-Id': input.workspaceId } : {}) },
+        ...(workspace ? { 'X-Backyard-Target-Gateway-Id': input.gatewayId, 'X-Backyard-Workspace-Id': input.workspaceId } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}) });
     const raw = await response.text(), envelope = JSON.parse(raw);
     if (!response.ok || !envelope.request_id || envelope.request_id !== response.headers.get('X-Request-ID')) {
@@ -63,7 +63,7 @@ async function initialize(page) {
   }
 }
 async function openChannels(page) {
-  await command(page, 'boxteam.settings.openTarget', { ...gatewayTarget, name: '本机', connection_kind: 'local' },
+  await command(page, 'backyard.settings.openTarget', { ...gatewayTarget, name: '本机', connection_kind: 'local' },
     { source_scope: 'default' }, { settingsCategory: 'plugins', managementPage: 'channels' });
   await expect(panel(page)).toBeVisible();
   await expect(providerPanel(page).getByRole('button', { name: '已有应用凭据', exact: true })).toBeEnabled();
@@ -80,7 +80,7 @@ async function selectTheme(page, name, scheme) {
 async function checkContrast(page, theme) {
   const { stdout, stderr } = await promisify(execFile)('bun', [
     'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${input.cdpPort}`,
-    '--selector', '.settings-management-body > .boxteam-react-surface >> .gateway-channels',
+    '--selector', '.settings-management-body > .backyard-react-surface >> .gateway-channels',
   ], { timeout: 25_000 });
   result.contrast[theme] = stdout + stderr;
 }

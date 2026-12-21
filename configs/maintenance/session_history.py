@@ -25,27 +25,27 @@ from app.core.filesystem import fsync_directory, rename_entry_exclusive
 from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_catalog_store.migrations.v11_sqlite_to_v12_sqlite import (
-    # boxteam.migrations:session.catalog.sqlite:11:12
-    # boxteam.plan:session-history
-    # boxteam.source:_SESSION_HISTORY_SOURCE
+    # backyard.migrations:session.catalog.sqlite:11:12
+    # backyard.plan:session-history
+    # backyard.source:_SESSION_HISTORY_SOURCE
     upgrade_catalog_v11,
     validate_catalog_v11,
 )
 from app.core.session_catalog_store.migrations.v13_sqlite_to_v14_sqlite import (
-    # boxteam.migrations:session.catalog.sqlite:13:14
-    # boxteam.plan:session-thread-selection
+    # backyard.migrations:session.catalog.sqlite:13:14
+    # backyard.plan:session-thread-selection
     upgrade_catalog_v13,
 )
 from app.core.session_catalog_store.migrations.v14_sqlite_to_v15_sqlite import (
-    # boxteam.migrations:session.catalog.sqlite:14:15
-    # boxteam.plan:session-archive
-    # boxteam.source:_SESSION_ARCHIVE_SOURCE
+    # backyard.migrations:session.catalog.sqlite:14:15
+    # backyard.plan:session-archive
+    # backyard.source:_SESSION_ARCHIVE_SOURCE
     upgrade_catalog_v14,
 )
 from app.core.session_catalog_store.migrations.v15_sqlite_to_v17_sqlite import (
-    # boxteam.migrations:session.catalog.sqlite:15:17
-    # boxteam.plan:workspace-copy
-    # boxteam.source:_WORKSPACE_COPY_SOURCE
+    # backyard.migrations:session.catalog.sqlite:15:17
+    # backyard.plan:workspace-copy
+    # backyard.source:_WORKSPACE_COPY_SOURCE
     upgrade_catalog_v15,
 )
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
@@ -57,71 +57,71 @@ from app.core.session_catalog_store.validators import validate_session_storage_i
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.migrations.v18_sqlite_to_v20_sqlite import (
-    # boxteam.migrations:session.control.sqlite:18:20
-    # boxteam.plan:session-history
-    # boxteam.source:_SESSION_HISTORY_SOURCE
+    # backyard.migrations:session.control.sqlite:18:20
+    # backyard.plan:session-history
+    # backyard.source:_SESSION_HISTORY_SOURCE
     upgrade_control_v18,
     validate_control_v18,
 )
 from app.core.session_control_store.migrations.v20_sqlite_to_v21_sqlite import (
-    # boxteam.migrations:session.control.sqlite:20:21
-    # boxteam.plan:session-queue-dispatch
-    # boxteam.source:_QUEUE_DISPATCH_SOURCE
+    # backyard.migrations:session.control.sqlite:20:21
+    # backyard.plan:session-queue-dispatch
+    # backyard.source:_QUEUE_DISPATCH_SOURCE
     upgrade_control_v20,
     validate_control_v20,
 )
 from app.core.session_control_store.migrations.v22_sqlite_to_v23_sqlite import (
-    # boxteam.migrations:session.control.sqlite:22:23
-    # boxteam.plan:session-thread-selection
+    # backyard.migrations:session.control.sqlite:22:23
+    # backyard.plan:session-thread-selection
     upgrade_control_v22,
 )
 from app.core.session_control_store.migrations.v23_sqlite_to_v24_sqlite import (
-    # boxteam.migrations:session.control.sqlite:23:24
-    # boxteam.plan:session-task-turns
-    # boxteam.source:_TASK_TURNS_SOURCE
+    # backyard.migrations:session.control.sqlite:23:24
+    # backyard.plan:session-task-turns
+    # backyard.source:_TASK_TURNS_SOURCE
     upgrade_control_v23,
 )
 from app.core.session_control_store.migrations.v24_sqlite_to_v25_sqlite import (
-    # boxteam.migrations:session.control.sqlite:24:25
-    # boxteam.plan:session-archive
-    # boxteam.source:_SESSION_ARCHIVE_SOURCE
+    # backyard.migrations:session.control.sqlite:24:25
+    # backyard.plan:session-archive
+    # backyard.source:_SESSION_ARCHIVE_SOURCE
     upgrade_control_v24,
 )
 from app.core.session_control_store.migrations.v25_sqlite_to_v26_sqlite import (
-    # boxteam.migrations:session.control.sqlite:25:26
-    # boxteam.plan:thread-collaboration
-    # boxteam.source:_THREAD_COLLABORATION_SOURCE
+    # backyard.migrations:session.control.sqlite:25:26
+    # backyard.plan:thread-collaboration
+    # backyard.source:_THREAD_COLLABORATION_SOURCE
     upgrade_control_v25,
 )
 from app.core.session_control_store.migrations.v26_sqlite_to_v27_sqlite import (
-    # boxteam.migrations:session.control.sqlite:26:27
-    # boxteam.plan:workspace-copy
-    # boxteam.source:_WORKSPACE_COPY_SOURCE
+    # backyard.migrations:session.control.sqlite:26:27
+    # backyard.plan:workspace-copy
+    # backyard.source:_WORKSPACE_COPY_SOURCE
     upgrade_control_v26,
 )
 
-# boxteam.migrations:session.control.sqlite:27:28
-# boxteam.plan:session-naming
-# boxteam.source:_SESSION_NAMING_SOURCE
+# backyard.migrations:session.control.sqlite:27:28
+# backyard.plan:session-naming
+# backyard.source:_SESSION_NAMING_SOURCE
 from app.core.session_control_store.migrations.v28_sqlite_to_v29_sqlite import (
-    # boxteam.migrations:session.control.sqlite:28:29
-    # boxteam.plan:thread-reasoning-effort
-    # boxteam.source:_THREAD_REASONING_EFFORT_SOURCE
+    # backyard.migrations:session.control.sqlite:28:29
+    # backyard.plan:thread-reasoning-effort
+    # backyard.source:_THREAD_REASONING_EFFORT_SOURCE
     upgrade_control_to_v29,
 )
 from app.core.session_control_store.migrations.v29_sqlite_to_v33_sqlite import (
     UnmappedControlHistoryError,
     require_control_upgrade_source,
-    # boxteam.migrations:session.control.sqlite:29:33
-    # boxteam.plan:thread-deletion
-    # boxteam.source:_THREAD_DELETION_SOURCE
+    # backyard.migrations:session.control.sqlite:29:33
+    # backyard.plan:thread-deletion
+    # backyard.source:_THREAD_DELETION_SOURCE
     upgrade_control_v29_to_v33,
 )
 from app.core.session_control_store.migrations.v30_sqlite_to_v33_sqlite import (
     require_v30_delete_receipt_targets,
-    # boxteam.migrations:session.control.sqlite:30:33
-    # boxteam.plan:thread-deletion
-    # boxteam.source:_PRECISE_THREAD_DELETION_SOURCE
+    # backyard.migrations:session.control.sqlite:30:33
+    # backyard.plan:thread-deletion
+    # backyard.source:_PRECISE_THREAD_DELETION_SOURCE
     upgrade_control_v30_to_v33,
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
@@ -140,57 +140,57 @@ from app.services.infrastructure.rollout_context.storage.migrations.request_budg
     upgrade_request_budget_index,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v3_jsonl_to_v4_jsonl import (
-    # boxteam.migrations:rollout.canonical-jsonl:3:4
-    # boxteam.plan:session-task-turns
-    # boxteam.source:_TASK_TURNS_SOURCE
+    # backyard.migrations:rollout.canonical-jsonl:3:4
+    # backyard.plan:session-task-turns
+    # backyard.source:_TASK_TURNS_SOURCE
     convert_canonical_v3,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v26_sqlite_to_v28_sqlite import (
-    # boxteam.migrations:rollout.schema:26:28
-    # boxteam.plan:session-history
-    # boxteam.source:_SESSION_HISTORY_SOURCE
+    # backyard.migrations:rollout.schema:26:28
+    # backyard.plan:session-history
+    # backyard.source:_SESSION_HISTORY_SOURCE
     upgrade_rollout_v26,
     validate_rollout_v26,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v34_sqlite_to_v35_sqlite import (
-    # boxteam.migrations:rollout.schema:34:35
-    # boxteam.plan:session-queue-dispatch
-    # boxteam.source:_QUEUE_DISPATCH_SOURCE
+    # backyard.migrations:rollout.schema:34:35
+    # backyard.plan:session-queue-dispatch
+    # backyard.source:_QUEUE_DISPATCH_SOURCE
     upgrade_rollout_v34,
     validate_rollout_v34,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v36_sqlite_to_v37_sqlite import (
-    # boxteam.migrations:rollout.schema:36:37
-    # boxteam.plan:session-task-turns
-    # boxteam.source:_TASK_TURNS_SOURCE
+    # backyard.migrations:rollout.schema:36:37
+    # backyard.plan:session-task-turns
+    # backyard.source:_TASK_TURNS_SOURCE
     upgrade_rollout_v36,
     validate_rollout_v36,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v37_sqlite_to_v38_sqlite import (
-    # boxteam.migrations:rollout.schema:37:38
-    # boxteam.plan:session-replay-header-index
-    # boxteam.source:_REPLAY_HEADER_INDEX_SOURCE
+    # backyard.migrations:rollout.schema:37:38
+    # backyard.plan:session-replay-header-index
+    # backyard.source:_REPLAY_HEADER_INDEX_SOURCE
     needs_checkpoint_rewind_index,
     upgrade_rollout_v37,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v38_sqlite_to_v39_sqlite import (
     needs_turnless_execution_index,
-    # boxteam.migrations:rollout.schema:38:39
-    # boxteam.plan:session-turnless-execution-index
-    # boxteam.source:_TURNLESS_EXECUTION_INDEX_SOURCE
+    # backyard.migrations:rollout.schema:38:39
+    # backyard.plan:session-turnless-execution-index
+    # backyard.source:_TURNLESS_EXECUTION_INDEX_SOURCE
     upgrade_rollout_v38,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v40_sqlite_to_v41_sqlite import (
-    # boxteam.migrations:rollout.schema:40:41
-    # boxteam.plan:session-naming
-    # boxteam.source:_SESSION_NAMING_SOURCE
+    # backyard.migrations:rollout.schema:40:41
+    # backyard.plan:session-naming
+    # backyard.source:_SESSION_NAMING_SOURCE
     upgrade_rollout_v40,
     validate_rollout_v40,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v41_sqlite_to_v42_sqlite import (
-    # boxteam.migrations:rollout.schema:41:42
-    # boxteam.plan:thread-notices
-    # boxteam.source:_THREAD_NOTICES_SOURCE
+    # backyard.migrations:rollout.schema:41:42
+    # backyard.plan:thread-notices
+    # backyard.source:_THREAD_NOTICES_SOURCE
     upgrade_rollout_v41,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v84_sqlite import (
@@ -202,10 +202,10 @@ from app.services.infrastructure.rollout_context.storage.schema import (
 )
 from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite import (
     LEGACY_FILES,
-    # boxteam.migrations:trace.sqlite:1:3
-    # boxteam.plan:session-history
-    # boxteam.source:_SESSION_HISTORY_SOURCE
-    # boxteam.artifact:jsonl-to-sqlite
+    # backyard.migrations:trace.sqlite:1:3
+    # backyard.plan:session-history
+    # backyard.source:_SESSION_HISTORY_SOURCE
+    # backyard.artifact:jsonl-to-sqlite
     convert_trace_v1,
     iter_v1_trace,
 )
@@ -294,7 +294,7 @@ def _checkpoint(path: Path) -> None:
 
 def preview_session_archive(workspace: Path) -> SessionHistoryPlan | None:
     """按会话目录登记定位归档功能上线前的存储组合。"""
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
         return None
@@ -336,7 +336,7 @@ def preview_session_archive(workspace: Path) -> SessionHistoryPlan | None:
 
 def preview_thread_collaboration(workspace: Path) -> SessionHistoryPlan | None:
     """验证有效 catalog 中的原 v25 owner，只规划添加通信字段。"""
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
         return None
@@ -368,7 +368,7 @@ def preview_thread_collaboration(workspace: Path) -> SessionHistoryPlan | None:
 
 def preview_workspace_copy(workspace: Path) -> SessionHistoryPlan | None:
     """根据 v15 权威目录定位控制库；不扫描磁盘找会话或重建历史。"""
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
         return None
@@ -607,7 +607,7 @@ def _upgrade_deleting_control(connection: sqlite3.Connection) -> None:
 
 def preview_pending_delete_controls(workspace: Path) -> SessionHistoryPlan | None:
     """升级旧计划漏掉的已提交删除；已完成的历史升级回执保留原件。"""
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
         return None
@@ -661,7 +661,7 @@ def _registered_session_controls(
     workspace: Path, *, allow_older_catalog: bool = False,
 ) -> Iterator[tuple[str, str, Path]]:
     """仅枚举 catalog 已发布会话（含归档），不扫描隔离目录或恢复中制品。"""
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
         return None
@@ -723,7 +723,7 @@ def _registered_session_rollouts(
 
 def preview_session_history(workspace: Path) -> SessionHistoryPlan | None:
     """只从已登记的 catalog 及 main Thread 读取来源，不扫盘补身份。"""
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     catalog = root / "navigation/session-catalog.sqlite"
     if not catalog.exists():
         return None
@@ -767,7 +767,7 @@ def preview_session_history(workspace: Path) -> SessionHistoryPlan | None:
 
 def preview_queue_dispatch(workspace: Path) -> SessionHistoryPlan | None:
     """显式授权的 dev v20/v34 来源；只沿权威 catalog 定位，不自动扩展支持范围。"""
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     with closing(_readonly(root / "navigation/session-catalog.sqlite")) as connection:
         if connection.execute("PRAGMA user_version").fetchone()[0] != 12:
             raise ValueError("队列语义转换要求当前会话 catalog v12")
@@ -802,7 +802,7 @@ def preview_queue_dispatch(workspace: Path) -> SessionHistoryPlan | None:
 
 
 def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJournal:
-    root = plan.workspace / ".boxteam"
+    root = plan.workspace / ".bkyd"
     backup_root = root / "session-history-migrations" / uuid4().hex
     backup_root.mkdir(parents=True, mode=0o700)
     assets: list[MigrationAsset] = []
@@ -888,7 +888,7 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
 
 
 def preview_thread_selection(workspace: Path) -> SessionHistoryPlan:
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     catalog = box / "navigation/session-catalog.sqlite"
     workspace_id = read_workspace_id(workspace)
     databases: list[tuple[Path, Callable[[sqlite3.Connection], None]]] = []
@@ -921,7 +921,7 @@ def preview_thread_selection(workspace: Path) -> SessionHistoryPlan:
 
 
 def preview_task_turns(workspace: Path) -> SessionHistoryPlan:
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     workspace_id = read_workspace_id(workspace)
     with closing(_readonly(box / "navigation/session-catalog.sqlite")) as catalog:
         if catalog.execute("PRAGMA user_version").fetchone()[0] != 14:
@@ -1086,10 +1086,10 @@ def migrate_session_history(
     if resume_legacy_history:
         assert legacy_history_journal is not None
         journal_name = legacy_history_journal
-    journal_path = workspace / ".boxteam" / journal_name
+    journal_path = workspace / ".bkyd" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
-        _lock_databases([workspace / ".boxteam/state/workspace.sqlite"], stack)
+        _lock_databases([workspace / ".bkyd/state/workspace.sqlite"], stack)
         if rollout_storage:
             previous_journal = journal_path.with_name(LEGACY_ROLLOUT_STORAGE_JOURNAL)
             if previous_journal.exists():
@@ -1101,7 +1101,7 @@ def migrate_session_history(
                     resume_legacy_history = True
         journal = cast(SessionHistoryJournal | None, json.loads(journal_path.read_bytes()) if journal_path.exists() else None)
         if legacy_history_journal is not None and not resume_legacy_history:
-            legacy_journal = workspace / ".boxteam" / legacy_history_journal
+            legacy_journal = workspace / ".bkyd" / legacy_history_journal
             if legacy_journal.exists() and json.loads(legacy_journal.read_bytes())["state"] != "completed":
                 raise ValueError(f"请先沿启动入口结算原历史迁移: {legacy_journal}")
         if journal is not None and journal["format_version"] != 1:

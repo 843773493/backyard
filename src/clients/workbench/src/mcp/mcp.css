@@ -1,22 +1,22 @@
 /* 保留原列表高度，错误在底部覆盖层显示，不把刷新提示插入列表上方。 */
-.boxteam-mcp-connections {
+.backyard-mcp-connections {
   position: relative;
 }
-.boxteam-mcp-connections.has-mcp-items .message-container {
+.backyard-mcp-connections.has-mcp-items .message-container {
   position: absolute;
   bottom: 0;
   inset-inline: 0;
   z-index: 1;
   max-height: 40%;
   overflow: auto;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
   border-top: 1px solid var(--vscode-panel-border);
   overflow-wrap: anywhere;
 }
 
 .message-container:has(> .codicon-error):has(+ .mcp-servers-list) {
-  background: var(--bt-error-background);
-  color: var(--bt-error-foreground);
+  background: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
   border-inline-start: 2px solid currentColor;
-  --vscode-notificationsErrorIcon-foreground: var(--bt-error-foreground);
+  --vscode-notificationsErrorIcon-foreground: var(--bkyd-error-foreground);
 }

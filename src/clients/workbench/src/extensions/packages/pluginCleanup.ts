@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import type { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';

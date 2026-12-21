@@ -15,8 +15,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol, TypeVar
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.execution_queue import (
     ExecutionQueueClaimProtocol,
@@ -1294,14 +1294,14 @@ class JobService:
                     self._input_owner.accept_job_input, job,
                     queue_input=ExecutionQueueInput(
                         execution_binding=execution_binding, message_id=message_id, agent_id=agent_id,
-                        model_plan_id=job.message_metadata["boxteam_model_plan_id"],
+                        model_plan_id=job.message_metadata["backyard_model_plan_id"],
                         queue_dispatch_policy=queue_dispatch_policy, gateway_id=job.gateway_id,
                         request_id=job.request_id, created_at=message_created_at,
                     ),
                 )
                 frozen = job.queue_record.input
                 job.agent_id, job.gateway_id, job.request_id = frozen.agent_id, frozen.gateway_id, frozen.request_id
-                job.message_metadata["boxteam_model_plan_id"] = frozen.model_plan_id
+                job.message_metadata["backyard_model_plan_id"] = frozen.model_plan_id
                 job.queue_dispatch_policy = job.queue_record.queue_dispatch_policy
                 self._jobs[resolved_job_id] = job
                 if job.queue_record.phase == "terminal":

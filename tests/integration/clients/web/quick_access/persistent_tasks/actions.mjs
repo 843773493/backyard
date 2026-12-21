@@ -5,7 +5,7 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`缺少 ${name}`); return value; };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/persistent_tasks/test_actions.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], writes: [], reads: [], receipts: [], forbiddenWrites: [],
   boundary: '真实Gateway／托管Backend、正式Workbench和原任务Hook；产品API创建任务及并发revision冲突，无响应替身、存储或历史预写；model_stream仅用于启动' };
@@ -21,7 +21,7 @@ try {
   page.on('request', request => {
     const path = new URL(request.url()).pathname, headers = request.headers();
     const observed = { phase: result.phase, path, method: request.method(),
-      owner: { gateway_id: headers['x-boxteam-target-gateway-id'], workspace_id: headers['x-boxteam-workspace-id'] },
+      owner: { gateway_id: headers['x-backyard-target-gateway-id'], workspace_id: headers['x-backyard-workspace-id'] },
       body: request.method() === 'GET' ? undefined : request.postDataJSON() };
     if (path.startsWith('/api/v1/persistent-tasks')) (request.method() === 'GET' ? result.reads : result.writes).push(observed);
     if (result.phase !== 'prepare' && request.method() !== 'GET' && /\/(messages|jobs)(\/|$)/.test(path)) result.forbiddenWrites.push(observed);
@@ -35,13 +35,13 @@ try {
         header: response.headers()['x-request-id'], request_id: body.request_id, data: body.data });
     })().catch(cause => responseErrors.push(String(cause))));
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = async (path, owner, body, method = body === undefined ? 'GET' : 'POST') => page.evaluate(async ({ path, owner, body, method }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { method, body: body === undefined ? undefined : JSON.stringify(body),
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
-        ...(owner ? { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) } });
+        ...(owner ? { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}) } });
     const payload = await response.json();
     if (!response.ok || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, status: response.status, payload }));
     return payload.data;
@@ -52,7 +52,7 @@ try {
   expect(a.gateway_id).toBe(health.gateway_id);
   expect((await api('/api/v1/workspace', a)).workspace_id).toBe(a.workspace_id);
   await phase('prepare');
-  const list = await api('/api/gateway/managed-workspaces', undefined, { root_path: required('BOXTEAM_PERSISTENT_TASK_OTHER_WORKSPACE'), name: 'PersistentTask B' });
+  const list = await api('/api/gateway/managed-workspaces', undefined, { root_path: required('BACKYARD_PERSISTENT_TASK_OTHER_WORKSPACE'), name: 'PersistentTask B' });
   const b = list.items.find(item => item.name === 'PersistentTask B');
   expect(b?.workspace_id).toBeTruthy();
   const configuration = uri => ({
@@ -65,7 +65,7 @@ try {
   for (const owner of [a, b]) {
     const session = await api('/api/v1/sessions', owner, { title: '持久任务目标' });
     const main = await api(`/api/v1/sessions/${session.session_id}/main-thread`, owner);
-    const uri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${main.thread_id}`;
+    const uri = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${main.thread_id}`;
     tasks.push(await api('/api/v1/persistent-tasks', owner, { idempotency_key: crypto.randomUUID(), configuration: configuration(uri), enabled: true }));
   }
   await api(`/api/gateway/workspaces/${a.workspace_id}/activate`, a, {});

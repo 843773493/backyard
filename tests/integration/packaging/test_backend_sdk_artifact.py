@@ -56,7 +56,7 @@ def backend_artifact(request: pytest.FixtureRequest) -> tuple[Path, Path, Path, 
     config = commentjson.loads(config_path.read_text())
     config["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": []}
     config_path.write_text(json.dumps(config))
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     install_user_configuration(config_root=home / "config", profile="default", project_root=application)
     return application, dependencies, home, context
 
@@ -68,12 +68,12 @@ async def test_complete_backend_application_initializes_with_installed_sdk(
     workspace_id = str(uuid4())
     # -S 只允许正式 application 与随制品安装的依赖，不能回到根源码或开发 .venv。
     environment = {key: value for key, value in os.environ.items()
-        if not key.startswith(("BOXTEAM_", "PYTHON", "UV_", "PIP_"))}
+        if not key.startswith(("BACKYARD_", "PYTHON", "UV_", "PIP_"))}
     environment.update({"PYTHONPATH": os.pathsep.join((str(application), str(dependencies))),
-        "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1", "BOXTEAM_PROJECT_ROOT": str(application),
-        "BOXTEAM_HOME": str(home), "BOXTEAM_RUNTIME_CONTROL_TOKEN": "artifact-control",
-        "BOXTEAM_RUNTIME_MANIFEST": str(runtime_manifest_path),
-        "BOXTEAM_BACKEND_GENERATION": "artifact-generation", "BOXTEAM_MOUNTED_WORKSPACES": json.dumps([
+        "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1", "BACKYARD_PROJECT_ROOT": str(application),
+        "BACKYARD_HOME": str(home), "BACKYARD_RUNTIME_CONTROL_TOKEN": "artifact-control",
+        "BACKYARD_RUNTIME_MANIFEST": str(runtime_manifest_path),
+        "BACKYARD_BACKEND_GENERATION": "artifact-generation", "BACKYARD_MOUNTED_WORKSPACES": json.dumps([
             MountedWorkspace(workspace_id, context.workspace_root).to_payload()])})
     command = [sys.executable, "-S", "-m", "app.runtime.http_server", "app.main:app",
         "--host", "127.0.0.1", "--port", str(unused_tcp_port), "--log-level", "warning", "--shutdown-on-stdin-eof"]
@@ -84,7 +84,7 @@ async def test_complete_backend_application_initializes_with_installed_sdk(
             stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT, text=True)
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{unused_tcp_port}", trust_env=False,
-                timeout=10, headers={"X-BoxTeam-Workspace-Id": workspace_id, "X-Request-ID": "artifact-request",
+                timeout=10, headers={"X-Backyard-Workspace-Id": workspace_id, "X-Request-ID": "artifact-request",
                     "X-Local-Token": "local-dev-token"}) as client:
                 async with asyncio.timeout(60):
                     while True:
@@ -102,9 +102,9 @@ async def test_complete_backend_application_initializes_with_installed_sdk(
                 detail = (await client.get(f"/api/v1/sessions/{session_id}")).raise_for_status().json()
                 assert detail["data"]["session_id"] == session_id
                 evidence.update({"workspace": response.json(), "session": detail})
-            probe = await asyncio.to_thread(subprocess.run, [sys.executable, "-S", "-c", ("import boxteam_plugin_sdk, app; "
-                "from boxteam_plugin_sdk.maintenance import start_maintenance; "
-                "print(boxteam_plugin_sdk.__file__); print(app.__file__)")], cwd=application, env=environment,
+            probe = await asyncio.to_thread(subprocess.run, [sys.executable, "-S", "-c", ("import backyard_plugin_sdk, app; "
+                "from backyard_plugin_sdk.maintenance import start_maintenance; "
+                "print(backyard_plugin_sdk.__file__); print(app.__file__)")], cwd=application, env=environment,
                 text=True, capture_output=True, timeout=10, check=False)
             assert probe.returncode == 0, probe.stderr
             sdk_path, app_path = probe.stdout.splitlines()

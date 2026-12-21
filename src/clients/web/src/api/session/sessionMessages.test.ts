@@ -28,8 +28,8 @@ function installSessionApiFetchMock(...[handler, options]: Parameters<typeof ins
   installSessionApiFetch((request) => {
     expect(/^\/api\/v1\/(sessions|workspace\/files\/transfers)(?:\/|$)/u.test(request.path)).toBe(true);
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     businessRequests.push(request.path);
     if (request.path.includes("/message-submissions/")) {
       return Response.json({ data: {
@@ -255,8 +255,8 @@ describe("发送按原操作对账，重放保留原执行准入", () => {
     }
   });
   test("预上传发送原始字节，消息和重试快照只保存附件引用", async () => {
-    const attachment = { file_id: "boxteam://gateway-test/workspaces/ws/attachments/att_test/original/content",
-      directory_uri: "boxteam://gateway-test/workspaces/ws/attachments/att_test", name: "报告.txt", content_type: "text/plain" };
+    const attachment = { file_id: "backyard://gateway-test/workspaces/ws/attachments/att_test/original/content",
+      directory_uri: "backyard://gateway-test/workspaces/ws/attachments/att_test", name: "报告.txt", content_type: "text/plain" };
     const file = new File(["原始文件 Ω"], attachment.name, { type: "text/plain" });
     const requests: string[] = [];
     const operationId = "op_0199e600000070008000000000000002";
@@ -277,14 +277,14 @@ describe("发送按原操作对账，重放保留原执行准入", () => {
       if (path === task + "/claim") return Response.json({ data: { sender: "send-token" }, request_id: "req-claim" });
       if (path === task + "/parts/0/handshake") return Response.json({ data: { missing: [hash] }, request_id: "req-handshake" });
       if (path === task + "/parts/0/chunk") {
-        expect(headers.get("X-BoxTeam-Upload-Hash")).toBe(hash);
-        expect(headers.get("X-BoxTeam-Upload-Sender")).toBe("send-token");
+        expect(headers.get("X-Backyard-Upload-Hash")).toBe(hash);
+        expect(headers.get("X-Backyard-Upload-Sender")).toBe("send-token");
         expect(await (init!.body as Blob).text()).toBe(await file.text());
         return Response.json({ data: { confirmed: hash }, request_id: "req-chunk" });
       }
       if (path === task + "/complete") return Response.json({ data: { state: "committed" }, request_id: "req-complete" });
       if (path === task) {
-        expect(headers.get("X-BoxTeam-Attachment-Result-Key")).toBe(resultKey);
+        expect(headers.get("X-Backyard-Attachment-Result-Key")).toBe(resultKey);
         return Response.json({ data: { result: attachment }, request_id: "req-result" });
       }
       if (path.endsWith("/attachments")) {
@@ -323,8 +323,8 @@ describe("发送按原操作对账，重放保留原执行准入", () => {
       expect(path.startsWith(root + "/")).toBe(true);
       ready = false;
       return Response.json({ data: { result: {
-        file_id: "boxteam://gateway-test/workspaces/ws/attachments/att_test/original/content",
-        directory_uri: "boxteam://gateway-test/workspaces/ws/attachments/att_test",
+        file_id: "backyard://gateway-test/workspaces/ws/attachments/att_test/original/content",
+        directory_uri: "backyard://gateway-test/workspaces/ws/attachments/att_test",
       } }, request_id: "req-attachment-reference" });
     });
     const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");

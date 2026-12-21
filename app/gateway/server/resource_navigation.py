@@ -6,7 +6,7 @@ import asyncio
 import time
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 
@@ -106,7 +106,7 @@ async def _navigate_target(
 ) -> Response:
     gateway_id = request.app.state.gateway_id
     requested_gateway_id = parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER))
-    connection_id = request.headers.get("X-BoxTeam-Gateway-Connection-Id")
+    connection_id = request.headers.get("X-Backyard-Gateway-Connection-Id")
     try:
         if auth is not None and auth.kind == "federation":
             raise HTTPException(400, detail="联邦资源导航必须通过原 read grant relay")
@@ -118,11 +118,11 @@ async def _navigate_target(
         native_directory = resource.scope == "gateway" and resource.kind == "files"
         skill_workspace_id = None
         if resource.scope == "gateway" and resource.kind == "skills":
-            skill_workspace_id = workspace_id or request.headers.get("X-BoxTeam-Workspace-Id")
+            skill_workspace_id = workspace_id or request.headers.get("X-Backyard-Workspace-Id")
             workspace_id = skill_workspace_id
         if workspace_id is not None:
             registry = get_registry(request)
-            header_workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
+            header_workspace_id = request.headers.get("X-Backyard-Workspace-Id")
             if header_workspace_id is not None and header_workspace_id != workspace_id:
                 raise HTTPException(400, detail="路径与请求头的工作区 UUID 不一致")
             owner_gateway_id = uri_gateway_id or requested_gateway_id or gateway_id

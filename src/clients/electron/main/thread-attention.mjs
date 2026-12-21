@@ -60,7 +60,7 @@ export function attachThreadAttention(window, origin, icon, registerWindowsShort
     const frame = event.senderFrame;
     return frame && frame === contents.mainFrame && frame.origin === origin && new URL(frame.url).pathname === '/';
   };
-  contents.ipc.on('boxteam:unread-session-badge', (event, count, description) => {
+  contents.ipc.on('backyard:unread-session-badge', (event, count, description) => {
     if (!trusted(event)) return;
     if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0
       || typeof description !== 'string' || description.length > 128) return;
@@ -68,7 +68,7 @@ export function attachThreadAttention(window, origin, icon, registerWindowsShort
   });
   const pending = new AbortController();
   contents.once('destroyed', () => pending.abort());
-  if (linux || registerWindowsShortcut) contents.ipc.on('boxteam:unread-session-notification', (event, title, body, sound) => {
+  if (linux || registerWindowsShortcut) contents.ipc.on('backyard:unread-session-notification', (event, title, body, sound) => {
     if (!trusted(event)) return;
     // 最小化后的 WebContents 仍可能报聚焦，只有可见窗口能阻止系统通知。
     if (BrowserWindow.getAllWindows().some(view => view.isVisible() && !view.isMinimized() && view.isFocused())) return;

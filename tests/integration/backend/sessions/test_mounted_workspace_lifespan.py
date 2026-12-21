@@ -54,8 +54,8 @@ async def test_cold_mount_reports_invalid_business_directory(
     mounted_case: MountedCase, caplog: pytest.LogCaptureFixture,
 ) -> None:
     first, second = mounted_case.roots.values()
-    metadata = second / ".boxteam"
-    original = second / ".boxteam-original"
+    metadata = second / ".bkyd"
+    original = second / ".backyard-original"
     metadata.rename(original)
     try:
         metadata.write_bytes(b"preserve")
@@ -64,7 +64,7 @@ async def test_cold_mount_reports_invalid_business_directory(
                 pytest.fail("业务目录错误时不能开始接收请求")
         assert str(metadata) in caplog.text
         assert not mounted_case.containers
-        assert (first / ".boxteam").is_dir()
+        assert (first / ".bkyd").is_dir()
         assert metadata.read_bytes() == b"preserve"
     finally:
         metadata.unlink(missing_ok=True)
@@ -95,7 +95,7 @@ async def test_real_double_mount_requests_compilation_and_reverse_cleanup(
             assert [response.json()["workspace_id"] for response in healths] == list(case.roots)
             assert all(response.status_code == 200 and "workspace_root" not in response.json() for response in healths)
             assert (await client.get("/api/v1/health")).status_code == 400
-            assert (await client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": "not-a-uuid"})).status_code == 400
+            assert (await client.get("/api/v1/health", headers={"X-Backyard-Workspace-Id": "not-a-uuid"})).status_code == 400
         async def run(container):
             with workspace_context(
                 container.workspace_id,
@@ -253,7 +253,7 @@ async def test_workspace_identity_carriers_reject_paths_before_resolving_mounts(
                 for suffix in ("/health", "/sessions"):
                     for prefix in ("/api/v1", f"/api/v1/workspaces/{identities[0]}"):
                         for value in invalid_values:
-                            response = await client.get(prefix + suffix, headers={"X-BoxTeam-Workspace-Id": value})
+                            response = await client.get(prefix + suffix, headers={"X-Backyard-Workspace-Id": value})
                             assert response.status_code == 400, response.text
                             assert value not in response.text and "workspace-identity-secret" not in response.text
                             assert response.json()["detail"] == "Workspace 后端工作区 ID 必须是标准 UUID"
@@ -264,20 +264,20 @@ async def test_workspace_identity_carriers_reject_paths_before_resolving_mounts(
                     assert repr(value) in caplog.text
 
                 conflict = await client.get(f"/api/v1/workspaces/{identities[0]}/health", headers={
-                    "X-BoxTeam-Workspace-Id": identities[1],
+                    "X-Backyard-Workspace-Id": identities[1],
                 })
                 assert conflict.status_code == 400 and all(identity in conflict.text for identity in identities)
                 missing = await client.get("/api/v1/health")
                 assert missing.status_code == 400 and missing.json()["detail"] == "缺少显式 workspace_id"
                 assert resolved == []
                 unmounted = str(uuid4())
-                absent = await client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": unmounted})
+                absent = await client.get("/api/v1/health", headers={"X-Backyard-Workspace-Id": unmounted})
                 assert absent.status_code == 404, absent.text
                 assert resolved == [unmounted]
                 evidence.extend({"status": response.status_code, "response": response.json()} for response in (conflict, missing, absent))
 
             for identity, expected in zip(identities, before, strict=True):
-                response = await client.get(f"/api/v1/workspaces/{identity}/sessions", headers={"X-BoxTeam-Workspace-Id": identity})
+                response = await client.get(f"/api/v1/workspaces/{identity}/sessions", headers={"X-Backyard-Workspace-Id": identity})
                 assert response.status_code == 200 and response.json()["data"] == expected
                 assert len(expected["items"]) == 1 and expected["items"][0]["workspace_id"] == identity
             assert marker.read_bytes() == b"identity validation must not access this file\n"
@@ -356,7 +356,7 @@ async def test_shutdown_waits_for_real_goal_terminal_state_before_catalog_close(
     ready, close_requested = asyncio.Event(), asyncio.Event()
     # 本用例只规划一次失败请求；使用真实配置关闭候选模型切换，保持原次数和期限断言。
     for root in mounted_case.roots.values():
-        config_path = root / ".boxteam/workspace.jsonc"
+        config_path = root / ".bkyd/workspace.jsonc"
         payload = json.loads(config_path.read_text(encoding="utf-8"))
         payload["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = []
         config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -618,7 +618,7 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
                 for container, session_id in zip((a, b), sessions, strict=True)
             ]
             for container, node in zip((a, b), nodes, strict=True):
-                assert node.is_relative_to(container.workspace_root / ".boxteam/sessions")
+                assert node.is_relative_to(container.workspace_root / ".bkyd/sessions")
                 assert (node / "logs/traces/trace.sqlite").is_file()
             for container, session_id in zip((a, b), sessions, strict=True):
                 writer = await container.message_stream_store.open(thread_id=container.message_stream_store._path_resolver.main_thread_id(session_id),
@@ -790,7 +790,7 @@ async def test_double_mount_consumes_each_explicit_candidate_and_ignores_process
             agent_id = config.get_snapshot().to_dict()["default_agent"]
             prompt = f"仅挂载工作区 {identity} 的候选说明"
             # 由候选应用器要求重启，两个工作区分别消费自己的说明候选。
-            (root / ".boxteam/workspace.jsonc").write_text(json.dumps({
+            (root / ".bkyd/workspace.jsonc").write_text(json.dumps({
                 "config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
                     "agents": {agent_id: {"instructions": {"system_prompt": prompt}}},
                 }},
@@ -809,10 +809,10 @@ async def test_double_mount_consumes_each_explicit_candidate_and_ignores_process
     assert mounts[0].config_candidate_ref != mounts[1].config_candidate_ref
     assert mounts[0].config_generation != mounts[1].config_generation
     assert mounts[0].config_fencing_token != mounts[1].config_fencing_token
-    monkeypatch.setenv("BOXTEAM_CONFIG_CANDIDATE_REF", mounts[0].config_candidate_ref)
-    monkeypatch.setenv("BOXTEAM_CONFIG_GENERATION", mounts[0].config_generation)
-    monkeypatch.setenv("BOXTEAM_CONFIG_FENCING_TOKEN", mounts[0].config_fencing_token)
-    monkeypatch.setenv("BOXTEAM_MOUNTED_WORKSPACES", json.dumps([mount.to_payload() for mount in mounts]))
+    monkeypatch.setenv("BACKYARD_CONFIG_CANDIDATE_REF", mounts[0].config_candidate_ref)
+    monkeypatch.setenv("BACKYARD_CONFIG_GENERATION", mounts[0].config_generation)
+    monkeypatch.setenv("BACKYARD_CONFIG_FENCING_TOKEN", mounts[0].config_fencing_token)
+    monkeypatch.setenv("BACKYARD_MOUNTED_WORKSPACES", json.dumps([mount.to_payload() for mount in mounts]))
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
         for container, (agent_id, prompt, pending) in zip(mounted_case.containers, expected, strict=True):

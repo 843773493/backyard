@@ -15,21 +15,21 @@ const artifactsRunRoot = path.join(fixtureRoot, "artifacts", runId);
 async function withUnitStateProbe(action, scenario, response, exercise) {
   const workspace = path.join(workspaceRunRoot, scenario);
   const artifacts = path.join(artifactsRunRoot, scenario);
-  const boxteamHome = path.join(workspace, "boxteam-home");
+  const backyardHome = path.join(workspace, "backyard-home");
   const bin = path.join(workspace, "empty-bin");
   const callsPath = path.join(workspace, "spawn-calls.json");
   mkdirSync(workspaceRunRoot, { recursive: true });
   mkdirSync(artifactsRunRoot, { recursive: true });
   mkdirSync(workspace);
   mkdirSync(artifacts);
-  mkdirSync(path.join(boxteamHome, "state"), { recursive: true });
+  mkdirSync(path.join(backyardHome, "state"), { recursive: true });
   mkdirSync(bin);
 
   const unitEnvironment = {
-    BOXTEAM_PROJECT_ROOT: projectRoot,
-    BOXTEAM_HOME: boxteamHome,
-    BOXTEAM_DEV_PORT_OFFSET: "0",
-    BOXTEAM_DEV_LOCAL_ONLY: "1",
+    BACKYARD_PROJECT_ROOT: projectRoot,
+    BACKYARD_HOME: backyardHome,
+    BACKYARD_DEV_PORT_OFFSET: "0",
+    BACKYARD_DEV_LOCAL_ONLY: "1",
   };
   const unit = buildTransientDevelopmentUnit({
     cwd: projectRoot,

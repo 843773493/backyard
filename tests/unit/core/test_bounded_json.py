@@ -25,7 +25,7 @@ def test_bound_json_value_preserves_shape_and_marks_large_strings(
 
     assert isinstance(bounded, dict)
     assert bounded["status"] == "completed"
-    assert "BoxTeam 已截断" in bounded["result"]
+    assert "Backyard 已截断" in bounded["result"]
     assert all(item is not source_text for item in encoded_values)
     assert (
         len(
@@ -53,7 +53,7 @@ def test_bound_json_value_skips_serializing_oversized_top_level_string(
     bounded = bound_json_value(source_text, max_bytes=4096)
 
     assert isinstance(bounded, str)
-    assert "BoxTeam 已截断" in bounded
+    assert "Backyard 已截断" in bounded
     assert all(item is not source_text for item in encoded_values)
     assert len(original_encoded(bounded)) <= 4096
 
@@ -93,13 +93,13 @@ def test_bound_json_value_keeps_mapping_prefix_and_avoids_reencoding_it(
     compacted = bound_json_value(value, max_bytes=4101)
 
     assert isinstance(compacted, dict)
-    retained_items = [key for key in compacted if key != "__boxteam_truncated__"]
+    retained_items = [key for key in compacted if key != "__backyard_truncated__"]
     assert retained_items
     assert retained_items == [
         f"item-{index:04d}" for index in range(len(retained_items))
     ]
     assert "item-0511" not in compacted
-    assert compacted["__boxteam_truncated__"] is True
+    assert compacted["__backyard_truncated__"] is True
     assert (
         len(
             json.dumps(compacted, ensure_ascii=False, separators=(",", ":")).encode(
@@ -133,7 +133,7 @@ def test_bound_json_value_skips_compacting_discarded_list_tail(monkeypatch) -> N
     compacted = bound_json_value(source_items, max_bytes=1040)
 
     assert isinstance(compacted, list)
-    assert compacted[-1] == "...[BoxTeam list items 已截断]"
+    assert compacted[-1] == "...[Backyard list items 已截断]"
     assert 0 < compacted_source_item_count < len(source_items) // 2
     assert len(bounded_json._encoded(compacted)) <= 1040
 
@@ -143,7 +143,7 @@ def test_bound_json_value_drops_oversized_scalar_before_marking_mapping() -> Non
 
     bounded = bound_json_value(value, max_bytes=512)
 
-    assert bounded == {"__boxteam_truncated__": True}
+    assert bounded == {"__backyard_truncated__": True}
 
 
 def test_bound_json_value_honours_budget_at_lower_bound() -> None:

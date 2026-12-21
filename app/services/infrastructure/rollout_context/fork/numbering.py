@@ -8,7 +8,7 @@ from typing import Annotated
 from app.core.sqlite_state import SQLiteStateDatabase, load_sql, sqlite_file_uri
 
 _SCHEMA_VERSION: Annotated[
-    int, "boxteam.version:fork.numbering.sqlite", "boxteam.contract-files:migrations/fork_numbering.sql",
+    int, "backyard.version:fork.numbering.sqlite", "backyard.contract-files:migrations/fork_numbering.sql",
 ] = 1
 _MIGRATIONS = (load_sql(__package__, "migrations/fork_numbering.sql"),)
 _LAST_NUMBER = "SELECT number FROM fork_number_allocations ORDER BY allocation_id DESC LIMIT 1"

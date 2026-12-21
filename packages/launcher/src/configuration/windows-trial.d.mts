@@ -3,7 +3,7 @@ export function waitForWindowsUpdateExecutor(runRoot: string): Promise<void>;
 export function readWindowsTrial(root: string, token?: string): {
   id: string;
   to: string;
-  boxteamHome: string;
+  backyardHome: string;
   indexDigest: string;
   receipt: string;
   desktopQuitReceipt?: boolean;

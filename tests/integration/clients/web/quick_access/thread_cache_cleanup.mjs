@@ -10,7 +10,7 @@ async function launchChromium({ run, usePage }) {
   run.addCleanup('历史缓存 Chromium', () => browser.close());
   const page = await browser.newPage({ viewport: { width: 1700, height: 1000 } });
   usePage(page);
-  return { baseUrl: required('BOXTEAM_BROWSER_BASE_URL'),
+  return { baseUrl: required('BACKYARD_BROWSER_BASE_URL'),
     async reload() { await page.reload({ waitUntil: 'domcontentloaded' }); },
   };
 }

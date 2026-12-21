@@ -115,7 +115,7 @@ def _snapshot(
         resource_id=resource_id,
         resource_kind=resource_kind,
         facet="activation",
-        display_uri=None if resource_kind == "mcp_tool_catalog" else "boxteam://workspace/test/resources/skills/demo/SKILL.md",
+        display_uri=None if resource_kind == "mcp_tool_catalog" else "backyard://workspace/test/resources/skills/demo/SKILL.md",
         revision=f"rev-{resource_id}",
         payload=payload if available else None,
         source_lineage=(("source-1", f"source-rev-{resource_id}"),),
@@ -134,7 +134,7 @@ def _registry() -> ResourceRegistry:
             resource_id="skill:demo",
             resource_kind="skills",
             facet="activation",
-            display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
         )
     )
     registry.register_descriptor(
@@ -324,7 +324,7 @@ async def test_model_call_policy_without_required_published_snapshot_fails_close
             resource_id="skill:demo",
             resource_kind="skills",
             facet="activation",
-            display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
         )
     )
     # mcp_tool_catalog 已登记但尚未发布任何可用 snapshot。
@@ -448,7 +448,7 @@ async def test_bounded_wait_recovers_when_resource_becomes_available() -> None:
             resource_id="skill:demo",
             resource_kind="skills",
             facet="activation",
-            display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
         )
     )
     coordinator = ResourceActivationCoordinator(

@@ -18,7 +18,7 @@ from tests.harness.python.run_context import TestRunContext
 
 @pytest.fixture
 def audit_rollout(tmp_path: Path, session_bundle_factory):
-    sessions = tmp_path / ".boxteam/sessions"
+    sessions = tmp_path / ".bkyd/sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     storage = RolloutContextStore(sessions).storage
@@ -91,7 +91,7 @@ def test_audit_rejects_reordered_locators_without_reclaiming_tail(audit_rollout,
 
 @pytest.fixture
 def commit_history_factory(tmp_path: Path, session_bundle_factory):
-    sessions = tmp_path / ".boxteam/sessions"
+    sessions = tmp_path / ".bkyd/sessions"
     storage = RolloutContextStore(sessions).storage
 
     def create(commit_count: int):

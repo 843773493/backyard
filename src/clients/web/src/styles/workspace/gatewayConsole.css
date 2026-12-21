@@ -1,22 +1,22 @@
 .gateway-settings-content {
-  --gateway-accent: var(--bt-button-background);
-  --gateway-accent-foreground: var(--bt-button-foreground);
+  --gateway-accent: var(--bkyd-button-background);
+  --gateway-accent-foreground: var(--bkyd-button-foreground);
   --gateway-accent-soft: color-mix(
     in srgb,
     var(--gateway-accent) 10%,
     transparent
   );
-  --gateway-page: var(--bt-page-background);
-  --gateway-panel: var(--bt-panel-background);
+  --gateway-page: var(--bkyd-page-background);
+  --gateway-panel: var(--bkyd-panel-background);
   --gateway-panel-soft: color-mix(
     in srgb,
     var(--gateway-page) 58%,
     var(--gateway-panel)
   );
-  --gateway-input: color-mix(in srgb, var(--gateway-panel) 82%, var(--bt-surface-raised));
+  --gateway-input: color-mix(in srgb, var(--gateway-panel) 82%, var(--bkyd-surface-raised));
   --gateway-border: var(
-    --bt-panel-border,
-    var(--bt-border)
+    --bkyd-panel-border,
+    var(--bkyd-border)
   );
 
 }
@@ -36,17 +36,17 @@
   gap: 6px;
   min-height: 33px;
   padding: 0 11px;
-  border: 1px solid var(--bt-button-secondary-border);
+  border: 1px solid var(--bkyd-button-secondary-border);
   border-radius: 7px;
-  background: var(--bt-button-secondary-background);
-  color: var(--bt-button-secondary-foreground);
+  background: var(--bkyd-button-secondary-background);
+  color: var(--bkyd-button-secondary-foreground);
   font: inherit;
   cursor: pointer;
 }
 
 .gateway-control-actions button:hover:not(:disabled),
 .gateway-compact-button:hover:not(:disabled) {
-  background: var(--bt-button-secondary-hover-background);
+  background: var(--bkyd-button-secondary-hover-background);
 }
 
 .gateway-control-actions button:disabled,
@@ -69,7 +69,7 @@
 .gateway-compact-button {
   min-height: 27px;
   padding: 0 8px;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 @media (max-width: 760px) {
@@ -78,9 +78,9 @@
 
 .gateway-status {
   display: inline-flex; align-items: center; gap: 6px; min-height: 20px;
-  font-size: var(--bt-font-size-small); color: var(--bt-text-muted); white-space: nowrap;
+  font-size: var(--bkyd-font-size-small); color: var(--bkyd-text-muted); white-space: nowrap;
 }
 .gateway-status::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.gateway-status:is(.authorized, .is-connected, .status-connected) { color: var(--bt-status-success); }
-.gateway-status:is(.expired, .status-error) { color: var(--bt-status-danger); }
+.gateway-status:is(.authorized, .is-connected, .status-connected) { color: var(--bkyd-status-success); }
+.gateway-status:is(.expired, .status-error) { color: var(--bkyd-status-danger); }
 .gateway-metric { display: flex; align-items: center; gap: 4px; min-height: 20px; }

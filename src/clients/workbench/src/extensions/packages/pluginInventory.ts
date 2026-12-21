@@ -1,5 +1,5 @@
 import { compareBuild } from 'oss-semver-7.5.2';
-import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, ServicePluginManifest } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, ServicePluginManifest } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import type { PluginThemeSelection } from '../../../../web/src/theme/appearance.js';
 
 export interface InstalledPlugin {

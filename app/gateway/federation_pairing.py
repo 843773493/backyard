@@ -37,17 +37,17 @@ def _pairing_target(port: int) -> tuple[Path, str]:
     environment = process.environ()
     if not _listens_on_gateway_port(process, port):
         # Launcher 持有换代入口时，健康回执来自当前 Gateway 子进程。
-        control = json.loads(environment.get("BOXTEAM_LAUNCHER_CONTROL", "{}"))
+        control = json.loads(environment.get("BACKYARD_LAUNCHER_CONTROL", "{}"))
         launcher_pid = control.get("pid")
         if not any(
             parent.pid == launcher_pid and _listens_on_gateway_port(parent, port)
             for parent in process.parents()
         ):
             raise ValueError(f"端口 {port} 不由目标 Gateway 或其 Launcher 监听，请填写 Gateway 端口")
-    root = environment.get("BOXTEAM_GATEWAY_ROOT")
+    root = environment.get("BACKYARD_GATEWAY_ROOT")
     if root:
         gateway_root = Path(root)
-    elif home := environment.get("BOXTEAM_HOME"):
+    elif home := environment.get("BACKYARD_HOME"):
         gateway_root = Path(home) / "state" / "gateway"
     else:
         raise ValueError(f"端口 {port} 的 Gateway 进程未声明 Home")

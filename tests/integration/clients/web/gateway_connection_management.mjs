@@ -4,8 +4,8 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_CONNECTION_MANAGEMENT_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_CONNECTION_MANAGEMENT_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须设置正式测试产物目录');
 const result = { phase: 'initialization', pageErrors: [], unexpectedCalls: [], requests: [], route_stubs: [], settingsSessionReads: [] };
 let browser, context, page;
@@ -79,7 +79,7 @@ try {
   });
   measureSettings = true;
   const firstStarted = performance.now();
-  await command('boxteam.gateway.connections');
+  await command('backyard.gateway.connections');
   const settings = control.locator('[data-management-page="connections"]');
   const connections = settings.locator('.gateway-connections-list');
   const detail = settings.locator('.gateway-connection-detail');
@@ -115,7 +115,7 @@ try {
     await expect(sidebar).toBeHidden();
   };
   result.phase = 'manual-create-cancel';
-  await command('boxteam.gateway.connections');
+  await command('backyard.gateway.connections');
   await refresh();
   const directoryCount = () => result.requests.filter(item => item.method === 'POST' && item.path === '/api/gateway/remote-gateways').length;
   const add = () => control.getByRole('button', { name: '添加 SSH 连接', exact: true }).click();
@@ -249,7 +249,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
-  await command('boxteam.gateway.connections');
+  await command('backyard.gateway.connections');
   await expect(configRow).toBeVisible();
   await expect(row('手动连接 B')).toHaveCount(0);
   assert.deepEqual(result.pageErrors, []);

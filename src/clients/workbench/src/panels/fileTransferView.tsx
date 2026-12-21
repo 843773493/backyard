@@ -108,7 +108,7 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
   const issues = [environment.error, unavailableScope, ...unavailable.map(owner => owner.label + ' · ' + problems[owner.value])].filter(Boolean);
   const selectedScope = choices.find(choice => choice.value === scope)?.label
     ?? unavailableScope ?? t(scope === 'all' ? 'fileTree.transfer.allWorkspaces' : 'fileTree.transfer.thisClient');
-  return <TransferHover.Provider value={hover}><div className="boxteam-file-transfers">
+  return <TransferHover.Provider value={hover}><div className="backyard-file-transfers">
     <style>{css}</style>
     {renderToolbar([{ id: 'transferScope', kind: 'select', value: scope, label: selectedScope, primary: true, onChange: setScope,
       search: { label: t('workbench.workspace.search'), fixed: [

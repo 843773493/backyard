@@ -10,10 +10,10 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const owner = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_OWNER"));
-const resultPath = requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const owner = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_OWNER"));
+const resultPath = requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_gateway_auth_resource_recovery.py");
 const pageErrors = [];
 const resourceResponses = [];
@@ -134,7 +134,7 @@ try {
   const sessionButton = page.locator(`button[data-session-id="${owner.sessionId}"]`);
   await expect(sessionButton).toBeVisible({ timeout: 30_000 });
   await sessionButton.dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(thread).toBeVisible();
   await expect(thread).not.toContainText(/前端初始化失败|user_session_required/);
   result.bootstrapWithoutCookie = (await context.cookies()).length > 0;

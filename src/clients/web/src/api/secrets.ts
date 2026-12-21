@@ -1,6 +1,6 @@
 import { requestJson, unwrapApiData } from './http';
 import type { APIResponse } from '../types/backend';
-import type { CreateSecretRequest, GatewaySecretDTO, GatewaySecretsDTO, SecretMetadataDTO, UpdateSecretRequest } from '../types/protocol_generated/boxteam/gateway/v2/secrets';
+import type { CreateSecretRequest, GatewaySecretDTO, GatewaySecretsDTO, SecretMetadataDTO, UpdateSecretRequest } from '../types/protocol_generated/backyard/gateway/v2/secrets';
 import type { GatewayRequestTarget } from './workspaceIdentity';
 
 type MetadataReceipt = GatewaySecretsDTO | GatewaySecretDTO;
@@ -29,7 +29,7 @@ export class SecretsClient {
     if (revision) for (const [key, value] of new URLSearchParams(revision)) query.set(key, value);
     const result = unwrapApiData(await requestJson<APIResponse<T>>(0,
       '/api/gateway/secrets' + path + (query.size ? '?' + query : ''), {
-        method, headers: { 'X-BoxTeam-Target-Gateway-Id': this.target.gateway_id },
+        method, headers: { 'X-Backyard-Target-Gateway-Id': this.target.gateway_id },
         body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', signal: this.signal,
       }));
     if (result.gateway_id !== this.target.gateway_id) throw new Error('密钥管理回执不属于原目标');

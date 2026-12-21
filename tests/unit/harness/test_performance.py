@@ -15,7 +15,7 @@ from tests.harness.python.run_context import TestRunContext
 
 @pytest.fixture
 def isolated_perf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("BOXTEAM_TEST_PERF_DIR", raising=False)
+    monkeypatch.delenv("BACKYARD_TEST_PERF_DIR", raising=False)
     context = TestRunContext.from_test_file(Path("tests/unit/harness/test_performance.py"), project_root=tmp_path)
     perf = Perf(context, mode="core")
     try:

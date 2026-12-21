@@ -1,4 +1,4 @@
-"""BoxTeam Home 的记忆结果和发布事实。"""
+"""Backyard Home 的记忆结果和发布事实。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.schemas.internal_v2.agent_memory import MemoryMutation, MemoryTarget
 
 _MIGRATIONS: Annotated[
-    tuple[str, ...], "boxteam.version:agent-memory-sqlite", "boxteam.contract-files:schema.sql,migrations/*.sql",
+    tuple[str, ...], "backyard.version:agent-memory-sqlite", "backyard.contract-files:schema.sql,migrations/*.sql",
 ] = (load_sql(__package__, "schema.sql"), load_sql(__package__, "migrations/v1_sqlite_to_v2_sqlite.sql"))
 _DATABASE = Path("state/agent-memory.sqlite")
 _HOME_AUDIENCE = ""

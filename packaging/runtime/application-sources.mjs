@@ -31,8 +31,8 @@ export function copyApplicationSources(projectRoot, applicationRoot, { nativeBro
     copyOptions,
   );
   cpSync(
-    path.join(projectRoot, "packages/process-runtime/bindings/python/boxteam_process_runtime.py"),
-    path.join(applicationRoot, "boxteam_process_runtime.py"),
+    path.join(projectRoot, "packages/process-runtime/bindings/python/backyard_process_runtime.py"),
+    path.join(applicationRoot, "backyard_process_runtime.py"),
   );
   const nodeProcessBinding = "packages/process-runtime/bindings/node/process-runtime.mjs";
   mkdirSync(path.dirname(path.join(applicationRoot, nodeProcessBinding)), { recursive: true });
@@ -108,6 +108,6 @@ export function writeApplicationNodeManifest(projectRoot, applicationRoot, { nod
   mkdirSync(path.dirname(path.join(applicationRoot, relative)), { recursive: true });
   cpSync(sdk.archive, path.join(applicationRoot, relative));
   const manifest = JSON.parse(readFileSync(path.join(projectRoot, "packaging/runtime/node-package.json"), "utf8"));
-  manifest.dependencies["@boxteam/plugin-sdk"] = `file:${relative}`;
+  manifest.dependencies["@backyard/plugin-sdk"] = `file:${relative}`;
   writeFileSync(path.join(applicationRoot, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
 }

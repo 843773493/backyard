@@ -14,13 +14,13 @@ import { ModelPlanDirectory } from '../../../web/src/state/modelPlanState.js';
 import { compareSessionMetadata } from '../../../web/src/state/session/sessions.js';
 import type { IResourceEditorInput } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
-import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { threadAttention } from './threadAttention.js';
 
 import type { ThreadEditorOptions } from './threadPane.js';
 
 export function threadOpenOptions(connectionId: string | undefined, options: ThreadEditorOptions): ThreadEditorOptions {
-  return connectionId ? { ...options, boxteamConnectionId: connectionId, forceReload: true } : options;
+  return connectionId ? { ...options, backyardConnectionId: connectionId, forceReload: true } : options;
 }
 
 export type ThreadResourceTab = 'files' | 'tasks' | 'connections' | 'threads' | 'teams' | 'debug';
@@ -66,7 +66,7 @@ export class ThreadInput extends EditorInput {
     ThreadInput.routeChanges.fire(this);
     this.refreshLabelState();
   }
-  static readonly ID = 'boxteam.editor.thread';
+  static readonly ID = 'backyard.editor.thread';
   readonly resource: URI;
   restorable = true;
   resourcesVisible = false;
@@ -97,12 +97,12 @@ export class ThreadInput extends EditorInput {
     }) });
   }
   static resourceForOwner(owner: ThreadTarget): URI {
-    return URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
+    return URI.from({ scheme: 'backyard-thread', authority: owner.gatewayId,
       path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
   }
   static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title' | 'gatewayConnectionId'> {
     const [workspaceId, sessionId, threadId, extra] = resource.path.slice(1).split('/');
-    if (resource.scheme !== 'boxteam-thread' || !resource.authority || !workspaceId || !sessionId || !threadId
+    if (resource.scheme !== 'backyard-thread' || !resource.authority || !workspaceId || !sessionId || !threadId
       || extra !== undefined || resource.query || resource.fragment) throw new Error(t('thread.restore.invalidResource'));
     return { gatewayId: resource.authority, workspaceId, sessionId, threadId };
   }

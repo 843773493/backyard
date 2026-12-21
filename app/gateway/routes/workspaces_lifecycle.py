@@ -10,7 +10,7 @@ from typing import Annotated
 from urllib.parse import urlencode
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Body,
@@ -466,7 +466,7 @@ async def start_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
-            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+            gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_start", label="工作区启动失败")) from error
@@ -513,7 +513,7 @@ async def stop_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
-            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+            gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_stop", label="工作区关闭失败")) from error
@@ -551,7 +551,7 @@ async def safe_restart_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
-            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+            gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
             authorize_configuration_write=partial(
                 require_federation_capability, request, auth, "configuration_write",
             ),
@@ -596,7 +596,7 @@ async def force_restart_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
-            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+            gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
             authorize_configuration_write=partial(
                 require_federation_capability, request, auth, "configuration_write",
             ),

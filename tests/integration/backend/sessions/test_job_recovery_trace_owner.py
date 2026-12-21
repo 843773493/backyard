@@ -153,7 +153,7 @@ async def recovery_case(request: pytest.FixtureRequest) -> AsyncIterator[Recover
                 session_id, message.content, thread_id=thread_id,
                 execution_binding=binding, message_id=message.message_id,
                 message_created_at=now.isoformat(),
-                message_metadata={"boxteam_model_plan_id": "default"},
+                message_metadata={"backyard_model_plan_id": "default"},
             )
             started = await asyncio.wait_for(executor.started.get(), timeout=5)
             assert (started.session_id, started.thread_id, started.job_id) == (

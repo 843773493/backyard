@@ -73,7 +73,7 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
                       parameters: dict[str, object] | None = None, expected_status: int = 200,
                       preflight: bool = False, expected_detail: str | None = None) -> None:
         path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-        headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+        headers = {"X-Backyard-Workspace-Id": workspace_id}
         document = exchange("GET", path, headers=headers).raise_for_status().json()["data"]
         source = commentjson.loads(document["jsonc"])
         workspace_settings = source["settings"]["workspace"]
@@ -211,8 +211,8 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         document = exchange("GET", source_path).raise_for_status()
         assert private_value not in document.text
         assert private_reference["version"] in document.text
-        assert private_value not in (workspaces[0] / ".boxteam/workspace.jsonc").read_text(encoding="utf-8")
-        private_file = workspaces[0] / ".boxteam/credentials/plugins" / (private_reference["version"] + ".json")
+        assert private_value not in (workspaces[0] / ".bkyd/workspace.jsonc").read_text(encoding="utf-8")
+        private_file = workspaces[0] / ".bkyd/credentials/plugins" / (private_reference["version"] + ".json")
         assert json.loads(private_file.read_text(encoding="utf-8"))["value"] == private_value
         changed_a = _wait_for(lambda value: (item := status_for(value, workspace_a_id)) is not None
             and item["state"] == "ready" and item["instance"]["instance_id"] != ready_a["instance"]["instance_id"])
@@ -303,7 +303,7 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         assert wait_workspace_state(workspace_a_id, "stopped")["state"] == "stopped", "卸载检查不能启动已停止工作区"
         assert wait_binding(workspace_b_id, "ready")["instance"]["instance_id"] == ready_b["instance"]["instance_id"]
         # 直接编辑 B 的来源文件，验证存活 Workspace 自己应用变化。
-        source_file = workspaces[1] / ".boxteam/workspace.jsonc"
+        source_file = workspaces[1] / ".bkyd/workspace.jsonc"
         source = commentjson.loads(source_file.read_text(encoding="utf-8"))
         ignored_paths = ["independent-workspace-watcher"]
         source["settings"]["workspace"].setdefault("ui", {})["ignored_paths"] = ignored_paths
@@ -338,7 +338,7 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         assert wait_binding(workspace_b_id, "ready")["instance"] == final_b["instance"]
         assert call(final_b)["pid"] == ready_b["instance"]["process_id"]
 
-        packages = context.boxteam_home_for_node(request.node.nodeid) / "plugins/packages/probe.tools"
+        packages = context.backyard_home_for_node(request.node.nodeid) / "plugins/packages/probe.tools"
         uninstall("2.0.0").raise_for_status()
         assert not (packages / "2.0.0").exists() and (packages / "1.0.0").is_dir()
         assert call(final_b)["version"] == "1.0.0"
@@ -409,13 +409,13 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         return exchange("GET", f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override{query}").raise_for_status().json()["data"]
 
     binding = {"package_id": "probe.defaults", "package_version": "1.0.0", "plugin_id": "probe", "enabled": True}
-    team_disabled = {"package_id": "boxteam.team", "package_version": "@bundled", "plugin_id": "team", "enabled": False}
+    team_disabled = {"package_id": "backyard.team", "package_version": "@bundled", "plugin_id": "team", "enabled": False}
     mixed_team_defaults = request.node.callspec.params["workspace_plugin_case"] == "team_defaults"
     entries = [binding, team_disabled] if mixed_team_defaults else [binding]
     try:
         # 新目录尚无配置；只给用户配置提供本测试的服务地址及不调用模型的依赖。
-        config_path = context.boxteam_home_for_node(request.node.nodeid) / "config/workspace.jsonc"
-        source = commentjson.loads((workspaces[0] / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+        config_path = context.backyard_home_for_node(request.node.nodeid) / "config/workspace.jsonc"
+        source = commentjson.loads((workspaces[0] / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
         workspace_settings = source["settings"]["workspace"]
         workspace_settings["llm"]["providers"] = {"primary": {
             "models": {"default": {"model": "unused", "config_ref": "context:provider/primary"}},
@@ -452,7 +452,7 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         if mixed_team_defaults:
             inventory = exchange("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": gateway_id})
             team, = [item["manifest"] for item in inventory.raise_for_status().json()["data"]["packages"]
-                     if item["manifest"]["package_id"] == "boxteam.team"]
+                     if item["manifest"]["package_id"] == "backyard.team"]
             resolved_team = {**team_disabled, "package_version": team["version"]}
         existing_entries = [{**resolved_team, "enabled": True}] if resolved_team else []
         created_entries = [binding, resolved_team] if resolved_team else [binding]
@@ -552,14 +552,14 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             state = exchange("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id}).raise_for_status().json()["data"]
             target_slots = {item["binding"]["package_id"]: item for item in state["plugins"]
                             if item["binding"].get("workspace_id") == new_id}
-            team_state = target_slots.get("boxteam.team", {}).get("state")
+            team_state = target_slots.get("backyard.team", {}).get("state")
             if (target_slots.get("probe.defaults", {}).get("state") == "ready"
                     and (not mixed_team_defaults or team_state == "stopped")):
                 break
             assert time.monotonic() < deadline, state
             time.sleep(0.1)
         if mixed_team_defaults:
-            assert not target_slots["boxteam.team"]["binding"]["enabled"]
+            assert not target_slots["backyard.team"]["binding"]["enabled"]
         new_document = document(new_id)
         assert new_document["effective"]["plugins"]["runtime"]["entries"] == created_entries
         if mixed_team_defaults:

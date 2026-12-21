@@ -77,8 +77,8 @@ test("团队目录订阅终止后刷新会重开观察并清除已恢复的错�
 
 function expectOwnerHeaders(init: RequestInit | undefined): void {
   const headers = new Headers(init?.headers);
-  expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-  expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+  expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+  expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
 }
 
 afterEach(restoreGatewayTestEnvironment);
@@ -492,7 +492,7 @@ describe("useSessionMessageStream 有界重连", () => {
       }
       if (!path.endsWith("/child-threads")) return undefined;
       const headers = new Headers(init?.headers);
-      const owner = { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! };
+      const owner = { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! };
       expect([OWNER, REMOTE_OWNER]).toContainEqual(owner);
       requests.push(owner);
       const result: ChildThreadList = { parent_session_id: sessionId, total: 1,

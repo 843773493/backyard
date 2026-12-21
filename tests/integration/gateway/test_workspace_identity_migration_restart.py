@@ -95,7 +95,7 @@ def legacy_input(request: pytest.FixtureRequest) -> LegacyInput:
 
 
 def _asset_hashes(case: LegacyInput) -> dict[Path, str]:
-    roots = (case.workspace / ".boxteam", case.home / "config", case.home / "state/gateway")
+    roots = (case.workspace / ".bkyd", case.home / "config", case.home / "state/gateway")
     return {path: hashlib.sha256(path.read_bytes()).hexdigest()
             for root in roots for path in root.rglob("*") if path.is_file() and not path.name.endswith(("-shm", "-wal"))}
 
@@ -105,10 +105,10 @@ def test_legacy_startup_refuses_incomplete_upgrade_without_rewriting_history(leg
     project = case.context.project_root
     original = _asset_hashes(case)
     assert case.home / "state/gateway/gateway.sqlite" in original
-    assert case.workspace / ".boxteam/navigation/session-catalog.sqlite" in original
+    assert case.workspace / ".bkyd/navigation/session-catalog.sqlite" in original
     assert any(path.name == "rollout.jsonl" for path in original)
-    environment = {**os.environ, "BOXTEAM_HOME": str(case.home), "BOXTEAM_GATEWAY_ROOT": str(case.home / "state/gateway")}
-    command = [str(resolve_workspace_python_executable(project)), "-m", "configs.boxteam",
+    environment = {**os.environ, "BACKYARD_HOME": str(case.home), "BACKYARD_GATEWAY_ROOT": str(case.home / "state/gateway")}
+    command = [str(resolve_workspace_python_executable(project)), "-m", "configs.backyard",
                "initialize", "--project-root", str(project)]
     for label, args in (("preview", ["--preview"]), ("initialize", [])):
         _command([*command, *args], cwd=project, artifacts=case.artifacts,

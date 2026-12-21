@@ -45,8 +45,8 @@ def _archive(path: Path, *, gate_path: Path, starts_path: Path) -> None:
         }],
     }
     source = STREAM_PLUGIN_SOURCE.replace(
-        "identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])",
-        "identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])\n"
+        "identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])",
+        "identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])\n"
         "with open(sys.argv[1], 'a', encoding='utf-8') as started:\n"
         "    started.write(json.dumps({'instance_id': identity['instance_id'], 'pid': os.getpid()}) + '\\n')",
     ).replace(

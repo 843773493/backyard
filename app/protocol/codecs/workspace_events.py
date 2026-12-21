@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from boxteam.workspace.v2 import file_events_pb2, trace_pb2
+from backyard.workspace.v2 import file_events_pb2, trace_pb2
 from google.protobuf import json_format
 from google.protobuf.descriptor import FieldDescriptor
 

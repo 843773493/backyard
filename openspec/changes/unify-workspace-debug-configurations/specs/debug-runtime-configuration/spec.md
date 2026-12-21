@@ -2,7 +2,7 @@
 
 ### Requirement: Workspace configuration provides a debug namespace
 
-Workspace 有效配置 SHALL 支持可选的 `runtime.debug` 命名空间，按内置默认配置、用户级配置、用户本地覆盖和工作区 `.boxteam/workspace.jsonc` 覆盖的顺序解析。配置 schema SHALL 校验 `enabled`、`default_adapter`、`command_timeout_seconds`、`node`、`python` 和 `launch_profiles` 及其字段，未知字段须明确报错。
+Workspace 有效配置 SHALL 支持可选的 `runtime.debug` 命名空间，按内置默认配置、用户级配置、用户本地覆盖和工作区 `.bkyd/workspace.jsonc` 覆盖的顺序解析。配置 schema SHALL 校验 `enabled`、`default_adapter`、`command_timeout_seconds`、`node`、`python` 和 `launch_profiles` 及其字段，未知字段须明确报错。
 
 `runtime.debug` 提供工作区的 adapter、默认值和启动模板。保存的工作区调试配置单独持久化。启动按当时的有效模板解析，运行期间保留已解析的启动参数。
 
@@ -18,7 +18,7 @@ Workspace 有效配置 SHALL 支持可选的 `runtime.debug` 命名空间，按�
 
 ### Requirement: Portable debug configurations are shared within a workspace
 
-Workspace Backend SHALL 在 `.boxteam/debug/node/configurations/` 保存共享调试配置，包含稳定 ID、名称、schema 版本、入口脚本、工作目录、参数、profile、断点和源码锚点、修订与修改时间。路径使用工作区相对路径。配置内容独立于工作区 JSONC 和 Gateway 配置，也独立于进程、Inspector 连接、运行时验证、调用栈、变量和动作审计。Thread 记录自身调试动作，临时运行及其断点不会创建配置。
+Workspace Backend SHALL 在 `.bkyd/debug/node/configurations/` 保存共享调试配置，包含稳定 ID、名称、schema 版本、入口脚本、工作目录、参数、profile、断点和源码锚点、修订与修改时间。路径使用工作区相对路径。配置内容独立于工作区 JSONC 和 Gateway 配置，也独立于进程、Inspector 连接、运行时验证、调用栈、变量和动作审计。Thread 记录自身调试动作，临时运行及其断点不会创建配置。
 
 #### Scenario: Saved configuration is changed or merely used
 

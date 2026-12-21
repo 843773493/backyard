@@ -5,8 +5,8 @@ import { applyEdits, modify } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_GATEWAY_OBSERVATION_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_GATEWAY_OBSERVATION_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须指定正式产物目录');
 const result = { phase: 'initialization', pageErrors: [], unexpectedCalls: [], initialization: [], apiSamples: [], diagnosticsReads: 0 };
 let browser, page;
@@ -36,11 +36,11 @@ try {
   const control = page.locator('.settings-editor:visible');
   const output = page.locator('.part.panel .output-view');
   const panel = page.locator('.part.panel').getByTestId('gateway-diagnostics-panel');
-  const workspaceScope = page.locator('.part.panel [data-scope-command="boxteam.panel.selectWorkspace"]:visible');
+  const workspaceScope = page.locator('.part.panel [data-scope-command="backyard.panel.selectWorkspace"]:visible');
   const workspaceOnly = page.locator('.part.panel').getByRole('checkbox', { name: '仅查看所选工作区' });
   const close = () => command('workbench.action.closePanel');
   const openDiagnostics = async workspaceId => {
-    await command('boxteam.gateway.diagnostics', undefined, workspaceId);
+    await command('backyard.gateway.diagnostics', undefined, workspaceId);
     await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();
   };
   await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
@@ -49,7 +49,7 @@ try {
 
   result.phase = 'open-log-from-diagnostics-on-startup';
   // 不先打开 Output 或 Settings：诊断可以在 Output 的常规延迟初始化之前使用。
-  await command('boxteam.gateway.diagnostics', undefined, fixture.workspaceId);
+  await command('backyard.gateway.diagnostics', undefined, fixture.workspaceId);
   const openLog = panel.getByRole('region', { name: '日志入口', exact: true })
     .getByText(/ · Workspace API$/).locator('..').getByRole('button', { name: '在输出中查看日志', exact: true });
   const discovery = '**/api/gateway/diagnostics/logs?**';
@@ -88,7 +88,7 @@ try {
     await release.promise;
     await route.abort('failed');
   }, { times: 1 });
-  const activation = command('boxteam.workspace.activate', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId })
+  const activation = command('backyard.workspace.activate', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId })
     .then(() => false, () => true);
   try {
     await Promise.race([waiting.promise, activation.then(() => { throw new Error('未观察到导航会话请求'); })]);
@@ -114,7 +114,7 @@ try {
   const quick = page.locator('.quick-input-widget:visible');
   await page.getByRole('button', { name: '连接：本地', exact: true }).click();
   await quick.getByRole('option', { name: /工作区后端/ }).click();
-  await expect(page.locator('.part.panel').getByTestId('boxteam.gatewayServices.runtime')).toBeVisible();
+  await expect(page.locator('.part.panel').getByTestId('backyard.gatewayServices.runtime')).toBeVisible();
   await expect(control).toHaveCount(0);
   await close();
   await page.keyboard.press('F1');
@@ -131,7 +131,7 @@ try {
   const sourceKey = 'gateway_mutable_override';
   const sourceUrl = '/api/gateway/config/sources/' + sourceKey;
   const target = { gateway_id: fixture.gatewayId, name: 'Gateway', connection_kind: 'local' };
-  const settings = command('boxteam.settings.openTarget', target, {});
+  const settings = command('backyard.settings.openTarget', target, {});
   await expect(quick).toBeVisible();
   await quick.locator('.monaco-list-row').filter({ hasText: sourceKey }).click();
   await settings;
@@ -146,7 +146,7 @@ try {
   let jsonc = source.jsonc;
   for (const field of ['telemetry', 'statistics']) jsonc = applyEdits(jsonc, modify(jsonc, ['settings', 'gateway', field, 'runtime', 'enabled'], true,
     { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
-  await command('boxteam.settings.openSource', { location: { version: 2, gateway_id: fixture.gatewayId, source_key: sourceKey, name: 'Gateway' } });
+  await command('backyard.settings.openSource', { location: { version: 2, gateway_id: fixture.gatewayId, source_key: sourceKey, name: 'Gateway' } });
   const lines = page.locator('.editor-group-container.active .editor-instance:visible .monaco-editor .view-lines').last();
   await lines.click(); await page.keyboard.press('Control+A');
   await page.evaluate(text => navigator.clipboard.writeText(text), jsonc); await page.keyboard.press('Control+V');
@@ -163,7 +163,7 @@ try {
 
   result.phase = 'actual-runtime-and-safe-copy';
   const opened = performance.now();
-  await command('boxteam.gateway.diagnostics', target);
+  await command('backyard.gateway.diagnostics', target);
   await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();
   await expect(workspaceOnly).not.toBeChecked();
   await expect(workspaceScope).toHaveCount(0);
@@ -213,7 +213,7 @@ try {
   await page.waitForTimeout(600);
   assert.equal(result.diagnosticsReads, reads, '关闭后不得继续读诊断');
   result.phase = 'original-owner-storage-and-retention';
-  await command('boxteam.workspace.details', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId });
+  await command('backyard.workspace.details', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId });
   const details = page.getByRole('dialog', { name: '工作区详情', exact: true });
   await expect(details).toContainText(fixture.workspaceData);
   assert.equal(result.initialization[2].data.data_directory, fixture.workspaceData);
@@ -277,10 +277,10 @@ try {
   await openDiagnostics();
   await expect(workspaceOnly).not.toBeChecked();
   await workspaceOnly.check();
-  const diagnosticsView = page.getByTestId('boxteam.gatewayServices.diagnostics');
+  const diagnosticsView = page.getByTestId('backyard.gatewayServices.diagnostics');
   await expect(diagnosticsView.getByRole('alert')).toContainText('工作区目录暂时不可用');
   await close();
-  await command('boxteam.gateway.diagnostics');
+  await command('backyard.gateway.diagnostics');
   await expect(workspaceOnly).toBeChecked();
   await workspaceOnly.uncheck();
   await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();

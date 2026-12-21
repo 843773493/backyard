@@ -9,7 +9,7 @@ import { TestRunContext } from "../../../../harness/js/run-context.mjs";
 const testFile = fileURLToPath(import.meta.url);
 const runContext = await TestRunContext.fromTestFile(
   testFile,
-  process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
+  process.env.BACKYARD_PROJECT_ROOT ?? process.cwd(),
 ).prepare();
 const projectRoot = runContext.projectRoot;
 const runtimeDirectory = runContext.runtimeDir;
@@ -89,8 +89,8 @@ try {
     const fileId = url.searchParams.get("file_id") || "";
     const variant = url.searchParams.get("variant") || "";
     const maxEdge = url.searchParams.get("max_edge");
-    const requestOwner = { gatewayId: route.request().headers()["x-boxteam-target-gateway-id"],
-      workspaceId: route.request().headers()["x-boxteam-workspace-id"] };
+    const requestOwner = { gatewayId: route.request().headers()["x-backyard-target-gateway-id"],
+      workspaceId: route.request().headers()["x-backyard-workspace-id"] };
     if (requestOwner.gatewayId !== owner.gatewayId || requestOwner.workspaceId !== owner.workspaceId) {
       throw new Error(`附件装具收到错误工作区 owner: ${JSON.stringify(requestOwner)}`);
     }

@@ -4,7 +4,7 @@
  * @param {(start: number, end: number) => void} [onRemovedLine]
  */
 export function stripCommandMarkerLines(buffer, onRemovedLine) {
-  const markers = /__BOXTEAM_CMD_(?:START|DONE)_/g;
+  const markers = /__BACKYARD_CMD_(?:START|DONE)_/g;
   const retained = [];
   let retainedStart = 0;
   let match;

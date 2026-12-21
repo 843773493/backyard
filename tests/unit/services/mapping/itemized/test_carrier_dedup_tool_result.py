@@ -377,7 +377,7 @@ def protected_reasoning_carrier():
     item = _item(
         4, "item-resp-vendor-content-0", SemanticKind.REASONING, PayloadKind.EXTENSION,
         {
-            "extension_schema": "boxteam.checkpoint.reasoning-carrier",
+            "extension_schema": "backyard.checkpoint.reasoning-carrier",
             "extension_version": "1", "encoding": "json", "wire_type": "reasoning_items",
             "schema_version": "1", "value": block,
             "protection": {"visibility": "protected"},

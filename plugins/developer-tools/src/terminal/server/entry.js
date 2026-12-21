@@ -1,12 +1,12 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
-import { verifyRuntimeControlToken } from "@boxteam/plugin-sdk/control";
-import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
-import { createJsonRequestReader } from "@boxteam/plugin-sdk/http";
-import { closeHttpServer } from "@boxteam/plugin-sdk/http";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
+import { verifyRuntimeControlToken } from "@backyard/plugin-sdk/control";
+import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
+import { createJsonRequestReader } from "@backyard/plugin-sdk/http";
+import { closeHttpServer } from "@backyard/plugin-sdk/http";
 
 import http from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
-import { encodeTerminalServerMessage } from "@boxteam/plugin-sdk/terminal-protocol";
+import { encodeTerminalServerMessage } from "@backyard/plugin-sdk/terminal-protocol";
 import { parseTerminalClientMessage, rejectTerminalMessageType } from "./terminalInput.js";
 import { TerminalManager, resolveWorkspaceRoot } from "./terminalManager.js";
 import { validateWorkspaceId } from "./workspaceIdentity.js";
@@ -49,7 +49,7 @@ class WorkspaceAddressError extends Error {
 }
 
 function requestWorkspaceId(request, url, mountedWorkspaceId) {
-  const header = request.headers["x-boxteam-workspace-id"];
+  const header = request.headers["x-backyard-workspace-id"];
   const queryValues = url.searchParams.getAll("workspace_id");
   if (queryValues.length > 1 || Array.isArray(header)) {
     throw new WorkspaceAddressError("workspace_id 必须是单一显式 UUID", 400);
@@ -102,7 +102,7 @@ async function main() {
     shutdown: () => shutdown("terminal_plugin_control", 0),
   });
   const { port, token, identity } = management;
-  if (identity.package_id !== "boxteam.developer-tools" || identity.plugin_id !== "terminal"
+  if (identity.package_id !== "backyard.developer-tools" || identity.plugin_id !== "terminal"
     || identity.instance_scope !== "workspace" || identity.workspace_id === null
     || identity.services.length !== 2
     || !identity.services.some((service) => service.service_id === "http" && service.protocol === "http")
@@ -110,7 +110,7 @@ async function main() {
     throw new Error("Terminal 插件实例身份或服务声明与固定工作区合同不符");
   }
   const workspaceRoot = resolveWorkspaceRoot();
-  const workspaceId = validateWorkspaceId(process.env.BOXTEAM_WORKSPACE_ID);
+  const workspaceId = validateWorkspaceId(process.env.BACKYARD_WORKSPACE_ID);
   if (workspaceId !== identity.workspace_id) {
     throw new Error("Terminal 插件工作区与管理实例身份不一致");
   }

@@ -27,7 +27,7 @@ const receipt = { boundary: '真实转换后的WorkingCopyHistoryService、FileS
 
 async function fixture(callback) {
   const log = new m.NullLogService(), files = new m.FileService(log), provider = new m.InMemoryFileSystemProvider();
-  const registrations = ['vscode-userdata', 'boxteam-file'].map(scheme => files.registerProvider(scheme, provider));
+  const registrations = ['vscode-userdata', 'backyard-file'].map(scheme => files.registerProvider(scheme, provider));
   const identity = new m.UriIdentityService(files), services = [];
   const home = m.URI.parse('vscode-userdata:/History');
   class Service extends m.WorkingCopyHistoryService { getModelOptions() { return { flushOnChange: true }; } }
@@ -37,8 +37,8 @@ async function fixture(callback) {
       { getValue: key => key === 'workbench.localHistory.maxFileEntries' ? 50 : 0 });
     services.push(service); return service;
   };
-  const a = m.URI.parse('boxteam-file://gateway-a/workspace/root/same.txt');
-  const b = m.URI.parse('boxteam-file://gateway-b/workspace/root/same.txt');
+  const a = m.URI.parse('backyard-file://gateway-a/workspace/root/same.txt');
+  const b = m.URI.parse('backyard-file://gateway-b/workspace/root/same.txt');
   const write = (resource, text) => files.writeFile(resource, m.VSBuffer.fromString(text));
   try {
     const service = open();
@@ -64,7 +64,7 @@ test('正常重建保留历史正文、时间、完整owner及原保存入口，
     expect(entries[0].workingCopy.resource.toString()).toBe(f.a.toString());
     expect((await f.files.readFile(entries[0].location)).value.toString()).toBe('A历史正文');
     expect((await service.getAll(token)).map(uri => uri.toString()).sort()).toEqual([f.a, f.b].map(uri => uri.toString()).sort());
-    expect(await service.getEntries(m.URI.parse('boxteam-file://gateway-c/workspace/root/missing.txt'), token)).toEqual([]);
+    expect(await service.getEntries(m.URI.parse('backyard-file://gateway-c/workspace/root/missing.txt'), token)).toEqual([]);
     await f.write(f.a, 'A新历史');
     await service.addEntry({ resource: f.a, timestamp: 4000 }, token);
     expect(await f.open().getEntries(f.a, token)).toHaveLength(2);

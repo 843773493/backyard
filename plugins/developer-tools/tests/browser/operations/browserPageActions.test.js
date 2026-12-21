@@ -108,7 +108,7 @@ describe("失效元素 ref", () => {
       },
     };
     const page = { locator: () => ({ first: () => locator }) };
-    const refs = new Map([["r1_e1", { selector: "[data-boxteam-ref=r1_e1]" }]]);
+    const refs = new Map([["r1_e1", { selector: "[data-backyard-ref=r1_e1]" }]]);
 
     try {
       await clickElement(page, refs, { ref: "r1_e1" });

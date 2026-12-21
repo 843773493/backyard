@@ -84,7 +84,7 @@ export default function WorkspaceFileTreeContextMenu(props: WorkspaceFileTreeCon
         shortcutsGroup,
         [
           perform("copyAbsolutePath", t("fileTree.menu.copyAbsolutePath"), t("fileTree.menu.copyPathFailed"), () => menu.copyPathToClipboard(target, "absolute")),
-          ...(root?.startsWith("boxteam://workspace/") && root.includes("/resources/files/root")
+          ...(root?.startsWith("backyard://workspace/") && root.includes("/resources/files/root")
             ? [perform("copyRelativePath", t("fileTree.menu.copyRelativePath"), t("fileTree.menu.copyPathFailed"), () => menu.copyPathToClipboard(target, "relative"))] : []),
           ...(!isRoot ? [perform("download", t("fileTree.menu.download"), t("fileTree.menu.downloadFailed"), () => menu.downloadEntry(target))] : []),
           perform("reveal", t("fileTree.menu.reveal"), t("fileTree.menu.revealFailed"), () => menu.revealEntry(target)),

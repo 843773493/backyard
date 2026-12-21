@@ -13,15 +13,15 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import messages from '../../../../shared/core/i18n/messages/en.json';
 
 for (const [page, title] of [['connections', 'gateway.control.connections'], ['credentials', 'gateway.control.connectionsAndCredentials']] as const) registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.gateway.' + page, title: { value: t(title), original: messages[title] }, f1: true,
-    menu: page === 'credentials' ? [{ id: MenuId.AccountsContext, group: '2_boxteam', order: 1 }] : undefined }); }
+  constructor() { super({ id: 'backyard.gateway.' + page, title: { value: t(title), original: messages[title] }, f1: true,
+    menu: page === 'credentials' ? [{ id: MenuId.AccountsContext, group: '2_backyard', order: 1 }] : undefined }); }
   async run(accessor: ServicesAccessor, explicit?: ManagementTarget | string, connectionId?: string): Promise<void> {
     const commands = accessor.get(ICommandService);
     const { gatewayId } = await workspaceContext.ensureReady();
     const requestedId = typeof explicit === 'string' ? explicit : explicit?.gateway_id;
     // 连接目录和入站设备始终属于入口 Gateway。
     if (requestedId && requestedId !== gatewayId) throw new Error(t('workbench.workspaceAction.identityChanged'));
-    await commands.executeCommand('boxteam.settings.openTarget', managementGateway('settings', gatewayId!),
+    await commands.executeCommand('backyard.settings.openTarget', managementGateway('settings', gatewayId!),
       { source_scope: 'gateway' }, { settingsCategory: 'connections', managementPage: page,
         revealConnection: connectionId ? { id: connectionId } : undefined });
   }
@@ -61,7 +61,7 @@ class ReverseAccessNotifications extends Disposable {
           { label: t('gateway.reverseAccess.allow'), run: () => decide(true) },
           { label: t('gateway.reverseAccess.deny'), run: () => decide(false) },
           { label: t('gateway.reverseAccess.viewConnection'), run: () => {
-            void commands.executeCommand('boxteam.gateway.connections', directory.local_gateway_id, id).catch(reportFailure);
+            void commands.executeCommand('backyard.gateway.connections', directory.local_gateway_id, id).catch(reportFailure);
           } },
         ], { sticky: true });
         prompts.set(id, { revision, handle });
@@ -70,4 +70,4 @@ class ReverseAccessNotifications extends Disposable {
   }
 }
 
-registerWorkbenchContribution2('boxteam.gateway.reverseAccessNotifications', ReverseAccessNotifications, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2('backyard.gateway.reverseAccessNotifications', ReverseAccessNotifications, WorkbenchPhase.AfterRestored);

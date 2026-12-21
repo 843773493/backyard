@@ -14,7 +14,7 @@ def test_search_stream_publishes_typed_request_and_event(gateway_openapi: JsonSc
     response = operation["responses"]["200"]
     assert set(response["content"]) == {"text/event-stream"}
     assert response["x-sse-events"] == {"search": {
-        "$ref": "#/components/schemas/FederatedSearchEventDTO", "x-protobuf-message": "boxteam.search.v1.FederatedSearchEventDTO",
+        "$ref": "#/components/schemas/FederatedSearchEventDTO", "x-protobuf-message": "backyard.search.v1.FederatedSearchEventDTO",
     }}
     event = gateway_openapi["components"]["schemas"]["FederatedSearchEventDTO"]
     assert event["properties"]["page"]["anyOf"][0]["$ref"].endswith("/WorkspaceSearchResultDTO")

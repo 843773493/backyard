@@ -24,7 +24,7 @@ async def test_device_connection_can_be_created_listed_and_revoked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gateway_root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
 
     created_response = await create_device_connection(
         CreateDeviceConnectionRequest(

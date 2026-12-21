@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from boxteam.gateway.v2 import service_plugin_pb2
-from boxteam_plugin_sdk.commands import PluginInstanceStatus
+from backyard.gateway.v2 import service_plugin_pb2
+from backyard_plugin_sdk.commands import PluginInstanceStatus
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 from pydantic.json_schema import JsonSchemaValue
 
@@ -17,7 +17,7 @@ def test_runtime_service_json_remains_valid_for_existing_wire(gateway_openapi: J
         descriptor = service_plugin_pb2.DESCRIPTOR.message_types_by_name[name]
         service = descriptor.fields_by_name["services"]
         assert service.number == 13
-        assert service.message_type.full_name == "boxteam.gateway.v2.PluginServiceContribution"
+        assert service.message_type.full_name == "backyard.gateway.v2.PluginServiceContribution"
         assert service.message_type.fields_by_name["ui"].has_presence
     status = PluginInstanceStatus.model_validate({
         "gateway_id": "gateway-test", "package_id": "test.package", "package_version": "1.0.0",

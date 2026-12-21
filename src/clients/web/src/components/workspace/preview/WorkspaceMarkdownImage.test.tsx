@@ -11,7 +11,7 @@ interface Deferred<T> {
 }
 
 const OWNER = { gatewayId: "gateway-markdown-image", workspaceId: "00000000-0000-4000-8000-000000000065" };
-const ROOT = `boxteam://${OWNER.gatewayId}/workspace/${OWNER.workspaceId}/resources/files/root`;
+const ROOT = `backyard://${OWNER.gatewayId}/workspace/${OWNER.workspaceId}/resources/files/root`;
 const MARKDOWN_PATH = `${ROOT}/docs/readme.md`;
 
 function deferred<T>(): Deferred<T> {
@@ -242,8 +242,8 @@ for (const scenario of ["refresh", "pending", "displayed"] as const) {
       expect(url.pathname).toBe("/api/v1/workspace/files/raw");
       expect(url.searchParams.get("path")).toBe(`${ROOT}/docs/identity.png`);
       const headers = new Headers(init?.headers);
-      expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-      expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+      expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+      expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
       rawRequests += 1;
       if (scenario === "refresh" && headers.get("X-Local-Token") === "old-token") {
         return Response.json({ detail: "invalid local token" }, { status: 401 });

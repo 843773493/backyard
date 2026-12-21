@@ -15,7 +15,7 @@ from app.domain.itemized.records import (
 )
 from app.domain.itemized.schema import validate_extensions
 
-ANNOTATION_SCHEMA = "boxteam.checkpoint.annotations"
+ANNOTATION_SCHEMA = "backyard.checkpoint.annotations"
 CANONICAL_GROUP_FIELD = "canonical_item_manifests"
 TOOL_BINDING_FIELD = "tool_binding"
 TOOL_BINDING_KEYS = {
@@ -53,9 +53,9 @@ def canonical_message_anchor(message: BaseMessage | Mapping[str, object]) -> str
 # 普通消息的既有控制字段保留原合同；生成结果只接受闭合的结构标记。
 ANNOTATION_FIELDS = (
     "structured_prompt_kind", "structured_prompt_schema_version",
-    "boxteam_model_plan_id",
+    "backyard_model_plan_id",
     "goal_id", "goal_continuation", "goal_objective", "goal_budget_limited", "goal_objective_updated", "goal_control_revision",
-    "boxteam_generation_run_id", "boxteam_generator_id", "boxteam_generation_phase",
+    "backyard_generation_run_id", "backyard_generator_id", "backyard_generation_phase",
     "attempt", "missing_tools", "source_address", "target", "communication_id", "kind", "reply_required", "reply_to_communication_id",
     "source", "channel_source",
     "tool_name",

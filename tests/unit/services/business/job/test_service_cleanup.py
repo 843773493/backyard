@@ -117,7 +117,7 @@ async def test_stop_keeps_queue_paused_until_explicit_resume(
     async def submit(message_id):
         return await service.start_job(session_id, message_id, thread_id=thread_id,
                                        message_id=message_id, message_created_at="2026-11-21T00:00:00+00:00",
-                                       message_metadata={"boxteam_model_plan_id": "default"})
+                                       message_metadata={"backyard_model_plan_id": "default"})
     await submit("msg_first")
     await asyncio.wait_for(boundary_executor.started.wait(), timeout=1)
     queued = await submit("msg_queued")

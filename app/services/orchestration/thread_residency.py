@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TypeAlias, TypeVar, cast
 from uuid import uuid4
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 
 from app.core.failures import report_failure
 from app.core.phase_observer import observe_phase_sync

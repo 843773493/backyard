@@ -512,7 +512,7 @@ def test_canonical_group_jsonl_locator_commit_and_fresh_process(tmp_path, group_
     group = items[1:5]
     assert all(
         "token_usage"
-        not in item.extensions.get("boxteam.checkpoint.annotations", {}).get(
+        not in item.extensions.get("backyard.checkpoint.annotations", {}).get(
             "value", {}
         )
         for item in group[:-1]
@@ -531,21 +531,21 @@ def test_canonical_group_jsonl_locator_commit_and_fresh_process(tmp_path, group_
         group[-1].projection_manifest(), ensure_ascii=False
     )
     assert (
-        items[0].extensions["boxteam.checkpoint.annotations"]["value"]["source"]
+        items[0].extensions["backyard.checkpoint.annotations"]["value"]["source"]
         == "session_subagent_delegation"
     )
     assert (
-        items[0].extensions["boxteam.checkpoint.annotations"]["value"][
+        items[0].extensions["backyard.checkpoint.annotations"]["value"][
             "parent_session_id"
         ]
         == "parent-1"
     )
     assert (
         "message_role"
-        not in items[0].extensions["boxteam.checkpoint.annotations"]["value"]
+        not in items[0].extensions["backyard.checkpoint.annotations"]["value"]
     )
     assert group[-1].projection_identity.phase == "commentary"
-    assert group[-1].extensions["boxteam.checkpoint.annotations"]["value"][
+    assert group[-1].extensions["backyard.checkpoint.annotations"]["value"][
         "token_usage"
     ] == {"input_tokens": 12, "output_tokens": 5}
     with sqlite3.connect(

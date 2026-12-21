@@ -18,8 +18,8 @@ import type { IEditorResolverService } from '../../upstream/src/vs/workbench/ser
 import type { IWorkingCopyBackupService } from '../../upstream/src/vs/workbench/services/workingCopy/common/workingCopyBackup.js';
 import { newWriteableStream, ReadableStreamEvents } from '../../upstream/src/vs/base/common/stream.js';
 import { IFileService, FileSystemProviderCapabilities, IFileSystemProviderWithFileReadWriteCapability, IFileSystemProviderWithFileReadStreamCapability, IFileReadStreamOptions, IFileWriteOptions, IStat, FileType, IFileChange, FileChangeType, createFileSystemProviderError, FileSystemProviderErrorCode, FileOperationError, FileOperationResult, toFileSystemProviderErrorCode } from '../../upstream/src/vs/platform/files/common/files.js';
-import type { WorkspaceDirectoryRevisionDTO, WorkspaceFileContentDTO, WorkspaceFileReferencesDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceDirectoryRevisionDTO, WorkspaceFileContentDTO, WorkspaceFileReferencesDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { WorkspaceOwner, WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { AUDIO_PREVIEW_EDITOR_ID, IMAGE_PREVIEW_EDITOR_ID, VIDEO_PREVIEW_EDITOR_ID } from '../../upstream/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.js';
 import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
@@ -32,8 +32,8 @@ import { workspaceContext } from './workspaceContext.js';
 import { openWorkspaceFileIntentStore } from '../../../web/src/state/workspaceFiles/intentStore.js';
 import { waitForWorkspaceFileOperation, WorkspaceFileIntentRejectedError } from '../../../web/src/state/workspaceFiles/dispatcher.js';
 
-const scheme = 'boxteam-file';
-const routedSchemes = new Set([scheme, 'boxteam-git-comparison', 'boxteam-item-content', 'boxteam-source']);
+const scheme = 'backyard-file';
+const routedSchemes = new Set([scheme, 'backyard-git-comparison', 'backyard-item-content', 'backyard-source']);
 // 文件和 SCM 共用浏览选择；单独打开的原生编辑器可持有自己的显式连接。
 const fileConnections = new Map<string, string>();
 export interface FileRoute { entry: string | null; connectionId?: string }

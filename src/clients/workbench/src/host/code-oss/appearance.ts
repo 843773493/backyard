@@ -16,7 +16,7 @@ export function projectCodeOssColors(themes: IWorkbenchThemeService, colors: ICo
 export function publishCodeOssWindowControls(container: HTMLElement, theme: IColorTheme, forcedColors: boolean): void {
   const document = container.ownerDocument;
   const window = document.defaultView;
-  if (!window?.boxteamWindowControls) return;
+  if (!window?.backyardWindowControls) return;
   let active = theme.getColor(TITLE_BAR_ACTIVE_FOREGROUND) ?? Color.white;
   let inactive = theme.getColor(TITLE_BAR_INACTIVE_FOREGROUND) ?? active;
   if (forcedColors) {
@@ -27,34 +27,34 @@ export function publishCodeOssWindowControls(container: HTMLElement, theme: ICol
     active = inactive = Color.Format.CSS.parse(window.getComputedStyle(probe).color) ?? active;
     probe.remove();
   }
-  window.boxteamWindowControls.setSymbolColors(Color.Format.CSS.formatHexA(active), Color.Format.CSS.formatHexA(inactive));
+  window.backyardWindowControls.setSymbolColors(Color.Format.CSS.formatHexA(active), Color.Format.CSS.formatHexA(inactive));
 }
 
 export function paintCodeOssAppearance(container: HTMLElement, accessible: boolean, background: BackgroundImageSettings,
   appearance: { active: boolean; styles: ReadonlyMap<string, string>; classes: ReadonlySet<string> } | undefined): void {
   for (const name of [...container.classList]) {
-    if (name.startsWith('boxteam-theme-')) container.classList.remove(name);
+    if (name.startsWith('backyard-theme-')) container.classList.remove(name);
   }
   for (const key of Array.from(container.style)) {
-    if (key.startsWith('--boxteam-theme-')) container.style.removeProperty(key);
+    if (key.startsWith('--backyard-theme-')) container.style.removeProperty(key);
   }
-  for (const material of container.querySelectorAll(':scope > .boxteam-theme-corner-material')) material.remove();
+  for (const material of container.querySelectorAll(':scope > .backyard-theme-corner-material')) material.remove();
   const active = appearance?.active;
-  container.classList.toggle('boxteam-plugin-theme', Boolean(active));
-  container.classList.toggle('boxteam-accessible-colors', accessible);
+  container.classList.toggle('backyard-plugin-theme', Boolean(active));
+  container.classList.toggle('backyard-accessible-colors', accessible);
   applyBackground(background, container);
-  if (background.image) container.classList.add('boxteam-theme-background');
+  if (background.image) container.classList.add('backyard-theme-background');
   if (!active) {
-    container.style.removeProperty('--bt-surface-background-images');
+    container.style.removeProperty('--bkyd-surface-background-images');
     return;
   }
-  container.style.setProperty('--bt-surface-background-images', 'none');
+  container.style.setProperty('--bkyd-surface-background-images', 'none');
   for (const name of appearance.classes) container.classList.add(name);
   for (const [key, value] of appearance.styles) container.style.setProperty(key, value);
-  if (appearance.classes.has('boxteam-theme-sidebar-mask')) {
+  if (appearance.classes.has('backyard-theme-sidebar-mask')) {
     for (const region of ['primary', 'auxiliary']) {
       const layer = container.ownerDocument.createElement('div');
-      layer.className = `boxteam-theme-corner-material ${region}`;
+      layer.className = `backyard-theme-corner-material ${region}`;
       layer.setAttribute('aria-hidden', 'true');
       container.append(layer);
     }

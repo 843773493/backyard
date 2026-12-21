@@ -23,9 +23,9 @@ import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessa
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import type { ResourceNavigationResultDTO, ThreadAttachmentListDTO, ThreadToolResultListDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { LocalSkillsMetadataDTO, SkillSourcesMetadataDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/skill_sources.js';
-import type { GatewaySkillSourcesMetadataDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/skill_sources.js';
+import type { ResourceNavigationResultDTO, ThreadAttachmentListDTO, ThreadToolResultListDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { LocalSkillsMetadataDTO, SkillSourcesMetadataDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/skill_sources.js';
+import type { GatewaySkillSourcesMetadataDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/skill_sources.js';
 import { listWorkspaceResources, type ResourceAction, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
 import { resourceActionLabels, workspaceResourceName } from '../../../web/src/hooks/workspace/resourceActions.js';
 import { getMcpCatalog } from '../../../web/src/api/mcpConnections.js';
@@ -216,7 +216,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
           const pinned = this.configuration.getValue<boolean>('workbench.editor.enablePreviewFromQuickOpen') === false
             || this.configuration.getValue<boolean>('workbench.editor.enablePreview') === false;
           const openOptions: ResourceOpenOptions = { fromUserGesture: true, allowContributedOpeners: true,
-            boxteamResourceOwner: { ...owner }, openToSide: mods.alt || pinned && mods.ctrlCmd,
+            backyardResourceOwner: { ...owner }, openToSide: mods.alt || pinned && mods.ctrlCmd,
             editorOptions: { sourceGroup: run.group, pinned: mods.ctrlCmd || event.inBackground || pinned, preserveFocus: event.inBackground } };
           this.report(this.opener.open(uri, openOptions));
         };
@@ -243,7 +243,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
         })(),
       };
     };
-    const threadResourceAccept = (owner: WorkspaceOwner, viewState: Partial<ReturnType<ThreadInput['getViewState']>>, navigation?: ThreadEditorOptions['boxteamMessage']): SourcePick['accept'] => (mods, event) => {
+    const threadResourceAccept = (owner: WorkspaceOwner, viewState: Partial<ReturnType<ThreadInput['getViewState']>>, navigation?: ThreadEditorOptions['backyardMessage']): SourcePick['accept'] => (mods, event) => {
       this.report((async () => {
         run.invocation.assert();
         const thread = run.thread!;
@@ -254,7 +254,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
         await this.editors.openEditor(new ThreadInput({ ...owner, workspaceKey: gatewayWorkspaceKey(owner),
           sessionId: thread.session_id, threadId: thread.thread_id, title: thread.thread_id }), {
           sourceGroup: run.group, pinned: mods.ctrlCmd || event.inBackground || pinned, preserveFocus: event.inBackground,
-          ...(navigation ? { boxteamMessage: navigation } : {}),
+          ...(navigation ? { backyardMessage: navigation } : {}),
           viewState: { resourcesVisible: !navigation, ...viewState },
         }, destination);
       })());
@@ -492,10 +492,10 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
 
 Registry.as<IQuickAccessRegistry>(Extensions.Quickaccess).registerQuickAccessProvider({
   ctor: ResourceQuickAccess, prefix: ResourceQuickAccess.PREFIX, placeholder: t('quickAccess.sources.registeredPlaceholder'),
-  helpEntries: [{ description: t('quickAccess.sources.help'), commandId: 'boxteam.quickAccess.resources', commandCenterOrder: 44 }],
+  helpEntries: [{ description: t('quickAccess.sources.help'), commandId: 'backyard.quickAccess.resources', commandCenterOrder: 44 }],
 });
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.quickAccess.resources', title: { value: t('quickAccess.sources.actionTitle'), original: actionTitles['quickAccess.sources.actionTitle'] }, f1: true }); }
+  constructor() { super({ id: 'backyard.quickAccess.resources', title: { value: t('quickAccess.sources.actionTitle'), original: actionTitles['quickAccess.sources.actionTitle'] }, f1: true }); }
   run(accessor: ServicesAccessor, owner?: WorkspaceOwner): void {
     const providerOptions: SearchInvocationOptions | undefined = owner ? { searchOwner: owner } : undefined;
     const quickAccess = accessor.get(IQuickInputService).quickAccess;

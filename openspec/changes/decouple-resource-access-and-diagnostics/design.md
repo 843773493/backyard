@@ -17,7 +17,7 @@
 ### 需要统一的保护操作
 
 - **SQLite 事务收尾。** 两库各自实现提交、首错保留和回滚失败处理。控制库提交后通知抛错时进入事务异常分支，清空内存中的待发布协作通知。[目录事务](../../../app/core/session_catalog_store/__init__.py#L360) · [控制事务](../../../app/core/session_control_store/__init__.py#L314)
-- **模型流关闭。** 内存探针中，关闭入口收到两次取消后先返回，清理仍在运行。用 SDK 等待同一清理任务的对照中，调用方继续等待。[流关闭](../../../app/core/cancelable_stream.py#L22) · [SDK](../../../sdk/python/src/boxteam_plugin_sdk/lifecycle.py#L26)
+- **模型流关闭。** 内存探针中，关闭入口收到两次取消后先返回，清理仍在运行。用 SDK 等待同一清理任务的对照中，调用方继续等待。[流关闭](../../../app/core/cancelable_stream.py#L22) · [SDK](../../../sdk/python/src/backyard_plugin_sdk/lifecycle.py#L26)
 - **单文件发布。** 配置安装器、Gateway 控制 JSON 和联邦凭据各自实现临时文件、同步、替换和清理，对目录同步和清理次错的处理有差异。[安装器](../../../configs/installer.py#L31) · [控制 JSON](../../../app/gateway/control/storage.py#L24) · [凭据](../../../app/gateway/credentials.py#L148)
 - **短命命令退出。** 内置 Python 工具在取消时调用 `kill()` 并取消管道任务，随即清理脚本。现有受控命令层已经处理实际进程退出及管道回收。[Python 工具](../../../app/agents/tools/python_execution.py#L100) · [受控命令](../../../app/runtime/native_command.py#L23)
 - **在途读取。** 目录确认与 MCP 管理基线分别维护任务引用、屏蔽等待者取消、移除已结束任务并读取后台异常。[目录确认](../../../app/gateway/control/catalog_search.py#L329) · [MCP 基线](../../../app/services/infrastructure/mcp/connection_service.py#L156)

@@ -1,7 +1,7 @@
 import type { APIResponse, CursorPage } from "../types/backend";
 import { gatewayWorkspaceOwner, workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRequestSelection } from "./workspaceIdentity";
 import { abortReason, awaitWithAbort } from "../utils/abortable";
-import { boundedFailureText, failureMessage } from "@boxteam/plugin-sdk/failures";
+import { boundedFailureText, failureMessage } from "@backyard/plugin-sdk/failures";
 
 export const DEFAULT_BACKEND_HOST = "127.0.0.1";
 export const DEFAULT_BACKEND_PORT = 8014;
@@ -274,12 +274,12 @@ export function workspaceHeader(selection?: WorkspaceRequestSelection | Workspac
   if (typeof selection === "string") return gatewayWorkspaceRequestHeaders(workspaceRequestTargetFromKey(selection));
   if ("gateway_id" in selection) return gatewayWorkspaceRequestHeaders(selection);
   const owner = selection;
-  return { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId };
+  return { "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId };
 }
 
 export function gatewayWorkspaceRequestHeaders(target: GatewayWorkspaceRequestTarget): Record<string, string> {
   return { ...workspaceHeader(gatewayWorkspaceOwner(target)),
-    ...(target.gateway_connection_id ? { "X-BoxTeam-Gateway-Connection-Id": target.gateway_connection_id } : {}) };
+    ...(target.gateway_connection_id ? { "X-Backyard-Gateway-Connection-Id": target.gateway_connection_id } : {}) };
 }
 
 export function getApiBaseUrl(port: number): string {
@@ -332,7 +332,7 @@ export function getGatewayToken(port: number): Promise<string> {
         const body = await readHttpErrorDetail(response, abortState.signal);
         throw new HttpRequestError(response.status, response.statusText,
           body.detail, path, response.headers.get("X-Request-ID"),
-          response.headers.get("X-BoxTeam-Error-Context"), { body: body.diagnostic });
+          response.headers.get("X-Backyard-Error-Context"), { body: body.diagnostic });
       }
       const payload = await parseJsonResponseOrThrowDiagnostic<APIResponse<{ token: string }>>(
         response, path, abortState.signal,
@@ -408,7 +408,7 @@ async function runGatewayRequest<T>(
         body.detail,
         path,
         response.headers.get("X-Request-ID"),
-        response.headers.get("X-BoxTeam-Error-Context"),
+        response.headers.get("X-Backyard-Error-Context"),
         { body: body.diagnostic },
       );
     }
@@ -418,7 +418,7 @@ async function runGatewayRequest<T>(
     // 已收到的响应不能被正文期限覆盖成无状态的网络错误。
     if (abortState.didTimeout() && response && !(error instanceof HttpRequestError)) {
       throw new HttpRequestError(response.status, response.statusText, undefined, path,
-        response.headers.get("X-Request-ID"), response.headers.get("X-BoxTeam-Error-Context"),
+        response.headers.get("X-Request-ID"), response.headers.get("X-Backyard-Error-Context"),
         { message: response.ok ? "响应正文读取超时" : undefined, body: failureMessage(error) });
     }
     if (abortState.didTimeout() && !(error instanceof HttpRequestError)) throw new Error(timeoutErrorMessage);
@@ -501,7 +501,7 @@ async function parseJsonResponseOrThrowDiagnostic<T>(
     if (signal?.aborted) throw abortReason(signal);
   } catch (error) {
     throw new HttpRequestError(response.status, response.statusText, undefined, path,
-      response.headers.get("X-Request-ID"), response.headers.get("X-BoxTeam-Error-Context"),
+      response.headers.get("X-Request-ID"), response.headers.get("X-Backyard-Error-Context"),
       { message: signal?.reason instanceof DOMException && signal.reason.name === "TimeoutError"
         ? "响应正文读取超时" : "响应正文无法读取", body: failureMessage(error) });
   }
@@ -509,7 +509,7 @@ async function parseJsonResponseOrThrowDiagnostic<T>(
     return JSON.parse(text) as T;
   } catch {
     throw new HttpRequestError(response.status, response.statusText, undefined, path,
-      response.headers.get("X-Request-ID"), response.headers.get("X-BoxTeam-Error-Context"),
+      response.headers.get("X-Request-ID"), response.headers.get("X-Backyard-Error-Context"),
       { message: "响应无法按 JSON 解包", body: jsonBodyDiagnosticMessage(text) });
   }
 }

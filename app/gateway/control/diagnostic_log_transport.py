@@ -8,7 +8,7 @@ from time import time
 from typing import overload
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from pydantic import ValidationError
 
 from app.core.failures import failure_detail

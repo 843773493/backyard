@@ -86,7 +86,7 @@ function section8ScenarioRegistry(surfaces, facts) {
 
 function section8SelectionContract(raw) {
   if (typeof raw !== "string" || !raw || raw.trim() !== raw) {
-    throw new Error("BOXTEAM_E2E_SECTION8_FOCUS 必须显式设置为 default 或合法 scenario key 列表");
+    throw new Error("BACKYARD_E2E_SECTION8_FOCUS 必须显式设置为 default 或合法 scenario key 列表");
   }
   const registry = section8ScenarioRegistry({}, {});
   const entries = Object.entries(registry);
@@ -97,13 +97,13 @@ function section8SelectionContract(raw) {
   }
   const requested = raw.split(",");
   if (requested.some((name) => !name || name.trim() !== name || !/^[a-z][a-z0-9_]*$/.test(name))) {
-    throw new Error("BOXTEAM_E2E_SECTION8_FOCUS 含空白、空项或非法 scenario key");
+    throw new Error("BACKYARD_E2E_SECTION8_FOCUS 含空白、空项或非法 scenario key");
   }
   if (new Set(requested).size !== requested.length) {
-    throw new Error("BOXTEAM_E2E_SECTION8_FOCUS 不得重复选择 scenario");
+    throw new Error("BACKYARD_E2E_SECTION8_FOCUS 不得重复选择 scenario");
   }
   if (requested.includes("default") || requested.some((name) => !validScenarios.includes(name))) {
-    throw new Error("BOXTEAM_E2E_SECTION8_FOCUS 包含 default 混选或未知 scenario key");
+    throw new Error("BACKYARD_E2E_SECTION8_FOCUS 包含 default 混选或未知 scenario key");
   }
   if (requested.includes("read_cursor_expiry")) {
     if (!requested.includes("read_recovery")) {
@@ -129,19 +129,19 @@ const standaloneSelfTest = messageStreamDiagnosticsSelfTest || forkDeadlineClass
   || forkPeerContextCleanupSelfTest || controlledRestartClassifierSelfTest || diagnosticResponseLifetimeSelfTest;
 const section8Selection = standaloneSelfTest
   ? null
-  : section8SelectionContract(process.env.BOXTEAM_E2E_SECTION8_FOCUS);
+  : section8SelectionContract(process.env.BACKYARD_E2E_SECTION8_FOCUS);
 if (process.argv.includes(SECTION8_SELECTION_CONTRACT_ARG)) {
   if (standaloneSelfTest) throw new Error("selector contract 与 self-test 不能同时选择");
   process.stdout.write(JSON.stringify(section8Selection) + "\n");
   process.exit(0);
 }
-const baseUrl = standaloneSelfTest ? "" : requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const expectedWorkspaceId = standaloneSelfTest ? "" : requiredEnvironment("BOXTEAM_BROWSER_WORKSPACE_ID");
-const expectedGatewayId = standaloneSelfTest ? "" : requiredEnvironment("BOXTEAM_BROWSER_GATEWAY_ID");
-const resultPath = standaloneSelfTest ? "" : requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = standaloneSelfTest ? "" : requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const baseUrl = standaloneSelfTest ? "" : requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const expectedWorkspaceId = standaloneSelfTest ? "" : requiredEnvironment("BACKYARD_BROWSER_WORKSPACE_ID");
+const expectedGatewayId = standaloneSelfTest ? "" : requiredEnvironment("BACKYARD_BROWSER_GATEWAY_ID");
+const resultPath = standaloneSelfTest ? "" : requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = standaloneSelfTest ? "" : requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
-const teamContrastPort = process.env.BOXTEAM_TEAM_CONTRAST_CDP_PORT;
+const teamContrastPort = process.env.BACKYARD_TEAM_CONTRAST_CDP_PORT;
 const TRANSCRIPT_NAVIGATION_TIMEOUT_MS = 60_000;
 const FORK_OPERATION_DEADLINE_MS = 60_000;
 const FORK_HISTORY_VALIDATION_TIMEOUT_MS = 60_000;
@@ -231,7 +231,7 @@ async function api(page, pathname, init = {}, expectedStatus, timing = null) {
 
 function workspaceHeaders(owner) {
   assert.ok(owner.gatewayId && owner.workspaceId, "请求必须持有完整 Gateway／工作区 owner");
-  return { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId };
+  return { "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId };
 }
 
 function workspaceSelectionKey(owner) {
@@ -938,8 +938,8 @@ function classifyForkAttachmentDeletionConflicts(consoleErrorFacts, conflictResp
 function runMessageStreamDiagnosticsSelfTest() {
   const attachmentOwner = { gatewayId: "gateway-source", workspaceId: "1ebe98fa-75fd-442f-976b-2e2ca4b1884d" };
   const attachmentId = "att_01a1a6ed52017cb3be28d05ae92ced2d";
-  const attachmentUri = "boxteam://gateway-source/workspace/1ebe98fa-75fd-442f-976b-2e2ca4b1884d/resources/attachments/att_01a1a6ed52017cb3be28d05ae92ced2d/original/content";
-  const localAttachmentUri = "boxteam://workspace/1ebe98fa-75fd-442f-976b-2e2ca4b1884d/resources/attachments/att_01a1a6ed52017cb3be28d05ae92ced2d/original/content";
+  const attachmentUri = "backyard://gateway-source/workspace/1ebe98fa-75fd-442f-976b-2e2ca4b1884d/resources/attachments/att_01a1a6ed52017cb3be28d05ae92ced2d/original/content";
+  const localAttachmentUri = "backyard://workspace/1ebe98fa-75fd-442f-976b-2e2ca4b1884d/resources/attachments/att_01a1a6ed52017cb3be28d05ae92ced2d/original/content";
   assertAttachmentRebuildPath(attachmentOwner, attachmentId, attachmentUri, localAttachmentUri);
   for (const [owner, requestedUri, returnedUri] of [
     [attachmentOwner, attachmentUri.replace("gateway-source", "gateway-other"), localAttachmentUri],
@@ -1200,7 +1200,7 @@ function runMessageStreamDiagnosticsSelfTest() {
 
   const forkRequest = {
     idempotency_key: "fork-delete-race-key",
-    source_uri: "boxteam://gateway/workspace/ws_source/resources/session/ses_source/threads/thr_source",
+    source_uri: "backyard://gateway/workspace/ws_source/resources/session/ses_source/threads/thr_source",
     mode: "full_rollout_copy",
   };
   const forkOperation = forkOperationId(forkRequest);
@@ -1729,7 +1729,7 @@ async function createSessionThroughGateway(surface) {
 
 function threadSurface(owner) {
   assert.ok(owner.workspaceId && owner.sessionId && owner.threadId, "Thread locator 必须持有完整后端身份");
-  return owner.page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  return owner.page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
 }
 
 async function openSystemNotices(owner) {
@@ -1780,8 +1780,8 @@ async function sendPrompt(owner, prompt, { expectQueued = false } = {}) {
   const pathname = `/api/v1/sessions/${sessionId}/threads/${threadId}/messages`;
   const isTargetRequest = request => request.method() === "POST"
     && new URL(request.url()).pathname === pathname
-    && request.headers()["x-boxteam-workspace-id"] === owner.workspaceId
-    && request.headers()["x-boxteam-target-gateway-id"] === owner.gatewayId;
+    && request.headers()["x-backyard-workspace-id"] === owner.workspaceId
+    && request.headers()["x-backyard-target-gateway-id"] === owner.gatewayId;
   const thread = threadSurface(owner);
   const input = thread.getByTestId("composer-input");
   await input.fill(prompt);
@@ -1795,8 +1795,8 @@ async function sendPrompt(owner, prompt, { expectQueued = false } = {}) {
   const request = response.request();
   const payload = request.postDataJSON();
   assert.equal(payload?.message?.content, prompt, "Composer 发送内容不一致");
-  assert.equal(request.headers()["x-boxteam-workspace-id"], owner.workspaceId);
-  assert.equal(request.headers()["x-boxteam-target-gateway-id"], owner.gatewayId);
+  assert.equal(request.headers()["x-backyard-workspace-id"], owner.workspaceId);
+  assert.equal(request.headers()["x-backyard-target-gateway-id"], owner.gatewayId);
   assert.equal(response.status(), 200, await response.text());
   const responseBody = await response.json();
   assert.equal(responseBody.request_id, response.headers()["x-request-id"]);
@@ -2046,7 +2046,7 @@ async function runBasicChat(surface) {
     ["mcp_tool_catalog", "mcp-tool-guidance:v1", "MCP 工具指引", "tail_only", "untracked"],
   ]);
   for (const context of contexts) {
-    assert.equal(context.protocol, "boxteam-context-sources:v3");
+    assert.equal(context.protocol, "backyard-context-sources:v3");
     assert.deepEqual(context, contexts[0], "工具循环与续轮必须保留完整冻结上下文来源");
     // 初次为空的 AGENTS 与 team 来源不进入 Provider 输入。
     const [mcpGuidance] = context.sources;
@@ -2362,7 +2362,7 @@ async function openOwner(owner, { reload = true } = {}) {
   if (reload) {
     // 保存原版标签和阅读位置前，先等待当前文档的编辑器恢复。
     await owner.page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
-    await owner.page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await owner.page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
     await drainPageResponseBodies(owner.page);
     await owner.page.reload({ waitUntil: "domcontentloaded" });
   }
@@ -2387,7 +2387,7 @@ async function openOwner(owner, { reload = true } = {}) {
       url: owner.page.url(),
       breadcrumb, expansionSteps, rows: await catalogRows(owner.page),
     };
-    await writeFile(`${requiredEnvironment("BOXTEAM_BROWSER_ARTIFACT_ROOT")}/basic-chat-tool-loop-navigation-failure.html`, await owner.page.content());
+    await writeFile(`${requiredEnvironment("BACKYARD_BROWSER_ARTIFACT_ROOT")}/basic-chat-tool-loop-navigation-failure.html`, await owner.page.content());
     throw error;
   }
   if (!owner.child) return;
@@ -3238,7 +3238,7 @@ async function completeOwnerTurn(owner, prompt, responses, attachments = [], {
 
 async function readCatalog(surface, query, parameters = []) {
   return testControl({ action: "read_sql", name: surface.name,
-    relative_path: ".boxteam/navigation/session-catalog.sqlite", query, parameters });
+    relative_path: ".bkyd/navigation/session-catalog.sqlite", query, parameters });
 }
 
 async function sessionCatalogNode(owner) {
@@ -3275,7 +3275,7 @@ async function sessionCatalogNode(owner) {
 }
 
 function sessionLocator(node) {
-  return `.boxteam/${node.storage_relative_locator}`;
+  return `.bkyd/${node.storage_relative_locator}`;
 }
 
 async function readControl(owner, query, parameters = []) {
@@ -3406,7 +3406,7 @@ function graphAdmission(lifecycle, jobId) {
 }
 
 async function modelRequest(callId) {
-  return JSON.parse(await readFile(`${requiredEnvironment("BOXTEAM_MODEL_STREAM_ARTIFACT_ROOT")}/${callId}.json`, "utf8"));
+  return JSON.parse(await readFile(`${requiredEnvironment("BACKYARD_MODEL_STREAM_ARTIFACT_ROOT")}/${callId}.json`, "utf8"));
 }
 
 async function assertToolResultContinuation(owner, calls, providerCallId, result) {
@@ -3512,7 +3512,7 @@ async function navigationTerminal(surface, operation, expected = "committed", ed
       const chats = await Promise.all(sessionIds.map((sessionId) =>
         surface.page.locator(`.chat-stream-virtual-shell[data-owner-session-id="${sessionId}"]`).count()));
       const hosts = await Promise.all(sessionIds.map(sessionId => surface.page.locator(
-        `section.boxteam-thread[data-workspace-id="${surface.workspaceId}"][data-session-id="${sessionId}"]`).count()));
+        `section.backyard-thread[data-workspace-id="${surface.workspaceId}"][data-session-id="${sessionId}"]`).count()));
       const tabs = await Promise.all(deletedThreadIds.map(threadId => threadTab({ ...surface, threadId }).count()));
       const pending = [...surface.page.diagnosticSessionReads].some(request => sessionIds.includes(sessionTargetFromUrl(request.url())));
       if ([...counts, ...chats, ...hosts, ...tabs].some(count => count !== 0) || pending
@@ -3558,7 +3558,7 @@ async function readDeletedControl(owner, deletion, query, parameters = []) {
   const record = records[0];
   assert.ok(JSON.parse(record.frozen_session_locators).some((node) => node.session_id === owner.sessionId));
   return testControl({ action: "read_sql", name: owner.name,
-    relative_path: `.boxteam/sessions/.deleting/${record.subtree_delete_idempotency_key}/${owner.sessionId}/session-control.sqlite`, query, parameters });
+    relative_path: `.bkyd/sessions/.deleting/${record.subtree_delete_idempotency_key}/${owner.sessionId}/session-control.sqlite`, query, parameters });
 }
 
 async function runObservationDeletion(surfaces) {
@@ -3779,7 +3779,7 @@ async function runLifecycleAdmissionDeletion(surfaces) {
     const frozen = JSON.parse(rows[0].frozen_session_locators).find((entry) => entry.session_id === owner.sessionId);
     assert.ok(frozen?.storage_relative_locator);
     assert.equal(frozen.storage_relative_locator, node.storage_relative_locator);
-    const isolatedSession = `.boxteam/sessions/.deleting/${rows[0].subtree_delete_idempotency_key}/${owner.sessionId}`;
+    const isolatedSession = `.bkyd/sessions/.deleting/${rows[0].subtree_delete_idempotency_key}/${owner.sessionId}`;
     const index = await threadRolloutLocator(owner, node, isolatedSession);
     const directory = index.slice(0, -"/index.sqlite".length);
     if (await testControl({ action: "read_directory", name: owner.name, relative_path: directory }) === null) return null;
@@ -3895,7 +3895,7 @@ async function runLifecycleAdmissionDeletion(surfaces) {
         assert.equal(admitted.details.session_id, owner.sessionId);
         assert.equal(admitted.details.thread_id, owner.threadId);
         assert.equal(admitted.details.kind, kind);
-        await writeFile(`${requiredEnvironment("BOXTEAM_BROWSER_ARTIFACT_ROOT")}/lifecycle-control-${kind}-${operationFirst}.json`, JSON.stringify({
+        await writeFile(`${requiredEnvironment("BACKYARD_BROWSER_ARTIFACT_ROOT")}/lifecycle-control-${kind}-${operationFirst}.json`, JSON.stringify({
           owner: { sessionId: owner.sessionId, threadId: owner.threadId }, barrier: control, admitted, events,
           deletion: deletion.operation, before, after, leaseRows, terminal,
         }, null, 2));
@@ -4200,7 +4200,7 @@ async function runLifecycleExecutionDeletion(surface) {
         }
         await testControl({ action: "release", ...deletion });
         const terminal = await navigationTerminal(owner, operation);
-        const isolated = `.boxteam/sessions/.deleting/${operation.operationId}/${owner.sessionId}`;
+        const isolated = `.bkyd/sessions/.deleting/${operation.operationId}/${owner.sessionId}`;
         const isolatedIndex = await threadRolloutLocator(owner, node, isolated);
         const after = await readSnapshot(isolatedIndex);
         if (!operationFirst) assert.deepEqual(after, before, "删除先行不得补建 execution、队列或历史");
@@ -4285,9 +4285,9 @@ async function openCatalogWorkspace(owner) {
     const [response] = await Promise.all([
       owner.page.waitForResponse(entry => entry.request().method() === "POST"
         && new URL(entry.url()).pathname === `/api/gateway/workspaces/${owner.workspaceId}/activate`
-        && entry.request().headers()["x-boxteam-target-gateway-id"] === owner.gatewayId
-        && entry.request().headers()["x-boxteam-workspace-id"] === owner.workspaceId),
-      owner.page.evaluate(target => globalThis.workbench.commands.executeCommand("boxteam.workspace.activate", target),
+        && entry.request().headers()["x-backyard-target-gateway-id"] === owner.gatewayId
+        && entry.request().headers()["x-backyard-workspace-id"] === owner.workspaceId),
+      owner.page.evaluate(target => globalThis.workbench.commands.executeCommand("backyard.workspace.activate", target),
         { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }),
     ]);
     assert.equal(response.status(), 200, await response.text());
@@ -4302,9 +4302,9 @@ async function browserCatalogOutbox(surface) {
     records = await surface.page.evaluate(async ({ gatewayId, workspaceId }) => {
       // 观察器不能抢先创建空库；schema 只能由产品的持久层初始化。
       const databases = await indexedDB.databases();
-      if (!databases.some((database) => database.name === "boxteam-session-catalog-outbox")) return null;
+      if (!databases.some((database) => database.name === "backyard-session-catalog-outbox")) return null;
       const database = await new Promise((resolve, reject) => {
-        const request = indexedDB.open("boxteam-session-catalog-outbox");
+        const request = indexedDB.open("backyard-session-catalog-outbox");
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
@@ -4401,7 +4401,7 @@ async function runNavigationOptimism(surfaces) {
     for (const owner of deletedOwners) {
       assert.ok(deleted.has(owner.sessionId));
       await expect(threadTab({ ...owner, page: surface.page })).toHaveCount(0);
-      await expect(surface.page.locator(`section.boxteam-thread[data-workspace-id="${surface.workspaceId}"][data-session-id="${owner.sessionId}"] .chat-stream-shell`)).toHaveCount(0);
+      await expect(surface.page.locator(`section.backyard-thread[data-workspace-id="${surface.workspaceId}"][data-session-id="${owner.sessionId}"] .chat-stream-shell`)).toHaveCount(0);
     }
     return { deletedIds: [...deleted], closedThreadIds: deletedOwners.map(owner => owner.threadId),
       currentSessionId: survivor.sessionId, title: canonical.name };
@@ -4409,8 +4409,8 @@ async function runNavigationOptimism(surfaces) {
   const attachWire = (page) => {
     const request = (entry) => {
       if (entry.method() !== "POST" || new URL(entry.url()).pathname !== "/api/v1/session-catalog/operations:enqueue") return;
-      facts.requests.push({ page: page.url(), at: Date.now(), workspaceId: entry.headers()["x-boxteam-workspace-id"],
-        gatewayId: entry.headers()["x-boxteam-target-gateway-id"], ...entry.postDataJSON() });
+      facts.requests.push({ page: page.url(), at: Date.now(), workspaceId: entry.headers()["x-backyard-workspace-id"],
+        gatewayId: entry.headers()["x-backyard-target-gateway-id"], ...entry.postDataJSON() });
     };
     const response = (entry) => {
       if (entry.request().method() !== "POST" || new URL(entry.url()).pathname !== "/api/v1/session-catalog/operations:enqueue") return;
@@ -4470,7 +4470,7 @@ async function runNavigationOptimism(surfaces) {
       const events = await probe.evaluate(({ events, stop }) => { stop(); return events; });
       await probe.dispose();
       (facts.dragEvents ??= []).push({ sourceId, targetId, origin, destination, events });
-      await writeFile(`${requiredEnvironment("BOXTEAM_BROWSER_ARTIFACT_ROOT")}/navigation-drag-events.json`, JSON.stringify(facts.dragEvents, null, 2));
+      await writeFile(`${requiredEnvironment("BACKYARD_BROWSER_ARTIFACT_ROOT")}/navigation-drag-events.json`, JSON.stringify(facts.dragEvents, null, 2));
     }
   };
   const localOperation = async (owner, action, predicate, description) => {
@@ -4665,7 +4665,7 @@ async function runNavigationOptimism(surfaces) {
     const peerPage = await browserStartup("navigation_peer_page", () => peerContext.newPage());
     await installPageDiagnostics(peerPage);
     attachWire(peerPage);
-    await openWorkbenchPage(peerPage, JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_NODES"))[surface.name].base_url);
+    await openWorkbenchPage(peerPage, JSON.parse(requiredEnvironment("BACKYARD_BROWSER_NODES"))[surface.name].base_url);
     const peer = { ...surface, page: peerPage };
     await openCatalogWorkspace(peer);
     const conflicting = await match("navigation.before_commit", { kind: "delete_folder", target_node_id: host.nodeId }, "conflicting-delete");
@@ -4707,7 +4707,7 @@ async function runNavigationOptimism(surfaces) {
       const original = IDBObjectStore.prototype.add;
       IDBObjectStore.prototype.add = function (value, ...args) {
         const request = original.call(this, value, ...args);
-        if (this.name === "operations" && this.transaction.db.name === "boxteam-session-catalog-outbox"
+        if (this.name === "operations" && this.transaction.db.name === "backyard-session-catalog-outbox"
           && value?.operation?.name === operationName) {
           IDBObjectStore.prototype.add = original;
           const transaction = this.transaction;
@@ -4752,8 +4752,8 @@ async function runNavigationOptimism(surfaces) {
     eventTransport.on("Fetch.requestPaused", (entry) => {
       const pending = (async () => {
         const url = new URL(entry.request.url);
-        const workspaceId = Object.entries(entry.request.headers).find(([name]) => name.toLowerCase() === "x-boxteam-workspace-id")?.[1];
-        const gatewayId = Object.entries(entry.request.headers).find(([name]) => name.toLowerCase() === "x-boxteam-target-gateway-id")?.[1];
+        const workspaceId = Object.entries(entry.request.headers).find(([name]) => name.toLowerCase() === "x-backyard-workspace-id")?.[1];
+        const gatewayId = Object.entries(entry.request.headers).find(([name]) => name.toLowerCase() === "x-backyard-target-gateway-id")?.[1];
         // 三工作区仍正常运行；传输实验只针对本场景原 A 目标。
         if (workspaceId !== surface.workspaceId || gatewayId !== surface.gatewayId) {
           await eventTransport.send(entry.responseStatusCode === undefined ? "Fetch.continueRequest" : "Fetch.continueResponse", { requestId: entry.requestId });
@@ -4817,8 +4817,8 @@ async function runNavigationOptimism(surfaces) {
         if (typeof message === 'string') {
           const command = JSON.parse(message), headers = new Headers(command.headers);
           if (command.type === 'subscribe' && new URL(command.path, peerPage.url()).pathname === '/api/v1/session-catalog/events/stream'
-            && headers.get('X-BoxTeam-Workspace-Id') === surface.workspaceId
-            && headers.get('X-BoxTeam-Target-Gateway-Id') === surface.gatewayId) {
+            && headers.get('X-Backyard-Workspace-Id') === surface.workspaceId
+            && headers.get('X-Backyard-Target-Gateway-Id') === surface.gatewayId) {
             route.send(JSON.stringify({ type: 'error', subscription_id: command.subscription_id, message: '测试受控中断活动订阅' }));
             eventWire.activitySseDropped.push({ command, at: Date.now() });
             return;
@@ -4956,7 +4956,7 @@ async function runNavigationOptimism(surfaces) {
     const afterDelete = (await ownerApi(surface, "/api/v1/session-catalog/export")).data;
     assert.ok(!afterDelete.items.some((node) => frozenIds.includes(node.node_id)));
     const deletionDom = await settledDeletionDom(frozenIds, [first, second], survivor);
-    await writeFile(`${requiredEnvironment("BOXTEAM_BROWSER_ARTIFACT_ROOT")}/navigation-deletion-dom.json`, JSON.stringify(deletionDom, null, 2));
+    await writeFile(`${requiredEnvironment("BACKYARD_BROWSER_ARTIFACT_ROOT")}/navigation-deletion-dom.json`, JSON.stringify(deletionDom, null, 2));
     assert.equal(await surface.page.locator(".chat-user-text").filter({ hasText: "为真实 pinned fork 留下已完成的 source assembly。" }).count(), 0, "已删除当前会话的聊天不能在重载后继续显示");
     facts.deletion = { rejectedDelete, rejectedReceipt, deletion, pendingReceipt, settledReceipt, journal, deletingNodes, deletionKilled, deletionRestarted, recoveredJournal, deletionDom };
 
@@ -4984,7 +4984,7 @@ async function runNavigationOptimism(surfaces) {
     const repairPendingReceipt = (await ownerApi(surface, `/api/v1/session-catalog/operations?operation_id=${repairDelete.operationId}`)).data.items[0];
     assert.equal(repairPendingReceipt.settlement, "pending");
     const repairJournal = (await readCatalog(surface, "SELECT * FROM subtree_delete_records WHERE subtree_delete_idempotency_key=?", [repairDelete.operationId]))[0];
-    const dateDirectory = dirname(join(surface.workspace, ".boxteam", repairNode.storage_relative_locator));
+    const dateDirectory = dirname(join(surface.workspace, ".bkyd", repairNode.storage_relative_locator));
     const originalMode = (await stat(dateDirectory)).mode & 0o7777;
     assert.ok(originalMode & 0o222, "真实日期桶在注入前必须可写");
     restoreDirectoryPermissions = () => chmod(dateDirectory, originalMode);
@@ -5107,7 +5107,7 @@ async function runNavigationDates(surfaces) {
     assert.equal(folderRows.length, 3);
     assert.ok(folderRows.every((row) => row.storage_relative_locator === null && row.created_at === null && row.main_thread_id === null));
     for (const folder of folders) {
-      await assert.rejects(stat(`${surface.workspace}/.boxteam/sessions/${folder.nodeId}`), { code: "ENOENT" }, "Folder 只能是 SQLite 节点");
+      await assert.rejects(stat(`${surface.workspace}/.bkyd/sessions/${folder.nodeId}`), { code: "ENOENT" }, "Folder 只能是 SQLite 节点");
     }
 
     const childThread = `thr_${await testControl({ action: "next_uuid", namespace: "thr" })}`;
@@ -5123,7 +5123,7 @@ async function runNavigationDates(surfaces) {
     }, "目录场景 child 初始化完成", 120_000);
     childPage = await browserStartup("navigation_child_page", () => surface.page.context().newPage());
     await installPageDiagnostics(childPage);
-    await openWorkbenchPage(childPage, JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_NODES"))[surface.name].base_url);
+    await openWorkbenchPage(childPage, JSON.parse(requiredEnvironment("BACKYARD_BROWSER_NODES"))[surface.name].base_url);
     const child = { ...first, page: childPage, threadId: childThread, child: true };
     const fork = await forkOwner(first, { mode: "last_completed_turn_fork" });
     const forkNode = await sessionCatalogNode(fork.owner);
@@ -5277,7 +5277,7 @@ async function runNavigationDates(surfaces) {
 }
 
 function assertForkSourceOwner(uri, source, localGatewayId = source.gatewayId) {
-  const match = /^boxteam:\/\/(?:(?<gateway>[^/]+)\/)?workspace\/(?<workspace>[^/]+)\/resources\/session\/(?<session>[^/]+)\/threads\/(?<thread>[^/]+)$/.exec(uri);
+  const match = /^backyard:\/\/(?:(?<gateway>[^/]+)\/)?workspace\/(?<workspace>[^/]+)\/resources\/session\/(?<session>[^/]+)\/threads\/(?<thread>[^/]+)$/.exec(uri);
   assert.ok(match, "fork 来源必须是显式 Session/Thread URI");
   const { gateway, workspace, session, thread } = match.groups;
   assert.deepEqual([gateway ?? localGatewayId, workspace, session, thread],
@@ -5493,7 +5493,7 @@ function assertForkResponseRequestId(response, payload, description) {
 
 function forkContainerUriIdentity(uri) {
   const match = typeof uri === "string"
-    && /^boxteam:\/\/(?:(?<gateway>[^/]+)\/)?workspace\/(?<workspace>[^/]+)\/resources\/(?<kind>session|folder)(?:\/(?<container>[^/]+)(?:\/threads\/(?<thread>[^/]+))?)?$/.exec(uri);
+    && /^backyard:\/\/(?:(?<gateway>[^/]+)\/)?workspace\/(?<workspace>[^/]+)\/resources\/(?<kind>session|folder)(?:\/(?<container>[^/]+)(?:\/threads\/(?<thread>[^/]+))?)?$/.exec(uri);
   if (!match) return null;
   return { gateway: match.groups.gateway ?? null, workspace: match.groups.workspace,
     kind: match.groups.kind, container: match.groups.container ?? null, thread: match.groups.thread ?? null };
@@ -5633,16 +5633,16 @@ async function runForkDeadlineClassifierSelfTest() {
     return deadline;
   };
   const request = { idempotency_key: "first-partial",
-    source_uri: "boxteam://workspace/ws-source/resources/session/ses-source/threads/thr-source",
+    source_uri: "backyard://workspace/ws-source/resources/session/ses-source/threads/thr-source",
     source_view_id: "view-source", source_view_revision: 7, anchor_item_id: null, mode: "full_rollout_copy",
-    creation_kind: "new_session_main", target_container_uri: "boxteam://workspace/ws-target/resources/session",
+    creation_kind: "new_session_main", target_container_uri: "backyard://workspace/ws-target/resources/session",
     resources: [] };
   const makePayload = (resources = [], mode = request.mode, anchorItemId = request.anchor_item_id) => ({ data: {
     session: { session_id: "ses-target", workspace_id: "ws-target",
-      uri: "boxteam://workspace/ws-target/resources/session/ses-target", parent_session_id: null },
-    thread_id: "thr-target", thread_uri: `boxteam://${localGatewayId}/workspace/ws-target/resources/session/ses-target/threads/thr-target`,
+      uri: "backyard://workspace/ws-target/resources/session/ses-target", parent_session_id: null },
+    thread_id: "thr-target", thread_uri: `backyard://${localGatewayId}/workspace/ws-target/resources/session/ses-target/threads/thr-target`,
     creation_kind: request.creation_kind,
-    source_uri: `boxteam://${localGatewayId}/workspace/ws-source/resources/session/ses-source/threads/thr-source`,
+    source_uri: `backyard://${localGatewayId}/workspace/ws-source/resources/session/ses-source/threads/thr-source`,
     source_view_id: request.source_view_id,
     source_view_revision: request.source_view_revision, anchor_item_id: anchorItemId, mode, resources,
   } });
@@ -5767,7 +5767,7 @@ async function runForkDeadlineClassifierSelfTest() {
   const contextTargetMismatch = createDeadline("context-fork-target-mismatch");
   const contextTargetMismatchPayload = structuredClone(contextForkPayload);
   contextTargetMismatchPayload.data.thread_uri =
-    "boxteam://gateway/workspace/ws-other/resources/session/ses-target/threads/thr-target";
+    "backyard://gateway/workspace/ws-other/resources/session/ses-target/threads/thr-target";
   assert.equal(await classifyForkResponse(contextTargetMismatch, 200, contextTargetMismatchPayload,
     contextForkRequest, localGatewayId), "pending",
   "解析安全 anchor 不能掩盖冻结目标 Gateway/workspace 漂移");
@@ -5810,35 +5810,35 @@ async function runForkDeadlineClassifierSelfTest() {
 
   const wrongTarget = createDeadline("wrong-target");
   const wrongTargetPayload = makePayload([rejectedResource, committedResource]);
-  wrongTargetPayload.data.thread_uri = "boxteam://gateway/workspace/ws-other/resources/session/ses-target/threads/thr-target";
+  wrongTargetPayload.data.thread_uri = "backyard://gateway/workspace/ws-other/resources/session/ses-target/threads/thr-target";
   assert.equal(await classifyForkResponse(wrongTarget, 200, wrongTargetPayload, request, localGatewayId), "pending");
   assert.equal(wrongTarget.completed, 0, "不属于冻结目标 workspace 的响应必须继续受 operation deadline 约束");
 
   const sourceAuthorityMismatch = createDeadline("source-authority-mismatch");
   const qualifiedSourceRequest = { ...request,
-    source_uri: "boxteam://gateway-request/workspace/ws-source/resources/session/ses-source/threads/thr-source" };
+    source_uri: "backyard://gateway-request/workspace/ws-source/resources/session/ses-source/threads/thr-source" };
   const sourceAuthorityMismatchPayload = makePayload([rejectedResource, committedResource]);
   sourceAuthorityMismatchPayload.data.source_uri =
-    "boxteam://gateway-response/workspace/ws-source/resources/session/ses-source/threads/thr-source";
+    "backyard://gateway-response/workspace/ws-source/resources/session/ses-source/threads/thr-source";
   assert.equal(await classifyForkResponse(sourceAuthorityMismatch, 200, sourceAuthorityMismatchPayload,
     qualifiedSourceRequest, localGatewayId), "pending");
   assert.equal(sourceAuthorityMismatch.completed, 0, "显式来源 Gateway authority 不一致必须继续等待");
 
   const remoteTarget = createDeadline("remote-target");
   const remoteTargetRequest = { ...request,
-    target_container_uri: "boxteam://gateway-target/workspace/ws-target/resources/session" };
+    target_container_uri: "backyard://gateway-target/workspace/ws-target/resources/session" };
   const remoteTargetPayload = makePayload([rejectedResource, committedResource]);
   remoteTargetPayload.data.thread_uri =
-    "boxteam://gateway-target/workspace/ws-target/resources/session/ses-target/threads/thr-target";
+    "backyard://gateway-target/workspace/ws-target/resources/session/ses-target/threads/thr-target";
   assert.equal(remoteTargetPayload.data.session.uri,
-    "boxteam://workspace/ws-target/resources/session/ses-target", "remote Session URI 可省略 Gateway authority");
+    "backyard://workspace/ws-target/resources/session/ses-target", "remote Session URI 可省略 Gateway authority");
   assert.equal(await classifyForkResponse(remoteTarget, 200, remoteTargetPayload,
     remoteTargetRequest, localGatewayId), "completed");
   assert.equal(remoteTarget.completed, 1, "remote Thread URI 与显式目标 Gateway 匹配时终态 owner 回执必须结束预算");
 
   const targetAuthorityMismatch = createDeadline("target-authority-mismatch");
   const qualifiedTargetRequest = { ...request,
-    target_container_uri: "boxteam://gateway-request/workspace/ws-target/resources/session" };
+    target_container_uri: "backyard://gateway-request/workspace/ws-target/resources/session" };
   assert.equal(await classifyForkResponse(targetAuthorityMismatch, 200,
     makePayload([rejectedResource, committedResource]), qualifiedTargetRequest, localGatewayId), "pending");
   assert.equal(targetAuthorityMismatch.completed, 0, "显式目标 Gateway authority 不一致必须继续等待");
@@ -6068,7 +6068,7 @@ async function startForkMenuObservation(page, article, turnId) {
     const identities = new WeakMap();
     const articleSelector = `.chat-turn[data-turn-id="${CSS.escape(targetTurnId)}"]`;
     const anchorSelector = ".chat-user-bubble";
-    const menuSelector = '.boxteam-chat-item-menu .monaco-menu';
+    const menuSelector = '.backyard-chat-item-menu .monaco-menu';
     let nextIdentity = 1;
     let stopped = false;
     let observer;
@@ -6881,13 +6881,13 @@ async function readCopyTargetControl(surface, capture, query, parameters = []) {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].session_id, capture.target_session_id);
   return testControl({ action: "read_sql", name: surface.name,
-    relative_path: `.boxteam/${rows[0].storage_relative_locator}/session-control.sqlite`, query, parameters });
+    relative_path: `.bkyd/${rows[0].storage_relative_locator}/session-control.sqlite`, query, parameters });
 }
 
 async function copyRequestSurface(source) {
   const page = await browserStartup("copy_source_page", () => source.page.context().newPage());
   await installPageDiagnostics(page);
-  await openWorkbenchPage(page, JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_NODES"))[source.name].base_url);
+  await openWorkbenchPage(page, JSON.parse(requiredEnvironment("BACKYARD_BROWSER_NODES"))[source.name].base_url);
   await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
   await waitUntil(() => [...page.diagnosticObservationRequests.values()].some((request) =>
     request.body?.subscriptions?.length && controlledRestartResponses.some((response) =>
@@ -6920,7 +6920,7 @@ function restoredThreadOwners(threadIds, responses, window) {
 
 async function bindControlledRestartPage(window, page, role) {
   assert.equal(page.controlledRestartWindow, null, "页面不能同时属于两个受控重启窗口");
-  const editorOwners = await page.locator("section.boxteam-thread[data-workspace-id][data-session-id][data-thread-id]")
+  const editorOwners = await page.locator("section.backyard-thread[data-workspace-id][data-session-id][data-thread-id]")
     .evaluateAll((editors, workspaceId) => editors.filter(editor => editor.dataset.workspaceId === workspaceId)
       .map(editor => ({ workspaceId: editor.dataset.workspaceId, sessionId: editor.dataset.sessionId,
         threadId: editor.dataset.threadId })), window.workspaceId);
@@ -6946,7 +6946,7 @@ async function bindControlledRestartPage(window, page, role) {
 async function beginControlledRestartWindow(surface, { operationId, phase, captured, activeSessionId, requestPage, sourceDeletion }) {
   assert.equal(captured.copy_operation_id, operationId, "重启窗口必须绑定真实 capture operation ID");
   assert.ok(requestPage, "受控重启必须绑定实际发起 copy 请求的产品页面");
-  const node = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_NODES"))[surface.name];
+  const node = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_NODES"))[surface.name];
   const gatewayUrl = new URL(node.base_url);
   const window = { operationId, phase, sourceSessionId: captured.source_session_id,
     captureOperationId: captured.copy_operation_id,
@@ -7016,7 +7016,7 @@ async function runCopyCaptureLifecycle(surface, owners, activeSessionId) {
   assert.equal(heldFence[0].state, "active", "capture guard 未释放时删除不能关闭 source fence");
   await testControl({ action: "release", ...heldPartial });
   await testControl({ action: "acknowledged", ...heldMarker });
-  const heldMarkerPath = `${heldSource.workspace}/.boxteam/navigation/${heldCapture.snapshot_relative_locator}/captured.json`;
+  const heldMarkerPath = `${heldSource.workspace}/.bkyd/navigation/${heldCapture.snapshot_relative_locator}/captured.json`;
   const heldMarkerBytes = await readFile(heldMarkerPath);
   const heldSnapshot = JSON.parse(heldMarkerBytes);
   assert.equal(heldSnapshot.copy_operation_id, heldOperationId);
@@ -7037,7 +7037,7 @@ async function runCopyCaptureLifecycle(surface, owners, activeSessionId) {
   const heldReply = await heldPending;
   assert.equal(heldReply.error, undefined, heldReply.error);
   await navigationTerminal({ ...heldSource, page: heldRequestSurface.page }, heldDeletion);
-  await heldRequestSurface.page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await heldRequestSurface.page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await drainPageResponseBodies(heldRequestSurface.page);
   await heldRequestSurface.page.close();
   const heldTarget = await publishedForkOwner(heldSource, heldRequest, heldReply.value.data, heldHistory);
@@ -7076,7 +7076,7 @@ async function runCopyCaptureLifecycle(surface, owners, activeSessionId) {
     assert.deepEqual(await readCatalog(surface, "SELECT node_id FROM nodes WHERE node_id=?", [captured.target_session_id]), [], "capture 完成前不能公开 target");
     let marker;
     if (phase === "copy.source.before_captured_cas") {
-      const markerPath = `${source.workspace}/.boxteam/navigation/${captured.snapshot_relative_locator}/captured.json`;
+      const markerPath = `${source.workspace}/.bkyd/navigation/${captured.snapshot_relative_locator}/captured.json`;
       const markerBytes = await readFile(markerPath);
       const frozen = JSON.parse(markerBytes);
       assert.equal(frozen.copy_operation_id, operationId);
@@ -7220,7 +7220,7 @@ async function runCopyMarkerCrashRecovery(surface, owners, activeSessionId) {
   assert.equal(captured.state, "preparing");
   assert.equal(captured.snapshot_sha256, null);
   assert.equal(captured.marker_sha256, null);
-  const markerPath = `${source.workspace}/.boxteam/navigation/${captured.snapshot_relative_locator}/captured.json`;
+  const markerPath = `${source.workspace}/.bkyd/navigation/${captured.snapshot_relative_locator}/captured.json`;
   const markerBytes = await readFile(markerPath);
   const marker = JSON.parse(markerBytes);
   assert.equal(marker.copy_operation_id, operationId);
@@ -7250,7 +7250,7 @@ async function runCopyMarkerCrashRecovery(surface, owners, activeSessionId) {
   assert.equal(after.state, "materialized");
   assert.equal(after.marker_sha256, createHash("sha256").update(markerBytes).digest("hex"));
   assert.equal(await testControl({ action: "read_directory", name: surface.name,
-    relative_path: `.boxteam/navigation/${after.snapshot_relative_locator}` }), null,
+    relative_path: `.bkyd/navigation/${after.snapshot_relative_locator}` }), null,
   "恢复完成并 materialize 后必须清理原 captured snapshot");
   const fork = (await requestFork(source, request)).data;
   const totalElapsedMs = performance.now() - requestStartedAt;
@@ -7282,7 +7282,7 @@ async function readAttachmentContent(owner, fileId, expectedStatus = 200) {
 }
 
 async function readAttachmentSql(surface, query, parameters = []) {
-  return testControl({ action: "read_sql", name: surface.name, relative_path: ".boxteam/attachments/catalog.sqlite", query, parameters });
+  return testControl({ action: "read_sql", name: surface.name, relative_path: ".bkyd/attachments/catalog.sqlite", query, parameters });
 }
 
 async function copyAttachmentClaims(surface, operationId) {
@@ -7305,7 +7305,7 @@ async function createAttachmentSource(surface, title, owners, { prefixTurns = 0,
   const refs = material.turn.user_messages.flatMap((message) => message.attachments);
   assert.equal(refs.length, 1);
   const attachment = refs[0];
-  assert.match(attachment.directory_uri, new RegExp(`^boxteam://(?:${source.gatewayId}/)?workspace/${source.workspaceId}/resources/attachments/att_[0-9a-f]{32}$`));
+  assert.match(attachment.directory_uri, new RegExp(`^backyard://(?:${source.gatewayId}/)?workspace/${source.workspaceId}/resources/attachments/att_[0-9a-f]{32}$`));
   assert.equal(attachment.file_id, `${attachment.directory_uri}/original/content`);
   const content = await readAttachmentContent(source, attachment.file_id);
   assert.deepEqual(Buffer.from(content.bytes), buffer);
@@ -7337,7 +7337,7 @@ async function runMessageStreamAfter20(surface) {
   const published = await publishedForkOwner(source, request, fork, before);
   const targetFile = published.targetHistory.items.flatMap((turn) => turn.user_messages)
     .flatMap((message) => message.attachments).find((item) => item.name === attachment.name)?.file_id;
-  assert.ok(targetFile?.startsWith(`boxteam://${published.owner.gatewayId}/workspace/${published.owner.workspaceId}/resources/attachments/`));
+  assert.ok(targetFile?.startsWith(`backyard://${published.owner.gatewayId}/workspace/${published.owner.workspaceId}/resources/attachments/`));
   const capabilityBoundary = await runAttachmentCapabilityBoundary(published.owner, source,
     targetFile, attachment.file_id, "message-stream-after20");
   const subscription = transcriptSubscriptions.findLast((fact) => fact.status === 200
@@ -7394,7 +7394,7 @@ async function runMessageStreamAfter20(surface) {
 }
 
 async function runAttachmentCapabilityBoundary(owner, source, targetFile, sourceFile, label) {
-  const alias = targetFile.replace(`boxteam://${owner.gatewayId}/`, "boxteam://");
+  const alias = targetFile.replace(`backyard://${owner.gatewayId}/`, "backyard://");
   const completed = await completeOwnerTurn(owner, "读取同一工作区附件的规范引用与来源引用，并确认两种路径都不能覆盖原件。", [
     { label: `attachment-capability-boundary-${label}`, calls: [
       { id: "attachment-alias-read", name: "read_file", arguments: { path: alias } },
@@ -7427,8 +7427,8 @@ function assertAttachmentRebuildPath(surface, attachmentId, requestedUri, return
   assert.ok(attachmentId, "附件重建必须持有原目录的 attachment_id");
   const path = `workspace/${surface.workspaceId}/resources/attachments/${attachmentId}/original/content`;
   // 本场景以完整 Gateway URI 请求，本机文件 API 返回本地规范 URI。
-  assert.equal(requestedUri, `boxteam://${surface.gatewayId}/${path}`, "附件重建请求必须属于原 Gateway／工作区／附件原件");
-  assert.equal(returnedUri, `boxteam://${path}`, "附件重建必须返回原工作区附件原件的本地规范 URI");
+  assert.equal(requestedUri, `backyard://${surface.gatewayId}/${path}`, "附件重建请求必须属于原 Gateway／工作区／附件原件");
+  assert.equal(returnedUri, `backyard://${path}`, "附件重建必须返回原工作区附件原件的本地规范 URI");
 }
 
 async function runCopyAttachmentLifecycle(surface, owners) {
@@ -7470,7 +7470,7 @@ async function runCopyAttachmentLifecycle(surface, owners) {
         { operationId: sourceDelete.operation_id, intent: { kind: "delete_session" } });
       const retained = await readAttachmentSql(surface, "SELECT availability,release_pending FROM attachment_directories WHERE attachment_id=?", [directory.attachment_id]);
       assert.deepEqual(retained, [{ availability: "available", release_pending: 1 }], "原 claim 必须保护 source 删除后的工作目录，等待发布结清");
-      assert.deepEqual(await readFile(`${source.workspace}/.boxteam/attachments/${directory.relative_locator}/original/content`), buffer);
+      assert.deepEqual(await readFile(`${source.workspace}/.bkyd/attachments/${directory.relative_locator}/original/content`), buffer);
     }
     if (phase === "copy.attachments.before_finalize") {
       const publishedSession = await ownerApiResponse(surface, `/api/v1/sessions/${target.sessionId}`);
@@ -7550,14 +7550,14 @@ async function runCopyAttachmentLifecycle(surface, owners) {
     assert.equal(directories[0].availability, "released");
     assert.equal(directories[0].release_pending, 0);
     assert.deepEqual(await readAttachmentSql(surface, "SELECT session_id,thread_id FROM attachment_directory_associations WHERE attachment_id=? AND state='active'", [directory.attachment_id]), []);
-    await assert.rejects(stat(`${source.workspace}/.boxteam/attachments/${directory.relative_locator}`), { code: "ENOENT" });
+    await assert.rejects(stat(`${source.workspace}/.bkyd/attachments/${directory.relative_locator}`), { code: "ENOENT" });
     const reopened = (await ownerApi(surface, `/api/v1/workspace/files/content?${new URLSearchParams({ path: attachment.file_id })}`)).data;
     assertAttachmentRebuildPath(surface, directory.attachment_id, attachment.file_id, reopened.path);
     assert.deepEqual(Buffer.from(reopened.content, "utf8"), buffer, "最后关联解除后仍可经原 URI 重建原件");
     const rebuilt = (await readAttachmentSql(surface, "SELECT * FROM attachment_directories WHERE attachment_id=?", [directory.attachment_id]))[0];
     assert.deepEqual([rebuilt.attachment_id, rebuilt.relative_locator, rebuilt.availability, rebuilt.release_pending],
       [directory.attachment_id, directory.relative_locator, "available", 0]);
-    assert.deepEqual(await readFile(`${source.workspace}/.boxteam/attachments/${directory.relative_locator}/original/content`), buffer);
+    assert.deepEqual(await readFile(`${source.workspace}/.bkyd/attachments/${directory.relative_locator}/original/content`), buffer);
     facts.push({ phase, source: source.sessionId, captured, claims, sourceDelete, killed, restarted, settledClaims, settlement,
       published: published ? { sessionId: published.owner.sessionId, history: published.targetHistory, displayed: published.displayed } : null, tool, capabilityBoundary, finalClaims, directories, reopened, rebuilt });
   }
@@ -7700,7 +7700,7 @@ async function runCopyAttachmentDeletionRace(surface, owners) {
     assert.equal(directories[0].availability, "released");
     assert.equal(directories[0].release_pending, 0);
     assert.equal((await readAttachmentSql(surface, "SELECT COUNT(*) AS count FROM attachment_directory_associations WHERE attachment_id=? AND state='active'", [directory.attachment_id]))[0].count, 0);
-    await assert.rejects(stat(`${source.workspace}/.boxteam/attachments/${directory.relative_locator}`), { code: "ENOENT" });
+    await assert.rejects(stat(`${source.workspace}/.bkyd/attachments/${directory.relative_locator}`), { code: "ENOENT" });
     const reopened = (await ownerApi(surface, `/api/v1/workspace/files/content?${new URLSearchParams({ path: attachment.file_id })}`)).data;
     assertAttachmentRebuildPath(surface, directory.attachment_id, attachment.file_id, reopened.path);
     assert.deepEqual(Buffer.from(reopened.content, "utf8"), buffer);
@@ -7728,7 +7728,7 @@ async function runCopyMissingAttachment(surface, owners) {
     turnOptions: { verifyHistory: false, openBeforeSend: true },
   });
   const { source, material, attachment, directory } = input;
-  const originalPath = `${source.workspace}/.boxteam/attachments/${directory.relative_locator}/original/content`;
+  const originalPath = `${source.workspace}/.bkyd/attachments/${directory.relative_locator}/original/content`;
   const requiredRequest = await freezeForkRequest(source);
   await chmod(dirname(originalPath), 0o700);
   await chmod(originalPath, 0o600);
@@ -7810,7 +7810,7 @@ async function runCopyMissingAttachment(surface, owners) {
   assert.deepEqual(optionalPoint.resources.filter((resource) => resource.resource_uri === optionalAttachment.file_id)
     .map((resource) => [resource.availability, resource.required_for_context]), [["available", false]], "真实 fork 候选必须按冻结 selection 将历史附件列为 optional");
   assert.ok(before.history.items.some((turn) => turn.user_messages.some((message) => message.attachments.some((ref) => ref.file_id === optionalAttachment.file_id))), "历史仍必须有实际附件引用");
-  const optionalOriginal = `${earlier.workspace}/.boxteam/attachments/${optionalDirectory.relative_locator}/original/content`;
+  const optionalOriginal = `${earlier.workspace}/.bkyd/attachments/${optionalDirectory.relative_locator}/original/content`;
   await chmod(dirname(optionalOriginal), 0o700);
   await chmod(optionalOriginal, 0o600);
   await unlink(optionalOriginal);
@@ -8221,7 +8221,7 @@ async function runPublicForks(surfaces) {
   assert.equal(originalClaim.state, "preparing");
   const committedEvent = (await testControl({ action: "events" })).find((event) => event.operation_id === recoveringOperation && event.phase === commitBarrier.phase);
   const targetJournal = await testControl({ action: "read_sql", name: surface.name,
-    relative_path: `.boxteam/${committedEvent.details.target_index_relative_locator}`,
+    relative_path: `.bkyd/${committedEvent.details.target_index_relative_locator}`,
     query: "SELECT * FROM fork_materializations WHERE materialization_id=?", parameters: [recoveringCapture.materialization_id] });
   assert.equal(targetJournal.length, 1);
   assert.equal(targetJournal[0].status, "target_committed");
@@ -8784,7 +8784,7 @@ async function runRuntimeSharedResources(surface) {
     finalResponse("scope-consumer-final", "另一个来源消费者仍在原 graph 中。"),
   ]);
   const hold = { operation_id: `${heldCalls[0]}:tool-call:scope-consumer-held`, phase: "canonical.tool_result.before_commit" };
-  const skillPath = join(parent.workspace, ".boxteam/skills/gateway-context/SKILL.md");
+  const skillPath = join(parent.workspace, ".bkyd/skills/gateway-context/SKILL.md");
   const skillBytes = await readFile(skillPath);
   await testControl({ action: "arm", ...hold });
   let observation;
@@ -9233,7 +9233,7 @@ async function replaceNodePage(surface, owners, restartWindow = null) {
       "foreground-before-restart", "受控重启必须保留被替换页面的原始身份");
   }
   // 故障对象是 Backend；前端正常关页，沿用 Web／Electron 共用的展示态提交链。
-  await surface.page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await surface.page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await drainPageResponseBodies(surface.page);
   await surface.page.close();
   return async () => {
@@ -9244,7 +9244,7 @@ async function replaceNodePage(surface, owners, restartWindow = null) {
       await bindControlledRestartPage(restartWindow, surface.page, "foreground-after-restart");
     }
     try {
-      await openWorkbenchPage(surface.page, JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_NODES"))[surface.name].base_url);
+      await openWorkbenchPage(surface.page, JSON.parse(requiredEnvironment("BACKYARD_BROWSER_NODES"))[surface.name].base_url);
       for (const owner of owners) owner.page = surface.page;
     } finally {
       if (restartWindow) {
@@ -9980,7 +9980,7 @@ async function runInitialAdmissionRecovery(surfaces) {
   const childInputs = childRequest.request.messages.filter(message => message.role === "user");
   assert.equal(childInputs.length, 1, "恢复后的首个 Provider 请求必须只包含一份上下文来源消息");
   const childSources = parseTaggedContextSources(childInputs[0].content);
-  assert.equal(childSources.protocol, "boxteam-context-sources:v3");
+  assert.equal(childSources.protocol, "backyard-context-sources:v3");
   const seedSources = childSources.sources.filter(source => source.source_kind === "thread_task_seed");
   assert.equal(seedSources.length, 1, "恢复后的真实 Provider request 必须包含唯一冻结 seed 来源");
   assert.deepEqual(seedSources[0], {
@@ -10091,7 +10091,7 @@ async function assertTeamDom(owner, board) {
   const teams = await openSessionTeams(owner.page, owner);
   const picker = teams.getByRole("button", { name: "选择团队" });
   await picker.click();
-  await owner.page.locator(".boxteam-search-dropdown").getByText(board.name, { exact: true }).click();
+  await owner.page.locator(".backyard-search-dropdown").getByText(board.name, { exact: true }).click();
   const element = teams.locator(`[data-team-id="${board.team_id}"]`);
   await waitUntil(async () => await element.getAttribute("data-team-version") === String(board.version), "右侧侧边栏更新团队版本");
   const text = await element.innerText();
@@ -10138,7 +10138,7 @@ async function runSkillUntrack(surface) {
   const node = await sessionCatalogNode(owner);
   const jsonlPath = join(owner.workspace, (await threadRolloutLocator(owner, node)).replace(/index\.sqlite$/, "rollout.jsonl"));
   const bytes = await readFile(jsonlPath);
-  const skillPath = join(owner.workspace, ".boxteam/skills", skillName, "SKILL.md");
+  const skillPath = join(owner.workspace, ".bkyd/skills", skillName, "SKILL.md");
   const skillBytes = await readFile(skillPath);
   const receipts = [];
   const skillLoadSummaries = {};
@@ -10233,7 +10233,7 @@ async function runTeamMemberMessage(surface) {
   const child = children.find(item => item.thread_id === member.threadId);
   assert(child);
   await initialTeams.getByRole("button", { name: "选择子线程", exact: true }).click();
-  await owner.page.locator(".boxteam-search-dropdown").getByRole("option", { name: child.title || "未命名线程", exact: true }).click();
+  await owner.page.locator(".backyard-search-dropdown").getByRole("option", { name: child.title || "未命名线程", exact: true }).click();
   const joining = owner.page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname === `${teamPath}/${teamId}/members/${member.threadId}/join`);
   await initialTeams.getByRole("button", { name: "添加成员", exact: true }).click();
@@ -10272,7 +10272,7 @@ async function runTeamMemberMessage(surface) {
         await expect(owner.page.locator(".monaco-workbench")).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
         const { stdout, stderr } = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", owner.page.url(),
           "--cdp", `http://127.0.0.1:${teamContrastPort}`,
-          "--selector", ".boxteam-react-surface >> .session-team-panel"],
+          "--selector", ".backyard-react-surface >> .session-team-panel"],
         { timeout: 45_000, encoding: "utf8" });
         await writeFile(join(dirname(resultPath), `team-message-contrast-${scheme}.log`), `${stdout}${stderr}`);
         await owner.page.screenshot({ path: join(dirname(resultPath), `team-message-${scheme}.png`) });
@@ -10949,7 +10949,7 @@ async function runMcpActivation(surface, boundary) {
       .filter(message => message.role === "user" && isTaggedContextSources(message.content))
       .flatMap(message => {
         const context = parseTaggedContextSources(message.content);
-        assert.equal(context.protocol, "boxteam-context-sources:v3");
+        assert.equal(context.protocol, "backyard-context-sources:v3");
         return context.sources;
       })
       .filter(source => source.source_identity === "mcp-tool-guidance:v1");
@@ -11257,7 +11257,7 @@ async function runForkSuccessorRewind(surfaces) {
   assert.match(operationId, /^op_/);
   assert.deepEqual(replayBody, { action: "edit_and_continue", content: replacement, acknowledge_context_only: true,
     attachment_selection: { attachments: [] } });
-  assert.deepEqual([replayRequest.headers()["x-boxteam-workspace-id"], replayRequest.headers()["x-boxteam-target-gateway-id"]],
+  assert.deepEqual([replayRequest.headers()["x-backyard-workspace-id"], replayRequest.headers()["x-backyard-target-gateway-id"]],
     [main.owner.workspaceId, main.owner.gatewayId]);
   const accepted = await response.json();
   assert.equal(accepted.request_id, response.headers()["x-request-id"]);
@@ -11342,7 +11342,7 @@ async function runOwnerTurnsNavigationSmoke(surface) {
 }
 
 async function runSection8Product(browser, primaryPage) {
-  const config = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_NODES"));
+  const config = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_NODES"));
   const surfaces = {};
   const contexts = [];
   let primaryError;
@@ -11392,7 +11392,7 @@ async function runSection8Product(browser, primaryPage) {
 }
 
 const phasePath = standaloneSelfTest ? ""
-  : `${requiredEnvironment("BOXTEAM_BROWSER_ARTIFACT_ROOT")}/basic-chat-tool-loop-phases.log`;
+  : `${requiredEnvironment("BACKYARD_BROWSER_ARTIFACT_ROOT")}/basic-chat-tool-loop-phases.log`;
 async function browserPhase(label, suffix) {
   const memory = process.memoryUsage();
   const line = `${new Date().toISOString()} ${label}_${suffix} pid=${process.pid} rss=${memory.rss} arrayBuffers=${memory.arrayBuffers}`
@@ -11497,7 +11497,7 @@ async function closeControlledRestartRequestPage(page, window) {
       return hasRecoveredRestartObservations({ subscriptions: active.flatMap(item => item.subscriptions),
         connectedSubscriptions: active.flatMap(item => item.connectedSubscriptions) }, original, window);
     }, '重启后原页必须恢复精确存活订阅，释放已完成删除的 source Trace');
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await drainPageResponseBodies(page);
   await page.close();
 }
@@ -11915,8 +11915,8 @@ async function installPageDiagnostics(page) {
         transport: 'websocket', transportId: `ws-subscription-${controlledRestartRequestOrdinal}`,
         url: request.url, method: request.method, body: { subscriptions: [descriptor] },
         pageId: page.diagnosticId, documentId: page.diagnosticDocumentId, requestedAt: Date.now(),
-        workspaceHeader: request.headers['x-boxteam-workspace-id'] ?? null,
-        targetGatewayHeader: request.headers['x-boxteam-target-gateway-id'] ?? null,
+        workspaceHeader: request.headers['x-backyard-workspace-id'] ?? null,
+        targetGatewayHeader: request.headers['x-backyard-target-gateway-id'] ?? null,
         restartWindowId: restartWindow?.operationId ?? null, pageRole: binding?.role ?? null };
       realtimeFacts.set(request, { request: fact });
       controlledRestartRequests.push(fact);
@@ -11973,9 +11973,9 @@ async function installPageDiagnostics(page) {
     await cdp.send("Log.enable");
     cdp.on("Network.requestWillBeSent", (event) => {
       const workspaceHeader = Object.entries(event.request.headers ?? {}).find(([name]) =>
-        name.toLowerCase() === "x-boxteam-workspace-id")?.[1] ?? null;
+        name.toLowerCase() === "x-backyard-workspace-id")?.[1] ?? null;
       const targetGatewayHeader = Object.entries(event.request.headers ?? {}).find(([name]) =>
-        name.toLowerCase() === "x-boxteam-target-gateway-id")?.[1] ?? null;
+        name.toLowerCase() === "x-backyard-target-gateway-id")?.[1] ?? null;
       cdpNetworkRequests.set(event.requestId, { method: event.request.method,
         documentId: page.diagnosticDocumentId, workspaceHeader, targetGatewayHeader });
 
@@ -12062,7 +12062,7 @@ page.on("request", (request) => {
   const pageBinding = restartWindow && controlledRestartPageBinding(restartWindow, page.diagnosticId);
   const requestDocument = { requestFactId: `browser-request-${++controlledRestartRequestOrdinal}`,
     pageId: page.diagnosticId, documentId: page.diagnosticDocumentId, requestedAt: Date.now(),
-    url: requestUrl, method: request.method(), workspaceHeader: request.headers()["x-boxteam-workspace-id"] ?? null, targetGatewayHeader: request.headers()["x-boxteam-target-gateway-id"] ?? null,
+    url: requestUrl, method: request.method(), workspaceHeader: request.headers()["x-backyard-workspace-id"] ?? null, targetGatewayHeader: request.headers()["x-backyard-target-gateway-id"] ?? null,
     restartWindowId: restartWindow?.operationId ?? null, pageRole: pageBinding?.role ?? null };
   requestDocuments.set(request, requestDocument);
 
@@ -12124,15 +12124,15 @@ page.on("response", (response) => {
       const requestFact = { requestFactId: requestDocument.requestFactId,
         restartWindowId, url: response.url(), method: request.method(), pageId: page.diagnosticId,
         documentId: requestDocument.documentId, pageRole: pageBinding.role,
-        requestedAt: requestDocument.requestedAt, workspaceHeader: request.headers()["x-boxteam-workspace-id"] ?? null, targetGatewayHeader: request.headers()["x-boxteam-target-gateway-id"] ?? null,
+        requestedAt: requestDocument.requestedAt, workspaceHeader: request.headers()["x-backyard-workspace-id"] ?? null, targetGatewayHeader: request.headers()["x-backyard-target-gateway-id"] ?? null,
         body: requestBody, bodyText: requestBodyText, ...(requestBodyError ? { bodyError: requestBodyError } : {}) };
       const responseFact = controlledRestartResponses.find((candidate) => candidate.requestFactId === requestDocument.requestFactId)
         ?? { requestFactId: requestDocument.requestFactId,
         restartWindowId, url: response.url(), method: request.method(), status: response.status(), pageId: page.diagnosticId,
         documentId: requestDocument.documentId, pageRole: pageBinding.role, requestedAt: requestDocument.requestedAt,
         receivedAt: Date.now(), requestId: responseHeaders["x-request-id"] ?? null,
-        bodyRequestId: null, body: null, workspaceHeader: request.headers()["x-boxteam-workspace-id"] ?? null,
-        targetGatewayHeader: request.headers()["x-boxteam-target-gateway-id"] ?? null };
+        bodyRequestId: null, body: null, workspaceHeader: request.headers()["x-backyard-workspace-id"] ?? null,
+        targetGatewayHeader: request.headers()["x-backyard-target-gateway-id"] ?? null };
       const existingRequest = controlledRestartRequests.find((candidate) => candidate.requestFactId === requestFact.requestFactId);
       if (existingRequest) {
         // 同一真实请求可能在窗口前发出；用已核对页面/文档的 502 响应补齐其中断归属。
@@ -12176,7 +12176,7 @@ page.on("response", (response) => {
       threadId: streamTarget.threadId,
       turnStreamId: streamTarget.turnStreamId,
       afterSeq: streamTarget.afterSeq,
-      workspaceHeader: request.headers()["x-boxteam-workspace-id"] ?? null, targetGatewayHeader: request.headers()["x-boxteam-target-gateway-id"] ?? null,
+      workspaceHeader: request.headers()["x-backyard-workspace-id"] ?? null, targetGatewayHeader: request.headers()["x-backyard-target-gateway-id"] ?? null,
       requestId: responseHeaders["x-request-id"] ?? null,
       messageStreamId: responseHeaders["x-message-stream-id"] ?? null,
       headers: {
@@ -12229,7 +12229,7 @@ page.on("response", (response) => {
       attachmentFileId: attachmentContent ? url.searchParams.get("file_id") : null,
       threadId: history?.[3] ?? admission?.[2] ?? null,
       parameters: historyKind === "history" && request.method() === "POST" ? request.postDataJSON() : null,
-      workspaceHeader: request.headers()["x-boxteam-workspace-id"] ?? null, targetGatewayHeader: request.headers()["x-boxteam-target-gateway-id"] ?? null,
+      workspaceHeader: request.headers()["x-backyard-workspace-id"] ?? null, targetGatewayHeader: request.headers()["x-backyard-target-gateway-id"] ?? null,
       requestId: response.headers()["x-request-id"] ?? null,
       receivedAt: Date.now() };
     if (fact.kind === "fork_context" && request.method() === "POST") {
@@ -12262,7 +12262,7 @@ page.on("response", (response) => {
       navigationResponses.push(existing);
     } else {
     const fact = { url: response.url(), method: response.request().method(), status: response.status(),
-      workspaceHeader: response.request().headers()["x-boxteam-workspace-id"] ?? null, targetGatewayHeader: response.request().headers()["x-boxteam-target-gateway-id"] ?? null,
+      workspaceHeader: response.request().headers()["x-backyard-workspace-id"] ?? null, targetGatewayHeader: response.request().headers()["x-backyard-target-gateway-id"] ?? null,
       requestId: response.headers()["x-request-id"] ?? null, receivedAt: Date.now() };
     navigationResponses.push(fact);
     diagnosticResponseFacts.set(response.request(), fact);
@@ -12304,7 +12304,7 @@ const result = {
 function runRestoredThreadOwnersSelfTest() {
   const window = { origin: "http://127.0.0.1:19000", gatewayId: "gateway-a", workspaceId: "workspace-a" };
   assert.deepEqual(workspaceHeaders(window), {
-    "X-BoxTeam-Target-Gateway-Id": "gateway-a", "X-BoxTeam-Workspace-Id": "workspace-a",
+    "X-Backyard-Target-Gateway-Id": "gateway-a", "X-Backyard-Workspace-Id": "workspace-a",
   });
   assert.notEqual(workspaceSelectionKey(window), workspaceSelectionKey({ ...window, gatewayId: "gateway-b" }));
   const response = { kind: "bootstrap", status: 200, requestId: "bootstrap-request", sessionId: "session-a",

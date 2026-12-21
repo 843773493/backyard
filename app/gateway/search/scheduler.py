@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from time import monotonic, time
 from typing import Literal
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.resource_uri import parse_resource_uri
 from app.core.search_deadline import SearchDeadline

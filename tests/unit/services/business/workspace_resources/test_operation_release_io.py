@@ -397,7 +397,7 @@ async def test_owner_operation_exit_preserves_original_outcome_and_holder_until_
                 else RuntimeError("operation主体原错误") if ending == "body-error" else None)
     native = OSError(28, "operation退出原账本写失败", str(path))
     operation_exit_write.failure = native if write_fails else None
-    holder = OperationHolderGate(bundle.root / ".boxteam" / "sessions", namespace="workspace_resources")
+    holder = OperationHolderGate(bundle.root / ".bkyd" / "sessions", namespace="workspace_resources")
     if ending == "deadline":
         monkeypatch.setattr(resource_operations, "OPERATION_CLOSE_WAIT_SECONDS", 0.05)
 

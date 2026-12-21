@@ -5,8 +5,8 @@ import logging
 from contextlib import aclosing
 from urllib.error import URLError
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )

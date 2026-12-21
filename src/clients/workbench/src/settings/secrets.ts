@@ -2,7 +2,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { SecretsClient } from '../../../web/src/api/secrets.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
 import type { GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import type { SecretMetadataDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/secrets.js';
+import type { SecretMetadataDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/secrets.js';
 import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import type { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
@@ -14,7 +14,7 @@ const reference = (item: SecretMetadataDTO) => 'secret:' + item.id;
 type SecretCreation = { kind: 'create'; id: string };
 
 function creationKey(target: GatewayRequestTarget): string {
-  return 'boxteam.secrets.creations.' + JSON.stringify([target.gateway_id, target.gateway_connection_id ?? null]);
+  return 'backyard.secrets.creations.' + JSON.stringify([target.gateway_id, target.gateway_connection_id ?? null]);
 }
 function pendingCreations(storage: IStorageService, target: GatewayRequestTarget): SecretCreation[] {
   return storage.getObject<SecretCreation[]>(creationKey(target), StorageScope.WORKSPACE, []);

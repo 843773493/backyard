@@ -84,7 +84,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
 ):
     case = source_case
     grouping = "aggregate"
-    path = case.workspace / ".boxteam/workspace.jsonc"
+    path = case.workspace / ".bkyd/workspace.jsonc"
     config = json.loads(path.read_text())
     workspace_settings = config["settings"]["workspace"]
     workspace_settings["runtime"]["agent"]["run"]["mode"] = "single_agent"
@@ -105,7 +105,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
             assert await case.container.config_service.reload(idempotency_key="grouping-switch")
         names = (f"group-{batch}-tracked", f"group-{batch}-snapshot")
         for name in names:
-            skill = case.workspace / ".boxteam/skills" / name / "SKILL.md"
+            skill = case.workspace / ".bkyd/skills" / name / "SKILL.md"
             skill.parent.mkdir(parents=True, exist_ok=True)
             skill.write_text(f"---\nname: {name}\ndescription: 分组验收\n---\n{name} 唯一正文 Ω\n")
         calls = await case.plan(session, [{"tool_calls": [

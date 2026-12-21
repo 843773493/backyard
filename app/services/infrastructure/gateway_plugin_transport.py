@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 from httpx import Headers
 
 from app.core.gateway_credentials import get_gateway_local_token
@@ -25,8 +25,8 @@ def plugin_headers(binding: PluginBinding, *, streaming: bool = False) -> dict[s
     assert binding.workspace_id is not None
     headers = {
         "X-Local-Token": get_gateway_local_token(),
-        "X-BoxTeam-Workspace-Id": binding.workspace_id,
-        "X-BoxTeam-Resource-Owner": f"workspace-{binding.plugin_id}",
+        "X-Backyard-Workspace-Id": binding.workspace_id,
+        "X-Backyard-Resource-Owner": f"workspace-{binding.plugin_id}",
         **({"accept": "application/x-ndjson"} if streaming else {"content-type": "application/json"}),
     }
     if request_id := get_current_request_id():
@@ -37,9 +37,9 @@ def plugin_headers(binding: PluginBinding, *, streaming: bool = False) -> dict[s
 def plugin_reply_service(
     binding: PluginBinding, headers: Headers, *, service_id: str,
 ) -> PluginServiceReference:
-    instance_id = headers.get("X-BoxTeam-Plugin-Instance-Id")
-    gateway_id = headers.get("X-BoxTeam-Plugin-Gateway-Id")
-    target_gateway = headers.get("X-BoxTeam-Target-Gateway-Id")
+    instance_id = headers.get("X-Backyard-Plugin-Instance-Id")
+    gateway_id = headers.get("X-Backyard-Plugin-Gateway-Id")
+    target_gateway = headers.get("X-Backyard-Target-Gateway-Id")
     if not instance_id or not gateway_id or target_gateway and target_gateway != gateway_id:
         raise ValueError("Gateway 插件回执缺少有效原实例身份")
     return PluginServiceReference(

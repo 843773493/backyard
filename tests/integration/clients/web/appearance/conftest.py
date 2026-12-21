@@ -28,7 +28,7 @@ from tests.support.workspaces import (
 
 @pytest.fixture
 def theme_workbench_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     return source_workbench_assets(request, prepared)
 
 
@@ -48,7 +48,7 @@ def theme_preview_backend(request: pytest.FixtureRequest, integration_workspace_
     configuration = commentjson.loads(configuration_path.read_text())
     clear_test_provider_api_keys(configuration)
     configuration["profiles"]["provider.primary"]["settings"]["model_options"].update({
-        "endpoint": f"http://127.0.0.1:{model_port}/v1", "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+        "endpoint": f"http://127.0.0.1:{model_port}/v1", "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",
         "custom_llm_provider": "openai",
     })
     settings = configuration["settings"]["workspace"]
@@ -62,8 +62,8 @@ def theme_preview_backend(request: pytest.FixtureRequest, integration_workspace_
         business_assertion="theme-real-composer-and-message-surfaces") as replay:
         backend = start_backend_process(workspace_root=str(workspace), port=backend_port,
             log_name="theme-preview-backend", asgi_app="tests.support.e2e_control.backend_app:app",
-            boxteam_home=context.boxteam_home_for_node(request.node.nodeid), env_overrides={**replay.environment,
-            "BOXTEAM_TEST_MODEL_API_KEY": "theme-isolated-model-key", "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"})
+            backyard_home=context.backyard_home_for_node(request.node.nodeid), env_overrides={**replay.environment,
+            "BACKYARD_TEST_MODEL_API_KEY": "theme-isolated-model-key", "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"})
         try:
             yield workspace, f"http://127.0.0.1:{backend.port}", replay
         finally:

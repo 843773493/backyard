@@ -12,7 +12,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -32,8 +32,8 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def test_default_agent_source_command_preserves_owner_and_source(
@@ -47,15 +47,15 @@ async def test_default_agent_source_command_preserves_owner_and_source(
         workspace_root=workspace.with_name("target-settings-B"),
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True,
     )
-    install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
+    install_test_workspace_config(workspace_root=other, config_path=workspace / ".bkyd/workspace.jsonc",
                                   schema_path=context.project_root / "configs/workspace_schema.jsonc")
     result_path = context.artifacts_dir / "target-settings.json"
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
                "node", "tests/integration/clients/web/quick_access/target_settings.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_SETTINGS_OTHER_WORKSPACE": str(other),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_SETTINGS_OTHER_WORKSPACE": str(other),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
@@ -72,10 +72,10 @@ async def test_default_agent_source_command_preserves_owner_and_source(
     assert result["unknownSaveResolvedByOriginalKey"]
     assert result["appliedStatusShown"]
     assert result["forbiddenWrites"] == []
-    text = (workspace / ".boxteam/workspace.jsonc").read_text()
+    text = (workspace / ".bkyd/workspace.jsonc").read_text()
     assert text.startswith("// 原来源注释：经来源 API 保存\n")
     config = commentjson.loads(text)
-    other_config = commentjson.loads((other / ".boxteam/workspace.jsonc").read_text())
+    other_config = commentjson.loads((other / ".bkyd/workspace.jsonc").read_text())
     assert config["settings"]["workspace"]["default_agent"] == "reviewer", "Agent 表单改动经原来源保存"
     assert {
         name: profile["settings"]["model_options"].get("api_key") for name, profile in config["profiles"].items()

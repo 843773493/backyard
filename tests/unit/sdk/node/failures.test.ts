@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { boundedFailureText, failureMessage, formatFailureDiagnostic } from "@boxteam/plugin-sdk/failures";
+import { boundedFailureText, failureMessage, formatFailureDiagnostic } from "@backyard/plugin-sdk/failures";
 
 describe("公共错误提取", () => {
   test("实际调用的小预算和负预算保持有界", () => {

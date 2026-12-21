@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 
 import httpx
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.request_context import require_current_request_id
 
 from app.core.execution_identity import require_current_gateway_id
 from app.core.gateway_credentials import get_gateway_local_token

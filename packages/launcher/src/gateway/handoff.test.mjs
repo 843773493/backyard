@@ -19,12 +19,12 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
   const { runtimeLoggingControl } = await import(runtimeControlUrl);
   const contract = loadRuntimeLogContract();
   const logger = createRuntimeLogger("launcher", "test", { write() {} }, contract);
-  const boxteamHome = process.cwd();
-  const controlAddress = gatewaySupervisorControlAddress(boxteamHome);
+  const backyardHome = process.cwd();
+  const controlAddress = gatewaySupervisorControlAddress(backyardHome);
   const environment = {
-    BOXTEAM_CONFIG_CANDIDATE_REF: "candidate-ref",
-    BOXTEAM_CONFIG_GENERATION: "generation-2",
-    BOXTEAM_CONFIG_FENCING_TOKEN: "fence-2",
+    BACKYARD_CONFIG_CANDIDATE_REF: "candidate-ref",
+    BACKYARD_CONFIG_GENERATION: "generation-2",
+    BACKYARD_CONFIG_FENCING_TOKEN: "fence-2",
   };
   async function within(promise, phase) {
     let timer;
@@ -45,7 +45,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
     });
     try {
       await control.listen();
-      assert.deepEqual(await within(requestGatewayHandoff({ boxteamHome, environment, timeoutMs: 500 }), "控制结果"), {
+      assert.deepEqual(await within(requestGatewayHandoff({ backyardHome, environment, timeoutMs: 500 }), "控制结果"), {
         handled: true, data: { accepted: true, target_generation: "generation-2" },
       });
       assert.deepEqual(calls, [{
@@ -74,7 +74,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
     webAssets: null, chromiumExecutable: null,
   };
   const running = superviseGateway({
-    runtime, environment: { BOXTEAM_HOME: boxteamHome, BOXTEAM_GATEWAY_PORT: String(publicPort) },
+    runtime, environment: { BACKYARD_HOME: backyardHome, BACKYARD_GATEWAY_PORT: String(publicPort) },
     openBrowser: false, logger, processObject,
     authorizeStop(payload) { assert.equal(payload.token, "fixture-token"); },
     onRuntimeLogging(payload) {
@@ -85,14 +85,14 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
       child.exitCode = null;
       child.signalCode = null;
       child.killedWith = [];
-      const isPending = options.env.BOXTEAM_CONFIG_CANDIDATE_REF !== undefined;
+      const isPending = options.env.BACKYARD_CONFIG_CANDIDATE_REF !== undefined;
       if (["stop-during-initial-startup", "stop-initial-failure"].includes(scenario)) notifyPending();
       if (isPending) {
         notifyPending();
         assert.equal(children[0].child.exitCode, null);
         assert.deepEqual(children[0].child.killedWith, []);
       }
-      const management = JSON.parse(options.env.BOXTEAM_LAUNCHER_CONTROL);
+      const management = JSON.parse(options.env.BACKYARD_LAUNCHER_CONTROL);
       assert.equal(management.pid, process.pid);
       const server = createServer(async (request, response) => {
         if (request.url === "/api/gateway/health") {
@@ -218,7 +218,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
       assert.deepEqual(child.killedWith, []);
       return;
     }
-    const handoffRequest = requestGatewayHandoff({ boxteamHome, environment, timeoutMs: 500 });
+    const handoffRequest = requestGatewayHandoff({ backyardHome, environment, timeoutMs: 500 });
     if (["active-exit-during-handoff", "signal-during-handoff"].includes(scenario)) {
       await within(pendingStarted, "候选已开始");
       if (scenario === "active-exit-during-handoff") children[0].exitChild(7);
@@ -258,7 +258,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
       assert.equal(children.length, 2);
       assert.deepEqual(children[0].child.killedWith, []);
       assert.equal(children[0].child.stdin.writableEnded, true);
-      assert.equal(children[1].environment.BOXTEAM_CONFIG_CANDIDATE_REF, "candidate-ref");
+      assert.equal(children[1].environment.BACKYARD_CONFIG_CANDIDATE_REF, "candidate-ref");
       const portIndex = children[1].args.indexOf("--port");
       assert(portIndex > -1);
       assert.notEqual(children[1].args[portIndex + 1], String(publicPort));
@@ -291,7 +291,7 @@ function runHandoff(scenario) {
       await observeHandoff(...JSON.parse(process.argv[1]));
     `, JSON.stringify([scenario, ...["supervisor", "control-channel", "server-lifetime"].map(
       (name) => new URL("./" + name + ".mjs", import.meta.url).href,
-    ), "@boxteam/plugin-sdk/logging", "@boxteam/plugin-sdk/control", process.cwd()])], {
+    ), "@backyard/plugin-sdk/logging", "@backyard/plugin-sdk/control", process.cwd()])], {
       encoding: "utf8", timeout: 5000, cwd: fixtureRoot,
       env: { ...process.env, TMPDIR: tmpdir(), TMP: tmpdir(), TEMP: tmpdir() },
     });

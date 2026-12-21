@@ -173,7 +173,7 @@ async def test_session_only_api_resolves_catalog_main_thread(
     (workspace_root / "entry.mjs").write_text(
         "console.log('entry');\n", encoding="utf-8"
     )
-    resolver = get_session_path_resolver(workspace_root / ".boxteam" / "sessions")
+    resolver = get_session_path_resolver(workspace_root / ".bkyd" / "sessions")
     _create_session(resolver, _SESSION_ID)
     service = NodeDebugService(
         workspace_root=workspace_root,
@@ -242,7 +242,7 @@ async def test_mutation_requires_existing_session(
     (workspace_root / "entry.mjs").write_text(
         "console.log('entry');\n", encoding="utf-8"
     )
-    resolver = get_session_path_resolver(workspace_root / ".boxteam" / "sessions")
+    resolver = get_session_path_resolver(workspace_root / ".bkyd" / "sessions")
     _create_session(resolver, _SESSION_ID)
     service = NodeDebugService(
         workspace_root=workspace_root,
@@ -304,7 +304,7 @@ async def test_session_only_addresses_resolve_distinct_session_owners(
     (workspace_root / "child.mjs").write_text(
         "console.log('child');\n", encoding="utf-8"
     )
-    resolver = get_session_path_resolver(workspace_root / ".boxteam" / "sessions")
+    resolver = get_session_path_resolver(workspace_root / ".bkyd" / "sessions")
     _create_session(resolver, _SESSION_ID)
     _create_session(resolver, _CHILD_SESSION_ID, parent_session_id=_SESSION_ID)
     service = NodeDebugService(

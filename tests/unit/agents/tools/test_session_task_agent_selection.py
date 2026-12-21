@@ -53,7 +53,7 @@ class _DelegateProbe:
         return SessionSubagentAccepted(
             owner_session_id=PARENT_SESSION,
             child_thread_id="thr_" + "a" * 32,
-            child_thread_uri=f"boxteam://workspace/workspace/resources/session/{PARENT_SESSION}/threads/thr_" + "a" * 32,
+            child_thread_uri=f"backyard://workspace/workspace/resources/session/{PARENT_SESSION}/threads/thr_" + "a" * 32,
             delegation_id="del_" + "b" * 32,
             admission_idempotency_key="del_" + "b" * 32,
             admission_state="pending",

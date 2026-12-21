@@ -40,7 +40,7 @@ async def test_prepare_preserves_skill_selection_across_seal_and_restart(
     saver, session, thread, accepted, registry, files, manager = skill_catalog_owner
     names = [f"batch-{index:02d}" for index in range(source_count)]
     for name in names:
-        source = files.workspace_root / ".boxteam/skills" / name / "SKILL.md"
+        source = files.workspace_root / ".bkyd/skills" / name / "SKILL.md"
         source.parent.mkdir(parents=True)
         source.write_text(f"---\nname: {name}\ndescription: 批量选择\n---\n冻结正文 {name}\n", encoding="utf-8")
     async with asyncio.timeout(10):

@@ -7,9 +7,9 @@
 
 拓扑/Session gate 均为跨平台跨进程短时共享/独占文件锁：
 
-- topology 锁文件：<workspace .boxteam>/navigation/topology.lock；
+- topology 锁文件：<workspace .bkyd>/navigation/topology.lock；
 - session gate 锁文件：
-  <workspace .boxteam>/navigation/session-lifecycle-gates/{session_id}.lock；
+  <workspace .bkyd>/navigation/session-lifecycle-gates/{session_id}.lock；
 - 锁文件只创建、从不删除或重建（锁 inode 不重建）；进程退出时由 OS
   自动释放；同进程经不同 fd 重复获取同一把锁同样互斥（不可重入）。
 
@@ -65,7 +65,7 @@ __all__ = [
     "ThreadExecutionHolderGate",
 ]
 
-# workspace 导航目录名（<workspace .boxteam>/navigation/）。
+# workspace 导航目录名（<workspace .bkyd>/navigation/）。
 _NAVIGATION_DIRECTORY_NAME = "navigation"
 # per-session gate 锁文件目录名（2.3-E 冻结路径）。
 _SESSION_GATE_DIRECTORY_NAME = "session-lifecycle-gates"
@@ -136,8 +136,8 @@ class SessionOperationLease:
 def _navigation_root(sessions_root: Path) -> Path:
     """由会话物理树根解析 workspace 导航目录。
 
-    sessions_root 是 .boxteam/sessions/ 目录；其父目录即 workspace
-    .boxteam/ 根（与会话目录权威索引、迁移 staging 的既有推导口径
+    sessions_root 是 .bkyd/sessions/ 目录；其父目录即 workspace
+    .bkyd/ 根（与会话目录权威索引、迁移 staging 的既有推导口径
     一致）。调用方必须显式传入受控运行时状态中的会话树根。
     """
     if not isinstance(sessions_root, Path):

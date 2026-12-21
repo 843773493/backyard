@@ -34,7 +34,7 @@ def test_v1_memory_upgrade_preserves_entries_and_settles_withdrawal_before_publi
     action, actor, workspace = "delayed-action", "gateway-a", "workspace-c"
     entries = (HistoryMemory(source, "route-b", "boundary-b", "已经失效的来源"),
                HistoryMemory(other, None, "boundary-a", "仍有效的来源"))
-    startup = {"boxteam_home": tmp_path, "gateway_root": tmp_path / "state/gateway", "project_root": Path.cwd()}
+    startup = {"backyard_home": tmp_path, "gateway_root": tmp_path / "state/gateway", "project_root": Path.cwd()}
     before = prepare_startup_migrations(**startup, preview=True)
     assert before["agent_memory"]["state"] == "migration_required"
     assert not list((tmp_path / "state").glob("agent-memory.sqlite.v1-*.bak"))

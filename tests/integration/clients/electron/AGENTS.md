@@ -10,7 +10,7 @@
 
 `test_localization.py` 与 Web 共用真实语言选择和重载业务场景，使用英语系统参数启动源码外 ASAR，核默认中文、偏好写入失败、取消、原命令双向重载、Thread 草稿及 dirty 分屏；语言重载期间只持有一个 main 实例，随后正常关窗并以同来源／profile 重启。第三个 Thread 经真实 Composer 接受执行，以 model_stream 的原调用身份与响应屏障核两次重载期间同一 Job 保持运行、一次模型调用及释放后完成；原生证据不由 Web 页面结果代替，也不覆盖 Windows 或 macOS。
 
-`test_thread_cache_cleanup.py` 与 Web 共用产品执行生成的历史、原文件保存及历史／备份、明确 Thread 镜像清理和分屏恢复场景；原生通过正常 BrowserWindow.close 后同 profile 重启，不能以 renderer 刷新代替。包 fixture 可显式复用 `BOXTEAM_TEST_PACKAGED_ELECTRON` 指定的不可变产物，登记 ASAR 摘要；未指定仍沿真实打包入口，不把复用包算作本轮发行验收。
+`test_thread_cache_cleanup.py` 与 Web 共用产品执行生成的历史、原文件保存及历史／备份、明确 Thread 镜像清理和分屏恢复场景；原生通过正常 BrowserWindow.close 后同 profile 重启，不能以 renderer 刷新代替。包 fixture 可显式复用 `BACKYARD_TEST_PACKAGED_ELECTRON` 指定的不可变产物，登记 ASAR 摘要；未指定仍沿真实打包入口，不把复用包算作本轮发行验收。
 
 `test_recent_history.py` 与 Web 共用真实消息生成、原 Session Command／确认／目录 outbox 删除及同名替代对象的业务步骤。原生两次正常关窗后以同来源／固定 profile 重启，不提前 flush；核最近旧 owner 的真实404、旧聊天镜像清除、单条最近项移除，以及幸存 Thread 的正文／草稿和同名新业务对象保留。
 
@@ -33,7 +33,7 @@
 # 规范
 
 - 通过 `package:desktop --development` 入口验证当前源码，不登记正式发布；使用 `--output-root` 将全部产物放入本测试镜像的 runtime，校验归档摘要后解压启动。
-- Electron 使用独立 cwd、空 PATH 和独立 BOXTEAM_HOME；不读取其它测试的会话或应用 bundle。已有官方 Electron 下载缓存可以复制加速，仍由打包器校验固定版本摘要。
+- Electron 使用独立 cwd、空 PATH 和独立 BACKYARD_HOME；不读取其它测试的会话或应用 bundle。已有官方 Electron 下载缓存可以复制加速，仍由打包器校验固定版本摘要。
 - 首窗口句柄不代表根文档就绪；先按现有页面操作预算等待默认根 URL 的 DOMContentLoaded，再执行控件断言。最终独立 HTTP 历史审计使用正常 Gateway 用户认证，不能用本地凭据替代用户会话。
 - 通过真实 Gateway、Backend、Agent 和精确模型回放验证业务，分类为 Integration；HTTP 延迟代理只转发真实响应。
 - 正常退出必须经过真实 BrowserWindow.close，并等待进程退出；不得手动调用缓存 flush 冒充原生关闭链路。

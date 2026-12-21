@@ -52,8 +52,8 @@ def mcp_browser_runner():
                     **os.environ,
                     **temporary_environment,
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                    "BOXTEAM_BROWSER_ARTIFACTS": str(artifacts),
-                    "BOXTEAM_BROWSER_FIXTURE": json.dumps(fixture),
+                    "BACKYARD_BROWSER_ARTIFACTS": str(artifacts),
+                    "BACKYARD_BROWSER_FIXTURE": json.dumps(fixture),
                 },
             )
         (artifacts / "browser.raw").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -74,7 +74,7 @@ async def verify_web_authorization(
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling,
-        product_case(secure, sibling, web=True, gateway_environment={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)}) as (client, replay, case),
+        product_case(secure, sibling, web=True, gateway_environment={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)}) as (client, replay, case),
     ):
         title = "Web 首次 MCP 授权与真实执行"
         session = await create_session(client, title)
@@ -107,7 +107,7 @@ async def verify_web_authorization(
         assert discovered["schema_state"] == "inline_complete" and discovered["execution_ready"] is True
         secrets = [secure.authorizations[0]["code"], secure.authorizations[0]["state"], secure.access_token, secure.refresh_token]
         assert all(secret not in json.dumps(records) for secret in secrets)
-        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         with RolloutCheckpointSaver(resolver.sessions_root) as saver:
             assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 6
@@ -117,6 +117,6 @@ async def verify_web_authorization(
             canonical = saver._storage.storage.read_items(session, thread)
             assert all(secret not in json.dumps([item.to_dict() for item in canonical]) for secret in secrets)
         # 私有凭据仅在专用凭据 owner；服务日志不保存原回调 query。
-        for log_root in (case.context.artifacts_dir / "gateway", case.mount.workspace_root / ".boxteam/logs"):
+        for log_root in (case.context.artifacts_dir / "gateway", case.mount.workspace_root / ".bkyd/logs"):
             for path in log_root.rglob("*.log"):
                 assert all(secret not in path.read_text(errors="replace") for secret in secrets), path.name

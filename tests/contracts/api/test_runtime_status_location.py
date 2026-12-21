@@ -34,7 +34,7 @@ class UnusedJobEventBus:
 
 @pytest.fixture
 def runtime_endpoint(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
-    sessions_root = tmp_path / ".boxteam" / "sessions"
+    sessions_root = tmp_path / ".bkyd" / "sessions"
     def reject_job_admission(_session_id: str) -> None:
         raise AssertionError("读取运行时状态不得准入 Session Job")
 

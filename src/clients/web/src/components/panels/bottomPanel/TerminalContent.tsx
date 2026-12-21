@@ -164,7 +164,7 @@ export function TerminalContent({
           connectionIntent={connectionIntent}
           error={controller.error} threadTargetUnavailable={threadTargetUnavailable} outputReloadToken={outputReloadToken}>
           <div className="terminal-panel-viewer-empty">
-            {selectedId && !loading ? <strong className="bt-error-notice" role="alert">{t("bottom.terminal.selectedMissing", selectedId)}</strong>
+            {selectedId && !loading ? <strong className="bkyd-error-notice" role="alert">{t("bottom.terminal.selectedMissing", selectedId)}</strong>
               : <strong>{loading ? t("bottom.terminal.loading") : emptyLabel}</strong>}
           </div>
         </TerminalViewer>
@@ -221,8 +221,8 @@ export function TerminalContent({
               >
                 <span className={`codicon codicon-${defaultIcon}${icon === defaultIcon ? "" : " terminal-panel-list-custom-icon"}`} data-terminal-icon={icon}
                   style={icon === defaultIcon ? undefined : {
-                    "--bt-terminal-icon-content": `var(--vscode-icon-${icon}-content, var(--vscode-icon-${defaultIcon}-content))`,
-                    "--bt-terminal-icon-font": `var(--vscode-icon-${icon}-font-family, codicon)`,
+                    "--bkyd-terminal-icon-content": `var(--vscode-icon-${icon}-content, var(--vscode-icon-${defaultIcon}-content))`,
+                    "--bkyd-terminal-icon-font": `var(--vscode-icon-${icon}-font-family, codicon)`,
                   } as CSSProperties} aria-hidden="true" />
                 <span className="terminal-panel-list-copy">
                   <span className="terminal-panel-list-name">

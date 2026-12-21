@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
@@ -71,11 +71,11 @@ async def test_packaged_electron_corrupt_history_and_relocated_owner(
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
         exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=context.artifacts_dir / "driver.log", timeout=315, environment={**os.environ, **temporary,
-                "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron), "BOXTEAM_ELECTRON_GATEWAY": case.gateway_url,
-                "BOXTEAM_ELECTRON_RUNTIME": str(runtime), "BOXTEAM_ELECTRON_ARTIFACTS": str(context.artifacts_dir),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                "BOXTEAM_HISTORY_OTHER_WORKSPACE": str(case.other),
-                "BOXTEAM_HISTORY_REPLACEMENT_WORKSPACE": str(case.replacement)})
+                "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron), "BACKYARD_ELECTRON_GATEWAY": case.gateway_url,
+                "BACKYARD_ELECTRON_RUNTIME": str(runtime), "BACKYARD_ELECTRON_ARTIFACTS": str(context.artifacts_dir),
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                "BACKYARD_HISTORY_OTHER_WORKSPACE": str(case.other),
+                "BACKYARD_HISTORY_REPLACEMENT_WORKSPACE": str(case.replacement)})
     assert exit_code == 0, f"Electron 损坏历史／搬迁归属验收失败：{context.artifacts_dir}"
     native = assert_recent_history_result(result_path, case)["native"]
     assert len(native["launches"]) == len(native["exits"]) == 16
@@ -104,10 +104,10 @@ async def test_packaged_electron_deleted_thread_history_preserves_surviving_draf
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
         exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "driver.log", timeout=195, environment={**os.environ, **temporary,
-                "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-                "BOXTEAM_ELECTRON_GATEWAY": case.gateway_url,
-                "BOXTEAM_ELECTRON_RUNTIME": str(runtime), "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_CACHE_THREADS": json.dumps(case.threads)})
+                "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+                "BACKYARD_ELECTRON_GATEWAY": case.gateway_url,
+                "BACKYARD_ELECTRON_RUNTIME": str(runtime), "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_CACHE_THREADS": json.dumps(case.threads)})
     assert exit_code == 0, f"Electron 已删最近历史验收失败：{artifacts}"
     result = assert_deleted_history_result(result_path, case)
     native = result["native"]

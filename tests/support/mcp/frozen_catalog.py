@@ -52,7 +52,7 @@ def prepare_tool_context(catalog_runtime, registry_db, frozen_provider_activatio
     )
     producer = RegisteredToolSetProducer(
         agent_id="default",
-        selection_reader=ToolSelectionStore(boxteam_root=saver._storage.storage.sessions_dir.parent),
+        selection_reader=ToolSelectionStore(backyard_root=saver._storage.storage.sessions_dir.parent),
         policy_resolver=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={}),
         tools=(envelope,), metadata={envelope.name: ToolMetadata(
             tool_id=envelope.name, origin="builtin", kind="default", group_id="extensions",

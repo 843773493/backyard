@@ -36,8 +36,8 @@ def test_entrypoint_does_not_import_peer_runtime(
     request: pytest.FixtureRequest, module: str, forbidden: tuple[str, ...],
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    home = context.boxteam_home_for_node(request.node.nodeid)
-    environment = {**os.environ, "BOXTEAM_HOME": str(home), "BOXTEAM_GATEWAY_ROOT": str(home / "gateway")}
+    home = context.backyard_home_for_node(request.node.nodeid)
+    environment = {**os.environ, "BACKYARD_HOME": str(home), "BACKYARD_GATEWAY_ROOT": str(home / "gateway")}
     result = subprocess.run(
         [
             sys.executable, "-B", "-c",

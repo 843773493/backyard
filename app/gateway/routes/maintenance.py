@@ -8,7 +8,7 @@ from dataclasses import asdict
 from typing import Annotated, cast
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
@@ -72,7 +72,7 @@ async def _workspace_units(
                 headers={
                     "X-Local-Token": get_gateway_local_token(),
                     "X-Request-ID": request_id,
-                    "X-BoxTeam-Workspace-Id": workspace_id,
+                    "X-Backyard-Workspace-Id": workspace_id,
                 },
             )
         if any(lease.invalidated.is_set() for lease in route.leases):

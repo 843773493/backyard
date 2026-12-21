@@ -12,8 +12,8 @@ from typing import Literal
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
     chat_wire_params,
     chat_wire_profile,
@@ -94,14 +94,14 @@ class _ReadyDeltaSink:
 
 def _model(provider: ProviderKind, endpoint: str):
     if provider == "chat":
-        return BoxteamLiteLLMChatModel(
+        return BackyardLiteLLMChatModel(
             model="openai/big-pickle",
             api_key="test-key",
             api_base=endpoint,
             custom_llm_provider="openai",
             streaming=True,
             proxy_routes=ProxyRoutes(()),        )
-    return BoxteamOpenAIResponsesModel(
+    return BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_key="test-key",
         api_base=endpoint,

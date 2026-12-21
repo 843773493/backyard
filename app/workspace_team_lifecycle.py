@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.team import WorkspaceTeamProtocol
 from app.core.shielded_cleanup import run_sync_shielded

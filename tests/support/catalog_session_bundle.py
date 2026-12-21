@@ -56,7 +56,7 @@ class CatalogSessionBundle:
 
 def _workspace_root(sessions_root: Path) -> Path:
     resolved = sessions_root.expanduser().resolve()
-    if resolved.name == "sessions" and resolved.parent.name == ".boxteam":
+    if resolved.name == "sessions" and resolved.parent.name == ".bkyd":
         return resolved.parent.parent
     return resolved.parent
 

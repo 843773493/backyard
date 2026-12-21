@@ -104,7 +104,7 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
     old_details = index.with_name("context-plan-details")
     detail_relative = Path(detail_ref.assembly_id, detail_ref.detail_id)
     old_detail_path = old_details / detail_relative
-    previous_journal = workspace / ".boxteam" / LEGACY_ROLLOUT_STORAGE_JOURNAL
+    previous_journal = workspace / ".bkyd" / LEGACY_ROLLOUT_STORAGE_JOURNAL
     previous_receipt = b'{"format_version":1,"state":"completed"}'
     queue_snapshot = saver.execution_queue_snapshot(session, thread)
     admission = saver.execution_admission_for_job(session, thread_id=thread, job_id="registry-job")
@@ -135,12 +135,12 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
     assert plan is not None and [path for path, _ in plan.databases] == [index]
     assert index.read_bytes() == original
 
-    home = workspace.with_name("boxteam-home")
+    home = workspace.with_name("backyard-home")
     startup = {
-        "boxteam_home": home, "gateway_root": home / "state/gateway", "project_root": Path.cwd(),
+        "backyard_home": home, "gateway_root": home / "state/gateway", "project_root": Path.cwd(),
         "workspaces": (workspace,),
     }
-    journal_path = workspace / ".boxteam" / ROLLOUT_STORAGE_JOURNAL
+    journal_path = workspace / ".bkyd" / ROLLOUT_STORAGE_JOURNAL
     if source_version == 82:
         open_file = Path.open
 
@@ -156,7 +156,7 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
                 preview_rollout_schema_upgrades(workspace, check_detail_access=True)
         assert Path(denied.value.filename) == native_io_path(old_detail_path)
         assert index.read_bytes() == original
-        assert not (workspace / ".boxteam/session-history-migrations").exists()
+        assert not (workspace / ".bkyd/session-history-migrations").exists()
         assert not journal_path.exists()
     assert "rollout_storage" not in prepare_startup_migrations(**startup, preview=True)
     assert "rollout_storage" not in prepare_startup_migrations(**startup)
@@ -238,7 +238,7 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
             leased = pool.submit(lambda: asyncio.run(open_with_lease()))
             assert opened.result() == leased.result() == ROLLOUT_SCHEMA_VERSION
         assert cold_index.read_bytes() == cold_bytes
-        journal_path, = (workspace / ".boxteam/session-history-migrations").glob(f"*/{ROLLOUT_STORAGE_JOURNAL}")
+        journal_path, = (workspace / ".bkyd/session-history-migrations").glob(f"*/{ROLLOUT_STORAGE_JOURNAL}")
         result = json.loads(journal_path.read_bytes())
     else:
         result, = prepare_startup_migrations(**startup)["rollout_storage"]["migrations"]
@@ -249,7 +249,7 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
     assert archived_details.parent == Path(str(result["backup_root"]))
     assert (archived_details / detail_relative).read_bytes() == detail_bytes
     assert not old_details.exists()
-    assert len(list((workspace / ".boxteam/session-history-migrations").iterdir())) == 1
+    assert len(list((workspace / ".bkyd/session-history-migrations").iterdir())) == 1
     with closing(sqlite3.connect(asset["before"])) as backup:
         assert backup.execute("SELECT schema_version FROM database_meta").fetchone() == (source_version,)
         if source_version == 42:
@@ -404,4 +404,4 @@ def test_upgrade_rejects_unpublished_intermediate_and_preserves_original(registr
         preview_rollout_storage(workspace)
 
     assert (index.read_bytes(), jsonl.read_bytes()) == before
-    assert not (workspace / ".boxteam/session-history-migrations").exists()
+    assert not (workspace / ".bkyd/session-history-migrations").exists()

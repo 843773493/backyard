@@ -25,7 +25,7 @@ export interface ComposerResourceTarget {
   target: ThreadPane['threadTarget'];
 }
 
-const referenceContext = ContextKeyExpr.or(...['boxteam-file', 'boxteam-source'].map(scheme => ContextKeyExpr.equals('resourceScheme', scheme)));
+const referenceContext = ContextKeyExpr.or(...['backyard-file', 'backyard-source'].map(scheme => ContextKeyExpr.equals('resourceScheme', scheme)));
 const contentContext = ContextKeyExpr.or(referenceContext, ContextKeyExpr.equals('resourceScheme', gitComparisonScheme));
 
 /** 接收者来自发起编辑器，或明确选择的可见 Thread；后续焦点不参与归属。 */
@@ -70,7 +70,7 @@ async function selectedReferences(selected: IQuickPickItem[] | undefined, assert
   if (!selected?.length) return;
   const sources = selected.map(pick => {
     const source = pick as IQuickPickItem & { resource?: URI; resourceOwner?: ResourceReferenceOwner };
-    if (!URI.isUri(source.resource) || !(supportsResourceReference(source.resource) || source.resource.scheme === 'boxteam' && source.resourceOwner)) {
+    if (!URI.isUri(source.resource) || !(supportsResourceReference(source.resource) || source.resource.scheme === 'backyard' && source.resourceOwner)) {
       throw new Error(t('workbench.composer.sourceReferenceUnavailable'));
     }
     return { resource: source.resource, owner: source.resourceOwner };
@@ -95,7 +95,7 @@ registerAction2(class AttachResourceReference extends Action2 {
     const editors = accessor.get(IEditorService), quick = accessor.get(IQuickInputService);
     const active = editors.activeEditor;
     const resource = supplied ?? EditorResourceAccessor.getCanonicalUri(active, { supportSideBySide: SideBySideEditor.PRIMARY });
-    if (resource && (supportsResourceReference(resource) || resource.scheme === 'boxteam' && sourceOwner) && (supplied || !(active instanceof ThreadInput))) {
+    if (resource && (supportsResourceReference(resource) || resource.scheme === 'backyard' && sourceOwner) && (supplied || !(active instanceof ThreadInput))) {
       await appendToThread(accessor, () => resourceReference(resource, sourceOwner), recipient);
       return;
     }

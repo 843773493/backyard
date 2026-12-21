@@ -98,12 +98,12 @@ describe("开发栈各服务HTTP就绪", () => {
       response.end();
     }, async (probe, observed) => {
       expect(await probe({ timeoutMs: 1000, headers: {
-        "X-Local-Token": "fixture-token", "X-BoxTeam-Workspace-Id": "fixture-workspace",
+        "X-Local-Token": "fixture-token", "X-Backyard-Workspace-Id": "fixture-workspace",
       } })).toEqual({ ready: true });
       expect(observed.requests).toBe(2);
       for (const headers of observed.headers) {
         expect(headers["x-local-token"]).toBe("fixture-token");
-        expect(headers["x-boxteam-workspace-id"]).toBe("fixture-workspace");
+        expect(headers["x-backyard-workspace-id"]).toBe("fixture-workspace");
       }
     });
   });

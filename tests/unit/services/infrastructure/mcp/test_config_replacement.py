@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import anyio
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.tools import BaseTool, StructuredTool
 
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -36,7 +36,7 @@ def config(version: str, *, beta: bool = True):
 
 def plugin_binding(version: str, *, enabled: bool = True) -> PluginBinding:
     return PluginBinding(
-        package_id="boxteam.mcp-stdio", plugin_id="stdio", package_version=version,
+        package_id="backyard.mcp-stdio", plugin_id="stdio", package_version=version,
         workspace_id="00000000-0000-4000-8000-000000000001", enabled=enabled,
     )
 
@@ -49,7 +49,7 @@ def plugin_config(version: str, *, workspace_id: str = "00000000-0000-4000-8000-
         "service": {
             "gateway_id": "gateway_00000000000000000000000000000001",
             "workspace_id": workspace_id,
-            "package_id": "boxteam.mcp-stdio",
+            "package_id": "backyard.mcp-stdio",
             "package_version": version,
             "plugin_id": "stdio",
             "service_id": "mcp",
@@ -495,7 +495,7 @@ async def test_plugin_disable_freezes_new_qualification_without_waiting_for_old_
             binding.model_copy(update={"enabled": False}).model_dump(exclude={"workspace_id"}),
         ]}}}
         if offline_parameters:
-            candidate_config["plugins"]["configuration"] = {"values": {"boxteam.mcp-stdio": {"stdio": {"label": "offline"}}}}
+            candidate_config["plugins"]["configuration"] = {"values": {"backyard.mcp-stdio": {"stdio": {"label": "offline"}}}}
         affected, reconnects = owner.plugin_configuration_switches(previous_config, candidate_config)
         assert affected == {"alpha"} and not reconnects
         with owner.guard_configuration(previous_config, candidate_config), pytest.raises(

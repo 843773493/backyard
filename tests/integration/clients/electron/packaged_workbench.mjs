@@ -18,11 +18,11 @@ function required(name) {
   if (!value) throw new Error(`缺少环境变量 ${name}`);
   return value;
 }
-const executable = required('BOXTEAM_ELECTRON_EXECUTABLE');
-const gateway = required('BOXTEAM_ELECTRON_GATEWAY');
-const { gateway_id: gatewayId, workspace_id: workspaceId } = JSON.parse(required('BOXTEAM_ELECTRON_OWNER'));
-const runtime = required('BOXTEAM_ELECTRON_RUNTIME');
-const artifacts = required('BOXTEAM_ELECTRON_ARTIFACTS');
+const executable = required('BACKYARD_ELECTRON_EXECUTABLE');
+const gateway = required('BACKYARD_ELECTRON_GATEWAY');
+const { gateway_id: gatewayId, workspace_id: workspaceId } = JSON.parse(required('BACKYARD_ELECTRON_OWNER'));
+const runtime = required('BACKYARD_ELECTRON_RUNTIME');
+const artifacts = required('BACKYARD_ELECTRON_ARTIFACTS');
 const scope = TestRunContext.fromTestFile('tests/integration/clients/electron/test_packaged_workbench.py');
 const cwd = join(runtime, 'launch-directory');
 const emptyPath = join(runtime, 'empty-path');
@@ -55,9 +55,9 @@ const server = createServer((request, response) => {
   if (delay && request.method === 'GET' && owner
     && url.pathname === `/api/v1/sessions/${owner.session_id}/bootstrap`
     && url.searchParams.get('thread_id') === owner.thread_id
-    && request.headers['x-boxteam-workspace-id'] === workspaceId
-    && request.headers['x-boxteam-target-gateway-id'] === gatewayId) {
-    heldRequests.push({ path: request.url, gatewayId: request.headers['x-boxteam-target-gateway-id'], workspaceId: request.headers['x-boxteam-workspace-id'] });
+    && request.headers['x-backyard-workspace-id'] === workspaceId
+    && request.headers['x-backyard-target-gateway-id'] === gatewayId) {
+    heldRequests.push({ path: request.url, gatewayId: request.headers['x-backyard-target-gateway-id'], workspaceId: request.headers['x-backyard-workspace-id'] });
     void gate.then(() => proxy.web(request, response));
   } else proxy.web(request, response);
 });
@@ -75,7 +75,7 @@ function holdBootstrap() {
   gate = new Promise(resolve => { release = resolve; });
 }
 function threadSurface(target) {
-  return target.locator(`section.boxteam-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${owner.session_id}"][data-thread-id="${owner.thread_id}"]`);
+  return target.locator(`section.backyard-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${owner.session_id}"][data-thread-id="${owner.thread_id}"]`);
 }
 async function showConversation(thread) {
   const toggle = thread.getByRole('button', { name: '切换会话资源', exact: true });
@@ -98,8 +98,8 @@ const chooseTheme = async (target, name, scheme) => {
 };
 const surfaceColor = target => target.evaluate(node => {
   const style = getComputedStyle(node);
-  return [style.colorScheme, style.getPropertyValue('--bt-reading-background').trim(),
-    style.getPropertyValue('--bt-reading-foreground').trim()];
+  return [style.colorScheme, style.getPropertyValue('--bkyd-reading-background').trim(),
+    style.getPropertyValue('--bkyd-reading-foreground').trim()];
 });
 async function payload(response) {
   assert.equal(response.status(), 200, await response.text());
@@ -114,7 +114,7 @@ async function api(target, path, body) {
     const credential = await fetch('/api/gateway/auth/local-credential');
     if (!credential.ok) throw new Error(`本地凭据 HTTP ${credential.status}`);
     const token = (await credential.json()).data.token;
-    const headers = { 'X-Local-Token': token, 'X-BoxTeam-Target-Gateway-Id': gatewayId, 'X-BoxTeam-Workspace-Id': workspaceId };
+    const headers = { 'X-Local-Token': token, 'X-Backyard-Target-Gateway-Id': gatewayId, 'X-Backyard-Workspace-Id': workspaceId };
     const request = body === undefined ? { headers }
       : { method: 'POST', body: JSON.stringify(body), headers: { ...headers, 'Content-Type': 'application/json' } };
     const response = await fetch(path, request);
@@ -168,7 +168,7 @@ async function terminalColors(target, frame) {
 async function launch(home) {
   const args = ['--no-sandbox', `--gateway=${proxyOrigin}`];
   const instance = await _electron.launch({ executablePath: executable, args, cwd,
-    env: { ...process.env, BOXTEAM_HOME: home, PATH: emptyPath }, timeout: 60_000 });
+    env: { ...process.env, BACKYARD_HOME: home, PATH: emptyPath }, timeout: 60_000 });
   const nativeProcess = instance.process();
   const logs = [];
   scope.addCleanup(`原生应用 ${launches.length + 1}`, async () => {
@@ -225,7 +225,7 @@ async function closeNative() {
 }
 
 try {
-  server.listen(Number(required('BOXTEAM_ELECTRON_PROXY_PORT')), '127.0.0.1');
+  server.listen(Number(required('BACKYARD_ELECTRON_PROXY_PORT')), '127.0.0.1');
   await once(server, 'listening');
   proxyOrigin = `http://127.0.0.1:${server.address().port}`;
   await launch(profile);
@@ -286,8 +286,8 @@ try {
       && new URL(response.url()).pathname === '/api/v1/sessions'),
     workspaceRow.getByRole('button', { name: '新建会话', exact: true }).click(),
   ]);
-  assert.equal(createdResponse.request().headers()['x-boxteam-workspace-id'], workspaceId);
-  assert.equal(createdResponse.request().headers()['x-boxteam-target-gateway-id'], gatewayId);
+  assert.equal(createdResponse.request().headers()['x-backyard-workspace-id'], workspaceId);
+  assert.equal(createdResponse.request().headers()['x-backyard-target-gateway-id'], gatewayId);
   owner = await payload(createdResponse);
   assert.ok(owner.session_id && owner.thread_id);
   assert.equal(owner.workspace_id, workspaceId);
@@ -305,13 +305,13 @@ try {
   checks.themeAndOverlay = true;
   const workbench = page.locator('.monaco-workbench');
   const choosePreset = async label => {
-    const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.selectPluginTheme'));
+    const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.appearance.selectPluginTheme'));
     await page.locator('.quick-input-widget .quick-input-list').getByText(label, { exact: true }).click();
     await selection;
   };
   const originalBackground = await workbench.evaluate(element => getComputedStyle(element).backgroundImage);
   await choosePreset('雪山湖泊 · Alpine Lake');
-  await expect(workbench).toHaveClass(/boxteam-plugin-theme/);
+  await expect(workbench).toHaveClass(/backyard-plugin-theme/);
   await expect(workbench).toHaveCSS('background-image', /\/theme-packages\/.*alpine-lake\/background/);
   await choosePreset('雪峰溪谷 · Snowy Valley');
   await expect(workbench).toHaveCSS('background-image', /\/theme-packages\/.*snowy-valley\/background/);
@@ -328,7 +328,7 @@ try {
   await expect(workbench).toHaveCSS('background-image', originalBackground);
   checks.pluginPresetAndContrast = true;
   const modelCallIds = await testControl({ action: 'plan_model', session_id: owner.session_id,
-    thread_id: owner.thread_id, interactions: JSON.parse(required('BOXTEAM_ELECTRON_INTERACTIONS')) });
+    thread_id: owner.thread_id, interactions: JSON.parse(required('BACKYARD_ELECTRON_INTERACTIONS')) });
   assert.equal(modelCallIds.length, 2);
   await thread.getByTestId('composer-input').fill(prompt);
   const messagePath = `/api/v1/sessions/${owner.session_id}/threads/${owner.thread_id}/messages`;
@@ -336,8 +336,8 @@ try {
     && new URL(response.url()).pathname === messagePath);
   await thread.getByTestId('composer-send').click();
   const sentResponse = await sent;
-  assert.equal(sentResponse.request().headers()['x-boxteam-workspace-id'], workspaceId);
-  assert.equal(sentResponse.request().headers()['x-boxteam-target-gateway-id'], gatewayId);
+  assert.equal(sentResponse.request().headers()['x-backyard-workspace-id'], workspaceId);
+  assert.equal(sentResponse.request().headers()['x-backyard-target-gateway-id'], gatewayId);
   const accepted = await payload(sentResponse);
   assert.equal(accepted.thread_id, owner.thread_id);
   await expect.poll(async () => {
@@ -353,7 +353,7 @@ try {
   const listed = listing.items.find(item => item.name === 'README.md');
   assert.ok(listed, '测试工作区必须提供 README.md');
   const fileUri = listed.path;
-  assert.ok(fileUri.startsWith(`boxteam://workspace/${owner.workspace_id}/`));
+  assert.ok(fileUri.startsWith(`backyard://workspace/${owner.workspace_id}/`));
   const fileEndpoint = `/api/v1/workspace/files/content?scope=workspace&path=${encodeURIComponent(fileUri)}`;
   const original = (await api(page, fileEndpoint)).data;
   assert.equal(original.path, fileUri);
@@ -426,7 +426,7 @@ try {
       receipts.push({ path, requestId });
       await removeResource(page, warm);
     }
-    await page.evaluate(kind => globalThis.workbench.commands.executeCommand(`boxteam.${kind}.focus`), kind);
+    await page.evaluate(kind => globalThis.workbench.commands.executeCommand(`backyard.${kind}.focus`), kind);
     const [createdResource] = await Promise.all([
       page.waitForResponse(response => response.request().method() === 'POST'
         && new URL(response.url()).pathname === `/api/v1/resources/${kind}s`, { timeout: 45_000 }),

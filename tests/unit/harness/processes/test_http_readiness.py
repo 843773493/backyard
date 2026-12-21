@@ -280,7 +280,7 @@ def test_workspace_ready_keeps_identity_header_without_one_second_polling(
     assert 0.15 <= clock.now <= 0.25
     assert all(
         request.full_url == "http://127.0.0.1:4312/api/v1/health"
-        and request.get_header("X-boxteam-workspace-id") == "workspace-expected"
+        and request.get_header("X-backyard-workspace-id") == "workspace-expected"
         for request in requests
     )
 

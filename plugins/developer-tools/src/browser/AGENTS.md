@@ -7,7 +7,7 @@
 ## 可修改内容
 
 - 可以新增或修改浏览器服务和传输接入。
-- 可以维护与 `.boxteam/browser-manager/` 状态文件相关的实现。
+- 可以维护与 `.bkyd/browser-manager/` 状态文件相关的实现。
 - 可以调整浏览器 attach/detach、远程屏幕、Playwright 操控和资源状态逻辑。
 
 ## 不可修改内容

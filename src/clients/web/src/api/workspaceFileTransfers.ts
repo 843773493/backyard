@@ -9,7 +9,7 @@ import type { APIResponse, AttachmentRef, WorkspaceFileMutationIntent, Workspace
 import { browserUuid } from "../utils/browserUuid";
 
 const ROOT = "/api/v1/workspace/files/transfers";
-const CLIENT_KEY = "boxteam.file-transfer-client";
+const CLIENT_KEY = "backyard.file-transfer-client";
 // 分片与完整性验证沿 Gateway 的 300 秒等待期限，留出前端建连余量。
 const LONG_UPLOAD_REQUEST_MS = 330_000;
 
@@ -97,7 +97,7 @@ export function getWorkspaceFileTransferDetails(port: number, workspace: string,
 }
 
 export function serverFileSourceOwner(uri: string): string | null {
-  const owner = /^boxteam:\/\/(gateway_[0-9a-f]{32})\/workspace\/([^/]+)\/resources\/files\/root\/.+$/u.exec(uri);
+  const owner = /^backyard:\/\/(gateway_[0-9a-f]{32})\/workspace\/([^/]+)\/resources\/files\/root\/.+$/u.exec(uri);
   return owner ? gatewayWorkspaceKey({ gatewayId: owner[1], workspaceId: owner[2] }) : null;
 }
 
@@ -247,7 +247,7 @@ async function sendRecordedUpload<T extends TransferReceipt>(port: number, works
   const { sender: senderToken } = await request<{ sender: string }>(port, workspace, base + "/claim", {
     method: "POST", body: JSON.stringify({ client_id: clientId, files, resume, retry_path: retryPath }),
   });
-  const headers = { "X-BoxTeam-Upload-Sender": senderToken };
+  const headers = { "X-Backyard-Upload-Sender": senderToken };
   try {
     signal?.throwIfAborted();
     for (const [index, entry] of entries.entries()) {
@@ -262,7 +262,7 @@ async function sendRecordedUpload<T extends TransferReceipt>(port: number, works
         if (offset < 0) throw new Error("目标返回了未登记的文件分片");
         const response = await requestGatewayResponse(port, ROOT + part + "chunk", {
           method: "POST", headers: { ...workspaceHeader(workspace), ...headers,
-            "Content-Type": "application/octet-stream", "X-BoxTeam-Upload-Hash": hash },
+            "Content-Type": "application/octet-stream", "X-Backyard-Upload-Hash": hash },
           body: entry.file.slice(offset, offset + width), signal, timeoutMs: LONG_UPLOAD_REQUEST_MS,
         });
         const { confirmed: confirmedChunkHash } = unwrapApiData(await response.json() as APIResponse<{ confirmed: string }>);
@@ -284,7 +284,7 @@ async function sendRecordedUpload<T extends TransferReceipt>(port: number, works
 
 export async function getAttachmentTransfer(port: number, workspace: string, operationId: string, resultKey: string, signal?: AbortSignal) {
   const receipt = await request<AttachmentTransferReceipt>(port, workspace, `/${operationId}`, {
-    signal, headers: { "X-BoxTeam-Attachment-Result-Key": resultKey },
+    signal, headers: { "X-Backyard-Attachment-Result-Key": resultKey },
   });
   if (!receipt.result) return receipt;
   const { data_url: _wireInlineBytes, ...result } = receipt.result;

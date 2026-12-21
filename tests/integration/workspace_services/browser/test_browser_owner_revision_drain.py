@@ -72,7 +72,7 @@ async def test_owner_revision_timeout_keeps_the_original_execution_and_rejects_i
         assert current["active_operation_count"] == 1
         assert current["active_page_id"] == before["active_page_id"]
         assert current["active_operation"] == before["active_operation"]
-        stored = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        stored = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [record for record in stored["browsers"] if record["browser_id"] == first]
         assert record["transport_owner_revision"] == 2
         assert record["status"] == "running"
@@ -218,7 +218,7 @@ async def test_close_keeps_timed_out_script_unknown_until_its_original_execution
         assert not release.is_set()
         unknown = await client.get_resource(first)
         assert unknown["status"] == "running" and unknown["reconciliation_status"] == "unknown"
-        stored = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        stored = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in stored["browsers"] if item["browser_id"] == first]
         assert record["status"] == "running" and record["reconciliation_status"] == "unknown"
         assert record["transport_owner_revision"] == 1

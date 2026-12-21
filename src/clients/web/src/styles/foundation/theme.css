@@ -1,109 +1,109 @@
 :root {
-  color-scheme: var(--bt-color-scheme, light dark);
+  color-scheme: var(--bkyd-color-scheme, light dark);
 
   /* 字体与排版 */
-  --bt-font-size: 13px;
-  --bt-font-size-small: 12px;
-  --bt-font-size-heading: 18px;
-  --bt-line-height: 20px;
-  --bt-line-height-small: 18px;
-  --bt-font-weight: 400;
+  --bkyd-font-size: 13px;
+  --bkyd-font-size-small: 12px;
+  --bkyd-font-size-heading: 18px;
+  --bkyd-line-height: 20px;
+  --bkyd-line-height-small: 18px;
+  --bkyd-font-weight: 400;
 
   /* 从宿主提供的语义色派生布局与表面材质。 */
-  --bt-canvas-background: var(--bt-page-background);
-  --bt-chrome-surface: color-mix(
+  --bkyd-canvas-background: var(--bkyd-page-background);
+  --bkyd-chrome-surface: color-mix(
     in srgb,
-    var(--bt-panel-background) 58%,
+    var(--bkyd-panel-background) 58%,
     transparent
   );
-  --bt-workspace-surface: color-mix(
+  --bkyd-workspace-surface: color-mix(
     in srgb,
-    var(--bt-surface-background) 42%,
+    var(--bkyd-surface-background) 42%,
     transparent
   );
-  --bt-panel-surface: color-mix(
+  --bkyd-panel-surface: color-mix(
     in srgb,
-    var(--bt-surface-raised) 84%,
+    var(--bkyd-surface-raised) 84%,
     transparent
   );
-  --bt-floating-surface: var(--bt-overlay-background);
-  --bt-critical-surface: var(--bt-surface-raised);
-  --bt-toolbar-background: color-mix(
+  --bkyd-floating-surface: var(--bkyd-overlay-background);
+  --bkyd-critical-surface: var(--bkyd-surface-raised);
+  --bkyd-toolbar-background: color-mix(
     in srgb,
-    var(--bt-panel-background) 22%,
+    var(--bkyd-panel-background) 22%,
     transparent
   );
-  --bt-workspace-header-background: color-mix(
+  --bkyd-workspace-header-background: color-mix(
     in srgb,
-    var(--bt-reading-background) 84%,
+    var(--bkyd-reading-background) 84%,
     transparent
   );
-  --bt-bottom-panel-header-background: color-mix(
+  --bkyd-bottom-panel-header-background: color-mix(
     in srgb,
-    var(--bt-surface-muted) 28%,
+    var(--bkyd-surface-muted) 28%,
     transparent
   );
-  --bt-bottom-panel-toolbar-background: color-mix(
+  --bkyd-bottom-panel-toolbar-background: color-mix(
     in srgb,
-    var(--bt-surface-background) 42%,
+    var(--bkyd-surface-background) 42%,
     transparent
   );
-  --bt-bottom-panel-list-background: color-mix(
+  --bkyd-bottom-panel-list-background: color-mix(
     in srgb,
-    var(--bt-panel-background) 68%,
+    var(--bkyd-panel-background) 68%,
     transparent
   );
-  --bt-runtime-preview-background: color-mix(
+  --bkyd-runtime-preview-background: color-mix(
     in srgb,
-    var(--bt-critical-surface) 62%,
+    var(--bkyd-critical-surface) 62%,
     transparent
   );
-  --bt-runtime-preview-header-background: color-mix(
+  --bkyd-runtime-preview-header-background: color-mix(
     in srgb,
-    var(--bt-surface-muted) 28%,
+    var(--bkyd-surface-muted) 28%,
     transparent
   );
-  --bt-runtime-preview-border: var(--bt-panel-border);
-  --bt-surface-backdrop-filter: blur(12px) saturate(1.08);
-  --bt-chrome-backdrop-filter: var(--bt-surface-backdrop-filter);
-  --bt-workspace-backdrop-filter: none;
-  --bt-panel-background: var(--bt-surface-background);
-  --bt-surface-muted: var(--bt-code-background);
-  --bt-overlay-background: var(--bt-surface-raised);
-  --bt-chat-input-background: var(--boxteam-theme-composer-tint, var(--bt-composer-input-background));
+  --bkyd-runtime-preview-border: var(--bkyd-panel-border);
+  --bkyd-surface-backdrop-filter: blur(12px) saturate(1.08);
+  --bkyd-chrome-backdrop-filter: var(--bkyd-surface-backdrop-filter);
+  --bkyd-workspace-backdrop-filter: none;
+  --bkyd-panel-background: var(--bkyd-surface-background);
+  --bkyd-surface-muted: var(--bkyd-code-background);
+  --bkyd-overlay-background: var(--bkyd-surface-raised);
+  --bkyd-chat-input-background: var(--backyard-theme-composer-tint, var(--bkyd-composer-input-background));
 
   /* 文字与图标 */
-  --bt-text-subtle: var(--bt-text-muted);
-  --bt-text-on-strong: var(--bt-button-foreground);
+  --bkyd-text-subtle: var(--bkyd-text-muted);
+  --bkyd-text-on-strong: var(--bkyd-button-foreground);
 
   /* 边框、选中态与阴影 */
-  --bt-border: var(--bt-panel-border);
-  --bt-chat-input-border: var(--bt-input-border);
-  --bt-chat-input-focus-border: var(--bt-focus-border);
-  --bt-highlight-soft: var(--bt-hover-background);
+  --bkyd-border: var(--bkyd-panel-border);
+  --bkyd-chat-input-border: var(--bkyd-input-border);
+  --bkyd-chat-input-focus-border: var(--bkyd-focus-border);
+  --bkyd-highlight-soft: var(--bkyd-hover-background);
 
   /* 操作与状态 */
-  --bt-accent: var(--bt-focus-border);
-  --bt-accent-soft: var(--bt-link-foreground);
-  --bt-status-bar-background: color-mix(
+  --bkyd-accent: var(--bkyd-focus-border);
+  --bkyd-accent-soft: var(--bkyd-link-foreground);
+  --bkyd-status-bar-background: color-mix(
     in srgb,
-    var(--bt-panel-background) 58%,
+    var(--bkyd-panel-background) 58%,
     transparent
   );
-  --bt-status-bar-border: var(--bt-panel-border);
-  --bt-status-bar-foreground: var(--bt-text-primary);
+  --bkyd-status-bar-border: var(--bkyd-panel-border);
+  --bkyd-status-bar-foreground: var(--bkyd-text-primary);
 
   /* 控件细节 */
-  --bt-radius-small: 4px;
-  --bt-radius-medium: 6px;
-  --bt-radius-large: 8px;
-  --bt-panel-radius: 14px;
-  --bt-surface-gap: 10px;
-  --bt-surface-border: 1px solid var(--bt-panel-border);
+  --bkyd-radius-small: 4px;
+  --bkyd-radius-medium: 6px;
+  --bkyd-radius-large: 8px;
+  --bkyd-panel-radius: 14px;
+  --bkyd-surface-gap: 10px;
+  --bkyd-surface-border: 1px solid var(--bkyd-panel-border);
 
-  font-family: var(--bt-font-family, system-ui);
-  font-size: var(--bt-font-size);
-  font-weight: var(--bt-font-weight);
+  font-family: var(--bkyd-font-family, system-ui);
+  font-size: var(--bkyd-font-size);
+  font-weight: var(--bkyd-font-weight);
   /* 紧凑界面共享基线；正文、Markdown 与代码在所属样式中定义行距。 */
-  line-height: var(--bt-line-height);
+  line-height: var(--bkyd-line-height);
 }

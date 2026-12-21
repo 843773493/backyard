@@ -11,15 +11,15 @@ import {
 
 test("文件与附件目录的已校验 URI 保留 scope、authority 和独立根", () => {
   for (const root of [
-    "boxteam://workspace/ws-1/resources/files/root",
-    "boxteam://gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001",
-    "boxteam://gateway_01900000000070008000000000000001/workspace/ws-1/resources/attachments/att_00000000000000000000000000000000",
+    "backyard://workspace/ws-1/resources/files/root",
+    "backyard://gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001",
+    "backyard://gateway_01900000000070008000000000000001/workspace/ws-1/resources/attachments/att_00000000000000000000000000000000",
   ]) {
     expect(resourceFileRootUri(root)).toBe(root);
     expect(resourceFileRootUri(`${root}/derived/%E4%B8%AD%E6%96%87.txt`)).toBe(root);
   }
   expect(resourceFileRootUri("/resources/files/root/a.txt")).toBeNull();
-  expect(resourceFileRootUri("boxteam://workspace/ws-1/resources/session/ses-1")).toBeNull();
+  expect(resourceFileRootUri("backyard://workspace/ws-1/resources/session/ses-1")).toBeNull();
 });
 
 const relative = parseWorkspaceFileReference("src/main.py#L12-L14");
@@ -89,7 +89,7 @@ for (const target of ["src/main.py", "AGENTS.md", "./README.md#L3"]) {
   }
 }
 
-for (const target of [".boxteam/skills/debugging/SKILL.md", "/.boxteam/skills/debugging/SKILL.md"]) {
+for (const target of [".bkyd/skills/debugging/SKILL.md", "/.bkyd/skills/debugging/SKILL.md"]) {
   if (!isLikelyWorkspaceFileReference(target)) {
     throw new Error(`合法的点号目录或文件名应可解析: ${target}`);
   }
@@ -174,7 +174,7 @@ if (
 console.log("workspaceFileReferences tests passed");
 
 // URI 编码和 Windows 分隔符不得先按浏览器平台改写。
-const uri = "boxteam://workspace/ws-1/resources/files/root/空格%20%252F.txt";
+const uri = "backyard://workspace/ws-1/resources/files/root/空格%20%252F.txt";
 for (const target of [uri, String.raw`C:\项目 目录\文件%.txt`, String.raw`\\server\share\文件.txt`, "/native/含 空格%.txt"]) {
   if (parseWorkspaceFileReference(`${target}#L2-L3`)?.path !== target
       || !isLikelyWorkspaceFileReference(target)) throw new Error(`显式文件目标被改写或丢弃: ${target}`);

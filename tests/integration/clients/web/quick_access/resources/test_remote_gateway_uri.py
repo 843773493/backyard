@@ -14,7 +14,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
@@ -87,7 +87,7 @@ def remote_uri_environment(
     ) as replay:
         for name, value in replay.environment.items():
             monkeypatch.setenv(name, value)
-        monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
+        monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
         monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
         yield replay
 
@@ -165,14 +165,14 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
         stderr = cleanup.enter_context((context.artifacts_dir / "browser.stderr.raw").open("x", encoding="utf-8"))
         stdout = cleanup.enter_context((context.artifacts_dir / "browser.stdout.raw").open("x", encoding="utf-8"))
         process = subprocess.Popen(command, cwd=context.project_root, env={**os.environ, **temporary,
-            "BOXTEAM_REMOTE_URI_FIXTURE": json.dumps(fixture, ensure_ascii=False),
+            "BACKYARD_REMOTE_URI_FIXTURE": json.dumps(fixture, ensure_ascii=False),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, bufsize=1)
 
         def save_process_receipt() -> None:
             (context.artifacts_dir / "browser-process.json").write_text(json.dumps({
                 "command": command, "exit_code": process.returncode, "host_actions": host_actions,
-                "workbench_assets": os.environ["BOXTEAM_WEB_ASSETS"],
+                "workbench_assets": os.environ["BACKYARD_WEB_ASSETS"],
             }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
         cleanup.callback(save_process_receipt)
@@ -181,9 +181,9 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
         for line in process.stdout:
             stdout.write(line)
             stdout.flush()
-            if not line.startswith("BOXTEAM_REMOTE_ACTION "):
+            if not line.startswith("BACKYARD_REMOTE_ACTION "):
                 continue
-            action = line.removeprefix("BOXTEAM_REMOTE_ACTION ").strip()
+            action = line.removeprefix("BACKYARD_REMOTE_ACTION ").strip()
             if action == "stop":
                 network.stop_gateway(1)
                 receipt = {"action": action, "port": original_port, "stopped": True}
@@ -195,10 +195,10 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
                 replacement = start_gateway_process(
                     workspace_root=network.workspace_roots[0],
                     default_backend_url=f"http://127.0.0.1:{topology['ports'][0]}", port=original_port,
-                    boxteam_home=context.runtime_root_for_node(request.node.nodeid) / "reused-gateway-home",
+                    backyard_home=context.runtime_root_for_node(request.node.nodeid) / "reused-gateway-home",
                     artifacts_dir=reused_log,
                     asgi_app="tests.support.target_gateway_network:create_gateway_app",
-                    extra_env={"BOXTEAM_TEST_TARGET_HTTP_LOG": str(reused_log / "http.jsonl")},
+                    extra_env={"BACKYARD_TEST_TARGET_HTTP_LOG": str(reused_log / "http.jsonl")},
                 )
                 cleanup.callback(close_gateway_process, replacement)
                 with httpx.Client(base_url=f"http://127.0.0.1:{original_port}", headers=LOCAL_TOKEN_HEADERS,

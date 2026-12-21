@@ -112,7 +112,7 @@ async def mcp_plugin_case(
     workspace_settings["mcp"] = {"servers": {}}
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     with model_stream_replay(
         context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),
         business_assertion="mcp-plugin-lifecycle",
@@ -120,11 +120,11 @@ async def mcp_plugin_case(
         def start_gateway():
             return start_gateway_process(
                 workspace_root=Path(integration_workspace_root_path), default_backend_url=None,
-                port=gateway_port, boxteam_home=home,
+                port=gateway_port, backyard_home=home,
                 artifacts_dir=context.artifacts_dir / "gateway",
-                extra_env={"BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port),
+                extra_env={"BACKYARD_DEFAULT_BACKEND_PORT": str(backend_port),
                     "MCP_PLUGIN_REPLAY_KEY": "replay-only-not-a-credential", **replay.environment,
-                    "BOXTEAM_TEST_DROP_PLUGIN_CANDIDATE_RESPONSE": str(
+                    "BACKYARD_TEST_DROP_PLUGIN_CANDIDATE_RESPONSE": str(
                         context.artifacts_dir / "drop-plugin-candidate-response",
                     )},
                 asgi_app="tests.support.e2e_control.gateway_app:app",
@@ -146,9 +146,9 @@ async def mcp_plugin_case(
                 active = response.json()["data"]["active_workspace"]
                 gateway_id, workspace_id = active["gateway_id"], active["workspace_id"]
                 client.headers.update({
-                    "X-BoxTeam-Target-Gateway-Id": gateway_id,
-                    "X-BoxTeam-Gateway-Id": gateway_id,
-                    "X-BoxTeam-Workspace-Id": workspace_id,
+                    "X-Backyard-Target-Gateway-Id": gateway_id,
+                    "X-Backyard-Gateway-Id": gateway_id,
+                    "X-Backyard-Workspace-Id": workspace_id,
                 })
                 yield McpPluginCase(
                     client, context, replay, gateway_id, workspace_id,
@@ -242,7 +242,7 @@ async def _plugin(case: McpPluginCase, *, state: str | None = None) -> dict:
         response.raise_for_status()
         snapshot = response.json()["data"]
         plugin = next((item for item in snapshot["plugins"]
-                       if item["binding"]["package_id"] == "boxteam.mcp-stdio"
+                       if item["binding"]["package_id"] == "backyard.mcp-stdio"
                        and item["binding"].get("workspace_id") == case.workspace_id), None)
         if plugin is not None and (state is None or plugin["state"] == state):
             return plugin
@@ -261,7 +261,7 @@ async def _catalog(case: McpPluginCase) -> dict:
     assert "provider_definition" not in server
     assert server["service"] == {
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-        "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+        "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
         "plugin_id": "stdio", "service_id": "mcp",
     }
     assert {tool["remote_name"] for tool in server["tools"]} == {"probe", "second"}
@@ -346,16 +346,16 @@ async def _agent_call(case: McpPluginCase, *, phase: str, load_skill: bool = Fal
         assert call["id"] in media["content"][offset]["text"]
         assert media["content"][offset + 1]["image_url"]["url"] == f"data:image/png;base64,{RESULT_IMAGE_BASE64}"
         assert media["content"][offset + 2]["input_audio"] == {"data": RESULT_AUDIO_BASE64, "format": "wav"}
-    with RolloutCheckpointSaver(case.workspace_root / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(case.workspace_root / ".bkyd/sessions") as cold:
         index_path = cold._storage.storage.index_path(session, thread_id=thread)
-        assert index_path.is_file() and index_path.is_relative_to(case.workspace_root / ".boxteam")
+        assert index_path.is_file() and index_path.is_relative_to(case.workspace_root / ".bkyd")
         if load_skill:
             skill_catalog = cold.load_tool_call_skill_catalog(session, thread_id=thread,
                 tool_call_id=f"mcp-plugin-{phase}-skill", model_call_id=ids[0], skill_name=SKILL_NAME)
             skill = skill_catalog.entries[SKILL_NAME]
             assert skill.body.strip() == "Frozen probe instructions."
             assert skill.plugin is not None and skill.plugin.workspace_id == case.workspace_id
-            assert skill.plugin.package_id == "boxteam.mcp-stdio" and skill.plugin.package_version == case.package_version
+            assert skill.plugin.package_id == "backyard.mcp-stdio" and skill.plugin.package_version == case.package_version
         items = cold._storage.storage.read_items(session, thread)
         for mode, call in zip(("success", "error"), tool_calls[1:], strict=True):
             matching = [item for item in items if item.semantic_kind == "tool_result"
@@ -398,7 +398,7 @@ async def _assert_tool_skill_source(case: McpPluginCase, records: list[dict], *,
         and get_trace_payload(item).get("tool_name") == "mcp__probe__probe"]
     assert len(tool_events) == 4
     assert all(item["skill_names"] == ([SKILL_NAME] if source else []) for item in tool_events)
-    with RolloutCheckpointSaver(case.workspace_root / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(case.workspace_root / ".bkyd/sessions") as cold:
         frozen = cold.load_tool_call_extension_catalog(session, thread_id=thread,
             tool_call_id=f"mcp-plugin-{phase}-1", model_call_id=identity["model_call_id"])
         definition, = (item for item in frozen.definitions if item.metadata.tool_id == "mcp__probe__probe")

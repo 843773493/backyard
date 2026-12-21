@@ -49,7 +49,7 @@ Agent SHALL 能用搜索命中的精确 Thread URI 调用 `read_thread_evidence`
 
 ### Requirement: 共享记忆由后端存储并经 CSM 发布
 
-同一 BoxTeam Home 的后端 SHALL 提供一个共享、版本化的 SQLite 记忆存储。该存储 SHALL 保存用户直接写入的记忆、派生记忆、来源引用、发布范围和日常提取的成功输入回执。全量任务的续点与覆盖进度 SHALL 只由原持久任务引用和保存。原始会话、诊断和任务产物继续归各自 owner。跨端历史授权 MUST NOT 隐式合并不同 Home 的记忆库。
+同一 Backyard Home 的后端 SHALL 提供一个共享、版本化的 SQLite 记忆存储。该存储 SHALL 保存用户直接写入的记忆、派生记忆、来源引用、发布范围和日常提取的成功输入回执。全量任务的续点与覆盖进度 SHALL 只由原持久任务引用和保存。原始会话、诊断和任务产物继续归各自 owner。跨端历史授权 MUST NOT 隐式合并不同 Home 的记忆库。
 
 每次记忆查询和 CSM 发布均 SHALL 按其目标工作区的有效受众过滤。普通 Thread 的自动发布视图只来自所属 Home。显式读取远端记忆 MUST NOT 合并不同 Home 的存储，或让远端记忆自动成为发起 Thread 的 CSM 来源。重复提取 MUST NOT 自动覆盖用户对同一身份的更正或撤回。
 

@@ -53,7 +53,7 @@ def startup_fault_environment(request: pytest.FixtureRequest, monkeypatch: pytes
     (control / "mode").write_text("late-native-identity")
     monkeypatch.setenv("SHELL", str(shell))
     monkeypatch.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/support/terminal_runtime/terminal_startup_failure.mjs').as_uri()}")
-    monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
+    monkeypatch.setenv("BACKYARD_TEST_TERMINAL_CONTROL", str(control))
     try:
         yield control
     finally:
@@ -82,7 +82,7 @@ async def test_startup_unknown_survives_backend_loss_until_management_proof(
     original, = response.json()["data"]["items"][0]["user_messages"][0]["attachments"]
     attachment_id = parse_resource_uri(original["directory_uri"]).tail_segments[0]
     initial = directory_snapshot(case)
-    directory = native_io_path((case.workspace / ".boxteam/attachments").joinpath(*PurePosixPath(str(initial["relative_locator"])).parts))
+    directory = native_io_path((case.workspace / ".bkyd/attachments").joinpath(*PurePosixPath(str(initial["relative_locator"])).parts))
     canonical = case.main_thread_node(session) / "rollout/rollout.jsonl"
     history = canonical.read_bytes()
 
@@ -93,7 +93,7 @@ async def test_startup_unknown_survives_backend_loss_until_management_proof(
     assert response.status_code == 500, response.text
     observed = await wait_observed(control)
     assert all(not is_executing(identity) for identity in observed.values())
-    state_file = case.workspace / ".boxteam/terminal-manager/terminals.sqlite"
+    state_file = case.workspace / ".bkyd/terminal-manager/terminals.sqlite"
     native, = read_terminal_state(state_file)["terminals"]
     rid = native["terminal_id"]
     assert native["status"] == "created" and native["reconciliation_status"] == "unknown"

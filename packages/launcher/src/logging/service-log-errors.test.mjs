@@ -106,12 +106,12 @@ async function observeServiceLogIo(scenario, fixtureRoot, logUrl, detachedUrl, l
       events.push("spawn");
       assert.equal(command, process.execPath);
       assert.deepEqual(args, []);
-      const sink = JSON.parse(options.env.BOXTEAM_RUNTIME_LOG_SINK);
+      const sink = JSON.parse(options.env.BACKYARD_RUNTIME_LOG_SINK);
       assert.equal(sink.path, logPath);
       assert.equal(sink.role, "launcher");
-      assert.equal(options.env.BOXTEAM_SERVICE_LOG_CAPTURED, "1");
+      assert.equal(options.env.BACKYARD_SERVICE_LOG_CAPTURED, "1");
       assert.deepEqual(options, { cwd: fixtureRoot, env: {
-        BOXTEAM_RUNTIME_LOG_SINK: JSON.stringify(sink), BOXTEAM_SERVICE_LOG_CAPTURED: "1",
+        BACKYARD_RUNTIME_LOG_SINK: JSON.stringify(sink), BACKYARD_SERVICE_LOG_CAPTURED: "1",
       }, detached: true,
         stdio: ["ignore", descriptor, descriptor], windowsHide: true });
       if (["spawn-single", "spawn-dual"].includes(scenario)) throw spawnError;
@@ -140,7 +140,7 @@ async function observeServiceLogIo(scenario, fixtureRoot, logUrl, detachedUrl, l
     };
     syncBuiltinESMExports();
     const open = () => openServiceLog({ contract,
-      boxteamHome: fixtureRoot, environment: { [SERVICE_LOG_PATH_ENV]: logPath },
+      backyardHome: fixtureRoot, environment: { [SERVICE_LOG_PATH_ENV]: logPath },
       stdout: { write(value) { primaryWrites.push(value); return false; } },
       stderr: { write(value) { primaryWrites.push(value); return true; } },
     });
@@ -277,7 +277,7 @@ function runServiceLogIo(scenario, platform = process.platform) {
     scenario, fixtureRoot,
     new URL("./service-log.mjs", import.meta.url).href,
     new URL("../detached-process.mjs", import.meta.url).href,
-    "@boxteam/plugin-sdk/logging",
+    "@backyard/plugin-sdk/logging",
     platform,
   ])}\n`, { flag: "wx" });
   const args = [observerPath, inputPath];
@@ -285,7 +285,7 @@ function runServiceLogIo(scenario, platform = process.platform) {
   const observerCwd = process.cwd();
   const result = spawnSync("node", args, {
     cwd: observerCwd, timeout: 5000,
-    env: { ...process.env, BOXTEAM_PROJECT_ROOT: process.cwd() },
+    env: { ...process.env, BACKYARD_PROJECT_ROOT: process.cwd() },
   });
   const stdout = result.stdout ?? Buffer.alloc(0);
   const stderr = result.stderr ?? Buffer.alloc(0);

@@ -50,7 +50,7 @@ def reader_case(
     session_bundle_factory: Callable[[Path, str], Path],
 ) -> ReaderCase:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = context.workspace_root / ".boxteam" / "sessions"
+    sessions = context.workspace_root / ".bkyd" / "sessions"
     session = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session)
     saver = RolloutCheckpointSaver(sessions)

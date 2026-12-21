@@ -58,9 +58,9 @@ def test_declared_owners_are_actually_registered(tmp_path: Path) -> None:
         gateway_state.close()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / ".boxteam" / "sessions").mkdir(parents=True)
+    (workspace / ".bkyd" / "sessions").mkdir(parents=True)
     workspace_registry = build_workspace_update_registry(
-        workspace_root=workspace, sessions_root=workspace / ".boxteam" / "sessions",
+        workspace_root=workspace, sessions_root=workspace / ".bkyd" / "sessions",
         preview_message_stream_activity=lambda: 1,
     )
     workspace_owners = {unit.owner_id for unit in workspace_registry.units()}

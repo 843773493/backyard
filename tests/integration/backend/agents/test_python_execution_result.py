@@ -98,7 +98,7 @@ async def test_python_script_failures_return_to_model_without_ending_turn(
 ) -> None:
     case = communication_case
     session = await create_session(case.client, "Python 工具失败后续跑")
-    missing_module = "boxteam_python_test_missing_module"
+    missing_module = "backyard_python_test_missing_module"
     calls = await case.plan(session, [
         _tool("python_exec", {"code": (
             "import sys\n"

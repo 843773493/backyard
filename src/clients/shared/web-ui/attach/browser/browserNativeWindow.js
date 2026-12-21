@@ -1,4 +1,4 @@
-import { encodeBrowserClientMessage } from "@boxteam/plugin-sdk/browser-protocol";
+import { encodeBrowserClientMessage } from "@backyard/plugin-sdk/browser-protocol";
 
 /** 只连接已签发的附着，不启动 Chromium，也不复用失效的一次性授权。 */
 export async function attachNativeWindow(target, { url, browserId, grantToken, onConnected, onDisconnected, signal }) {

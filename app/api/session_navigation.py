@@ -5,7 +5,7 @@ from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     get_request_id,
     verify_local_control_request,
     verify_runtime_control_token,
@@ -331,7 +331,7 @@ async def run_workspace_copy(
     source: Annotated[WorkspaceCopySourceProtocol, Depends(get_workspace_copy_source)], request_id: CopyTraceId,
 ):
     if (payload.target.workspace_id != workspace_id
-            or payload.target.generation != os.environ.get("BOXTEAM_BACKEND_GENERATION")):
+            or payload.target.generation != os.environ.get("BACKYARD_BACKEND_GENERATION")):
         raise HTTPException(409, detail="目标 Backend 与迁移命令绑定不一致")
     try:
         status = await service.workspace_copy.run(operation_id, payload, source, delivery_request_id=request_id)
@@ -367,7 +367,7 @@ async def cancel_workspace_copy(
     operation_id: str, source_workspace_id: CanonicalWorkspaceId, expected_backend_generation: str,
     service: CopyService, request_id: CopyTraceId,
 ):
-    if expected_backend_generation != os.environ.get("BOXTEAM_BACKEND_GENERATION"):
+    if expected_backend_generation != os.environ.get("BACKYARD_BACKEND_GENERATION"):
         raise HTTPException(409, detail="目标 Backend 与取消请求绑定不一致")
     try:
         status = await service.workspace_copy.cancel(operation_id, source_workspace_id=source_workspace_id)

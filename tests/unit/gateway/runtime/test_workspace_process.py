@@ -18,7 +18,7 @@ from app.gateway.runtime.workspace_process import (
 def test_resolve_python_executable_preserves_venv_symlink(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_PYTHON_BIN", "/workspace/.venv/bin/python")
+    monkeypatch.setenv("BACKYARD_PYTHON_BIN", "/workspace/.venv/bin/python")
 
     assert resolve_python_executable() == Path(
         "/workspace/.venv/bin/python"
@@ -28,7 +28,7 @@ def test_resolve_python_executable_preserves_venv_symlink(
 def test_resolve_python_executable_rejects_relative_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_PYTHON_BIN", ".venv/bin/python")
+    monkeypatch.setenv("BACKYARD_PYTHON_BIN", ".venv/bin/python")
 
     with pytest.raises(ValueError, match="必须是绝对路径"):
         resolve_python_executable()
@@ -38,7 +38,7 @@ def test_resolve_python_executable_rejects_windows_rooted_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(os, "name", "nt")
-    monkeypatch.setenv("BOXTEAM_PYTHON_BIN", "/workspace/python.exe")
+    monkeypatch.setenv("BACKYARD_PYTHON_BIN", "/workspace/python.exe")
 
     with pytest.raises(ValueError, match="必须是绝对路径"):
         resolve_python_executable()
@@ -49,7 +49,7 @@ def test_resolve_python_executable_accepts_windows_drive_path(
 ) -> None:
     configured = r"C:\workspace\.venv\Scripts\python.exe"
     monkeypatch.setattr(os, "name", "nt")
-    monkeypatch.setenv("BOXTEAM_PYTHON_BIN", configured)
+    monkeypatch.setenv("BACKYARD_PYTHON_BIN", configured)
 
     assert str(resolve_python_executable()) == configured
 
@@ -218,7 +218,7 @@ def test_workspace_backend_rounds_connection_drain_timeout_for_uvicorn(
         calls.append(command)
         return process
 
-    monkeypatch.setenv("BOXTEAM_PYTHON_BIN", "/workspace/.venv/bin/python")
+    monkeypatch.setenv("BACKYARD_PYTHON_BIN", "/workspace/.venv/bin/python")
     monkeypatch.setattr(
         "app.gateway.runtime.workspace_process._spawn_logged_process",
         fake_spawn,
@@ -260,10 +260,10 @@ def test_local_child_process_does_not_inherit_gateway_pending_contract(
         captured_environments.append(environment)
         return process
 
-    monkeypatch.setenv("BOXTEAM_PYTHON_BIN", "/workspace/.venv/bin/python")
-    monkeypatch.setenv("BOXTEAM_CONFIG_CANDIDATE_REF", "gateway-candidate")
-    monkeypatch.setenv("BOXTEAM_CONFIG_GENERATION", "gateway-generation")
-    monkeypatch.setenv("BOXTEAM_CONFIG_FENCING_TOKEN", "gateway-fence")
+    monkeypatch.setenv("BACKYARD_PYTHON_BIN", "/workspace/.venv/bin/python")
+    monkeypatch.setenv("BACKYARD_CONFIG_CANDIDATE_REF", "gateway-candidate")
+    monkeypatch.setenv("BACKYARD_CONFIG_GENERATION", "gateway-generation")
+    monkeypatch.setenv("BACKYARD_CONFIG_FENCING_TOKEN", "gateway-fence")
     monkeypatch.setattr(
         "app.gateway.runtime.workspace_process._spawn_logged_process",
         fake_spawn,
@@ -289,13 +289,13 @@ def test_local_child_process_does_not_inherit_gateway_pending_contract(
     assert all(
         key not in environment
         for key in (
-            "BOXTEAM_CONFIG_CANDIDATE_REF",
-            "BOXTEAM_CONFIG_GENERATION",
-            "BOXTEAM_CONFIG_FENCING_TOKEN",
+            "BACKYARD_CONFIG_CANDIDATE_REF",
+            "BACKYARD_CONFIG_GENERATION",
+            "BACKYARD_CONFIG_FENCING_TOKEN",
         )
     )
     assert environment["WORKSPACE_ONLY_SETTING"] == "present"
-    assert json.loads(environment["BOXTEAM_MOUNTED_WORKSPACES"]) == [mount.to_payload() for mount in mounts]
-    assert environment["BOXTEAM_BACKEND_GENERATION"] == "test-backend-generation"
+    assert json.loads(environment["BACKYARD_MOUNTED_WORKSPACES"]) == [mount.to_payload() for mount in mounts]
+    assert environment["BACKYARD_BACKEND_GENERATION"] == "test-backend-generation"
     for mount in mounts:
-        assert not (mount.workspace_root / ".boxteam").exists()
+        assert not (mount.workspace_root / ".bkyd").exists()

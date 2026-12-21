@@ -25,7 +25,7 @@ from tests.support.workspaces import (
     prepare_test_workspace,
 )
 
-PACKAGE_ID = "boxteam.developer-tools"
+PACKAGE_ID = "backyard.developer-tools"
 PLUGIN_ID = "browser"
 
 
@@ -39,7 +39,7 @@ def _json(response: httpx.Response) -> dict[str, Any]:
 
 def _enable_browser(client: httpx.Client, *, gateway_id: str, workspace_id: str, package_version: str, idempotency_key: str) -> None:
     path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id}
     document = _json(client.get(path, headers=headers))["data"]
     config = commentjson.loads(str(document["jsonc"]))
     config["settings"]["workspace"].setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{
@@ -102,21 +102,21 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
             config_path=project_root / "configs/tests/workspace/default.jsonc",
             schema_path=project_root / "configs/workspace_schema.jsonc",
         )
-        config_path = root / ".boxteam/workspace.jsonc"
+        config_path = root / ".bkyd/workspace.jsonc"
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
         config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
             "url"
         ] = f"http://127.0.0.1:{unused_tcp_port}"
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    gateway_home = context.backyard_home_for_node(request.node.nodeid)
     package_version = prepared_developer_tools_package.name
     seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     gateway = start_gateway_process(
         workspace_root=gateway_workspace,
         default_backend_url=None,
         port=unused_tcp_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir,
         extra_env={name: "browser-plugin-test-key" for name in (
             "CCTQ_API_KEY", "KILO_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENROUTER_API_KEY",
@@ -141,7 +141,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
             _enable_browser(client, gateway_id=gateway_id, workspace_id=peer_id,
                 package_version=package_version, idempotency_key="peer-browser-enable")
             peer_plugin = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=peer_id)
-            peer_headers = {"X-BoxTeam-Workspace-Id": peer_id}
+            peer_headers = {"X-Backyard-Workspace-Id": peer_id}
             peer_session = _json(client.post("/api/v1/sessions", headers=peer_headers,
                 json={"title": "Peer Browser owner"}))["data"]
             peer_resource = _json(client.post("/api/v1/resources/browsers", headers=peer_headers, json={
@@ -167,7 +167,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
             assert page.status_code == 200 and 'src="./main.js"' in page.text
             assert client.get("/api/gateway/attach/browser/config.js").status_code == 404
 
-            workspace_headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+            workspace_headers = {"X-Backyard-Workspace-Id": workspace_id}
             session = _json(client.post("/api/v1/sessions", headers=workspace_headers,
                 json={"title": "Browser plugin lifecycle"}))["data"]
             resource = _json(client.post("/api/v1/resources/browsers", headers=workspace_headers, json={
@@ -220,9 +220,9 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 )
                 service_params = {"workspace_id": workspace_id, "package_version": package_version}
                 owner_headers = {
-                    "X-BoxTeam-Workspace-Id": workspace_id,
-                    "X-BoxTeam-Target-Gateway-Id": gateway_id,
-                    "X-BoxTeam-Resource-Owner": "workspace-browser",
+                    "X-Backyard-Workspace-Id": workspace_id,
+                    "X-Backyard-Target-Gateway-Id": gateway_id,
+                    "X-Backyard-Resource-Owner": "workspace-browser",
                 }
                 locked = _json(client.patch(
                     f"{service_root}/api/browsers/{resource['resource_id']}/agent-lock",
@@ -233,16 +233,16 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 blocked = client.post(
                     f"{service_root}/api/browsers/{resource['resource_id']}/navigate",
                     params=service_params,
-                    headers={**owner_headers, "X-BoxTeam-Actor": "agent"},
+                    headers={**owner_headers, "X-Backyard-Actor": "agent"},
                     json={"type": "url", "url": "data:text/html,<title>must-stay-locked</title>"},
                 )
                 assert blocked.status_code == 423, blocked.text
                 missing_owner_control = client.post(
                     f"{service_root}/api/browsers/{resource['resource_id']}/navigate",
                     params=service_params,
-                    headers={"X-BoxTeam-Workspace-Id": workspace_id,
-                             "X-BoxTeam-Target-Gateway-Id": gateway_id,
-                             "X-BoxTeam-Actor": "user:http"},
+                    headers={"X-Backyard-Workspace-Id": workspace_id,
+                             "X-Backyard-Target-Gateway-Id": gateway_id,
+                             "X-Backyard-Actor": "user:http"},
                     json={"type": "url", "url": "data:text/html,<title>must-not-run</title>"},
                 )
                 assert missing_owner_control.status_code == 403, missing_owner_control.text
@@ -255,7 +255,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 navigated = _json(client.post(
                     f"{service_root}/api/browsers/{resource['resource_id']}/navigate",
                     params=service_params,
-                    headers={**owner_headers, "X-BoxTeam-Actor": "user:http"},
+                    headers={**owner_headers, "X-Backyard-Actor": "user:http"},
                     json={"type": "url", "url": "data:text/html,<title>artifact-read</title>"},
                 ))["data"]
                 screenshot = _json(client.post(
@@ -266,16 +266,16 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 artifact = client.get(
                     f"{service_root}/api/browsers/{resource['resource_id']}/screenshots/{screenshot_id}",
                     params=service_params,
-                    headers={"X-BoxTeam-Workspace-Id": workspace_id,
-                             "X-BoxTeam-Target-Gateway-Id": gateway_id},
+                    headers={"X-Backyard-Workspace-Id": workspace_id,
+                             "X-Backyard-Target-Gateway-Id": gateway_id},
                 )
                 assert artifact.status_code == 200, artifact.text
                 assert artifact.content.startswith(b"\x89PNG\r\n\x1a\n")
                 missing_artifact = client.get(
                     f"{service_root}/api/browsers/{resource['resource_id']}/screenshots/screenshot_missing",
                     params=service_params,
-                    headers={"X-BoxTeam-Workspace-Id": workspace_id,
-                             "X-BoxTeam-Target-Gateway-Id": gateway_id},
+                    headers={"X-Backyard-Workspace-Id": workspace_id,
+                             "X-Backyard-Target-Gateway-Id": gateway_id},
                 )
                 assert missing_artifact.status_code == 404, missing_artifact.text
                 assert navigated["browser"]["pages"][0]["title"] == "artifact-read"

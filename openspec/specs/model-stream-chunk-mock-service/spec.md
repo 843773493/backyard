@@ -76,7 +76,7 @@ Responses 并发工具场景 MUST 额外提供显式的 JSONC 配置和手写 ca
 
 - **GIVEN** Responses stream 先添加 `fc1` 和 `fc2` 两个 function call item
 - **AND** `fc1` 与 `fc2` 的 arguments delta 按交错顺序到达，且每个事件带有对应 `item_id`/`output_index`
-- **WHEN** 真实 `BoxteamOpenAIResponsesModel` 通过 LiteLLM `aresponses` 消费该 stream
+- **WHEN** 真实 `BackyardOpenAIResponsesModel` 通过 LiteLLM `aresponses` 消费该 stream
 - **THEN** 解析结果 MUST 产生两个稳定的 tool call，`fc1` 和 `fc2` 的完整 JSON 参数互不混合
 - **AND** Agent MUST 并发执行两个工具，并在下一次 Responses 请求中按各自 `call_id` 提交两个 `function_call_output`
 
@@ -107,13 +107,13 @@ replay MUST 把 cassette frame 编码成 provider wire bytes，返回给 LiteLLM
 #### Scenario: Chat replay 进入 Chat model parser
 
 - **GIVEN** Chat scenario 命中一个 interaction
-- **WHEN** `BoxteamLiteLLMChatModel` 通过 LiteLLM 发起流式请求
+- **WHEN** `BackyardLiteLLMChatModel` 通过 LiteLLM 发起流式请求
 - **THEN** LiteLLM 必须收到 Chat SSE 并产生正常 SDK/LangChain chunk，业务层可以继续生成自己的事件
 
 #### Scenario: Responses replay 进入 Responses parser
 
 - **GIVEN** Responses scenario 命中一个 interaction
-- **WHEN** `BoxteamOpenAIResponsesModel` 通过 LiteLLM `aresponses` 发起流式请求
+- **WHEN** `BackyardOpenAIResponsesModel` 通过 LiteLLM `aresponses` 发起流式请求
 - **THEN** LiteLLM 必须收到带 event 名称的 Responses SSE，并产生正常 Responses/LangChain 转换结果
 
 ### Requirement: request_reusable 必须支持并发独立回放

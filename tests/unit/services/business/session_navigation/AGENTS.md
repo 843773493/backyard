@@ -8,7 +8,7 @@
 
 ```text
 navigation_workspace/
-└── .boxteam/
+└── .bkyd/
     ├── workspace-identity.json  从只读模板复制，固定测试工作区身份
     └── sessions/                交给 PathResolver 的隔离会话物理根
 ```

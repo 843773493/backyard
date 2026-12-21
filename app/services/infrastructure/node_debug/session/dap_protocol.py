@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from types import TracebackType
 from typing import TYPE_CHECKING, Literal, Self
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.schemas.internal_v2.node_debug import (
     NodeDebugControlActionRequest,
@@ -148,7 +148,7 @@ class NodeDebugDAPSession:
                 self._delivery.offer({"event": "terminated", "body": {}}, 128)
             self._runtime.dap_subscribers.add(self._delivery)
             self._configured = True
-            return {"boxteamBreakpoints": [dap_breakpoint_state(point) for point in self._runtime.breakpoints.values()]}
+            return {"backyardBreakpoints": [dap_breakpoint_state(point) for point in self._runtime.breakpoints.values()]}
         if not self._attached:
             if command == "disconnect" and args.get("terminateDebuggee") is not True:
                 return {}
@@ -169,7 +169,7 @@ class NodeDebugDAPSession:
                     "id": frame_id, "name": frame.function_name, "line": frame.line,
                     "column": frame.column,
                 }
-                if frame.url.startswith("boxteam://"):
+                if frame.url.startswith("backyard://"):
                     # 原生调用栈从 URI 派生源码名；函数名只属于栈帧。
                     item["source"] = {"path": frame.url, "sourceReference": 0}
                 frames.append(item)
@@ -229,7 +229,7 @@ class NodeDebugDAPSession:
                 "continue": "continue", "next": "step_over", "stepIn": "step_into",
                 "stepOut": "step_out", "pause": "pause",
             }
-            generation = self._int(args, "boxteamPauseGeneration") if command != "pause" else None
+            generation = self._int(args, "backyardPauseGeneration") if command != "pause" else None
             if self._owner[0] is None:
                 await self._service._reconcile_run_sources(self._owner, self._runtime)
                 await self._service._control_run(
@@ -258,7 +258,7 @@ class NodeDebugDAPSession:
             if not isinstance(expression, str) or not expression:
                 raise ValueError("DAP evaluate 缺少 expression")
             evaluation = NodeDebugEvaluateParams(expression=expression, call_frame_id=call_frame_id)
-            generation = self._int(args, "boxteamPauseGeneration")
+            generation = self._int(args, "backyardPauseGeneration")
             if self._owner[0] is None:
                 await self._service._reconcile_run_sources(self._owner, self._runtime)
                 await self._service._control_run(
@@ -320,7 +320,7 @@ class NodeDebugDAPSession:
     def _source_breakpoints(self, args: dict[str, object]) -> tuple[str, list[NodeDebugSetBreakpointParams]]:
         source = args.get("source")
         raw_path = source.get("path") if isinstance(source, dict) else None
-        if not isinstance(raw_path, str) or not raw_path.startswith("boxteam://"):
+        if not isinstance(raw_path, str) or not raw_path.startswith("backyard://"):
             raise ValueError("DAP source.path 必须是目标 files 资源 URI")
         target, _ = self._service._file_paths.resolve(raw_path, allow_external=False)
         try:

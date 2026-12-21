@@ -55,9 +55,9 @@ def test_session_creation_journal_uses_default_monotonic_uuid7(
 ) -> None:
     uuid7, default_ids, explicit_ids = monotonic_uuid7_source()
     monkeypatch.setattr(identifier, "_resolve_uuid7", lambda: uuid7)
-    sessions_root = tmp_path / ".boxteam" / "sessions"
+    sessions_root = tmp_path / ".bkyd" / "sessions"
     store = SessionCatalogStore(
-        tmp_path / ".boxteam" / "navigation" / "session-catalog.sqlite",
+        tmp_path / ".bkyd" / "navigation" / "session-catalog.sqlite",
         sessions_root,
     )
     try:
@@ -167,8 +167,8 @@ def test_session_journal_bucket_uses_session_id_across_midnight(
 
     monkeypatch.setattr(identifier, "_resolve_uuid7", lambda: uuid7)
     store = SessionCatalogStore(
-        tmp_path / ".boxteam" / "navigation" / "session-catalog.sqlite",
-        tmp_path / ".boxteam" / "sessions",
+        tmp_path / ".bkyd" / "navigation" / "session-catalog.sqlite",
+        tmp_path / ".bkyd" / "sessions",
     )
     control_store: SessionControlStore | None = None
     try:
@@ -199,7 +199,7 @@ def test_session_journal_bucket_uses_session_id_across_midnight(
         # 可在午夜后自然分配，因为它没有独立物理日期桶。
         session_directory = (
             tmp_path
-            / ".boxteam"
+            / ".bkyd"
             / "sessions"
             / "2026"
             / "06"

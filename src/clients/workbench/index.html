@@ -10,7 +10,7 @@
 :root { color-scheme: light dark; background: Canvas; color: CanvasText; }
 html,body,#workbench{width:100%;height:100%;margin:0;overflow:hidden}
 #startup-status, #startup-error, #startup-error button {
-  font: 400 13px/20px var(--boxteam-ui-font-family, system-ui);
+  font: 400 13px/20px var(--backyard-ui-font-family, system-ui);
   letter-spacing: normal;
 }
 #startup-status {
@@ -59,10 +59,10 @@ html,body,#workbench{width:100%;height:100%;margin:0;overflow:hidden}
 #startup-error:empty,body:has(.monaco-workbench) #startup-status{display:none}
 </style>
 <script>globalThis._VSCODE_FILE_ROOT = new URL('/out/', location.href).href;</script>
-<!-- boxteam-release-identity -->
+<!-- backyard-release-identity -->
 </head>
 <body><div id="workbench"></div><div id="startup-status" role="status"></div><pre id="startup-error" role="alert"></pre>
-<!-- boxteam-startup-failure -->
+<!-- backyard-startup-failure -->
 <script type="module" src="/out/main.js"></script>
 </body>
 </html>

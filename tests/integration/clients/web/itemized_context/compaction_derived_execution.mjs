@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../../support/e2e_control/browser_client.mjs';
 
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACT_ROOT;
 assert(artifacts, '必须指定正式产物目录');
 const result = { phase: 'bootstrap', pageErrors: [], receipts: [],
   boundary: '真实 Workbench/Gateway/Backend，Provider 为原 model_stream 精确身份回放' };
@@ -20,7 +20,7 @@ try {
   page = await context.newPage();
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   page.setDefaultTimeout(15000);
-  await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
+  await page.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30000 });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   await command('workbench.action.closeAllEditors');
@@ -44,7 +44,7 @@ try {
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const owner = workspaces.active_workspace;
   assert.equal(owner.gateway_id, health.gateway_id);
-  const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
+  const headers = { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id };
   assert.equal((await api('/api/v1/workspace', { headers })).workspace_id, owner.workspace_id);
   const setAutomatic = async enabled => {
     const sourcePath = `/api/v1/workspaces/${owner.workspace_id}/config/sources/workspace_root_mutable_override`;
@@ -61,13 +61,13 @@ try {
     assert.equal(changed.edit.state, 'active', JSON.stringify(changed));
   };
   await setAutomatic(true);
-  await mkdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, { recursive: true });
-  const initialCaptures = new Set(await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS));
+  await mkdir(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS, { recursive: true });
+  const initialCaptures = new Set(await readdir(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS));
   const session = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '压缩与派生真实入口验收' }) });
   assert.equal((await api(`/api/v1/sessions/${session.session_id}/threads/${session.thread_id}/selection`, { headers })).model_plan_id, 'default');
   result.owner = { ...owner, session_id: session.session_id, thread_id: session.thread_id };
   const base = `/api/v1/sessions/${session.session_id}`, threadBase = `${base}/threads/${session.thread_id}`;
-  const surface = (target = session) => page.locator(`section.boxteam-thread[data-session-id="${target.session_id}"][data-thread-id="${target.thread_id}"]`);
+  const surface = (target = session) => page.locator(`section.backyard-thread[data-session-id="${target.session_id}"][data-thread-id="${target.thread_id}"]`);
   const compactionStatus = target => surface(target).locator('[data-status-section="compaction"]');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator(`button[data-session-id="${session.session_id}"]`)).toBeVisible({ timeout: 30000 });
@@ -85,8 +85,8 @@ try {
     const envelope = await response.json();
     assert.equal(response.status(), 200, JSON.stringify(envelope));
     assert.equal(response.headers()['x-request-id'], envelope.request_id);
-    assert.equal(response.request().headers()['x-boxteam-workspace-id'], owner.workspace_id);
-    assert.equal(response.request().headers()['x-boxteam-target-gateway-id'], owner.gateway_id);
+    assert.equal(response.request().headers()['x-backyard-workspace-id'], owner.workspace_id);
+    assert.equal(response.request().headers()['x-backyard-target-gateway-id'], owner.gateway_id);
     return envelope.data;
   };
   const done = async (accepted, text, target = session) => {
@@ -108,24 +108,24 @@ try {
     { label: 'compaction-history', text: '历史约束已记录。' },
     { label: 'compaction-current', text: '当前对话继续执行。' },
     { label: 'compaction-summary', text: '历史约束摘要：保留记录的关键规则。',
-      ...(process.env.BOXTEAM_BROWSER_CACHE_REPORTING === 'known' ? { usage: { input: 6000, output: 100 } } : {}) },
+      ...(process.env.BACKYARD_BROWSER_CACHE_REPORTING === 'known' ? { usage: { input: 6000, output: 100 } } : {}) },
     { label: 'compaction-concurrent', text: '后台准备期间的对话未被阻塞。',
-      ...(process.env.BOXTEAM_BROWSER_CACHE_REPORTING === 'known' ? {
+      ...(process.env.BACKYARD_BROWSER_CACHE_REPORTING === 'known' ? {
         usage: { input: 28000, output: 40, inputDetails: { cached_tokens: 24000, cache_creation_tokens: 1000 } },
       } : {}) },
     { label: 'compaction-applied', text: '已使用完整历史摘要继续。',
-      ...(process.env.BOXTEAM_BROWSER_CACHE_REPORTING === 'known' ? {
+      ...(process.env.BACKYARD_BROWSER_CACHE_REPORTING === 'known' ? {
         usage: { input: 3000, output: 40, inputDetails: { cached_tokens: 600, cache_creation_tokens: 2000 } },
       } : {}) },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   await testControl({ action: 'arm', operation_id: planned[2], phase: 'model.response_ready' }); gates.add(planned[2]);
   result.phase = 'history-from-real-composer';
   // 给当前工具与初始上下文留足余量，第二轮再按实际请求估算进入后台准备阈值。
   await done(await send('历史事实与约束：' + 'HISTORICAL_RULE_'.repeat(2300)), '历史约束已记录。');
   const initialForkSource = await api(`${base}/fork-source-point`, { headers });
   // 用原预算估算器决定第二轮输入长度，模型容量从后端实际配置取得。
-  const capture = JSON.parse(await readFile(join(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, `${planned[0]}.json`), 'utf8'));
-  const config = JSON.parse(await readFile(process.env.BOXTEAM_BROWSER_CONFIG_PATH, 'utf8'));
+  const capture = JSON.parse(await readFile(join(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS, `${planned[0]}.json`), 'utf8'));
+  const config = JSON.parse(await readFile(process.env.BACKYARD_BROWSER_CONFIG_PATH, 'utf8'));
   const capacity = config.profiles['provider.primary'].settings.model_options.api_mode.model_info.max_input_tokens;
   const projected = { ...capture.request, messages: [...capture.request.messages,
     { role: 'assistant', content: [{ type: 'text', text: '历史约束已记录。' }] }, { role: 'user', content: '现在处理新的独立目标。' }] };
@@ -171,8 +171,8 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   const state = await information();
   assert.equal(state.candidate.status, 'applied', JSON.stringify(state));
   result.compaction.ready = ready; result.compaction.applied = state; result.compaction.summaryCalls = 1;
-  const beforeAdoption = JSON.parse(await readFile(join(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, `${planned[3]}.json`), 'utf8')).request;
-  const afterAdoption = JSON.parse(await readFile(join(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, `${planned[4]}.json`), 'utf8')).request;
+  const beforeAdoption = JSON.parse(await readFile(join(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS, `${planned[3]}.json`), 'utf8')).request;
+  const afterAdoption = JSON.parse(await readFile(join(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS, `${planned[4]}.json`), 'utf8')).request;
   assert(JSON.stringify(beforeAdoption).includes('HISTORICAL_RULE_'));
   assert(!JSON.stringify(afterAdoption).includes('HISTORICAL_RULE_'));
   assert(JSON.stringify(afterAdoption).includes('历史约束摘要：保留记录的关键规则。'));
@@ -180,7 +180,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
     assert.equal(JSON.stringify(afterAdoption).split(text).length - 1, 1, text);
   }
   result.compaction.adoptionRequests = { before: planned[3], after: planned[4] };
-  const compactionCaptures = (await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json') && !initialCaptures.has(name));
+  const compactionCaptures = (await readdir(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json') && !initialCaptures.has(name));
   assert.deepEqual(compactionCaptures.sort(), planned.map(id => `${id}.json`).sort());
   await page.screenshot({ path: join(artifacts, '02-summary-applied.png') });
 
@@ -189,7 +189,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   const mainCalls = await planChatCalls(session.session_id, session.thread_id, [
     { label: 'derived-main', text: 'DERIVED_PRIVATE_RESULT_MAIN' },
     { label: 'derived-cancelled', text: 'DERIVED_PRIVATE_RESULT_LATE' },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   const submission = { session_id: session.session_id, thread_id: session.thread_id,
     idempotency_key: 'gateway-derived-main', instruction: '仅分析冻结历史，返回独立结果。', timeout_seconds: 90,
     max_model_calls: 1, allowed_tool_ids: [] };
@@ -222,7 +222,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
     await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: {
       ...reference, item_id: receipt.source_last_ref.item_id, content_hash: receipt.source_last_ref.content_hash,
     } }) }, 404);
-    await api(path, { method: 'POST', headers: { ...headers, 'X-BoxTeam-Workspace-Id': crypto.randomUUID() },
+    await api(path, { method: 'POST', headers: { ...headers, 'X-Backyard-Workspace-Id': crypto.randomUUID() },
       body: JSON.stringify({ operation: 'content', content_ref: reference }) }, 404);
     return content;
   };
@@ -242,9 +242,9 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   assert(!JSON.stringify(await api(`${base}/threads/${fork.thread_id}/history`, { method: 'POST', headers,
     body: JSON.stringify({ direction: 'tail' }) })).includes('DERIVED_PRIVATE_RESULT'));
   await api(query(completed.task_id, fork.thread_id), { headers }, 409);
-  await api(query(completed.task_id), { headers: { ...headers, 'X-BoxTeam-Workspace-Id': crypto.randomUUID() } }, 404);
+  await api(query(completed.task_id), { headers: { ...headers, 'X-Backyard-Workspace-Id': crypto.randomUUID() } }, 404);
   await planChatCalls(session.session_id, fork.thread_id, [{ label: 'derived-child', text: 'DERIVED_PRIVATE_RESULT_CHILD' }],
-    'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   const child = await api('/api/v1/derived-executions', { method: 'POST', headers, body: JSON.stringify({
     ...submission, thread_id: fork.thread_id, idempotency_key: 'gateway-derived-child',
   }) });
@@ -280,7 +280,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   await page.screenshot({ path: join(artifacts, '03-derived-isolated.png') });
 
   result.phase = 'capacity-failure-visible-in-real-turn';
-  const beforeCapacityFailure = (await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json')).sort();
+  const beforeCapacityFailure = (await readdir(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json')).sort();
   const failed = await send('必须完整保留的超窗输入：' + 'L'.repeat(Math.ceil(capacity * 4.1)));
   let failedJob;
   await expect.poll(async () => {
@@ -304,7 +304,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   for (const tokens of estimate.slice(1)) {
     await expect(capacityNotice.locator('dd').filter({ hasText: Number(tokens).toLocaleString('zh-CN') })).toHaveCount(1);
   }
-  assert.deepEqual((await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json')).sort(), beforeCapacityFailure);
+  assert.deepEqual((await readdir(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS)).filter(name => name.endsWith('.json')).sort(), beforeCapacityFailure);
   result.compaction.capacityFailure = failedJob;
   await page.screenshot({ path: join(artifacts, '04-capacity-error-visible.png') });
 
@@ -318,7 +318,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   const foregroundCalls = await planChatCalls(ordinary.session_id, ordinary.thread_id, [
     { label: 'foreground-after-summary', text: '等待摘要完成后继续主执行。' },
     { label: 'foreground-summary', text: '前台完整历史摘要。' },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   // 主执行先预留 model_call_id，压缩内部调用后分配；按真实身份阻塞摘要。
   await testControl({ action: 'arm', operation_id: foregroundCalls[1], phase: 'model.response_ready' }); gates.add(foregroundCalls[1]);
   await expect(page.locator(`button[data-session-id="${ordinary.session_id}"]`)).toBeVisible({ timeout: 30000 });
@@ -328,14 +328,14 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   await testControl({ action: 'acknowledged', operation_id: foregroundCalls[1], phase: 'model.response_ready' });
   await expect(compactionStatus(ordinary)).toHaveCount(0);
   assert.equal((await api(`/api/v1/jobs/${blocked.job_id}`, { headers })).status, 'running');
-  assert(!(await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).includes(`${foregroundCalls[0]}.json`));
+  assert(!(await readdir(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS)).includes(`${foregroundCalls[0]}.json`));
   await testControl({ action: 'release', operation_id: foregroundCalls[1], phase: 'model.response_ready' }); gates.delete(foregroundCalls[1]);
   await done(blocked, '等待摘要完成后继续主执行。', ordinary);
   await expect(compactionStatus(ordinary)).toHaveCount(0);
   result.compaction.foregroundWithoutCandidate = { owner: ordinary, blocked, calls: foregroundCalls };
   const [deleteCall] = await planChatCalls(ordinary.session_id, ordinary.thread_id,
     [{ label: 'derived-delete', text: 'DERIVED_PRIVATE_RESULT_AFTER_DELETE' }],
-    'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   await testControl({ action: 'arm', operation_id: deleteCall, phase: 'model.response_ready' }); gates.add(deleteCall);
   const deletingTask = await api('/api/v1/derived-executions', { method: 'POST', headers, body: JSON.stringify({
     ...submission, session_id: ordinary.session_id, thread_id: ordinary.thread_id, idempotency_key: 'gateway-derived-delete',
@@ -368,13 +368,13 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
     { label: 'manual-current', text: '保持当前独立目标。' },
     { label: 'manual-summary', text: '手动摘要保留最初事实。' },
     { label: 'manual-applied', text: '下一正常请求已采用手动摘要。' },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   await expect(page.locator(`button[data-session-id="${manual.session_id}"]`)).toBeVisible({ timeout: 30000 });
   await page.locator(`button[data-session-id="${manual.session_id}"]`).click();
   await expect(surface(manual)).toBeVisible({ timeout: 30000 });
   await done(await send('最初事实：' + 'MANUAL_OLD_FACT_'.repeat(256), manual), '手动压缩的旧事实已记录。', manual);
   await done(await send('现在保持一个很小的当前目标。', manual), '保持当前独立目标。', manual);
-  const manualCapture = JSON.parse(await readFile(join(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, `${manualCalls[1]}.json`), 'utf8'));
+  const manualCapture = JSON.parse(await readFile(join(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS, `${manualCalls[1]}.json`), 'utf8'));
   const manualTokens = Number(execFileSync('uv', ['run', 'python', '-c',
     'import json,sys; from app.agents.providers.request_budget import estimate_wire_input; print(estimate_wire_input(json.load(sys.stdin)).known_tokens)'],
   { input: JSON.stringify(manualCapture.request), encoding: 'utf8' }).trim());
@@ -397,7 +397,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   assert.equal(requestedManual.thread_id, manual.thread_id);
   await testControl({ action: 'acknowledged', operation_id: manualCalls[2], phase: 'model.response_ready' });
   await expect(compactionStatus(manual)).toHaveCount(0);
-  assert(!(await readdir(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS)).includes(`${manualCalls[3]}.json`));
+  assert(!(await readdir(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS)).includes(`${manualCalls[3]}.json`));
   await testControl({ action: 'release', operation_id: manualCalls[2], phase: 'model.response_ready' }); gates.delete(manualCalls[2]);
   await expect.poll(async () => {
     const status = await information(manual);
@@ -413,7 +413,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   assert.equal(manualApplied.automatic, false);
   assert.equal(manualApplied.candidate.status, 'applied', JSON.stringify(manualApplied));
   assert.equal(manualApplied.candidate.task_id, requestedManual.task_id);
-  const manualRequest = JSON.parse(await readFile(join(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, `${manualCalls[3]}.json`), 'utf8')).request;
+  const manualRequest = JSON.parse(await readFile(join(process.env.BACKYARD_BROWSER_MODEL_ARTIFACTS, `${manualCalls[3]}.json`), 'utf8')).request;
   assert(JSON.stringify(manualRequest).includes('手动摘要保留最初事实。'));
   assert(!JSON.stringify(manualRequest).includes('MANUAL_OLD_FACT_'));
   result.compaction.manual = { owner: manual, tokens: manualTokens, requested: requestedManual,
@@ -427,7 +427,7 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
 } finally {
   for (const id of gates) await testControl({ action: 'release', operation_id: id, phase: 'model.response_ready' });
   if (context) await context.tracing.stop({ path: join(artifacts, 'browser-trace.zip') });
-  await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2) + '\n');
+  await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2) + '\n');
   if (context) await context.close();
   if (browser) await browser.close();
 }

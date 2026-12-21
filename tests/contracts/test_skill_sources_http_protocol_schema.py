@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from boxteam.gateway.v2 import (
+from backyard.gateway.v2 import (
     skill_sources_pb2 as gateway_skill_sources_pb2,
 )
-from boxteam.workspace.v2 import skill_sources_pb2
+from backyard.workspace.v2 import skill_sources_pb2
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 from pydantic.json_schema import JsonSchemaValue
 

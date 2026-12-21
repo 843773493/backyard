@@ -103,7 +103,7 @@ def factory_resolver(
         node_id=request.node.nodeid,
         template_items=(),
     )
-    sessions_root = workspace_root / ".boxteam" / "sessions"
+    sessions_root = workspace_root / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     assert isinstance(resolver, SessionCatalogPathResolver)
     from app.core.workspace_identity import load_or_create_workspace_id

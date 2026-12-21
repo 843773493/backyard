@@ -104,7 +104,7 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
             </p>)}</dd></div>
           </> : null}
         </dl>
-        {!workspace ? <p className="workspace-dialog-error bt-error-notice" role="alert">{t("gateway.workspaceDetails.unavailable")}</p> : null}
+        {!workspace ? <p className="workspace-dialog-error bkyd-error-notice" role="alert">{t("gateway.workspaceDetails.unavailable")}</p> : null}
         <details className="workspace-details-help">
           <summary>{t("gateway.workspaceDetails.help")}</summary>
           <p>{t("gateway.workspaceDetails.rootBinding")}</p>

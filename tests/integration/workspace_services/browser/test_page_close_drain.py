@@ -32,7 +32,7 @@ async def test_close_waits_for_native_page_close_replacement_and_its_failure_rec
         installed = await client.perform(target, "run", {"code": (
             "const { pathToFileURL } = await import('node:url');"
             "const { join } = await import('node:path');"
-            "const { BrowserPointerController } = await import(pathToFileURL(join(process.env.BOXTEAM_PROJECT_ROOT,"
+            "const { BrowserPointerController } = await import(pathToFileURL(join(process.env.BACKYARD_PROJECT_ROOT,"
             " 'plugins/developer-tools/src/browser/server/operations/browserInput.js')));"
             "const entered = Promise.withResolvers(), resume = Promise.withResolvers();"
             f"const state = globalThis[{key}] = {{ page, entered, resume, settled: false }};"
@@ -54,7 +54,7 @@ async def test_close_waits_for_native_page_close_replacement_and_its_failure_rec
         pending = await client.get_resource(target)
         assert pending["status"] == "running" and pending["reconciliation_status"] == "unknown"
         assert pending["pages"] == [] and pending["transport_owner_revision"] == 1
-        record_path = root / ".boxteam/browser-manager/browsers.json"
+        record_path = root / ".bkyd/browser-manager/browsers.json"
         rows = json.loads(record_path.read_text())["browsers"]
         saved_unknown, = [row for row in rows if row["browser_id"] == target]
         assert saved_unknown["status"] == "running" and saved_unknown["reconciliation_status"] == "unknown"

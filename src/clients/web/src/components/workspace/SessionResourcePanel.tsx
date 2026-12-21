@@ -71,14 +71,14 @@ export default function SessionResourcePanel({
       className={`thread-resource-panel${visible ? "" : " preserve-mounted-hidden"}`}
       hidden={!visible}
       style={{ flexBasis: 0, flexGrow: flexRatio }}
-      data-bt-surface="workspace"
+      data-bkyd-surface="workspace"
     >
       <div
         className={`thread-resource-view-body thread-resource-files-body${
           tab === "files" ? "" : " preserve-mounted-hidden"
         }`}
         hidden={tab !== "files"}
-        data-bt-surface="layout"
+        data-bkyd-surface="layout"
       >
           <div className="thread-resource-files-toolbar" aria-label={t("workspace.auxiliary.fileActions")}>
             <button
@@ -127,7 +127,7 @@ export default function SessionResourcePanel({
         }`}
         hidden={tab !== "connections"}
         data-extension-region={extensionWindow ? "workspace" : undefined}
-        data-bt-surface="layout"
+        data-bkyd-surface="layout"
       >
         {runtimePreview}
         {resourcePanel}
@@ -135,20 +135,20 @@ export default function SessionResourcePanel({
       <div
         className={`thread-resource-view-body thread-resource-threads-body${tab === "threads" ? "" : " preserve-mounted-hidden"}`}
         hidden={tab !== "threads"}
-        data-bt-surface="layout"
+        data-bkyd-surface="layout"
         role="tabpanel"
         aria-label={t("workspace.editor.threads")}
       >
         {threadPanel}
       </div>
-      {tab === "teams" && <div className="thread-resource-view-body thread-resource-teams-body" data-bt-surface="layout"
+      {tab === "teams" && <div className="thread-resource-view-body thread-resource-teams-body" data-bkyd-surface="layout"
         role="tabpanel" aria-label={t("teams.title")}>
         {teamPanel}
       </div>}
       <div
         className={`thread-resource-view-body thread-resource-tasks-body${tab === "tasks" ? "" : " preserve-mounted-hidden"}`}
         hidden={tab !== "tasks"}
-        data-bt-surface="layout"
+        data-bkyd-surface="layout"
         role="tabpanel"
         aria-label={t("workspace.auxiliary.tasks")}
       >
@@ -157,7 +157,7 @@ export default function SessionResourcePanel({
       <div
         className={`thread-resource-view-body thread-resource-debug-body${tab === "debug" ? "" : " preserve-mounted-hidden"}`}
         hidden={tab !== "debug"}
-        data-bt-surface="layout"
+        data-bkyd-surface="layout"
       >
         {debugPanel}
       </div>

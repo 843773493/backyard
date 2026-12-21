@@ -421,7 +421,7 @@ async def test_user_interrupt_injects_system_reminder_before_task_cancel(
             "SELECT projection_manifest_json FROM item_catalog WHERE item_id = ?",
             (reminder["item_id"],),
         ).fetchone()[0]
-    metadata = json.loads(metadata_json)["extensions"]["boxteam.checkpoint.annotations"]["value"]
+    metadata = json.loads(metadata_json)["extensions"]["backyard.checkpoint.annotations"]["value"]
     assert metadata["source"] == "user_interrupt"
     assert metadata["user_initiated"] is True
     assert metadata["phase"] == phase

@@ -522,7 +522,7 @@ class WorkspaceGit:
                 raise GitComparisonChanged("目标工作区 Git 网络操作过多，请等待已有操作实际结束")
             self._network_runs.pop(completed)
         operation_id = uuid4().hex
-        temporary = TemporaryDirectory(prefix="boxteam-git-")
+        temporary = TemporaryDirectory(prefix="backyard-git-")
         cancel_file = Path(temporary.name) / "stop"
 
         async def run() -> WorkspaceGitNetworkDTO:
@@ -597,7 +597,7 @@ class WorkspaceGit:
                                 if selection.remotes and active_configs:
                                     flags = fetch_arguments(all_remotes=any(config.mode == "all" for config in active_configs),
                                                             prune=any(config.prune for config in active_configs))
-                                    with TemporaryDirectory(prefix="boxteam-git-") as temporary:
+                                    with TemporaryDirectory(prefix="backyard-git-") as temporary:
                                         try:
                                             await run_git_network_phase(repo.root, "fetch", *flags, cancel_file=Path(temporary) / "stop")
                                         finally:

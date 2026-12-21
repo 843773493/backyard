@@ -60,7 +60,7 @@ async def test_hot_policy_keeps_running_turn_frozen_and_applies_to_next_turn(
         assert versions[0].strip() in json.dumps(case.request(first_call)["messages"], ensure_ascii=False)
 
         # 真实文件来源交给原配置owner解析、校验、发布；不写activation或执行状态。
-        path = case.workspace / ".boxteam/workspace.jsonc"
+        path = case.workspace / ".bkyd/workspace.jsonc"
         payload = read_jsonc_object(path)
         context_config = payload.setdefault("context", {})
         assert isinstance(context_config, dict)
@@ -112,11 +112,11 @@ async def test_hot_policy_keeps_running_turn_frozen_and_applies_to_next_turn(
     # 当前来源再变化也不得污染冷读的旧请求和策略。
     agents.write_text(versions[2], encoding="utf-8")
     node = saver._storage.storage.root(session, thread_id=thread)
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     audit = audit_sealed_requests(node / "index.sqlite",
         (resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"), captures)
     frozen = []
-    with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as cold:
         by_call = {row.model_call_id: row for row in read_retained_request_snapshots(cold._storage, session, thread)}
         assert set(by_call) == set(calls)
         assert canonical_json_bytes(by_call[first_call].to_dict()) == first_bytes

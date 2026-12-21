@@ -48,7 +48,7 @@ export async function notificationFailureContract() {
     const item = service.model.notifications[0];
     const visible = { count: service.model.notifications.length, message: item.message.raw,
       actions: item.actions.secondary.map(action => action.id) };
-    await item.actions.secondary.find(action => action.id === 'boxteam.notification.copyDiagnostic').run();
+    await item.actions.secondary.find(action => action.id === 'backyard.notification.copyDiagnostic').run();
     const copied = await navigator.clipboard.readText();
     service.error(new ReportedAggregateError([reported, cause], '整体已展示'));
     const afterAggregate = service.model.notifications.length;
@@ -63,9 +63,9 @@ export async function notificationFailureContract() {
 export async function configurationSaveFailureContract() {
   const storage = new InMemoryStorageService(), logs = [], closes = [];
   const service = new NotificationService(storage, { error: message => logs.push(message) });
-  const resource = URI.parse('boxteam-config-source://original-gateway/workspace/original-workspace/source.jsonc');
+  const resource = URI.parse('backyard-config-source://original-gateway/workspace/original-workspace/source.jsonc');
   const http = new HttpRequestError(422, 'Unprocessable Content', { message: '原配置字段拒绝',
-    details: { source_uri: 'boxteam://workspace/original/resources/config/source', issues: [{ path: ['field'], message: '必须是字符串', path_exact: true }] } },
+    details: { source_uri: 'backyard://workspace/original/resources/config/source', issues: [{ path: ['field'], message: '必须是字符串', path_exact: true }] } },
     '/api/v1/config/sources/source/preflight', 'original-source-request');
   const source = new Error('配置修改失败，草稿已保留。原配置字段拒绝', { cause: http });
   const provider = { capabilities: 2, writeFile: async () => { throw source; } };
@@ -89,7 +89,7 @@ export async function configurationSaveFailureContract() {
     const item = service.model.notifications[0];
     const visible = { count: service.model.notifications.length, message: item.message.raw,
       actions: item.actions.primary.map(action => action.id) };
-    await item.actions.secondary.find(action => action.id === 'boxteam.notification.copyDiagnostic').run();
+    await item.actions.secondary.find(action => action.id === 'backyard.notification.copyDiagnostic').run();
     return { visible, copied: await navigator.clipboard.readText(), logs, closes, causePreserved: failure.cause === source,
       originalOptions: failure.options === options, result: failure.fileOperationResult, expectedResult: FileOperationResult.FILE_OTHER_ERROR };
   } finally { service.dispose(); storage.dispose(); }
@@ -154,11 +154,11 @@ export async function threadViewStateContract() {
   const first = { reading_anchor: null, follow_latest: true }, second = { reading_anchor: null, follow_latest: false };
   const open = (target, input, options, newInGroup = false) => target.setInput(input, options, { newInGroup }, CancellationToken.None);
   try {
-    await open(pane, inputs[0], { boxteamViewport: first });
+    await open(pane, inputs[0], { backyardViewport: first });
     pane.clearInput();
     await open(pane, inputs[0]);
     const switchedBack = pane.getViewState().threadLocation;
-    await open(other, inputs[1], { boxteamViewport: second }); other.clearInput();
+    await open(other, inputs[1], { backyardViewport: second }); other.clearInput();
     await open(other, inputs[1]);
     const separateGroup = other.getViewState().threadLocation;
     pane.clearInput(); inputs[0].dispose();
@@ -174,7 +174,7 @@ export async function threadViewStateContract() {
     await open(pane, inputs[2], undefined, true);
     const newWithRestoreDisabled = pane.getViewState().threadLocation;
     pane.clearInput();
-    await open(pane, inputs[2], { viewState: { threadLocation: { kind: 'viewport', position: second } }, boxteamViewport: first });
+    await open(pane, inputs[2], { viewState: { threadLocation: { kind: 'viewport', position: second } }, backyardViewport: first });
     return { switchedBack, separateGroup, reopened, partialOptions, newWithRestoreDisabled: newWithRestoreDisabled ?? null,
       existingWithRestoreDisabled, explicit: pane.getViewState().threadLocation, reasons };
   } finally {
@@ -258,7 +258,7 @@ export async function outlineContract(accept) {
 }
 
 const owner = { gatewayId: 'gateway-a', workspaceId: 'workspace-a' };
-const root = 'boxteam://workspace/workspace-a/resources/files/root';
+const root = 'backyard://workspace/workspace-a/resources/files/root';
 const uri = name => workspaceFileUri(owner, root + '/' + name, root);
 
 /** 仅替原 Picker 事件和宿主服务；实际 Provider、取消及接受逻辑均来自生产源码。 */
@@ -348,8 +348,8 @@ export async function quickNavigateContract() {
   const thread = new ThreadInput({ ...owner, workspaceKey: '', sessionId: 'session-a', threadId: 'thread-a', title: 'needle Thread' });
   const first = { resource: uri('needle-recent.txt'), label: 'needle recent' };
   const history = [first, { resource: workspaceFileUri({ ...owner, workspaceId: 'workspace-b' },
-    'boxteam://workspace/workspace-b/resources/files/root/needle-foreign.txt',
-    'boxteam://workspace/workspace-b/resources/files/root'), label: 'needle foreign' }, thread,
+    'backyard://workspace/workspace-b/resources/files/root/needle-foreign.txt',
+    'backyard://workspace/workspace-b/resources/files/root'), label: 'needle foreign' }, thread,
     { ...first }, { resource: uri('needle-hidden.txt'), label: 'needle hidden' }];
   let f;
   try {

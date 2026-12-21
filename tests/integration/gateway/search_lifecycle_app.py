@@ -165,7 +165,7 @@ class LifecycleControl:
             sequence += 1
 
 
-_control = LifecycleControl(Path(os.environ["BOXTEAM_SEARCH_LIFECYCLE_CONTROL"]))
+_control = LifecycleControl(Path(os.environ["BACKYARD_SEARCH_LIFECYCLE_CONTROL"]))
 
 
 class ObservedSessionService(SessionService):

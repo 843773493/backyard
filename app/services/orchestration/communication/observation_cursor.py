@@ -24,7 +24,7 @@ from app.services.business.communication.addresses import GlobalThreadAddress
 def _cursor_key(root_key: bytes, generation: bytes) -> bytes:
     return HKDF(
         algorithm=hashes.SHA256(), length=32, salt=generation,
-        info=b"boxteam-observation-cursor-v2",
+        info=b"backyard-observation-cursor-v2",
     ).derive(root_key)
 
 

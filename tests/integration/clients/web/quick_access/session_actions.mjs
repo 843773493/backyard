@@ -8,7 +8,7 @@ const required = name => {
   if (!process.env[name]) throw new Error(`会话管理验收缺少 ${name}`);
   return process.env[name];
 };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_session_actions.py');
 const result = { phase: 'prepare', pageErrors: [], writes: [], reads: [], receipts: [], forbiddenWrites: [],
   boundary: '真实Gateway／Backend、正式Workbench和原React对话框／目录outbox；产品API创建会话；无模型调用、响应替身或历史预写' };
@@ -27,14 +27,14 @@ try {
     if (/\/sessions\//.test(path)) result.reads.push(entry);
     if (request.method() !== 'GET' && (/\/(messages|jobs)(\/|$)/.test(path) || /\/api\/gateway\/workspaces\/[^/]+\/(activate|reconnect|runtime\/)/.test(path))) result.forbiddenWrites.push(entry);
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = async (path, owner, body) => {
     const receipt = await page.evaluate(async ({ path, owner, body }) => {
       const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
       const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
         body: body === undefined ? undefined : JSON.stringify(body), headers: { 'X-Local-Token': credential.data.token,
-          'Content-Type': 'application/json', ...(owner ? { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) } });
+          'Content-Type': 'application/json', ...(owner ? { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}) } });
       return { status: response.status, header: response.headers.get('X-Request-ID'), body: await response.json() };
     }, { path, owner, body });
     expect(receipt.body.request_id).toBe(receipt.header);
@@ -52,8 +52,8 @@ try {
   for (const title of ['Quick Session Alpha', 'Quick Session Beta']) sessions.push(await data('/api/v1/sessions', owner, { title }));
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const thread = await data(`/api/v1/sessions/${sessions[0].session_id}/main-thread`, owner);
-  await command('_workbench.open', `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${sessions[0].session_id}/threads/${thread.thread_id}`);
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${sessions[0].session_id}"] textarea[data-testid="composer-input"]`).filter({ visible: true })).toBeEnabled({ timeout: 30_000 });
+  await command('_workbench.open', `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${sessions[0].session_id}/threads/${thread.thread_id}`);
+  await expect(page.locator(`section.backyard-thread[data-session-id="${sessions[0].session_id}"] textarea[data-testid="composer-input"]`).filter({ visible: true })).toBeEnabled({ timeout: 30_000 });
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   const session = index => data(`/api/v1/sessions/${sessions[index].session_id}`, owner);
   const search = async title => {
@@ -91,7 +91,7 @@ try {
   await command('workbench.action.closeAllEditors');
   // 命令等待原对话框结算；只观察 Promise，不在页面内替产品确认或执行写入。
   await page.evaluate(() => { globalThis.sessionActionDone = false; globalThis.sessionActionFailure = undefined;
-    void globalThis.workbench.commands.executeCommand('boxteam.session.rename').then(() => { globalThis.sessionActionDone = true; }, cause => { globalThis.sessionActionFailure = String(cause); }); });
+    void globalThis.workbench.commands.executeCommand('backyard.session.rename').then(() => { globalThis.sessionActionDone = true; }, cause => { globalThis.sessionActionFailure = String(cause); }); });
   await expect(input).toBeVisible(); await input.fill('session Quick Session Alpha');
   const selecting = quick.locator('.monaco-list-row').filter({ hasText: 'Quick Session Alpha' }).filter({ hasText: sessions[0].session_id });
   await expect(selecting).toBeVisible(); expect(await selecting.locator('.quick-input-list-entry-action-bar .action-item').count()).toBe(0);

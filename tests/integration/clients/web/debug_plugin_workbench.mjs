@@ -18,7 +18,7 @@ async function showModuleVariables(page) {
   await expect(page.locator('.debug-variables')).toContainText('state');
 }
 
-const input = JSON.parse(process.env.BOXTEAM_DEBUG_UI_INPUT);
+const input = JSON.parse(process.env.BACKYARD_DEBUG_UI_INPUT);
 const result = { phase: 'initialization', pageErrors: [], dap: [] };
 const errors = [];
 let browser, page;
@@ -74,8 +74,8 @@ try {
   const api = async (path, options = {}, owner) => page.evaluate(async ({ path, options, owner }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { ...options, headers: { 'X-Local-Token': credential.data.token,
-      'Content-Type': 'application/json', ...(owner ? { 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId,
-        'X-BoxTeam-Workspace-Id': owner.workspaceId } : {}) }, body: options.body && JSON.stringify(options.body) });
+      'Content-Type': 'application/json', ...(owner ? { 'X-Backyard-Target-Gateway-Id': owner.gatewayId,
+        'X-Backyard-Workspace-Id': owner.workspaceId } : {}) }, body: options.body && JSON.stringify(options.body) });
     const value = await response.json();
     if (!response.ok || value.code !== 0 || value.request_id !== response.headers.get('X-Request-ID')) {
       throw new Error(`${path}: ${response.status} ${JSON.stringify(value)}`);
@@ -98,9 +98,9 @@ try {
     const workspace = document.settings.workspace;
     const runtime = (workspace.plugins ??= {}).runtime ??= {};
     runtime.entries = (runtime.entries ?? []).filter(entry =>
-      entry.package_id !== 'boxteam.developer-tools' || entry.plugin_id !== 'debugging');
+      entry.package_id !== 'backyard.developer-tools' || entry.plugin_id !== 'debugging');
     if (version !== null) runtime.entries.push({
-      package_id: 'boxteam.developer-tools', package_version: version, plugin_id: 'debugging', enabled: true,
+      package_id: 'backyard.developer-tools', package_version: version, plugin_id: 'debugging', enabled: true,
     });
     const saved = await api(path, { method: 'PUT', body: { gateway_id: target.gatewayId, workspace_id: target.workspaceId,
       source_key: 'workspace_root_mutable_override', jsonc: JSON.stringify(document), base_file_digest: source.file_digest,
@@ -177,15 +177,15 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await sessionRow(owner).dblclick();
   const groups = page.locator('.editor-group-container');
-  const threadPane = groups.first().locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const threadPane = groups.first().locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(threadPane.getByTestId('composer-input')).toBeVisible();
   await threadPane.getByTestId('composer-input').click();
   await command('workbench.action.splitEditorRight');
   await expect(groups).toHaveCount(2);
   await command('workbench.action.focusSecondEditorGroup');
   await expect(groups.nth(1)).toHaveClass(/\bactive\b/);
-  await command('_workbench.open', `boxteam-thread://${otherOwner.gatewayId}/${otherOwner.workspaceId}/${otherOwner.sessionId}/${otherOwner.threadId}`, [undefined, { pinned: true }]);
-  const otherPane = groups.nth(1).locator(`section.boxteam-thread[data-session-id="${otherOwner.sessionId}"][data-thread-id="${otherOwner.threadId}"]`);
+  await command('_workbench.open', `backyard-thread://${otherOwner.gatewayId}/${otherOwner.workspaceId}/${otherOwner.sessionId}/${otherOwner.threadId}`, [undefined, { pinned: true }]);
+  const otherPane = groups.nth(1).locator(`section.backyard-thread[data-session-id="${otherOwner.sessionId}"][data-thread-id="${otherOwner.threadId}"]`);
   await expect(threadPane.getByTestId('composer-input')).toBeVisible();
   await expect(otherPane.getByTestId('composer-input')).toBeVisible();
   await threadPane.getByTestId('composer-input').click();
@@ -205,9 +205,9 @@ try {
   assert.equal((await configFor()).breakpoints.length, 0);
   assert.equal(mutations.length, 0, '未选择配置时 F9 不发送写请求');
   const pane = workspaceDebugPane(page);
-  await command('boxteam.debug.workspace', openScope(owner, 'Debug UI shared run'));
+  await command('backyard.debug.workspace', openScope(owner, 'Debug UI shared run'));
   await pane.menu('UI shared Node', '选中以编辑断点');
-  await expect(page.locator('[id="boxteam.status.debugBreakpoints"] a')).toHaveAccessibleName(
+  await expect(page.locator('[id="backyard.status.debugBreakpoints"] a')).toHaveAccessibleName(
     /^断点：UI shared Node · 工作区调试配置 · .+。修改作用于此配置，不跟随调试会话焦点。$/);
   const patchReply = page.waitForResponse(response => response.request().method() === 'PATCH'
     && new URL(response.url()).pathname.endsWith('/breakpoints'));
@@ -238,7 +238,7 @@ try {
   const staleEntered = new Promise(resolve => { enterStaleStart = resolve; });
   const delayStaleStart = async route => { enterStaleStart(); await staleBarrier; await route.continue(); };
   await page.route(isTemporaryStart, delayStaleStart);
-  const staleLaunching = command('boxteam.debug.start').then(value => ({ value }), error => ({ error: String(error) }));
+  const staleLaunching = command('backyard.debug.start').then(value => ({ value }), error => ({ error: String(error) }));
   try {
     await promptForScript();
     await Promise.race([staleEntered, staleLaunching.then(() => { throw new Error('旧声明没有发出冻结的启动请求'); })]);
@@ -286,7 +286,7 @@ try {
   const startAndAttach = async (target, title, breakpoints) => {
     const ownerArgs = { session_id: target.sessionId, thread_id: target.threadId };
     const run = await api(temporaryStart, { method: 'POST', body: { ...ownerArgs, path: 'debug-ui.mjs', breakpoints } }, target);
-    await command('boxteam.debug.attach', openScope(target, title), run.run_id);
+    await command('backyard.debug.attach', openScope(target, title), run.run_id);
     return run;
   };
   await otherPane.getByTestId('composer-input').click();
@@ -303,7 +303,7 @@ try {
   await expect(page.locator('.debug-call-stack')).toBeVisible();
   await expect.poll(() => result.dap.some(item => item.direction === 'in' && item.value.command === 'stackTrace' && item.value.success)).toBe(true);
   const stack = result.dap.findLast(item => item.direction === 'in' && item.value.command === 'stackTrace').value.body.stackFrames;
-  assert(stack[0].source.path.startsWith('boxteam://'));
+  assert(stack[0].source.path.startsWith('backyard://'));
   result.phase = 'fresh-workbench-attach';
   const fresh = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   const attachTraffic = { requests: [], frames: [] };
@@ -370,7 +370,7 @@ try {
       let sequence = 0, pauseGeneration;
       socket.addEventListener('message', event => {
         const message = JSON.parse(event.data);
-        if (message.event === 'stopped') pauseGeneration = message.body.boxteamPauseGeneration;
+        if (message.event === 'stopped') pauseGeneration = message.body.backyardPauseGeneration;
         if (message.event === 'continued') pauseGeneration = undefined;
         if (message.type !== 'response') return;
         const entry = pending.get(message.request_seq);
@@ -386,7 +386,7 @@ try {
       const probe = {
         socket,
         request(command, args = {}) {
-          if (['continue', 'next', 'stepIn', 'stepOut', 'evaluate'].includes(command)) args = { ...args, boxteamPauseGeneration: pauseGeneration };
+          if (['continue', 'next', 'stepIn', 'stepOut', 'evaluate'].includes(command)) args = { ...args, backyardPauseGeneration: pauseGeneration };
           const seq = ++sequence;
           return new Promise((resolve, reject) => {
             const timer = setTimeout(() => { pending.delete(seq); reject(new Error(`DAP probe timeout: ${command}`)); }, 10_000);
@@ -396,7 +396,7 @@ try {
         },
       };
       await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error('DAP probe connection failed')); });
-      probe.capabilities = await probe.request('initialize', { adapterID: 'boxteam-debug-probe' });
+      probe.capabilities = await probe.request('initialize', { adapterID: 'backyard-debug-probe' });
       const attached = await probe.request('attach');
       const configured = await probe.request('configurationDone');
       for (const reply of [probe.capabilities, attached, configured]) if (!reply.success) throw new Error(reply.message);
@@ -519,7 +519,7 @@ try {
   assert.equal(result.skillLoad.status, 'loaded', JSON.stringify(result.skillLoad));
   assert.equal(result.skillLoad.name, 'debugging');
   assert.equal(result.skillLoad.queued, true);
-  assert(result.skillLoad.display_uri.startsWith(`boxteam://gateway/${owner.gatewayId}/`));
+  assert(result.skillLoad.display_uri.startsWith(`backyard://gateway/${owner.gatewayId}/`));
   const discovered = trace.items.find(item => item.type === 'tool_call_end' && item.raw?.payload?.tool_name === 'search_tools');
   result.discovery = JSON.parse(discovered.raw.payload.result);
   assert.equal(result.discovery.results.length, 2);
@@ -527,7 +527,7 @@ try {
     assert.deepEqual(definition.skill_names, ['debugging']);
     assert.equal(definition.skill_associations.length, 1);
     assert.equal(definition.skill_associations[0].status, 'available');
-    assert(definition.skill_associations[0].display_uri.startsWith(`boxteam://gateway/${owner.gatewayId}/`));
+    assert(definition.skill_associations[0].display_uri.startsWith(`backyard://gateway/${owner.gatewayId}/`));
   }
   const toolNames = ['get_variables_values', 'evaluate_expression'];
   result.traces = trace.items.filter(item => ['tool_call_start', 'tool_call_end'].includes(item.type)
@@ -606,7 +606,7 @@ try {
   await bindDebugger(owner, null, 'debug-ui-unbind-after-actual-exit');
   await expect.poll(async () => {
     const snapshot = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: owner.gatewayId } });
-    return snapshot.plugins.some(item => item.binding.package_id === 'boxteam.developer-tools'
+    return snapshot.plugins.some(item => item.binding.package_id === 'backyard.developer-tools'
       && item.binding.plugin_id === 'debugging' && item.binding.workspace_id === owner.workspaceId);
   }, { timeout: 15_000 }).toBe(false);
   result.phase = 'sibling-after-origin-unbind';
@@ -744,7 +744,7 @@ try {
   try {
     await groups.nth(1).getByRole('tab', { name: /Debug focus destination/ }).click();
     await otherPane.getByTestId('composer-input').click();
-    const unknownLaunching = command('boxteam.debug.start').then(value => ({ value }), error => ({ error: String(error) }));
+    const unknownLaunching = command('backyard.debug.start').then(value => ({ value }), error => ({ error: String(error) }));
     await promptForScript();
     assert.match((await unknownLaunching).error, /fetch|network|网络|请求/i);
     const retained = await otherState();
@@ -765,9 +765,9 @@ try {
   result.uninstalled = [];
   for (const version of [input.installedVersion, '0.2.0']) {
     const removed = await api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
-      gateway_id: owner.gatewayId, package_id: 'boxteam.developer-tools', package_version: version,
+      gateway_id: owner.gatewayId, package_id: 'backyard.developer-tools', package_version: version,
     } });
-    assert.deepEqual(removed, { package_id: 'boxteam.developer-tools', package_version: version, uninstalled: true });
+    assert.deepEqual(removed, { package_id: 'backyard.developer-tools', package_version: version, uninstalled: true });
     result.uninstalled.push(removed);
   }
   }

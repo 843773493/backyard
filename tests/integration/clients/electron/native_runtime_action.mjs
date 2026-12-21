@@ -9,9 +9,9 @@ const required = name => {
   return value;
 };
 
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
-const owner = JSON.parse(required('BOXTEAM_NATIVE_ACTION_OWNER'));
-const resource = JSON.parse(required('BOXTEAM_NATIVE_ACTION_RESOURCE'));
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
+const owner = JSON.parse(required('BACKYARD_NATIVE_ACTION_OWNER'));
+const resource = JSON.parse(required('BACKYARD_NATIVE_ACTION_RESOURCE'));
 const run = TestRunContext.fromTestFile('tests/integration/clients/electron/test_native_runtime_action.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], requests: [], receipts: [],
   boundary: 'Linux 真实 development ASAR、真实 Gateway/Backend 与插件托管终端；原Quick Access执行停止动作，未使用renderer bridge' };
@@ -21,8 +21,8 @@ const api = (path, init = {}) => page.evaluate(async ({ path, init }) => {
   const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
   const response = await fetch(path, { ...init, headers: {
     'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
-    'X-BoxTeam-Target-Gateway-Id': window.__boxteamNativeActionOwner.gateway_id,
-    'X-BoxTeam-Workspace-Id': window.__boxteamNativeActionOwner.workspace_id, ...init.headers,
+    'X-Backyard-Target-Gateway-Id': window.__backyardNativeActionOwner.gateway_id,
+    'X-Backyard-Workspace-Id': window.__backyardNativeActionOwner.workspace_id, ...init.headers,
   } });
   const body = await response.json();
   if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) {
@@ -38,7 +38,7 @@ try {
     page.on('request', request => {
       if (!new URL(request.url()).pathname.startsWith('/api/v1/resources/')) return;
       result.requests.push({ method: request.method(), path: new URL(request.url()).pathname,
-        workspace_id: request.headers()['x-boxteam-workspace-id'], gateway_id: request.headers()['x-boxteam-target-gateway-id'],
+        workspace_id: request.headers()['x-backyard-workspace-id'], gateway_id: request.headers()['x-backyard-target-gateway-id'],
         request_id: request.headers()['x-request-id'], request });
     });
     page.on('response', response => {
@@ -56,13 +56,13 @@ try {
     });
   } });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
-  await page.evaluate(value => { window.__boxteamNativeActionOwner = value; }, owner);
+  await page.evaluate(value => { window.__backyardNativeActionOwner = value; }, owner);
   const navigation = (await api('/api/gateway/workspaces')).data;
   expect(navigation.items.some(item => item.gateway_id === owner.gateway_id
     && item.workspace_id === owner.workspace_id)).toBe(true);
   result.phase = 'resource-quick-access-stop';
   await page.evaluate(({ owner }) => globalThis.workbench.commands.executeCommand(
-    'boxteam.quickAccess.resources', { gatewayId: owner.gateway_id, workspaceId: owner.workspace_id }), { owner });
+    'backyard.quickAccess.resources', { gatewayId: owner.gateway_id, workspaceId: owner.workspace_id }), { owner });
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   await expect(input).toHaveValue('resource ');
   await input.fill(`resource ${resource.resource_id}`);
@@ -78,8 +78,8 @@ try {
   const response = await stoppedResponse, body = await response.json();
   expect(response.status()).toBe(200);
   expect(body.request_id).toBe(response.headers()['x-request-id']);
-  expect(response.request().headers()['x-boxteam-workspace-id']).toBe(owner.workspace_id);
-  expect(response.request().headers()['x-boxteam-target-gateway-id']).toBe(owner.gateway_id);
+  expect(response.request().headers()['x-backyard-workspace-id']).toBe(owner.workspace_id);
+  expect(response.request().headers()['x-backyard-target-gateway-id']).toBe(owner.gateway_id);
   expect(body.data).toMatchObject({ resource_id: resource.resource_id, status: 'terminated' });
   const readback = await api(`/api/v1/resources/${resource.resource_id}`);
   expect(readback.data).toMatchObject({ resource_id: resource.resource_id, status: 'terminated' });

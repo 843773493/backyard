@@ -52,7 +52,7 @@ export class ScopedSearchEditor extends SearchEditor {
   protected override createEditor(parent: HTMLElement): void {
     super.createEditor(parent);
     this.scopeButton = this._register(new Button(this.queryEditorContainer, { ...defaultButtonStyles, secondary: true }));
-    this.scopeButton.element.classList.add('boxteam-search-scope');
+    this.scopeButton.element.classList.add('backyard-search-scope');
     this.scopeButton.label = t('quickAccess.editor.chooseScope');
     this._register(this.scopeButton.onDidClick(() => { void this.chooseScope().catch(error => this.reportFailure(error)); }));
   }

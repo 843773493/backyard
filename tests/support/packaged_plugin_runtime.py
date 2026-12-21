@@ -64,10 +64,10 @@ def distribution_model_stream(request: pytest.FixtureRequest) -> Path:
 def distribution_gateway(request: pytest.FixtureRequest,
     distribution_model_stream: Path,
 ) -> Iterator[tuple[httpx.Client, TestRunContext, Path, Path]]:
-    asset_input = os.environ.get("BOXTEAM_TEST_RUNTIME_ASSET")
-    launcher_input = os.environ.get("BOXTEAM_TEST_PREPARED_LAUNCHER")
+    asset_input = os.environ.get("BACKYARD_TEST_RUNTIME_ASSET")
+    launcher_input = os.environ.get("BACKYARD_TEST_PREPARED_LAUNCHER")
     if not asset_input or not launcher_input:
-        pytest.skip("需要 BOXTEAM_TEST_RUNTIME_ASSET 与 BOXTEAM_TEST_PREPARED_LAUNCHER")
+        pytest.skip("需要 BACKYARD_TEST_RUNTIME_ASSET 与 BACKYARD_TEST_PREPARED_LAUNCHER")
     gateway_port, backend_port = 8014, 8010
     ensure_local_port_available(gateway_port, service_name="发行 Gateway")
     ensure_local_port_available(backend_port, service_name="发行 Workspace Backend")
@@ -118,20 +118,20 @@ def distribution_gateway(request: pytest.FixtureRequest,
     empty_path = runtime / "empty-path"
     empty_path.mkdir()
     environment = {key: value for key, value in os.environ.items()
-        if key not in {"PYTHONPATH", "PYTHONHOME"} and not key.startswith(("BOXTEAM_", "UV_", "BUN_", "npm_"))}
+        if key not in {"PYTHONPATH", "PYTHONHOME"} and not key.startswith(("BACKYARD_", "UV_", "BUN_", "npm_"))}
     # Windows 保留系统工具目录，其余宿主 PATH 仍隔离。
     runtime_path = os.pathsep.join((str(python.parent), str(python.parent / "DLLs"),
         str(Path(os.environ["SystemRoot"]) / "System32"), str(empty_path))) if sys.platform == "win32" else str(empty_path)
-    environment.update({"BOXTEAM_HOME": str(home), "HOME": str(runtime / "user-home"),
+    environment.update({"BACKYARD_HOME": str(home), "HOME": str(runtime / "user-home"),
         # Launcher 从 manifest 重建解释器路径，Windows 原生 DLL 也须沿同一短路径加载。
-        "BOXTEAM_PROJECT_ROOT": str(application), "BOXTEAM_RUNTIME_MANIFEST": process_path(manifest_path),
-        "BOXTEAM_DISTRIBUTION": manifest["distribution"], "BOXTEAM_NODE_BIN": str(node),
-        "BOXTEAM_PYTHON_BIN": process_path(python), "BOXTEAM_WEB_ASSETS": str(package / manifest["web_assets"]),
+        "BACKYARD_PROJECT_ROOT": str(application), "BACKYARD_RUNTIME_MANIFEST": process_path(manifest_path),
+        "BACKYARD_DISTRIBUTION": manifest["distribution"], "BACKYARD_NODE_BIN": str(node),
+        "BACKYARD_PYTHON_BIN": process_path(python), "BACKYARD_WEB_ASSETS": str(package / manifest["web_assets"]),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": str(package / manifest["chromium_executable"]),
-        "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT": str(workspace), "WORKSPACE_ROOT": str(workspace),
-        "BOXTEAM_GATEWAY_URL": gateway_url, "BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port),
+        "BACKYARD_DEFAULT_USER_WORKSPACE_ROOT": str(workspace), "WORKSPACE_ROOT": str(workspace),
+        "BACKYARD_GATEWAY_URL": gateway_url, "BACKYARD_DEFAULT_BACKEND_PORT": str(backend_port),
         "PATH": runtime_path, "XDG_CACHE_HOME": str(runtime / "empty-cache"),
-        "BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(distribution_model_stream),
+        "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(distribution_model_stream),
         "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"})
     process_cwd = Path(process_path(application))
     assert not home.exists(), "发行 Launcher 必须独立初始化空 Home"
@@ -147,7 +147,7 @@ def distribution_gateway(request: pytest.FixtureRequest,
         context.artifacts_dir / "gateway.stderr.raw"
     ).open("w") as stderr:
         runtime_node = process_path(node)
-        launcher = relocated / "launcher/bin/boxteam.mjs"
+        launcher = relocated / "launcher/bin/bkyd.mjs"
         command = [runtime_node, process_path(launcher), "--no-open"]
         process = subprocess.Popen(command, cwd=process_cwd, env=environment,
             stdin=subprocess.PIPE, text=True, stdout=stdout, stderr=stderr)
@@ -169,8 +169,8 @@ def distribution_gateway(request: pytest.FixtureRequest,
                     headers={"Sec-Fetch-Site": "same-origin"}).raise_for_status().json()["data"]["token"]
                 client.headers["X-Local-Token"] = credential
                 active = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["active_workspace"]
-                client.headers.update({"X-BoxTeam-Target-Gateway-Id": active["gateway_id"],
-                    "X-BoxTeam-Gateway-Id": active["gateway_id"], "X-BoxTeam-Workspace-Id": active["workspace_id"]})
+                client.headers.update({"X-Backyard-Target-Gateway-Id": active["gateway_id"],
+                    "X-Backyard-Gateway-Id": active["gateway_id"], "X-Backyard-Workspace-Id": active["workspace_id"]})
                 client.get("/api/v1/workspace").raise_for_status()
                 yield client, context, package, home
         finally:

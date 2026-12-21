@@ -1,4 +1,4 @@
-import actionButton from '@boxteam/ui/action-button.css?text';
+import actionButton from '@backyard/ui/action-button.css?text';
 import dialogs from '../../../web/src/components/overlays/dialogs.css?text';
 import product from '../../../web/src/index.css?text';
 import panel from '../../../web/src/styles/foundation/panelShared.css?text';

@@ -27,7 +27,7 @@ const workbenchConfiguration = 'src/vs/workbench/browser/workbench.contribution.
 const editorAccessibilityHelp = 'src/vs/workbench/contrib/accessibility/browser/editorAccessibilityHelp.ts';
 const standaloneStrings = 'src/vs/editor/common/standaloneStrings.ts';
 const chatSessionStore = 'src/vs/workbench/contrib/chat/common/model/chatSessionStore.ts';
-const releaseIdentity = "declare const __BOXTEAM_RELEASE__: { version: string; commit: string; date: string };\n";
+const releaseIdentity = "declare const __BACKYARD_RELEASE__: { version: string; commit: string; date: string };\n";
 
 export const productSurfaceSourcePaths = [
   commonMain, webMain, helpActions, editorConfiguration, issueService, issueReporterOverlay, issueReporterModel, baseIssueReporterService,
@@ -65,23 +65,23 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
     }
     case windowActions:
       source = replaceOnce(source, `localize2('about', "About")`,
-        `localize2('boxteamAbout', "About {0}", __BOXTEAM_PRODUCT__.nameLong)`);
-      return 'declare const __BOXTEAM_PRODUCT__: { nameLong: string };\n' +
+        `localize2('backyardAbout', "About {0}", __BACKYARD_PRODUCT__.nameLong)`);
+      return 'declare const __BACKYARD_PRODUCT__: { nameLong: string };\n' +
         replaceOnce(source, `key: 'miAbout', comment: ['&& denotes a mnemonic'] }, "&&About")`,
-          `key: 'miBoxteamAbout', comment: ['&& denotes a mnemonic'] }, "&&About {0}", __BOXTEAM_PRODUCT__.nameLong)`);
+          `key: 'miBackyardAbout', comment: ['&& denotes a mnemonic'] }, "&&About {0}", __BACKYARD_PRODUCT__.nameLong)`);
     case menubarControl: {
       const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
       source = replaceOnce(source, 'if (!isMacintosh && !isWeb) {', 'if (!isMacintosh && (!isWeb || hasInstalledUpdates())) {');
       source = replaceOnce(source, `label: localize({ key: 'download now', comment: ['&& denotes a mnemonic'] }, "D&&ownload Update")`,
-        `label: hasInstalledUpdates() ? localize('boxteamUpdate', "Update") : localize({ key: 'download now', comment: ['&& denotes a mnemonic'] }, "D&&ownload Update")`);
+        `label: hasInstalledUpdates() ? localize('backyardUpdate', "Update") : localize({ key: 'download now', comment: ['&& denotes a mnemonic'] }, "D&&ownload Update")`);
       source = replaceOnce(source, `label: localize('installingUpdate', "Installing Update...")`,
-        `label: hasInstalledUpdates() ? localize('boxteamPreparingUpdate', "Preparing Update…") : localize('installingUpdate', "Installing Update...")`);
+        `label: hasInstalledUpdates() ? localize('backyardPreparingUpdate', "Preparing Update…") : localize('installingUpdate', "Installing Update...")`);
       source = replaceOnce(source, `label: localize({ key: 'restartToUpdate', comment: ['&& denotes a mnemonic'] }, "Restart to &&Update")`,
-        `label: hasInstalledUpdates() ? localize('boxteamRestartNow', "Restart Now") : localize({ key: 'restartToUpdate', comment: ['&& denotes a mnemonic'] }, "Restart to &&Update")`);
+        `label: hasInstalledUpdates() ? localize('backyardRestartNow', "Restart Now") : localize({ key: 'restartToUpdate', comment: ['&& denotes a mnemonic'] }, "Restart to &&Update")`);
       source = replaceOnce(source, 'target.push(updateAction);\n\t\t\t\t\t\ttarget.push(new Separator());', `target.push(updateAction);
         if (hasInstalledUpdates() && (this.updateService.state.type === StateType.Downloading || this.updateService.state.type === StateType.CheckingForUpdates)) {
-          target.push(toAction({ id: 'boxteam.update.cancel', label: localize('boxteamCancelUpdate', "Cancel Update"),
-            run: () => this.commandService.executeCommand('boxteam.update.cancel') }));
+          target.push(toAction({ id: 'backyard.update.cancel', label: localize('backyardCancelUpdate', "Cancel Update"),
+            run: () => this.commandService.executeCommand('backyard.update.cancel') }));
         }
         target.push(new Separator());`);
       return `import { hasInstalledUpdates } from ${service};\n` + source;
@@ -119,59 +119,59 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
       case StateType.Downloading:
       case StateType.Updating:`);
       source = replaceOnce(source, `label.textContent = localize('updateIndicator.installing', "Installing...");`,
-        `label.textContent = hasInstalledUpdates() ? localize('boxteamPreparingUpdate', "Preparing Update…") : localize('updateIndicator.installing', "Installing...");`);
+        `label.textContent = hasInstalledUpdates() ? localize('backyardPreparingUpdate', "Preparing Update…") : localize('updateIndicator.installing', "Installing...");`);
       return `import { hasInstalledUpdates, installedUpdateDetails } from ${service};\n` + source;
     }
     case updateContribution: {
       const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
       for (const [original, installed] of [
-        [`nls.localize('download update_1', "Download Update (1)")`, `nls.localize('boxteamUpdate', "Update")`],
-        [`nls.localize('installingUpdate', "Installing Update...")`, `nls.localize('boxteamPreparingUpdate', "Preparing Update…")`],
-        [`nls.localize('restartToUpdate', "Restart to Update (1)")`, `nls.localize('boxteamRestartNow', "Restart Now")`],
+        [`nls.localize('download update_1', "Download Update (1)")`, `nls.localize('backyardUpdate', "Update")`],
+        [`nls.localize('installingUpdate', "Installing Update...")`, `nls.localize('backyardPreparingUpdate', "Preparing Update…")`],
+        [`nls.localize('restartToUpdate', "Restart to Update (1)")`, `nls.localize('backyardRestartNow', "Restart Now")`],
       ]) source = replaceOnce(source, `title: ${original}`, `title: hasInstalledUpdates() ? ${installed} : ${original}`);
       return `import { hasInstalledUpdates } from ${service};\n` + source;
     }
     case updateTooltip: {
       const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
       source = replaceOnce(source, 'const productVersion = this.productService.version;',
-        'const product = hasInstalledUpdates() ? __BOXTEAM_RELEASE__ : this.productService;\n\t\tconst productVersion = product.version;');
+        'const product = hasInstalledUpdates() ? __BACKYARD_RELEASE__ : this.productService;\n\t\tconst productVersion = product.version;');
       source = replaceOnce(source, 'const currentCommitId = this.productService.commit?.substring(0, 7);',
         'const currentCommitId = product.commit?.substring(0, 7);');
       source = replaceOnce(source, '${productVersion} (${this.productService.commit})', '${productVersion} (${product.commit})');
       source = replaceOnce(source,
         `this.renderMessage(localize('updateTooltip.checkingPleaseWait', "Checking for updates, please wait..."));`,
         `this.renderMessage(localize('updateTooltip.checkingPleaseWait', "Checking for updates, please wait..."));
-        if (hasInstalledUpdates()) this.renderActionButton(localize('boxteamCancelUpdate', "Cancel Update"), 'boxteam.update.cancel');`);
+        if (hasInstalledUpdates()) this.renderActionButton(localize('backyardCancelUpdate', "Cancel Update"), 'backyard.update.cancel');`);
       source = replaceOnce(source, 'private renderAvailableForDownload({ update }: AvailableForDownload) {',
         `private renderAvailableForDownload(state: AvailableForDownload) {
         const { update } = state;`);
       source = replaceOnce(source, `this.renderActionButton(localize('updateTooltip.downloadButton', "Download"), 'update.downloadNow');`,
         `const budget = installedUpdateDetails(state)?.downloadBudget;
-        if (budget !== undefined) this.renderMessage(localize('boxteamUpdateBudget', "Download up to {0}.", formatBytes(budget)));
-        this.renderActionButton(hasInstalledUpdates() ? localize('boxteamUpdate', "Update") : localize('updateTooltip.downloadButton', "Download"), 'update.downloadNow');`);
+        if (budget !== undefined) this.renderMessage(localize('backyardUpdateBudget', "Download up to {0}.", formatBytes(budget)));
+        this.renderActionButton(hasInstalledUpdates() ? localize('backyardUpdate', "Update") : localize('updateTooltip.downloadButton', "Download"), 'update.downloadNow');`);
       source = replaceOnce(source, 'const { downloadedBytes, totalBytes } = state;', `const { downloadedBytes, totalBytes } = state;
         const preparation = installedUpdateDetails(state);
-        if (preparation) this.renderActionButton(localize('boxteamCancelUpdate', "Cancel Update"), 'boxteam.update.cancel');`);
+        if (preparation) this.renderActionButton(localize('backyardCancelUpdate', "Cancel Update"), 'backyard.update.cancel');`);
       source = replaceOnce(source, `this.progressSizeNode.textContent = \`\${formatBytes(downloadedBytes)} / \${formatBytes(totalBytes)}\`;`,
         `this.progressSizeNode.textContent = preparation?.reused
-          ? localize('boxteamUpdateTransfer', "{0} / {1} downloaded · {2} reused", formatBytes(downloadedBytes), formatBytes(totalBytes), formatBytes(preparation.reused))
+          ? localize('backyardUpdateTransfer', "{0} / {1} downloaded · {2} reused", formatBytes(downloadedBytes), formatBytes(totalBytes), formatBytes(preparation.reused))
           : \`\${formatBytes(downloadedBytes)} / \${formatBytes(totalBytes)}\`;`);
       source = replaceOnce(source, 'private renderUpdating({ update, currentProgress, maxProgress }: Updating) {',
         `private renderUpdating(state: Updating) {
         const { update, currentProgress, maxProgress } = state;
         if (installedUpdateDetails(state)?.preparing) {
-          this.renderTitleAndInfo(localize('boxteamPreparingUpdate', "Preparing Update…"), update);
-          this.renderMessage(localize('boxteamPreparingDetail', "Verifying and preparing the update. You can continue working."));
+          this.renderTitleAndInfo(localize('backyardPreparingUpdate', "Preparing Update…"), update);
+          this.renderMessage(localize('backyardPreparingDetail', "Verifying and preparing the update. You can continue working."));
           return;
         }`);
       source = replaceOnce(source, 'private renderReady({ update }: Ready) {',
         `private renderReady(state: Ready) {
         const { update } = state;
         if (hasInstalledUpdates()) {
-          this.renderTitleAndInfo(localize('boxteamUpdateReady', "Update Ready"), update);
+          this.renderTitleAndInfo(localize('backyardUpdateReady', "Update Ready"), update);
           const error = installedUpdateDetails(state)?.error;
           if (error) this.renderMessage(error, Codicon.warning);
-          this.renderActionButton(localize('boxteamRestartNow', "Restart Now"), 'update.restart');
+          this.renderActionButton(localize('backyardRestartNow', "Restart Now"), 'update.restart');
           return;
         }`);
       return releaseIdentity + `import { hasInstalledUpdates, installedUpdateDetails } from ${service};\n` + source;
@@ -184,16 +184,16 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
       const end = source.indexOf('\n}', start);
       if (start < 0 || end < start) throw new Error('上游 About 函数边界已变化');
       return replaceOnce(source, source.slice(start, end + 2),
-        `${releaseIdentity}declare const __BOXTEAM_PRODUCT__: Pick<IProductService, 'nameLong'>;
+        `${releaseIdentity}declare const __BACKYARD_PRODUCT__: Pick<IProductService, 'nameLong'>;
 ${entry}_productService: IProductService): { title: string; details: string; detailsToCopy: string } {
-  const title = __BOXTEAM_PRODUCT__.nameLong;
-  const { version, commit, date } = __BOXTEAM_RELEASE__;
+  const title = __BACKYARD_PRODUCT__.nameLong;
+  const { version, commit, date } = __BACKYARD_RELEASE__;
   const userAgent = navigator.userAgent;
   const electron = userAgent.match(/\\bElectron\\/([^\\s]+)/)?.[1];
   const client = electron
-    ? localize('boxteamDesktopClient', "Desktop (Electron {0})", electron)
-    : localize('boxteamWebClient', "Web");
-  const details = localize('boxteamAboutDetails',
+    ? localize('backyardDesktopClient', "Desktop (Electron {0})", electron)
+    : localize('backyardWebClient', "Web");
+  const details = localize('backyardAboutDetails',
     "Version: {0}\\nCommit: {1}\\nCommit date: {2}\\nClient: {3}", version, commit, date, client);
   return { title, details, detailsToCopy: [title, details, 'User Agent: ' + userAgent].join('\\n') };
 }`);
@@ -207,8 +207,8 @@ ${entry}_productService: IProductService): { title: string; details: string; det
 		},
 `, '');
     case issueService:
-      source = replaceOnce(source, 'Version: ${this.productService.version}', 'Version: ${__BOXTEAM_RELEASE__.version}');
-      return releaseIdentity + replaceOnce(source, "Commit: ${this.productService.commit ?? 'unknown'}", 'Commit: ${__BOXTEAM_RELEASE__.commit}');
+      source = replaceOnce(source, 'Version: ${this.productService.version}', 'Version: ${__BACKYARD_RELEASE__.version}');
+      return releaseIdentity + replaceOnce(source, "Commit: ${this.productService.commit ?? 'unknown'}", 'Commit: ${__BACKYARD_RELEASE__.commit}');
     case issueReporterOverlay:
       source = replaceOnce(source, "\t\t\t{ label: localize('agentsWindow', \"Agents Window\"), value: IssueSource.AgentsWindow },\n", '');
       source = replaceOnce(source, "\t\t\t{ label: localize('marketplace', \"Extensions Marketplace\"), value: IssueSource.Marketplace },\n", '');
@@ -216,12 +216,12 @@ ${entry}_productService: IProductService): { title: string; details: string; det
         "this.addDiagRow(sysTable, 'Product version', modelData.versionInfo.vscodeVersion)");
       source = replaceOnce(source, "['VS Code Version', modelData.versionInfo.vscodeVersion]", "['Product version', modelData.versionInfo.vscodeVersion]");
       return releaseIdentity + replaceOnce(source, "['VS Code Version', modelData.versionInfo?.vscodeVersion ?? product.version]",
-        "['Product version', modelData.versionInfo?.vscodeVersion ?? __BOXTEAM_RELEASE__.version]");
+        "['Product version', modelData.versionInfo?.vscodeVersion ?? __BACKYARD_RELEASE__.version]");
     case issueReporterModel:
       return replaceOnce(source, 'VS Code version: ${this._data.versionInfo', 'Product version: ${this._data.versionInfo');
     case baseIssueReporterService:
       source = replaceOnce(source, "${!!product.darwinUniversalAssetId ? `${product.version} (Universal)` : product.version} (${product.commit || 'Commit unknown'}, ${product.date || 'Date unknown'})",
-        '${__BOXTEAM_RELEASE__.version} (${__BOXTEAM_RELEASE__.commit}, ${__BOXTEAM_RELEASE__.date})');
+        '${__BACKYARD_RELEASE__.version} (${__BACKYARD_RELEASE__.commit}, ${__BACKYARD_RELEASE__.date})');
       return releaseIdentity + replaceOnce(source, 'this.makeOption(IssueSource.VSCode, localize(\'vscode\', "Visual Studio Code"), false)',
         'this.makeOption(IssueSource.VSCode, this.product.nameLong, false)');
     case startupPage: {

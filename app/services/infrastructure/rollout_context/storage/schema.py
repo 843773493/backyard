@@ -24,9 +24,9 @@ from app.services.infrastructure.rollout_context.storage.schema_wakeup import (
 
 ROLLOUT_SCHEMA_VERSION: Annotated[
     int,
-    "boxteam.version:rollout.schema",
-    "boxteam.contract-files:schema_*.py",
-    "boxteam.contract-files:migrations/*.sql",
+    "backyard.version:rollout.schema",
+    "backyard.contract-files:schema_*.py",
+    "backyard.contract-files:migrations/*.sql",
 ] = 84
 # 现有维护入口支持的独立 Thread 来源，启动阶段只结算已冻结的迁移。
 DEFERRED_ROLLOUT_SCHEMA_VERSIONS = frozenset({40, 41, 42, 43, 82})

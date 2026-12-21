@@ -34,8 +34,8 @@ def _manager(source_seal_case):
             source_kind="skill",
             name="debugging",
             description="调试工作流",
-            internal_locator="/.boxteam/skills/debugging/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/debugging/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/debugging/SKILL.md",
         )
     )
     return manager
@@ -53,7 +53,7 @@ def _install_snapshot(
         name=name,
         resource_id=f"skill-entry:test:{name}:activation",
         entry_identity=f"skill-entry:test:{name}",
-        display_uri=display_uri or f"boxteam://workspace/test/resources/skills/{name}/SKILL.md",
+        display_uri=display_uri or f"backyard://workspace/test/resources/skills/{name}/SKILL.md",
         activation_revision=_revision(body),
         body=body,
     )
@@ -140,7 +140,7 @@ def _assert_no_locator_or_body(payload: dict, locator: str, body: str) -> None:
         serialized = value if isinstance(value, str) else json.dumps(value)
         assert locator not in serialized, f"{key} 泄露 locator"
         assert body not in serialized, f"{key} 泄露正文"
-        assert ".boxteam" not in serialized, f"{key} 泄露物理路径"
+        assert ".bkyd" not in serialized, f"{key} 泄露物理路径"
 
 
 @pytest.mark.asyncio
@@ -164,7 +164,7 @@ async def test_skill_load_tool_resolves_only_from_frozen_snapshot(source_seal_ca
     assert first["revision"].startswith("sha256:")
     assert first["content_hash"].startswith("sha256:")
     for payload in (first, second):
-        _assert_no_locator_or_body(payload, "/.boxteam/skills/debugging/SKILL.md", "正文")
+        _assert_no_locator_or_body(payload, "/.bkyd/skills/debugging/SKILL.md", "正文")
 
 
 def test_skill_load_tool_rejects_unknown_arguments(source_seal_case, skill_control_admission):
@@ -185,8 +185,8 @@ def test_skill_load_receipt_exposes_safe_display_uri_and_hash():
             source_kind="skill",
             name="report",
             description="周报工作流",
-            internal_locator="/.boxteam/skills/report/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/report/SKILL.md",
+            internal_locator="/.bkyd/skills/report/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/report/SKILL.md",
         )
     )
     binding = _install_snapshot(manager, "report", "# 周报\n")
@@ -197,7 +197,7 @@ def test_skill_load_receipt_exposes_safe_display_uri_and_hash():
     assert receipt.status == "loaded"
     assert receipt.append_status == "appended"
     assert not hasattr(receipt, "internal_locator")
-    assert "/.boxteam" not in repr(receipt)
+    assert "/.bkyd" not in repr(receipt)
 
 
 def test_skill_load_repeat_snapshot_after_commit_is_already_active(source_seal_case):
@@ -308,7 +308,7 @@ def test_same_normalized_name_register_overrides_index_and_untrack_stops_old(sou
             source_kind="skill",
             name=" debugging ",  # normalized 后同名
             description="新优先级 entry",
-            internal_locator="/.boxteam/skills/debugging-next/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging-next/SKILL.md",
         )
     )
     assert manager._source_ids_by_kind_and_name[("skill", "debugging")] == "skill:debugging-next"
@@ -343,15 +343,15 @@ def test_load_tracked_with_changed_effective_entry_rebinds_and_freezes_old(sourc
             source_kind="skill",
             name="debugging",
             description="新优先级 entry",
-            internal_locator="/.boxteam/skills/debugging-next/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/debugging-next/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging-next/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/debugging-next/SKILL.md",
         )
     )
     binding = _install_snapshot(
         manager,
         "debugging",
         "v2\n",
-        display_uri="boxteam://workspace/test/resources/skills/debugging-next/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/debugging-next/SKILL.md",
     )
     assert manager._source_ids_by_kind_and_name[("skill", "debugging")] == "skill:debugging-next"
 
@@ -382,7 +382,7 @@ def test_mode_write_failure_preserves_old_tracking_and_retry(source_seal_case, n
     _install_snapshot(manager, "debugging", "v1\n")
     manager.load_skill("debugging", mode="tracked")
     source_seal_case.seal(manager)
-    uri = "boxteam://workspace/test/resources/skills/debugging-next/SKILL.md"
+    uri = "backyard://workspace/test/resources/skills/debugging-next/SKILL.md"
     manager.register(ContextSourceDescriptor(
         source_id="skill:debugging-next", source_kind="skill", name="debugging",
         description="新来源", internal_locator=uri, resource_uri=uri,
@@ -431,7 +431,7 @@ def test_rebind_frozen_snapshot_registration_is_atomic(source_seal_case, new_vis
     _install_snapshot(manager, "debugging", "v1\n")
     manager.load_skill("debugging", mode="tracked")
     source_seal_case.seal(manager)
-    uri = "boxteam://workspace/test/resources/skills/new/SKILL.md"
+    uri = "backyard://workspace/test/resources/skills/new/SKILL.md"
     binding = SkillCatalogBinding(
         name="debugging", resource_id="entry:new:activation", entry_identity="entry:new",
         display_uri=uri, activation_revision=_revision("v2\n"), body="v2\n",
@@ -480,7 +480,7 @@ def test_load_restores_observed_unapplied_activation_after_restart(source_seal_c
         source_seal_case.seal(manager)
     binding = SkillCatalogBinding(
         name="debugging", resource_id="entry:new:activation", entry_identity="entry:new",
-        display_uri="boxteam://workspace/test/resources/skills/new/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/new/SKILL.md",
         activation_revision=_revision("v2\n"), body="v2\n",
     )
     snapshot = SkillCatalogActivationSnapshot(catalog_revision="catalog-new", entries={"debugging": binding})
@@ -542,15 +542,15 @@ def test_snapshot_rebind_then_tracked_reuses_visible_entry(source_seal_case):
             source_kind="skill",
             name="debugging",
             description="新优先级 entry",
-            internal_locator="/.boxteam/skills/debugging-next/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/debugging-next/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging-next/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/debugging-next/SKILL.md",
         )
     )
     binding = _install_snapshot(
         manager,
         "debugging",
         "v2\n",
-        display_uri="boxteam://workspace/test/resources/skills/debugging-next/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/debugging-next/SKILL.md",
     )
     snapshot_receipt = load_fixture_skill(manager, "debugging", "v2\n")
     assert snapshot_receipt.source_rebound is True
@@ -596,8 +596,8 @@ def test_load_tracked_duplicate_same_effective_entry_fails_closed(source_seal_ca
             source_kind="skill",
             name="debugging",
             description="同 entry 别名",
-            internal_locator="/.boxteam/skills/debugging/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/debugging/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/debugging/SKILL.md",
         )
     )
     assert manager._source_ids_by_kind_and_name[("skill", "debugging")] == "skill:debugging-alias"
@@ -624,7 +624,7 @@ def test_load_tracked_with_multiple_active_registrations_fails_closed():
                 source_kind="skill",
                 name="debugging",
                 description="重复 registration",
-                internal_locator=f"/.boxteam/skills/{source_id}/SKILL.md",
+                internal_locator=f"/.bkyd/skills/{source_id}/SKILL.md",
             ),
             tracking_status="tracked",
         )
@@ -634,7 +634,7 @@ def test_load_tracked_with_multiple_active_registrations_fails_closed():
             source_kind="skill",
             name="debugging",
             description="当前 effective entry",
-            internal_locator="/.boxteam/skills/debugging-next/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging-next/SKILL.md",
         )
     )
     _install_snapshot(manager, "debugging", "v1\n")
@@ -652,8 +652,8 @@ def test_register_tracked_source_consumes_event_observations(source_seal_case):
         source_kind="workspace_rules",
         name="RULES.md",
         description="工作区指令",
-        internal_locator="boxteam://workspace/test/resources/files/root/RULES.md",
-        resource_uri="boxteam://workspace/test/resources/files/root/RULES.md",
+        internal_locator="backyard://workspace/test/resources/files/root/RULES.md",
+        resource_uri="backyard://workspace/test/resources/files/root/RULES.md",
     )
     manager.register(descriptor, tracking_status="tracked")
 

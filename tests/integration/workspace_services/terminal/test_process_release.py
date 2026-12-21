@@ -109,7 +109,7 @@ def release_process() -> Callable[..., dict[str, object]]:
     assert node is not None, "未找到 Terminal 使用的 Node 运行时"
     script = """
 import { readdir } from 'node:fs/promises';
-import { readProcessStat, terminateProcessTree } from '@boxteam/plugin-sdk/process-lifecycle';
+import { readProcessStat, terminateProcessTree } from '@backyard/plugin-sdk/process-lifecycle';
 const pid = Number(process.argv[1]);
 const before = await readProcessStat(pid);
 const result = await terminateProcessTree({

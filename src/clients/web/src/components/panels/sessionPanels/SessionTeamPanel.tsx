@@ -14,7 +14,7 @@ import TooltipButton from "../../overlays/TooltipButton";
 import { SearchDropdownField } from "../../overlays/SearchDropdownField.js";
 import type { SessionDirectorySnapshot } from "../../../hooks/session/useSessionDirectory";
 import { changeTeamMembership, cancelTeamTask, createSessionTeam } from "../../../api/session/teams";
-import type { SessionTeamDirectoryDTO, TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "../../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionTeamDirectoryDTO, TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public";
 
 type OpenThread = (threadId: string, title: string, turnId?: string) => void;
 

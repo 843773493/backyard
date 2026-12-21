@@ -29,14 +29,14 @@ _dispatch = RuntimeSourceDispatcher.dispatch
 
 
 async def _pause(stage: str, value: object) -> None:
-    directory = Path(os.environ["BOXTEAM_TEST_COMMUNICATION_BARRIER_DIR"])
+    directory = Path(os.environ["BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / ("barrier-" + stage + ".json")).write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
     await asyncio.Event().wait()
 
 
 async def _before_source(self: SessionCommunicationService, target: InboxAdmissionTarget) -> InboxExecutionBinding:
-    directory = Path(os.environ["BOXTEAM_TEST_COMMUNICATION_BARRIER_DIR"])
+    directory = Path(os.environ["BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "before-source.json").write_text(json.dumps(asdict(target.inbox), ensure_ascii=False, indent=2) + "\n")
     # 此处位于原 worker claim 与真实 source+wakeup admission 之间；父进程读取后硬杀。
@@ -71,8 +71,8 @@ async def _after_wakeup(self: RuntimeSourceDispatcher, wakeup):
     return await _dispatch(self, wakeup)
 
 
-if os.environ.get("BOXTEAM_TEST_COMMUNICATION_BARRIER_DIR"):
-    stage = os.environ.get("BOXTEAM_TEST_COMMUNICATION_BARRIER_STAGE", "before_source")
+if os.environ.get("BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"):
+    stage = os.environ.get("BACKYARD_TEST_COMMUNICATION_BARRIER_STAGE", "before_source")
     if stage == "before_source":
         SessionCommunicationService._bind = _before_source
     elif stage == "after_outbox":
@@ -92,7 +92,7 @@ _dedup = carrier_dedup.superseded_tool_group_item_ids
 
 
 def _trace_dedup(items):
-    directory = Path(os.environ["BOXTEAM_TEST_COMMUNICATION_TRACE_DIR"])
+    directory = Path(os.environ["BACKYARD_TEST_COMMUNICATION_TRACE_DIR"])
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "carrier-observations.jsonl").open("a") as stream:
         stream.write(json.dumps({"callers": traceback.format_stack(limit=12), "items": [item.to_dict() for item in items]}, ensure_ascii=False) + "\n")
@@ -106,7 +106,7 @@ def _trace_dedup(items):
         raise
 
 
-if os.environ.get("BOXTEAM_TEST_COMMUNICATION_TRACE_DIR"):
+if os.environ.get("BACKYARD_TEST_COMMUNICATION_TRACE_DIR"):
     carrier_dedup.superseded_tool_group_item_ids = _trace_dedup
 
 __all__ = ["app"]

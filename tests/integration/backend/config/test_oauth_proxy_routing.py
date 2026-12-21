@@ -179,7 +179,7 @@ async def test_selected_codex_homes_keep_model_credentials_isolated(oauth_refres
 
     default_dir, routes, _tokens, refresh_requests, _expire = oauth_refresh
     default_auth = (default_dir / "auth.json").read_bytes()
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard"))
     expires_at = int(time.time()) + 3600
     provider = {
         "provider_id": "oauth", "model": "gpt-5.6-luna", "custom_llm_provider": "chatgpt",

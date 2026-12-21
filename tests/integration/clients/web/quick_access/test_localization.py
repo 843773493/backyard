@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -34,7 +34,7 @@ from tests.support.workbench.metadata import metadata_data
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_LOCALIZATION_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_LOCALIZATION_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as main:
@@ -43,7 +43,7 @@ def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
         "assets": str(assets), "prepared": bool(prepared), "main_sha256": fingerprint,
         "version": json.loads((assets / "version.json").read_text(encoding="utf-8")),
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
@@ -70,9 +70,9 @@ async def test_builtin_languages_reload_preserves_thread_drafts_and_dirty_file(
         completed = await asyncio.to_thread(
             subprocess.run, command, cwd=context.project_root,
             env={**os.environ, **temporary, **provider.environment,
-                 "BOXTEAM_LOCALIZATION_MODEL_INTERACTIONS": localization_execution_interaction,
-                 "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
+                 "BACKYARD_LOCALIZATION_MODEL_INTERACTIONS": localization_execution_interaction,
+                 "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=195, check=False,
         )
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

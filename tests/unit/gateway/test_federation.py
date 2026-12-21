@@ -88,7 +88,7 @@ def federation_client_state(
 
         async def get(self, url: str, *, headers: dict[str, str]) -> httpx.Response:
             state.requests.append((url, dict(headers)))
-            assert headers["X-BoxTeam-Federation-Token"] == "federation-secret"
+            assert headers["X-Backyard-Federation-Token"] == "federation-secret"
             if url.endswith("/manifest"):
                 return _response(state.manifest)
             return _response(state.workspaces)
@@ -121,7 +121,7 @@ async def test_inbound_access_excludes_credentials_held_for_outbound_gateways(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gateway_root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
     local_gateway_id = load_or_create_gateway_id(gateway_root / "identity.json")
     store = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
@@ -171,7 +171,7 @@ def test_gateway_local_credential_is_generated_and_stable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path))
 
     first = get_gateway_local_token()
     second = get_gateway_local_token()
@@ -204,7 +204,7 @@ def test_pairing_does_not_read_global_docker_command(
         )
 
     monkeypatch.setenv(
-        "BOXTEAM_REMOTE_PAIR_COMMAND",
+        "BACKYARD_REMOTE_PAIR_COMMAND",
         "docker-only-command --must-not-be-used",
     )
     monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
@@ -222,7 +222,7 @@ def test_pairing_does_not_read_global_docker_command(
 
     command = captured["command"]
     assert isinstance(command, list)
-    assert command[-1].startswith("boxteam gateway issue-federation-token")
+    assert command[-1].startswith("backyard gateway issue-federation-token")
     assert "--gateway-port 8030" in command[-1]
     assert "-n" in command
     assert "ClearAllForwardings=yes" in command
@@ -233,10 +233,10 @@ def test_pairing_does_not_read_global_docker_command(
 @pytest.mark.parametrize(
     ("exit_code", "stderr", "override", "uses_install_path"),
     [
-        (127, "bash: line 1: boxteam: command not found", None, True),
+        (127, "bash: line 1: backyard: command not found", None, True),
         (127, "签发过程中返回的错误", None, False),
         (255, "SSH authentication failed", None, False),
-        (127, "sh: 1: boxteam: not found", "boxteam custom-pair", False),
+        (127, "sh: 1: backyard: not found", "backyard custom-pair", False),
     ],
 )
 def test_pairing_resolves_install_path_only_when_default_command_is_missing(
@@ -280,7 +280,7 @@ def test_pairing_resolves_install_path_only_when_default_command_is_missing(
         credential = obtain_pairing_credential_over_ssh(**params)
         assert credential.peer_gateway_id == "remote_gateway"
         assert commands == [commands[0], commands[0].replace(
-            "boxteam ", '"$HOME/.local/bin/boxteam" ', 1,
+            "backyard ", '"$HOME/.local/bin/backyard" ', 1,
         )]
     else:
         with pytest.raises(RuntimeError, match=stderr):
@@ -342,8 +342,8 @@ def test_windows_ssh_config_uses_source_runtime_pairing_fallback(
     assert "powershell -NoProfile" in command[-1]
     assert "--gateway-port 8030" in command[-1]
     assert command[-1].endswith(f'--expected-gateway-id {_REMOTE_GATEWAY_ID}"')
-    assert "BOXTEAM_HOME" not in command[-1]
-    assert "boxteam-windows\\venv\\Scripts\\python.exe" in command[-1]
+    assert "BACKYARD_HOME" not in command[-1]
+    assert "backyard-windows\\venv\\Scripts\\python.exe" in command[-1]
     assert "--connection-id rgw_test:gateway_local" in command[-1]
 
 
@@ -351,7 +351,7 @@ def test_registry_persists_remote_gateway_without_federation_token(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path / "gateway"))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path / "gateway"))
     storage_path = tmp_path / "gateway" / "workspaces.json"
     registry = GatewayWorkspaceRegistry(storage_path=storage_path)
     connection = RemoteGatewayConnection(
@@ -1125,7 +1125,7 @@ async def test_remote_reconnect_refreshes_projection_cursor_and_retires_old_tunn
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gateway_root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
     credential_store = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
     )
@@ -1263,7 +1263,7 @@ async def test_workspace_dto_exposes_safe_remote_connection_summary(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     gateway_root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
     FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
     ).issue(
@@ -1322,9 +1322,9 @@ async def test_workspace_dto_exposes_safe_remote_connection_summary(
             *,
             headers: dict[str, str],
         ) -> httpx.Response:
-            assert headers["X-BoxTeam-Workspace-Id"] == _WORKSPACE_ID
-            assert headers["X-BoxTeam-Target-Gateway-Id"] == _REMOTE_GATEWAY_ID
-            assert headers["X-BoxTeam-Federation-Token"]
+            assert headers["X-Backyard-Workspace-Id"] == _WORKSPACE_ID
+            assert headers["X-Backyard-Target-Gateway-Id"] == _REMOTE_GATEWAY_ID
+            assert headers["X-Backyard-Federation-Token"]
             assert url.endswith("/api/v1/health")
             return httpx.Response(
                 200,
@@ -1434,7 +1434,7 @@ def test_remote_proxy_headers_preserve_request_id_and_hide_local_token(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path))
     store = FederationCredentialStore(
         storage_path=tmp_path / "credentials" / "federation.json"
     )
@@ -1460,9 +1460,9 @@ def test_remote_proxy_headers_preserve_request_id_and_hide_local_token(
             "headers": [
                 (b"x-local-token", b"browser-token"),
                 (b"x-request-id", b"untrusted"),
-                (b"x-boxteam-gateway-id", b"forged-sender"),
-                (b"x-boxteam-target-gateway-id", b"forged-target"),
-                (b"x-boxteam-workspace-id", b"forged-workspace"),
+                (b"x-backyard-gateway-id", b"forged-sender"),
+                (b"x-backyard-target-gateway-id", b"forged-target"),
+                (b"x-backyard-workspace-id", b"forged-workspace"),
             ],
         }
     )
@@ -1482,10 +1482,10 @@ def test_remote_proxy_headers_preserve_request_id_and_hide_local_token(
                              target_gateway_id="gateway_" + "a" * 32)
 
     assert headers["X-Request-ID"] == "req_authoritative"
-    assert headers["X-BoxTeam-Gateway-Id"] == "gateway_" + "b" * 32
-    assert headers["X-BoxTeam-Federation-Token"] == credential.token
-    assert headers["X-BoxTeam-Workspace-Id"] == _WORKSPACE_ID
-    assert headers["X-BoxTeam-Target-Gateway-Id"] == "gateway_" + "a" * 32
+    assert headers["X-Backyard-Gateway-Id"] == "gateway_" + "b" * 32
+    assert headers["X-Backyard-Federation-Token"] == credential.token
+    assert headers["X-Backyard-Workspace-Id"] == _WORKSPACE_ID
+    assert headers["X-Backyard-Target-Gateway-Id"] == "gateway_" + "a" * 32
     assert "X-Local-Token" not in headers
 
 
@@ -1633,7 +1633,7 @@ async def test_remote_restart_is_delegated_with_request_id(
     status: str,
 ) -> None:
     gateway_root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
     credentials = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
     )
@@ -1751,7 +1751,7 @@ async def test_remote_restart_is_delegated_with_request_id(
         app.state.workspace_runtime_controller = controller
         headers = {
             "X-Local-Token": get_gateway_local_token(),
-            "X-BoxTeam-Target-Gateway-Id": _REMOTE_GATEWAY_ID,
+            "X-Backyard-Target-Gateway-Id": _REMOTE_GATEWAY_ID,
             "X-Request-ID": "req_federation",
         }
         group_request = GatewayRuntimeGroupRequest(
@@ -1761,11 +1761,11 @@ async def test_remote_restart_is_delegated_with_request_id(
         endpoint = f"/api/gateway/workspaces/{_WORKSPACE_ID}/runtime/restart-safe"
         async with real_client(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
             ambiguous = await client.post(endpoint, headers=headers, json=group_request)
-            wrong = await client.post(endpoint, headers={**headers, "X-BoxTeam-Gateway-Connection-Id": "another"}, json=group_request)
+            wrong = await client.post(endpoint, headers={**headers, "X-Backyard-Gateway-Connection-Id": "another"}, json=group_request)
             assert ambiguous.status_code == wrong.status_code == 404
             assert not captured
             response = await client.post(
-                endpoint, headers={**headers, "X-BoxTeam-Gateway-Connection-Id": "rgw_selected"}, json=group_request,
+                endpoint, headers={**headers, "X-Backyard-Gateway-Connection-Id": "rgw_selected"}, json=group_request,
             )
         assert response.status_code == 200, response.text
         result = GatewayRuntimeRestartResultDTO.model_validate(
@@ -1780,11 +1780,11 @@ async def test_remote_restart_is_delegated_with_request_id(
             f"{selected_url}/api/gateway/workspaces/{_WORKSPACE_ID}/runtime/restart-safe"
         )
         assert captured["headers"] == {
-            "X-BoxTeam-Federation-Token": credential.token,
+            "X-Backyard-Federation-Token": credential.token,
             "X-Request-ID": "req_federation",
-            "X-BoxTeam-Gateway-Id": registry.gateway_id,
-            "X-BoxTeam-Target-Gateway-Id": _REMOTE_GATEWAY_ID,
-            "X-BoxTeam-Workspace-Id": _WORKSPACE_ID,
+            "X-Backyard-Gateway-Id": registry.gateway_id,
+            "X-Backyard-Target-Gateway-Id": _REMOTE_GATEWAY_ID,
+            "X-Backyard-Workspace-Id": _WORKSPACE_ID,
         }
         assert captured["body"] == {
             "expected_backend_generation": "remote-generation-1",
@@ -1881,7 +1881,7 @@ async def test_federation_export_declares_registered_workspace_uuid(
 ):
     from app.gateway.routes.federation import federation_workspaces
 
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path / "gateway"))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path / "gateway"))
     registry = GatewayWorkspaceRegistry(
         storage_path=tmp_path / "gateway/workspaces.json"
     )

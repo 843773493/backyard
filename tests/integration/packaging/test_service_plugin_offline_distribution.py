@@ -16,18 +16,18 @@ import pytest
 from tests.harness.python.run_context import TestRunContext
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="需要 Linux Docker 隔离运行环境")
-DEFAULT_OFFLINE_IMAGE = "boxteam-test-offline-chromium:ubuntu24.04"
+DEFAULT_OFFLINE_IMAGE = "backyard-test-offline-chromium:ubuntu24.04"
 
 
 @pytest.fixture
 def offline_distribution_inputs(request: pytest.FixtureRequest) -> tuple[TestRunContext, Path, Path, Path, str]:
-    asset_input = os.environ.get("BOXTEAM_TEST_RUNTIME_ASSET")
-    launcher_input = os.environ.get("BOXTEAM_TEST_PREPARED_LAUNCHER")
+    asset_input = os.environ.get("BACKYARD_TEST_RUNTIME_ASSET")
+    launcher_input = os.environ.get("BACKYARD_TEST_PREPARED_LAUNCHER")
     if not asset_input or not launcher_input:
-        pytest.skip("需要已构建的 BOXTEAM_TEST_RUNTIME_ASSET 与已安装依赖的 BOXTEAM_TEST_PREPARED_LAUNCHER")
+        pytest.skip("需要已构建的 BACKYARD_TEST_RUNTIME_ASSET 与已安装依赖的 BACKYARD_TEST_PREPARED_LAUNCHER")
     if shutil.which("docker") is None:
         pytest.skip("需要可用 Docker；不回退到宿主机验收")
-    image = os.environ.get("BOXTEAM_TEST_OFFLINE_IMAGE", DEFAULT_OFFLINE_IMAGE)
+    image = os.environ.get("BACKYARD_TEST_OFFLINE_IMAGE", DEFAULT_OFFLINE_IMAGE)
     ready = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=30, check=False)
     assert ready.returncode == 0, (
         f"断网验收镜像 {image} 不可用 ({ready.returncode}): {ready.stderr}"
@@ -40,7 +40,7 @@ def offline_distribution_inputs(request: pytest.FixtureRequest) -> tuple[TestRun
     bootstrap.mkdir(parents=True)
     asset = Path(asset_input).resolve(strict=True)
     launcher = Path(launcher_input).resolve(strict=True)
-    assert (launcher / "bin/boxteam.mjs").is_file()
+    assert (launcher / "bin/bkyd.mjs").is_file()
     return context, asset, launcher, bootstrap, image
 
 
@@ -52,7 +52,7 @@ def test_offline_launcher_completes_service_plugin_lifecycle(offline_distributio
     inner_test = "tests/integration/packaging/test_service_plugin_distribution.py"
     inner_output = project / "out/tests/integration/packaging/test_service_plugin_distribution"
     inner_output.mkdir(parents=True, exist_ok=True)
-    command = ["docker", "create", "--name", f"boxteam-plugin-offline-{uuid4().hex}",
+    command = ["docker", "create", "--name", f"backyard-plugin-offline-{uuid4().hex}",
         # Browser 服务和操作 Workbench 的 Chromium 同时运行，线程也计入 PID 限额。
         "--pull", "never", "--network", "none", "--init", "--memory", "4g", "--pids-limit", "512",
         "--user", f"{os.getuid()}:{os.getgid()}",
@@ -67,18 +67,18 @@ def test_offline_launcher_completes_service_plugin_lifecycle(offline_distributio
         (context.artifacts_dir, "/isolation", True),
     ):
         command.extend(["--mount", f"type=bind,source={source},target={target}" + ("" if writable else ",readonly")])
-    electron_asset = os.environ.get("BOXTEAM_TEST_ELECTRON_ASSET")
+    electron_asset = os.environ.get("BACKYARD_TEST_ELECTRON_ASSET")
     if electron_asset:
         command.extend(["--mount", f"type=bind,source={Path(electron_asset).resolve(strict=True)},target=/inputs/electron.tgz,readonly",
-            "--env", "BOXTEAM_TEST_ELECTRON_ASSET=/inputs/electron.tgz"])
+            "--env", "BACKYARD_TEST_ELECTRON_ASSET=/inputs/electron.tgz"])
     for name, value in {
         "PYTHONPATH": "/verification:/bootstrap/application",
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-        "BOXTEAM_TEST_RUNTIME_ASSET": "/inputs/runtime.tgz",
-        "BOXTEAM_TEST_PREPARED_LAUNCHER": "/inputs/launcher",
-        "BOXTEAM_TEST_DISTRIBUTION_WORKBENCH": os.environ.get("BOXTEAM_TEST_DISTRIBUTION_WORKBENCH", "0"),
-        "BOXTEAM_TEST_RUN_ID": f"offline-launcher-{uuid4().hex}",
+        "BACKYARD_TEST_RUNTIME_ASSET": "/inputs/runtime.tgz",
+        "BACKYARD_TEST_PREPARED_LAUNCHER": "/inputs/launcher",
+        "BACKYARD_TEST_DISTRIBUTION_WORKBENCH": os.environ.get("BACKYARD_TEST_DISTRIBUTION_WORKBENCH", "0"),
+        "BACKYARD_TEST_RUN_ID": f"offline-launcher-{uuid4().hex}",
     }.items():
         command.extend(["--env", f"{name}={value}"])
     prelude = """

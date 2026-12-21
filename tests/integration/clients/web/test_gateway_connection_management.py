@@ -17,7 +17,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -37,9 +37,9 @@ from tests.support.target_gateway_network import TargetGatewayNetwork
 
 @pytest.fixture(autouse=True)
 def connection_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_GATEWAY_MANAGEMENT_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_GATEWAY_MANAGEMENT_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.mark.asyncio
@@ -51,7 +51,7 @@ async def test_reverse_ssh_access_requires_workbench_confirmation(request: pytes
     cdp_port = ports.port(63)
     async with open_communication_triad(
         context, prepare_communication_workspace, ports=ports, grant_reverse_access=False,
-        gateway_environment={"BOXTEAM_WEB_ASSETS": os.environ["BOXTEAM_WEB_ASSETS"]},
+        gateway_environment={"BACKYARD_WEB_ASSETS": os.environ["BACKYARD_WEB_ASSETS"]},
     ) as nodes:
         entry, remote, third = (nodes[key] for key in ("a", "b", "c"))
         source_id = await create_session(remote.client, "反向访问来源")
@@ -64,8 +64,8 @@ async def test_reverse_ssh_access_requires_workbench_confirmation(request: pytes
             completed = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root, capture_output=True, text=True, timeout=135, check=False,
                 env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                     "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
-                     "BOXTEAM_REVERSE_ACCESS_FIXTURE": json.dumps({
+                     "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+                     "BACKYARD_REVERSE_ACCESS_FIXTURE": json.dumps({
                          "baseUrl": str(entry.client.base_url), "remoteUrl": str(remote.client.base_url),
                          "remoteToken": remote.client.headers["X-Local-Token"], "cdpPort": cdp_port,
                          "source": {"gateway_id": remote.gateway_id, "workspace_id": remote.workspace_id,
@@ -117,8 +117,8 @@ def test_connections_keep_original_source_and_remote_data(
         ).fetchone()
     assert intent is not None
     local = network.handoff_gateway({
-        "BOXTEAM_CONFIG_CANDIDATE_REF": pending["status"]["candidate_ref"],
-        "BOXTEAM_CONFIG_GENERATION": intent[0], "BOXTEAM_CONFIG_FENCING_TOKEN": intent[1],
+        "BACKYARD_CONFIG_CANDIDATE_REF": pending["status"]["candidate_ref"],
+        "BACKYARD_CONFIG_GENERATION": intent[0], "BACKYARD_CONFIG_FENCING_TOKEN": intent[1],
     })
     network.finish_gateway_handoff()
     active = local.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
@@ -134,7 +134,7 @@ def test_connections_keep_original_source_and_remote_data(
     created = remote.post("/api/v1/sessions", json={"title": "连接解绑保留的会话"}).raise_for_status().json()["data"]
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "连接管理验收需要 Chromium"
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
@@ -143,8 +143,8 @@ def test_connections_keep_original_source_and_remote_data(
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         process = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,
             timeout=195, env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
-                "BOXTEAM_CONNECTION_MANAGEMENT_FIXTURE": json.dumps({
+                "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+                "BACKYARD_CONNECTION_MANAGEMENT_FIXTURE": json.dumps({
                     "baseUrl": str(local.base_url), "gatewayA": gateway_a, "gatewayB": gateway_b,
                     "workspaceId": network.workspace_id, "configConnectionId": connection_id,
                     "privateKeyPath": topology["private_key"], "remoteGatewayPort": topology["ports"][3],
@@ -170,7 +170,7 @@ def test_connections_keep_original_source_and_remote_data(
 async def test_ports_create_open_and_stop_real_ssh_forward(
     request: pytest.FixtureRequest,
 ) -> None:
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
@@ -187,7 +187,7 @@ async def test_ports_create_open_and_stop_real_ssh_forward(
     with running_http_server(server):
         async with open_communication_triad(
             context, prepare_communication_workspace, same_backend_routes=True, ports=ports,
-            gateway_environment={"BOXTEAM_WEB_ASSETS": str(assets)},
+            gateway_environment={"BACKYARD_WEB_ASSETS": str(assets)},
         ) as nodes:
             source, target = nodes["a"], nodes["b"]
             assert source.gateway is not None
@@ -199,8 +199,8 @@ async def test_ports_create_open_and_stop_real_ssh_forward(
                     subprocess.run, command, cwd=context.project_root, capture_output=True,
                     text=True, check=False, timeout=135, env={**os.environ, **temporary,
                         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                        "BOXTEAM_PORT_MANAGEMENT_ARTIFACTS": str(context.artifacts_dir),
-                        "BOXTEAM_PORT_MANAGEMENT_FIXTURE": json.dumps({
+                        "BACKYARD_PORT_MANAGEMENT_ARTIFACTS": str(context.artifacts_dir),
+                        "BACKYARD_PORT_MANAGEMENT_FIXTURE": json.dumps({
                             "baseUrl": f"http://127.0.0.1:{source.gateway.port}",
                             "gatewayId": target.gateway_id, "workspaceId": target.workspace_id,
                             "remotePort": ports.port(61), "localPort": ports.port(62), "marker": marker,

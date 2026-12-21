@@ -39,13 +39,13 @@ test("真实 Git CLI 创建、配置复制、增量同步和冲突保护保留�
   const root = fixture("sync");
   writeFileSync(path.join(root, ".env"), "PRIVATE_TOKEN=fixture-do-not-log\n");
   writeFileSync(path.join(root, "configs/worktree_local.jsonc"), '{"runtime":{"worktrees":{"setup_scopes":[]}}}');
-  mkdirSync(path.join(root, "out/development-runtime/boxteam-home"), { recursive: true });
-  writeFileSync(path.join(root, "out/development-runtime/boxteam-home/private"), "not copied");
+  mkdirSync(path.join(root, "out/development-runtime/backyard-home"), { recursive: true });
+  writeFileSync(path.join(root, "out/development-runtime/backyard-home/private"), "not copied");
   const result = await main(["create", "dev", "HEAD", "--no-setup"], path.join(root, "configs"));
   const target = result.target;
   expect(readFileSync(path.join(target, ".env"), "utf8")).toContain("PRIVATE_TOKEN");
   expect(JSON.stringify(result)).not.toContain("fixture-do-not-log");
-  expect(existsSync(path.join(target, "out/development-runtime/boxteam-home/private"))).toBe(false);
+  expect(existsSync(path.join(target, "out/development-runtime/backyard-home/private"))).toBe(false);
   writeFileSync(path.join(root, "tracked.txt"), "staged\n");
   git(root, ["add", "tracked.txt"]);
   writeFileSync(path.join(root, "tracked.txt"), "unstaged final\n");
@@ -130,7 +130,7 @@ test("独立 CLI 进程从子目录创建并读取相同受管池", () => {
 test("真实打包和安装 CLI 在写产物前拒绝根 checkout 正式发布", () => {
   const root = fixture("source-guard");
   for (const script of ["scripts/release/package-runtime.mjs", "scripts/release/package-desktop.mjs", "scripts/install/install-release.mjs"]) {
-    const result = spawnSync(process.execPath, [path.join(project, script)], { cwd: root, env: { ...process.env, BOXTEAM_PROJECT_ROOT: root }, timeout: 15000, encoding: "utf8" });
+    const result = spawnSync(process.execPath, [path.join(project, script)], { cwd: root, env: { ...process.env, BACKYARD_PROJECT_ROOT: root }, timeout: 15000, encoding: "utf8" });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("正式发布必须从受管");
     expect(existsSync(path.join(root, "out/packaging"))).toBe(false);
@@ -239,7 +239,7 @@ test("release 比较两个 Git ref 时直接读取版本声明和维护登记", 
   const legacy = gitText(root, ["rev-parse", "HEAD"]);
   const schema = (version) => [
     'raise RuntimeError("历史源码不可执行")',
-    'VERSION: Annotated[int, "boxteam.version:test.schema", "boxteam.contract-files:migrations/*.sql"] = ' + version,
+    'VERSION: Annotated[int, "backyard.version:test.schema", "backyard.contract-files:migrations/*.sql"] = ' + version,
     "",
   ].join("\n");
   const commit = (message) => {
@@ -257,7 +257,7 @@ test("release 比较两个 Git ref 时直接读取版本声明和维护登记", 
   const registry = path.join(root, "configs/maintenance.py");
   writeFileSync(registry, [
     'SOURCE = "' + source + '"',
-    'MIGRATIONS: Annotated[dict, "boxteam.migrations:test.schema", "boxteam.plan:fixture", "boxteam.source:SOURCE"] = {(35, 36): upgrade}',
+    'MIGRATIONS: Annotated[dict, "backyard.migrations:test.schema", "backyard.plan:fixture", "backyard.source:SOURCE"] = {(35, 36): upgrade}',
     "",
   ].join("\n"));
   const registered = commit("登记转换");
@@ -295,13 +295,13 @@ test("release 比较两个 Git ref 时直接读取版本声明和维护登记", 
 test("release 显式方案分开报告，有序库检查既有步骤，客户端与 Graph 仅作兼容审查", async () => {
   const root = fixture("release-version-kinds");
   const ordered = (files) =>
-    'MIGRATIONS: Annotated[tuple, "boxteam.version:test.ordered"] = (' + files.map((file) => JSON.stringify(file)).join(",") + ',)\n';
+    'MIGRATIONS: Annotated[tuple, "backyard.version:test.ordered"] = (' + files.map((file) => JSON.stringify(file)).join(",") + ',)\n';
   const writeVersion = (version) => {
     writeFileSync(path.join(root, "configs/store.py"),
-      'V: Annotated[int, "boxteam.version:test.fixed"] = ' + version + '\n' +
-      'GRAPH: Annotated[int, "boxteam.version:test.graph", "boxteam.review:checkpoint-resume"] = ' + version + '\n');
+      'V: Annotated[int, "backyard.version:test.fixed"] = ' + version + '\n' +
+      'GRAPH: Annotated[int, "backyard.version:test.graph", "backyard.review:checkpoint-resume"] = ' + version + '\n');
     writeFileSync(path.join(root, "browser.ts"),
-      '// boxteam.version:test.browser\nexport const VERSION = ' + version + ';\n');
+      '// backyard.version:test.browser\nexport const VERSION = ' + version + ';\n');
   };
   const commit = (message) => {
     git(root, ["add", "-A"]);
@@ -318,11 +318,11 @@ test("release 显式方案分开报告，有序库检查既有步骤，客户端
   writeFileSync(schema, ordered(["first.sql", "second.sql"]));
   writeFileSync(path.join(root, "configs/second.sql"), "ALTER TABLE demo ADD COLUMN y TEXT;\n");
   writeFileSync(path.join(root, "configs/maintenance.py"), [
-    '# boxteam.migrations:test.fixed:1:2',
-    '# boxteam.plan:one',
+    '# backyard.migrations:test.fixed:1:2',
+    '# backyard.plan:one',
     'def first(): pass',
-    '# boxteam.migrations:test.fixed:2:3',
-    '# boxteam.plan:two',
+    '# backyard.migrations:test.fixed:2:3',
+    '# backyard.plan:two',
     'def second(): pass',
     "",
   ].join("\n"));
@@ -413,7 +413,7 @@ test("按提交同步接管旧切片、快进 HEAD，并保留根草稿和目标
   writeFileSync(path.join(target, "package.json"), '{"name":"target-private"}\n');
   writeFileSync(path.join(target, "unrelated.txt"), "another task\n");
   writeFileSync(path.join(target, ".env"), "local fixture secret\n");
-  const homeFile = path.join(target, "out/development-runtime/boxteam-home/retained");
+  const homeFile = path.join(target, "out/development-runtime/backyard-home/retained");
   mkdirSync(path.dirname(homeFile), { recursive: true }); writeFileSync(homeFile, "existing business data\n");
   const result = await main(["sync", "dev", "--ref", "HEAD"], target);
   expect(result.mode).toBe("commit");

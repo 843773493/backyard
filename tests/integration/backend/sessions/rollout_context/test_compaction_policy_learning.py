@@ -13,7 +13,7 @@ from typing import Literal
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.model_call_execution import ModelCallExecution
 from app.core.job_context import get_current_model_plan_binding

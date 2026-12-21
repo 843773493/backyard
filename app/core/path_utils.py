@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 
 _WORKSPACE_CONTEXT: ContextVar[tuple[str, Path] | None] = ContextVar(
-    "boxteam_workspace_context",
+    "backyard_workspace_context",
     default=None,
 )
 
@@ -70,7 +70,7 @@ class SessionCatalogProvider(Protocol):
 
 
 _CATALOG_PROVIDER: ContextVar[SessionCatalogProvider | None] = ContextVar(
-    "boxteam_session_catalog_provider", default=None
+    "backyard_session_catalog_provider", default=None
 )
 
 
@@ -103,7 +103,7 @@ def workspace_context(
             yield
         else:
             session_catalog.get_catalog_components(
-                binding[1] / ".boxteam" / "sessions", binding[0]
+                binding[1] / ".bkyd" / "sessions", binding[0]
             )
             with catalog_provider_scope(session_catalog):
                 yield
@@ -111,22 +111,22 @@ def workspace_context(
         _WORKSPACE_CONTEXT.reset(token)
 
 
-def resolve_boxteam_home(home: Path | None = None) -> Path:
-    """按显式环境变量或指定用户目录解析 BoxTeam 全局根目录。"""
-    configured_root = os.environ.get("BOXTEAM_HOME")
+def resolve_backyard_home(home: Path | None = None) -> Path:
+    """按显式环境变量或指定用户目录解析 Backyard 全局根目录。"""
+    configured_root = os.environ.get("BACKYARD_HOME")
     if configured_root:
         return Path(configured_root).expanduser().resolve()
-    return (home or Path.home()).expanduser().resolve() / ".boxteams"
+    return (home or Path.home()).expanduser().resolve() / ".backyard"
 
 
-def get_boxteam_home() -> Path:
-    """获取 BoxTeam 的用户级安装与全局数据根目录。"""
-    return resolve_boxteam_home()
+def get_backyard_home() -> Path:
+    """获取 Backyard 的用户级安装与全局数据根目录。"""
+    return resolve_backyard_home()
 
 
 def get_user_config_root() -> Path:
     """获取用户级全局配置目录。"""
-    return get_boxteam_home() / "config"
+    return get_backyard_home() / "config"
 
 
 def get_user_gateway_config_path() -> Path:
@@ -161,7 +161,7 @@ def get_user_workspace_schema_path() -> Path:
 
 def get_workspace_config_path(workspace_root: Path) -> Path:
     """获取显式工作区的业务配置覆盖文件。"""
-    return workspace_root.expanduser().resolve() / ".boxteam" / "workspace.jsonc"
+    return workspace_root.expanduser().resolve() / ".bkyd" / "workspace.jsonc"
 
 
 def get_user_env_path() -> Path:
@@ -169,18 +169,18 @@ def get_user_env_path() -> Path:
     return get_user_config_root() / ".env"
 
 
-def resolve_default_workspace_root(boxteam_home: Path) -> Path:
+def resolve_default_workspace_root(backyard_home: Path) -> Path:
     """仅在没有首次安装选址时，从 Launcher 参数解析初始工作区根。"""
-    configured = os.environ.get("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT") or os.environ.get("BOXTEAM_USER_WORKSPACE_ROOT")
-    return Path(configured).expanduser().resolve() if configured else boxteam_home / "boxteam_workspace"
+    configured = os.environ.get("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT") or os.environ.get("BACKYARD_USER_WORKSPACE_ROOT")
+    return Path(configured).expanduser().resolve() if configured else backyard_home / "backyard_workspace"
 
 
 def get_gateway_root() -> Path:
     """获取跨工作区 Gateway 控制面数据目录。"""
-    configured_root = os.environ.get("BOXTEAM_GATEWAY_ROOT")
+    configured_root = os.environ.get("BACKYARD_GATEWAY_ROOT")
     if configured_root:
         return Path(configured_root).expanduser().resolve()
-    return get_boxteam_home() / "state" / "gateway"
+    return get_backyard_home() / "state" / "gateway"
 
 
 def get_workspace_root() -> Path:
@@ -201,12 +201,12 @@ def get_workspace_id() -> str:
     return binding[0]
 
 
-def get_boxteam_root() -> Path:
-    return get_workspace_root() / ".boxteam"
+def get_backyard_root() -> Path:
+    return get_workspace_root() / ".bkyd"
 
 
 def get_sessions_dir() -> Path:
-    return get_boxteam_root() / "sessions"
+    return get_backyard_root() / "sessions"
 
 
 def _resolve_session_scope(
@@ -219,11 +219,11 @@ def _resolve_session_scope(
             raise RuntimeError(
                 "获取 Session catalog 必须传入 sessions_root 或位于显式工作区请求上下文中"
             )
-        root = binding[1] / ".boxteam" / "sessions"
+        root = binding[1] / ".bkyd" / "sessions"
         resolved_workspace_id = binding[0]
     else:
         root = sessions_root.expanduser().resolve()
-        if root.name == "sessions" and root.parent.name == ".boxteam":
+        if root.name == "sessions" and root.parent.name == ".bkyd":
             workspace_root = root.parent.parent
         else:
             # TODO: 测试与嵌入式调用仍允许传入任意 sessions 根目录；统一工作区
@@ -283,26 +283,26 @@ def get_session_creation_service(
 
 
 def get_logs_dir() -> Path:
-    return get_boxteam_root() / "logs"
+    return get_backyard_root() / "logs"
 
 
 def get_artifacts_dir() -> Path:
-    return get_boxteam_root() / "artifacts"
+    return get_backyard_root() / "artifacts"
 
 
 def get_cache_dir() -> Path:
-    return get_boxteam_root() / "cache"
+    return get_backyard_root() / "cache"
 
 
 def initialize_directories(workspace_id: str, workspace_root: Path) -> None:
     """初始化 mount 集合中一个显式工作区的业务数据目录与 catalog。"""
     resolved_root = workspace_root.expanduser().resolve(strict=True)
-    boxteam_root = resolved_root / ".boxteam"
-    (boxteam_root / "sessions").mkdir(exist_ok=True, parents=True)
+    backyard_root = resolved_root / ".bkyd"
+    (backyard_root / "sessions").mkdir(exist_ok=True, parents=True)
     for name in ("logs", "artifacts", "cache"):
-        (boxteam_root / name).mkdir(exist_ok=True, parents=True)
+        (backyard_root / name).mkdir(exist_ok=True, parents=True)
     get_session_path_resolver(
-        boxteam_root / "sessions",
+        backyard_root / "sessions",
         workspace_id=workspace_id,
     ).initialize()
 

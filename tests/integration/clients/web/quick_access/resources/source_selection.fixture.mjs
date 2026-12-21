@@ -23,7 +23,7 @@ export async function sourceReferenceSelectionContract(mode) {
   workspaceContext.publish(initial);
   const returnGateway = () => { workspaceContext.publish({ ...initial, gatewayId: owners[1].gatewayId }); workspaceContext.publish(initial); };
   const ok = data => Response.json({ code: 0, data, request_id: 'source-selection-contract' }, { headers: { 'X-Request-ID': 'source-selection-contract' } });
-  const uri = (owner, tail) => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/${tail}`;
+  const uri = (owner, tail) => `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/${tail}`;
   const attachment = { file_id: uri(owners[0], `attachments/att_${'c'.repeat(32)}/original/content`), name: '附件.pdf', content_type: 'application/pdf', availability: 'available' };
   const ready = Promise.withResolvers(), second = Promise.withResolvers();
   let parseCount = 0, pickerOptions, scopeOptions, beforeWrites;
@@ -49,11 +49,11 @@ export async function sourceReferenceSelectionContract(mode) {
   };
   installSessionApiFetchMock(async ({ path, init, method }) => {
     const headers = new Headers(init.headers), body = init.body && JSON.parse(String(init.body));
-    const owner = owners.find(item => item.gatewayId === headers.get('X-BoxTeam-Target-Gateway-Id'));
-    requests.push({ path, method, body, gatewayId: owner?.gatewayId, workspaceId: headers.get('X-BoxTeam-Workspace-Id') });
+    const owner = owners.find(item => item.gatewayId === headers.get('X-Backyard-Target-Gateway-Id'));
+    requests.push({ path, method, body, gatewayId: owner?.gatewayId, workspaceId: headers.get('X-Backyard-Workspace-Id') });
     if (path === '/api/gateway/workspaces') return ok({ items: targets });
     if (path.endsWith('/config/sources')) return ok({ sources: [{ source_key: 'inline:0', layer: 'inline', presence: 'present', precedence: 0,
-      uri: 'boxteam://inline/probe/resources/config/gateway_inline' }, { source_key: 'logical', layer: 'user', presence: 'present', precedence: 1 }] });
+      uri: 'backyard://inline/probe/resources/config/gateway_inline' }, { source_key: 'logical', layer: 'user', presence: 'present', precedence: 1 }] });
     if (path.endsWith('/agent-spec')) return ok({ node: { uri: uri(owner, 'agent-spec/root/AGENTS.md'), resource_shape: 'file', operations: ['read'] } });
     if (path.endsWith('/skill-sources') || path.endsWith('/local-skills')) return ok({ workspace_id: owner.workspaceId, entries: [] });
     if (path.endsWith('/gateway-skills')) return ok({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, entries: [], available: true });
@@ -65,10 +65,10 @@ export async function sourceReferenceSelectionContract(mode) {
       }
       if (mode === 'failure' && parseCount === 2) return Response.json({ detail: '第二项原地址拒绝' }, { status: 409 });
       const sourceGateway = body.resource_gateway_id;
-      const scoped = body.uri.startsWith('boxteam://inline/');
+      const scoped = body.uri.startsWith('backyard://inline/');
       return ok({ uri: body.uri, gateway_id: sourceGateway, scope: scoped ? 'inline' : 'workspace',
         scope_id: scoped ? 'probe' : owners[0].workspaceId, kind: scoped ? 'config' : body.uri.includes('/agent-spec/') ? 'agent-spec' : 'attachments',
-        reference_uri: scoped ? body.uri.replace('boxteam://', `boxteam://${sourceGateway}/`) : body.uri });
+        reference_uri: scoped ? body.uri.replace('backyard://', `backyard://${sourceGateway}/`) : body.uri });
     }
     throw new Error(`来源只选择不得读取或操作其它资源：${method} ${path}`);
   });

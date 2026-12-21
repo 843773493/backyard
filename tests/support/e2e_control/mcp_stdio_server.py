@@ -27,7 +27,7 @@ class Catalog(BaseModel):
 async def run(catalog_path: Path, *, notifications: bool) -> None:
     server = Server("Section 8 Dynamic MCP")
     session: ServerSession | None = None
-    phases = ControlledPhases(json.loads(os.environ["BOXTEAM_E2E_TEST_CONTROL"]))
+    phases = ControlledPhases(json.loads(os.environ["BACKYARD_E2E_TEST_CONTROL"]))
 
     def catalog() -> Catalog:
         return Catalog.model_validate_json(catalog_path.read_bytes())

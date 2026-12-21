@@ -192,7 +192,7 @@ def test_jsonc_comments_trailing_comma_and_unicode_keep_same_values(config_file:
 @pytest.mark.parametrize("uri", [
     "/private-config/workspace.jsonc", r"C:\private-config\workspace.jsonc",
     r"\\server\private-config\workspace.jsonc", "file:///private-config/workspace.jsonc",
-    "workspace.jsonc", "", "boxteam://workspace/ws_a/resources/files/root/workspace.jsonc",
+    "workspace.jsonc", "", "backyard://workspace/ws_a/resources/files/root/workspace.jsonc",
 ])
 def test_source_constructor_and_replace_reject_native_or_wrong_kind_uri(
     uri: str, caplog: pytest.LogCaptureFixture,
@@ -214,8 +214,8 @@ def test_source_constructor_and_replace_reject_native_or_wrong_kind_uri(
 
 
 @pytest.mark.parametrize("uri", [
-    None, "boxteam://inline/boxteam_v1/resources/config/workspace_inline",
-    "boxteam://gateway_remote/workspace/ws_a/resources/config/workspace_override",
+    None, "backyard://inline/backyard_v1/resources/config/workspace_inline",
+    "backyard://gateway_remote/workspace/ws_a/resources/config/workspace_override",
 ])
 def test_source_keeps_logical_uri_or_explicit_null_without_resolving(uri: str | None) -> None:
     source = ConfigSource(uri=uri, layer="inline", precedence=0, loaded=True)
@@ -225,7 +225,7 @@ def test_source_keeps_logical_uri_or_explicit_null_without_resolving(uri: str | 
 @pytest.mark.parametrize("uri", [
     "/private-config/workspace.jsonc", r"C:\private-config\workspace.jsonc",
     r"\\server\private-config\workspace.jsonc", "file:///private-config/workspace.jsonc",
-    "boxteam://workspace/ws_a/resources/files/root/workspace.jsonc",
+    "backyard://workspace/ws_a/resources/files/root/workspace.jsonc",
 ])
 def test_uri_rejection_survives_log_failure_with_original_error(
     uri: str, monkeypatch: pytest.MonkeyPatch,

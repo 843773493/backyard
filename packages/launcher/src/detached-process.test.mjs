@@ -62,7 +62,7 @@ describe("detached process", () => {
           launcherPath,
           `import { writeFileSync } from "node:fs";\n` +
             `import { spawnDetachedProcess } from ${JSON.stringify(detachedProcessModuleUrl)};\n` +
-            `import { loadRuntimeLogContract } from "@boxteam/plugin-sdk/logging";\n` +
+            `import { loadRuntimeLogContract } from "@backyard/plugin-sdk/logging";\n` +
             `const child = await spawnDetachedProcess({contract: loadRuntimeLogContract(), ` +
             `command: process.execPath, args: [${JSON.stringify(workerPath)}], ` +
             `cwd: ${JSON.stringify(caseWorkspacePath)}, environment: process.env, ` +
@@ -74,7 +74,7 @@ describe("detached process", () => {
 
         const launcher = Bun.spawn([process.execPath, launcherPath], {
           cwd: caseWorkspacePath,
-          env: { ...process.env, BOXTEAM_PROJECT_ROOT: process.cwd() },
+          env: { ...process.env, BACKYARD_PROJECT_ROOT: process.cwd() },
           stdout: "ignore",
           stderr: "pipe",
         });

@@ -33,7 +33,7 @@ def plugin_control_gateway(
             workspace_root=Path(integration_workspace_root_path),
             default_backend_url="http://127.0.0.1:1",
             port=port,
-            boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+            backyard_home=context.backyard_home_for_node(request.node.nodeid),
             artifacts_dir=context.artifacts_dir,
             extra_env=plugin_control_environment,
         )

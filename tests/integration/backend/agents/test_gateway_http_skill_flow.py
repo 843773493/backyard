@@ -49,7 +49,7 @@ async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspac
 ) -> None:
     state, source = scripted_model, http_skill_server
     workspace = Path(integration_workspace_root_path)
-    output, home = workspace.parent, workspace.parent / "boxteam-home"
+    output, home = workspace.parent, workspace.parent / "backyard-home"
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
     config_path = Path(integration_workspace_config_path)
@@ -59,11 +59,11 @@ async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspac
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
     # 模板身份只属于模板；新复制的工作区经真实初始化入口生成独立身份。
-    (secondary / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
+    (secondary / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
     install_test_workspace_config(workspace_root=secondary, config_path=config_path, schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
     port = integration_ports_for_file(Path(request.node.fspath)).port(13)
     gateway = start_gateway_process(
-        workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
+        workspace_root=workspace, default_backend_url=None, port=port, backyard_home=home,
         artifacts_dir=artifacts / "gateway", extra_env=state.environment,
         asgi_app="tests.support.e2e_control.gateway_app:app",
     )
@@ -109,8 +109,8 @@ async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspac
             sessions: list[tuple[dict[str, str], str, str]] = []
             for owner in (first_owner, second_owner):
                 prefix = "/api/v1"
-                headers = {"X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                           "X-BoxTeam-Workspace-Id": owner["workspace_id"]}
+                headers = {"X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                           "X-Backyard-Workspace-Id": owner["workspace_id"]}
                 info = await client.get(prefix + "/workspace", headers=headers)
                 assert info.status_code == 200, info.text
                 assert info.json()["data"]["workspace_id"] == owner["workspace_id"]
@@ -156,8 +156,8 @@ async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspac
             for owner, session_id, thread_id in sessions:
                 state.plan(session_id, thread_id, _text_reply("TRACKED_HTTP_UPDATE_OK"))
                 async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers={**LOCAL_TOKEN_HEADERS,
-                                             "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                                             "X-BoxTeam-Workspace-Id": owner["workspace_id"]},
+                                             "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                                             "X-Backyard-Workspace-Id": owner["workspace_id"]},
                                              cookies=client.cookies, timeout=60, trust_env=False) as routed:
                     job = await _job(routed, session_id)
                 assert job["status"] in {"completed", "succeeded"}, job

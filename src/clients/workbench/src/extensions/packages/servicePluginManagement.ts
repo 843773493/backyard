@@ -18,7 +18,7 @@ import { INotificationService } from '../../../upstream/src/vs/platform/notifica
 import { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { IProgressService, type IProgressRunner } from '../../../upstream/src/vs/platform/progress/common/progress.js';
-import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { createManagementTargetLifecycle, managementGateway, onDidChangeExtensionManagementTarget, selectManagementTarget } from '../../workspace/managementTarget.js';
 import { ManagementTargetSelect } from '../../workspace/managementTargetSelect.js';
@@ -181,7 +181,7 @@ export class ServicePluginPackagesView extends ViewPane {
           } finally { this.updating = false; }
         }),
         new Action('plugins.install', t('plugins.installPackage'), undefined, true,
-          () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.installPackage', target))),
+          () => this.runOperation(() => this.commands.executeCommand('backyard.plugins.installPackage', target))),
         new Action('plugins.cleanupBundled', t('plugins.cleanupBundled'), undefined, Boolean(state?.inventory),
           () => this.runTargetOperation(lifecycle => cleanupBundledPlugins({
             gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id,
@@ -193,7 +193,7 @@ export class ServicePluginPackagesView extends ViewPane {
           }, lifecycle.signal), state?.lifecycle.entryGatewayId)),
       ];
       actions.push(new Action('plugins.sources', t('plugins.manageSources'), undefined, true,
-        () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.manageSources', target))));
+        () => this.runOperation(() => this.commands.executeCommand('backyard.plugins.manageSources', target))));
       this.pluginMenus.showContextMenu({ getAnchor: () => toolbar.domNode.querySelector<HTMLElement>('.action-item:last-child')!, getActions: () => actions,
         onHide: () => actions.forEach(action => action.dispose()) });
     }));
@@ -276,12 +276,12 @@ export class ServicePluginPackagesView extends ViewPane {
       clearNode(feedback);
       feedback.hidden = false;
       append(feedback, $('span')).textContent = errorSummary(error);
-      const copy = append(feedback, $('button.bt-error-action'));
+      const copy = append(feedback, $('button.bkyd-error-action'));
       copy.textContent = t('shell.copyDiagnostic');
       copy.addEventListener('click', () => {
         void copyTextToClipboard(errorDiagnostic(error)).catch(copyError => this.notifications.error(copyError));
       });
-      const retry = append(feedback, $('button.bt-error-action'));
+      const retry = append(feedback, $('button.bkyd-error-action'));
       retry.textContent = t('plugins.retry');
       retry.addEventListener('click', () => void this.refresh());
     } finally {
@@ -651,7 +651,7 @@ export class ServicePluginPackagesView extends ViewPane {
     logs.textContent = t('plugins.viewInstanceLog');
     logs.addEventListener('click', () => {
       logs.disabled = true;
-      void this.commands.executeCommand('boxteam.output.openLog', { ...target, log_id: logId })
+      void this.commands.executeCommand('backyard.output.openLog', { ...target, log_id: logId })
         .catch(error => { if (!signal.aborted) this.notifications.error(error instanceof Error ? error : String(error)); })
         .finally(() => { if (!signal.aborted) logs.disabled = false; });
     });

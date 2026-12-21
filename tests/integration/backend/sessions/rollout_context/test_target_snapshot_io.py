@@ -102,7 +102,7 @@ async def test_public_fork_target_failure_keeps_history_and_can_retry(
     app.dependency_overrides[sessions.verify_local_token] = lambda: "test-local-token"
     app.dependency_overrides[sessions.get_session_context_fork_service] = lambda: container.session_context_fork_service
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://workspace",
-                                 headers={"X-BoxTeam-Gateway-Id": get_current_gateway_id()}) as client:
+                                 headers={"X-Backyard-Gateway-Id": get_current_gateway_id()}) as client:
         with monkeypatch.context() as patch:
             if fault in publication_faults:
                 patch.setattr(snapshot_copy, operation_name, publication)

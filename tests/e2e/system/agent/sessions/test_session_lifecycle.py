@@ -51,8 +51,8 @@ async def information_client(
             targets = [item for item in workspaces["items"] if all(item[key] == value for key, value in owner.items())]
             assert len(targets) == 1 and targets[0]["connection_kind"] == "local"
             client.headers.update({
-                "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                "X-BoxTeam-Workspace-Id": owner["workspace_id"],
+                "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                "X-Backyard-Workspace-Id": owner["workspace_id"],
             })
             yield client
     finally:

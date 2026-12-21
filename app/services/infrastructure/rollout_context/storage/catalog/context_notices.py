@@ -324,7 +324,7 @@ def _notice_query(call_candidates: str, *, frozen: bool) -> str:
                                source.contribution_id) END AS source_id,
             CASE WHEN selected.ref_type='canonical_item'
                  THEN COALESCE(json_extract(item.projection_manifest_json,
-                   '$.extensions."boxteam.checkpoint.annotations".value.structured_prompt_kind'),
+                   '$.extensions."backyard.checkpoint.annotations".value.structured_prompt_kind'),
                    CASE WHEN item.semantic_kind='task_input' THEN 'task_input' ELSE 'runtime_notice' END)
                  ELSE source.source_kind END AS kind
         FROM page_calls call CROSS JOIN json_each(call.context_notice_projection, '$[2]') mark

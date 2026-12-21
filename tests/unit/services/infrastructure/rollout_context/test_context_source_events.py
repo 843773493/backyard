@@ -37,7 +37,7 @@ def _install_snapshot(manager: ContextSourceManager, content: str) -> None:
                     name="demo",
                     resource_id="skill-entry:test:demo:activation",
                     entry_identity="skill-entry:test:demo",
-                    display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+                    display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
                     activation_revision=_revision(content),
                     body=content,
                 )
@@ -52,8 +52,8 @@ def _descriptor(source_id: str = "src_skill_1", name: str = "demo") -> ContextSo
         source_kind="skill",
         name=name,
         description="demo skill",
-        internal_locator=".boxteam/skills/demo/SKILL.md",
-        resource_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+        internal_locator=".bkyd/skills/demo/SKILL.md",
+        resource_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
     )
 
 

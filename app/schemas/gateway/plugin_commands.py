@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from boxteam_plugin_sdk.commands import (
+from backyard_plugin_sdk.commands import (
     PluginCommandContribution,
     PluginCommandRegistration,
 )

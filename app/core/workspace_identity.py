@@ -32,8 +32,8 @@ def check_workspace_mount_access(workspace_root: Path) -> None:
         raise FileNotFoundError(ENOENT, "工作区目录不存在")
     if not os.access(root, os.W_OK | os.X_OK):
         logger.error("工作区目录不可写: %s", workspace_root)
-        raise PermissionError(EACCES, "工作区目录不可写，无法创建 .boxteam 运行时数据")
-    metadata = root / ".boxteam"
+        raise PermissionError(EACCES, "工作区目录不可写，无法创建 .bkyd 运行时数据")
+    metadata = root / ".bkyd"
     if metadata.is_dir():
         if not os.access(metadata, os.W_OK | os.X_OK):
             logger.error("工作区运行时目录不可写: %s", metadata)
@@ -76,7 +76,7 @@ def workspace_identity_path(workspace_root: Path) -> Path:
 
     try:
         with _identity_access(workspace_root, "resolve"):
-            return workspace_root.expanduser().resolve() / ".boxteam" / WORKSPACE_IDENTITY_FILE_NAME
+            return workspace_root.expanduser().resolve() / ".bkyd" / WORKSPACE_IDENTITY_FILE_NAME
     except RuntimeError as error:
         message = _identity_failure(workspace_root, "resolve", "Workspace 后端身份路径解析失败: error=RuntimeError", error=error)
         raise RuntimeError(message) from error

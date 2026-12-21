@@ -171,7 +171,7 @@ test("冷历史和报告请求冻结 child owner，草稿和未读按 child 独�
     const body = JSON.parse(String(init?.body));
     const threadId = path.split("/").slice(-2)[0]!;
     const headers = new Headers(init?.headers);
-    requests.push({ path, body, owner: { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! } });
+    requests.push({ path, body, owner: { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! } });
     return response(body.turn_ids ? reportPage(threadId, body.turn_ids[0]) : history(threadId));
   });
   act(() => { renderer = create(<Harness />); });
@@ -579,7 +579,7 @@ test.each(["sibling", "report"] as const)("发送期间切到 %s，原 child 的
     if (path.endsWith("/messages")) {
       const body = JSON.parse(String(init?.body));
       const headers = new Headers(init?.headers);
-      sends.push({ path, owner: { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! },
+      sends.push({ path, owner: { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! },
         content: body.message.content, operationId: body.operation_id });
       return new Promise<Response>((resolve) => { completeSend = resolve; });
     }
@@ -626,7 +626,7 @@ test.each(["accepted", "rejected"] as const)("跨工作区切换后原 child 的
   let operationId: string | undefined;
   installSessionApiFetchMock(({ path, init }) => {
     const headers = new Headers(init?.headers);
-    const owner = { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! };
+    const owner = { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! };
     requestOwners.push(owner);
     if (path.endsWith("/messages")) {
       sendOwners.push(owner);

@@ -49,7 +49,7 @@ class WindowsPipeServer:
         security = pywintypes.SECURITY_ATTRIBUTES()
         security.SECURITY_DESCRIPTOR = descriptor
         security.bInheritHandle = False
-        self.address = rf"\\.\pipe\boxteam-extension-{uuid4()}"
+        self.address = rf"\\.\pipe\backyard-extension-{uuid4()}"
         native = win32pipe.CreateNamedPipe(
             self.address,
             win32pipe.PIPE_ACCESS_DUPLEX | win32con.FILE_FLAG_OVERLAPPED | _FILE_FLAG_FIRST_PIPE_INSTANCE,

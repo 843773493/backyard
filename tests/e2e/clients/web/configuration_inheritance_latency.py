@@ -40,7 +40,7 @@ def fingerprint(root: Path, assets: Path) -> dict[str, object]:
         root / "app/schemas/internal_v2/config.py", root / "app/schemas/config_nodes.py",
         root / "app/runtime/litellm_runtime.py", root / "app/runtime/model_metadata.py",
         root / "app/core/trace_middleware.py", root / "app/gateway/server/workspace_proxy.py",
-        root / "proto/boxteam/workspace/v2/public.proto",
+        root / "proto/backyard/workspace/v2/public.proto",
         *root.glob("src/clients/workbench/src/settings/*"), *root.glob("src/clients/web/src/components/settings/*"),
         root / "src/clients/web/src/api/configSources.ts", root / "configs/workspace_inline.jsonc",
         root / "configs/workspace_schema.jsonc", Path(__file__).resolve(),
@@ -71,15 +71,15 @@ async def main() -> None:
     artifacts.mkdir(parents=True)
     workspace = prepare_test_workspace(workspace_root=output / "workspace",
         template_root=root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",))
-    home = artifacts / "boxteam-home"
+        template_items=(".bkyd/workspace-identity.json",))
+    home = artifacts / "backyard-home"
     prepare_test_home(home, workspace_root=workspace)
     ports = TestFilePorts(Path(__file__).resolve(), output / "artifacts/port-leases")
     gateway_port, backend_port = ports.port("gateway"), ports.port("backend")
     base_url = f"http://127.0.0.1:{gateway_port}"
     provider_ids = [f"latency-{index:02d}" for index in range(20)]
     model_ids = ["default", *(f"model-{index:02d}" for index in range(1, 10))]
-    shared = workspace / ".boxteam/latency_shared.jsonc"
+    shared = workspace / ".bkyd/latency_shared.jsonc"
     write_json(shared, {"config_version": 7, "settings": {}, "profiles": {
         "provider": {"extends": "context:workspace", "settings": {
             "model_options": {"endpoint": "https://latency.invalid/v1", "api_key": "", "custom_llm_provider": "openai",
@@ -92,7 +92,7 @@ async def main() -> None:
         "config_ref": "./latency_shared.jsonc#/profiles/provider", "models": {model_id: {
             "model": f"latency-upstream-{model_index:02d}", "config_ref": "./latency_shared.jsonc#/profiles/model",
         } for model_index, model_id in enumerate(model_ids)}} for index, provider_id in enumerate(provider_ids)}
-    source = workspace / ".boxteam/workspace.jsonc"
+    source = workspace / ".bkyd/workspace.jsonc"
     write_json(source, {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": providers, "model_plans": {"default": {
             "name": "性能测试方案", "primary": {"provider_id": provider_ids[0], "model_id": model_ids[0]},
@@ -108,8 +108,8 @@ async def main() -> None:
     probe = artifacts / "source-read-probe"
     probe.mkdir()
     (probe / "sitecustomize.py").write_text('''import json, os, sys, time
-_files = set(json.loads(os.environ["BOXTEAM_CONFIG_LATENCY_SOURCES"]))
-_fd = os.open(os.environ["BOXTEAM_CONFIG_LATENCY_READ_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+_files = set(json.loads(os.environ["BACKYARD_CONFIG_LATENCY_SOURCES"]))
+_fd = os.open(os.environ["BACKYARD_CONFIG_LATENCY_READ_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
 def _audit(event, args):
     if event == "open" and isinstance(args[0], (str, bytes)):
         path = os.path.abspath(os.fsdecode(args[0]))
@@ -126,12 +126,12 @@ sys.addaudithook(_audit)
     gateway = None
     try:
         gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace, default_backend_url=None,
-            port=gateway_port, boxteam_home=home, artifacts_dir=artifacts / "gateway", extra_env={
-                "BOXTEAM_WEB_ASSETS": str(assets), "BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port),
-                "BOXTEAM_RUNTIME_MANIFEST": str(manifest),
+            port=gateway_port, backyard_home=home, artifacts_dir=artifacts / "gateway", extra_env={
+                "BACKYARD_WEB_ASSETS": str(assets), "BACKYARD_DEFAULT_BACKEND_PORT": str(backend_port),
+                "BACKYARD_RUNTIME_MANIFEST": str(manifest),
                 "LITELLM_LOCAL_MODEL_COST_MAP": "true", "PYTHONPATH": os.pathsep.join([str(probe), str(root), os.getenv("PYTHONPATH", "")]),
-                "BOXTEAM_CONFIG_LATENCY_SOURCES": json.dumps([str(path) for path in sources]),
-                "BOXTEAM_CONFIG_LATENCY_READ_LOG": str(artifacts / "source-reads.jsonl"),
+                "BACKYARD_CONFIG_LATENCY_SOURCES": json.dumps([str(path) for path in sources]),
+                "BACKYARD_CONFIG_LATENCY_READ_LOG": str(artifacts / "source-reads.jsonl"),
             })
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, trust_env=False, timeout=90) as client:
             response = await client.get("/api/gateway/workspaces")
@@ -147,7 +147,7 @@ sys.addaudithook(_audit)
         with chromium_temporary_environment(artifacts / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=root, timeout=195, capture_output=True,
                 text=True, check=False, env=os.environ | temporary | {
-                    "BOXTEAM_CONFIG_LATENCY_FIXTURE": json.dumps(fixture), "BOXTEAM_BROWSER_ARTIFACTS": str(artifacts),
+                    "BACKYARD_CONFIG_LATENCY_FIXTURE": json.dumps(fixture), "BACKYARD_BROWSER_ARTIFACTS": str(artifacts),
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium})
         (artifacts / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
         (artifacts / "browser.stderr.raw").write_text(completed.stderr, encoding="utf-8")

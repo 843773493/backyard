@@ -49,8 +49,8 @@ _PREPARING_INDEX = ".index-preparing.sqlite"
 _PREPARING_FILES = {_PREPARING_INDEX, _PREPARING_INDEX + "-wal", _PREPARING_INDEX + "-shm"}
 _LOCKS = tuple(RLock() for _ in range(64))
 _MIGRATIONS: Annotated[
-    tuple[str, ...], "boxteam.version:llm_request_logs.sqlite",
-    "boxteam.contract-files:llm_request_logs/migrations/*.sql",
+    tuple[str, ...], "backyard.version:llm_request_logs.sqlite",
+    "backyard.contract-files:llm_request_logs/migrations/*.sql",
 ] = ("llm_request_logs/migrations/001_request_logs.sql",)
 
 

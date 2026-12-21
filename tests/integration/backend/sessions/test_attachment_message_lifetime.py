@@ -166,7 +166,7 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
             case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
     assert case.saver.read_canonical_items(owner.session_id, owner.thread_id) == (notice,)
     with RolloutCheckpointSaver(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions", attachment_store=case.store,
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions", attachment_store=case.store,
     ) as cold:
         cold.claim_execution_queue(
             owner.session_id, owner.thread_id, job_id=job_id,
@@ -277,10 +277,10 @@ def execution_scope_registry() -> TurnExecutionScopeRegistry:
 @pytest.fixture
 def message_lifetime_case(integration_workspace_root_path, session_bundle_factory, execution_scope_registry):
     root = Path(integration_workspace_root_path)
-    sessions = root / ".boxteam" / "sessions"
+    sessions = root / ".bkyd" / "sessions"
     session_id = create_prefixed_id("ses")
     session_bundle_factory(sessions, session_id)
-    store = AttachmentBlobStore(root, leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite"))
+    store = AttachmentBlobStore(root, leases=ExternalResourceLeaseLedger(state_path=root / ".bkyd/resources.sqlite"))
     resolver = store._path_resolver
     thread_id = resolver.main_thread_id(session_id)
     started_jobs = []
@@ -406,7 +406,7 @@ async def test_message_http_retry_accepts_same_attachment_after_failed_upload(
         assert "data_url" not in attachment
         assert case.store.read(session_id, attachment["file_id"], owner_thread_id=thread_id).data == body
         with RolloutCheckpointSaver(
-            Path(integration_workspace_root_path) / ".boxteam" / "sessions", attachment_store=case.store,
+            Path(integration_workspace_root_path) / ".bkyd" / "sessions", attachment_store=case.store,
         ) as cold:
             assert cold.accepted_user_message(
                 session_id, thread_id=thread_id,
@@ -537,7 +537,7 @@ async def test_native_attachment_ingress_freezes_one_uri_for_dispatch_and_cold_h
         assert frozen.response_metadata["attachments"] == [expected.model_dump(exclude={"data_url", "directory_uri"})]
         assert str(root) not in json.dumps(frozen.response_metadata, ensure_ascii=False)
         # 新建 Saver，排除 MessageService DTO 或热消息缓存替持久化作证。
-        with RolloutCheckpointSaver(root / ".boxteam" / "sessions", attachment_store=case.store) as cold:
+        with RolloutCheckpointSaver(root / ".bkyd" / "sessions", attachment_store=case.store) as cold:
             restored = cold.accepted_user_message(
                 case.owner.session_id, thread_id=case.owner.thread_id,
                 job_id=accepted.job_id, message_id=accepted.message_id,

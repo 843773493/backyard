@@ -33,14 +33,14 @@ if ((offline || online) && !installStagingDir) throw new Error('Windows 桌面�
 if (!windows && (installStagingDir || reuseFrom || values['windows-artifacts'])) {
   throw new Error('安装负载、组件复用和 Windows 产物选择参数仅用于 Windows 桌面打包');
 }
-const commit = process.env.BOXTEAM_RELEASE_COMMIT;
+const commit = process.env.BACKYARD_RELEASE_COMMIT;
 if ((offline || online) && !commit) throw new Error('Windows 完整安装包和在线组件必须通过产品打包入口');
-const projectRoot = resolve(values['project-root'] || process.env.BOXTEAM_PROJECT_ROOT || process.cwd());
+const projectRoot = resolve(values['project-root'] || process.env.BACKYARD_PROJECT_ROOT || process.cwd());
 const output = resolve(values['output-root'] ?? join(projectRoot, 'out/packaging/electron'));
 await rm(join(output, 'release.json'), { force: true });
 const appRoot = join(output, 'app');
 const product = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
-const edition = productEdition(product.boxteamEdition);
+const edition = productEdition(product.backyardEdition);
 const host = JSON.parse(await readFile(join(projectRoot, 'src/clients/electron/package.json'), 'utf8'));
 const electronVersion = host.devDependencies.electron;
 if (!/^\d+\.\d+\.\d+$/.test(electronVersion)) throw new Error('Electron 发行版本必须固定到精确版本');
@@ -62,7 +62,7 @@ const bundles = await packager({
   download: { checksums, cacheRoot: join(output, 'downloads') },
   tmpdir: join(output, 'tmp'),
   // 主进程已经打成单个 ESM bundle，没有需要重建的原生业务依赖。
-  executableName: 'boxteam',
+  executableName: 'backyard',
 });
 console.error(`[package:electron-shell] ms=${Math.round(performance.now() - shellStarted)}`);
 await mkdir(join(output, 'releases'), { recursive: true });
@@ -89,7 +89,7 @@ for (const bundle of bundles) {
     console.error(`[package:electron-asar] ms=${Math.round(performance.now() - asarStarted)}`);
   }
   if (portable) {
-    const archive = join(output, 'releases', `${edition.npmPackage}-desktop-${targetPlatform}-${process.arch}-${product.version}.tar.gz`);
+    const archive = join(output, 'releases', `${edition.artifactName}-desktop-${targetPlatform}-${process.arch}-${product.version}.tar.gz`);
     const digest = createHash('sha256');
     const checksum = new Transform({
       transform(chunk, _, callback) {
@@ -104,7 +104,7 @@ for (const bundle of bundles) {
   }
   if (offline || online) {
     const installer = join(output, 'releases', desktopInstallerFilename(product.version, edition));
-    const packageRoot = join(installStagingDir, `${edition.npmPackage}-runtime-windows-x64-${product.version}`);
+    const packageRoot = join(installStagingDir, `${edition.artifactName}-runtime-windows-x64-${product.version}`);
     const manifestPath = join(packageRoot, 'runtime/runtime-manifest.json');
     const runtimeManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     if (runtimeManifest.version !== product.version || productEdition(runtimeManifest.edition) !== edition) {
@@ -117,10 +117,10 @@ for (const bundle of bundles) {
       if (error.code !== 'EXDEV') throw error;
       await cp(bundle, desktopRoot, { recursive: true });
     }
-    runtimeManifest.desktop_executable = 'desktop/boxteam.exe';
+    runtimeManifest.desktop_executable = 'desktop/backyard.exe';
     await writeFile(manifestPath, JSON.stringify(runtimeManifest, null, 2) + '\n');
-    const trust = process.env.BOXTEAM_WINDOWS_UPDATE_TRUST;
-    if (trust) await writeFile(join(packageRoot, 'runtime/.boxteam-update-trust.json'), trust + '\n');
+    const trust = process.env.BACKYARD_WINDOWS_UPDATE_TRUST;
+    if (trust) await writeFile(join(packageRoot, 'runtime/.backyard-update-trust.json'), trust + '\n');
     await build({ absWorkingDir: projectRoot, entryPoints: [fileURLToPath(new URL('../installers/windows-apply-update.mjs', import.meta.url))],
       outfile: join(packageRoot, 'launcher/windows-apply-update.mjs'),
       bundle: true, platform: 'node', format: 'esm', target: 'node22',
@@ -168,7 +168,7 @@ for (const bundle of bundles) {
 const manifest = { ...JSON.parse(await readFile(join(appRoot, 'build.json'), 'utf8')),
   electronVersion, platform: process.platform, arch: process.arch, archives,
   edition: edition.id, ...(commit && { commit }),
-  ...(process.env.BOXTEAM_WINDOWS_UPDATE_TRUST && { updateTrust: JSON.parse(process.env.BOXTEAM_WINDOWS_UPDATE_TRUST) }),
+  ...(process.env.BACKYARD_WINDOWS_UPDATE_TRUST && { updateTrust: JSON.parse(process.env.BACKYARD_WINDOWS_UPDATE_TRUST) }),
   ...(installers.length ? { installers } : {}), ...(componentRelease ? { componentRelease } : {}) };
 // 保留已登记的 Windows renderer 供下次复用。
 if (!(installStagingDir && existsSync(join(output, 'runtime/workbench-renderer.json')))) {

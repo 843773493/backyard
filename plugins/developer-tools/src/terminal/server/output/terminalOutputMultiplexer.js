@@ -1,4 +1,4 @@
-import { encodeTerminalServerMessage } from "@boxteam/plugin-sdk/terminal-protocol";
+import { encodeTerminalServerMessage } from "@backyard/plugin-sdk/terminal-protocol";
 
 const MAX_REPLAY_BYTES = 512 * 1024;
 const MAX_CLIENT_UNACKNOWLEDGED_BYTES = 256 * 1024;

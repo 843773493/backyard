@@ -6,9 +6,9 @@ import { testControl } from '../../../../../support/e2e_control/browser_client.m
 import { newOperationId } from '../../../../../support/operation_ids.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`Thread 引用页面缺少 ${name}`); return value; };
-const base = required('BOXTEAM_BROWSER_BASE_URL'), resultPath = required('BOXTEAM_BROWSER_RESULT_PATH');
-const screenshotPath = required('BOXTEAM_BROWSER_SCREENSHOT_PATH');
-const interactions = JSON.parse(required('BOXTEAM_THREAD_REFERENCE_INTERACTIONS'));
+const base = required('BACKYARD_BROWSER_BASE_URL'), resultPath = required('BACKYARD_BROWSER_RESULT_PATH');
+const screenshotPath = required('BACKYARD_BROWSER_SCREENSHOT_PATH');
+const interactions = JSON.parse(required('BACKYARD_THREAD_REFERENCE_INTERACTIONS'));
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_thread_references.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], apiRequests: [], threadAddresses: [], fileAddresses: [],
   resourceReads: [], executions: [], receipts: [],
@@ -54,7 +54,7 @@ try {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+        'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
       } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const payload = await response.json(), header = response.headers.get('X-Request-ID');
     if (!response.ok || !payload.request_id || payload.request_id !== header) {
@@ -95,10 +95,10 @@ try {
   expect(fork.session.session_id).toBe(session.session_id); expect(fork.thread_id).not.toBe(main.thread_id);
   result.childThreadId = fork.thread_id;
 
-  const publicThreadUri = threadId => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${threadId}`;
-  const internalThreadUri = threadId => `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${session.session_id}/${threadId}`;
+  const publicThreadUri = threadId => `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${threadId}`;
+  const internalThreadUri = threadId => `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${session.session_id}/${threadId}`;
   const groups = page.locator('.editor-group-container');
-  const pane = threadId => page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${threadId}"]`);
+  const pane = threadId => page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${threadId}"]`);
   const copyFromRecentThread = async threadId => {
     const openedGroups = await groups.count(), openedTabs = await page.locator('.tabs-container .tab').count();
     result.phase = `copy-${threadId === main.thread_id ? 'main' : 'child'}`;
@@ -114,7 +114,7 @@ try {
     await button.click();
     await expect.poll(() => result.threadAddresses.length).toBe(start + 1);
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
-      `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${threadId}`);
+      `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${threadId}`);
     expect(result.threadAddresses.at(-1)).toMatchObject({ method: 'POST', body: {
       local_gateway_id: owner.gatewayId, resource_gateway_id: owner.gatewayId, workspace_id: owner.workspaceId,
       session_id: session.session_id, thread_id: threadId,
@@ -144,7 +144,7 @@ try {
   await command('workbench.action.focusSecondEditorGroup');
   await pane(fork.thread_id).locator('textarea[data-testid="composer-input"]').focus();
   const beforeExecutionCount = result.executions.length, beforeTabs = await page.locator('.tabs-container .tab').count();
-  const attachPending = command('boxteam.resource.attachToChat');
+  const attachPending = command('backyard.resource.attachToChat');
   await expect(quick).toBeVisible();
   await expect(input).toHaveAttribute('placeholder', '选择要加入发起 Thread 草稿的文件 · 不打开文件');
   await input.fill('thread-reference-source.txt');

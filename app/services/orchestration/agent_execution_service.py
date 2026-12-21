@@ -7,8 +7,8 @@ from contextvars import Context
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
-from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 
 from app.abstractions.background_mailbox import BackgroundMailboxProtocol
 from app.abstractions.job_event_bus import JobEventBusProtocol
@@ -188,8 +188,8 @@ class AgentExecutionService(JobStepExecutor):
         """把 Turn 控制 inbox 状态落到该会话节点内。
 
         Turn 控制事实按 session 归属，MUST 与其它会话数据聚合在同一
-        ``.boxteam/sessions/{...}/{session_id}/`` 节点下；随会话物理目录删除
-        被一并回收，不散落到工作区级 ``.boxteam/control/``。
+        ``.bkyd/sessions/{...}/{session_id}/`` 节点下；随会话物理目录删除
+        被一并回收，不散落到工作区级 ``.bkyd/control/``。
         """
         return (
             get_session_path_resolver().resolve_session_node_for_runtime(session_id)

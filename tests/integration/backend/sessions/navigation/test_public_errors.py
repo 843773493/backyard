@@ -89,8 +89,8 @@ async def navigation_api(
             transport=httpx.ASGITransport(app=app), base_url="http://navigation.test",
             headers={
                 "X-Local-Token": "local-dev-token",
-                "X-BoxTeam-Gateway-Id": _GATEWAY,
-                "X-BoxTeam-Navigation-Actor": "user:test-user",
+                "X-Backyard-Gateway-Id": _GATEWAY,
+                "X-Backyard-Navigation-Actor": "user:test-user",
             },
         ) as client:
             operation_id = create_prefixed_id("op")

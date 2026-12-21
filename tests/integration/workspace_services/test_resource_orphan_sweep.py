@@ -45,8 +45,8 @@ async def resource_workspace(
             workspace_root=root, config_path=Path(integration_config_path),
             schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
         )
-        home = run.boxteam_home_for_node(request.node.nodeid)
-        monkeypatch.setenv("BOXTEAM_HOME", str(home))
+        home = run.backyard_home_for_node(request.node.nodeid)
+        monkeypatch.setenv("BACKYARD_HOME", str(home))
         async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir, unused_tcp_port, home,
             prepared_package_root=prepared_developer_tools_package, plugin_id=kind,
@@ -160,9 +160,9 @@ async def test_real_orphan_reclaim_keeps_one_budget_and_reconciles_a_lost_delete
             assert external["status"] == "deleted" and external["reconciliation_status"] == "verified"
             assert external["transport_owner_revision"] == 3
             stored = (
-                read_terminal_state(root / ".boxteam/terminal-manager/terminals.sqlite")
+                read_terminal_state(root / ".bkyd/terminal-manager/terminals.sqlite")
                 if kind == "terminal"
-                else json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+                else json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
             )
             persisted = {item[f"{kind}_id"]: item for item in stored[f"{kind}s"]}
             assert set(persisted) == {rid, peer, retained_id}

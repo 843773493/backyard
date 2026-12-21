@@ -59,7 +59,7 @@ SECTION8_NODE_PORT_OFFSETS = (0, 10, 40)
 
 @pytest.fixture(scope="module")
 def section8_web_assets(request: pytest.FixtureRequest) -> Path:
-    return source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    return source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
 
 
 def _section8_mcp_plugin_package(path: Path, server_id: str, prepared_package: Path) -> str:
@@ -68,8 +68,8 @@ def _section8_mcp_plugin_package(path: Path, server_id: str, prepared_package: P
             content = prepared.read(entry.filename)
             if entry.filename == "plugin.jsonc":
                 manifest = commentjson.loads(content)
-                manifest["package_id"] = f"boxteam.mcp-e2e-{server_id.replace('_', '-')}"
-                manifest["name"] = f"BoxTeam MCP {server_id} test bridge"
+                manifest["package_id"] = f"backyard.mcp-e2e-{server_id.replace('_', '-')}"
+                manifest["name"] = f"Backyard MCP {server_id} test bridge"
                 content = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
             archive.writestr(entry, content)
     return manifest["package_id"]
@@ -96,7 +96,7 @@ async def _wait_section8_mcp_plugins(node: CommunicationNode, package_ids: set[s
 @pytest.fixture(scope="module")
 def section8_context(request: pytest.FixtureRequest) -> TestRunContext:
     context = TestRunContext.from_test_file(Path(request.node.path))
-    context.boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
+    context.backyard_home = context.backyard_home_for_node(request.node.nodeid)
     return context.prepare()
 
 
@@ -271,13 +271,13 @@ async def section8_product_nodes(
         gateway_runtime_root=section8_runtime / "gateways",
         backend_asgi_app="tests.support.e2e_control.backend_app:app",
         backend_environment=section8_control.environment | {
-            "BOXTEAM_TEST_MODEL_STREAM_CONFIG": section8_model_stream_runtime_config_path,
+            "BACKYARD_TEST_MODEL_STREAM_CONFIG": section8_model_stream_runtime_config_path,
             "PYTHONPROFILEIMPORTTIME": "1",
             # 本场景验证模型 transport，不验证远端价格表更新；使用 LiteLLM 包内表。
             "LITELLM_LOCAL_MODEL_COST_MAP": "true",
         },
         gateway_environment={
-            "BOXTEAM_WEB_ASSETS": str(section8_web_assets),
+            "BACKYARD_WEB_ASSETS": str(section8_web_assets),
         },
     ) as nodes:
         for name in (("a", "c") if needs_service_plugins else ()):
@@ -286,9 +286,9 @@ async def section8_product_nodes(
             prepared_mcp_stdio_version = request.getfixturevalue("prepared_mcp_stdio_version")
             node = nodes[name]
             node.client.headers.update({
-                "X-BoxTeam-Target-Gateway-Id": node.gateway_id,
-                "X-BoxTeam-Gateway-Id": node.gateway_id,
-                "X-BoxTeam-Workspace-Id": node.workspace_id,
+                "X-Backyard-Target-Gateway-Id": node.gateway_id,
+                "X-Backyard-Gateway-Id": node.gateway_id,
+                "X-Backyard-Workspace-Id": node.workspace_id,
             })
             packages: dict[str, str] = {}
             runtime_entries = [{
@@ -408,18 +408,18 @@ async def test_conversation_lifecycle_through_real_workbench(
         environment = os.environ.copy()
         environment.update(
             {
-                "BOXTEAM_BROWSER_BASE_URL": str(node.client.base_url).rstrip("/"),
-                "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
-                "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_BROWSER_BASE_URL": str(node.client.base_url).rstrip("/"),
+                "BACKYARD_BROWSER_WORKSPACE_ID": workspace_id,
+                "BACKYARD_BROWSER_GATEWAY_ID": gateway_id,
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
-                "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts),
-                "BOXTEAM_MODEL_STREAM_ARTIFACT_ROOT": str(model_stream_artifacts),
+                "BACKYARD_BROWSER_ARTIFACT_ROOT": str(artifacts),
+                "BACKYARD_MODEL_STREAM_ARTIFACT_ROOT": str(model_stream_artifacts),
                 "TMPDIR": section8_browser_temporary_directory,
                 "TMP": section8_browser_temporary_directory,
                 "TEMP": section8_browser_temporary_directory,
-                "BOXTEAM_BROWSER_NODES": json.dumps({
+                "BACKYARD_BROWSER_NODES": json.dumps({
                     name: {"base_url": str(peer.client.base_url).rstrip("/"), "workspace_id": peer.workspace_id,
                            "gateway_id": peer.gateway_id, "workspace": str(peer.workspace),
                            "backend_stderr": str(peer.backend.stderr_file.name),
@@ -431,7 +431,7 @@ async def test_conversation_lifecycle_through_real_workbench(
         )
         environment.update(section8_control.environment)
         if "team_member_message" in section8_selection_contract["selected"] and section8_selection_contract["mode"] == "focus":
-            environment["BOXTEAM_TEAM_CONTRAST_CDP_PORT"] = str(section8_ports.port(61))
+            environment["BACKYARD_TEAM_CONTRAST_CDP_PORT"] = str(section8_ports.port(61))
         with phase_path.open("a") as phase_output, browser_stdout_path.open("w") as browser_stdout, browser_stderr_path.open("w") as browser_stderr, capture_test_processes():
             print(f"{datetime.now(UTC).isoformat()} browser_driver_begin pid={os.getpid()}", file=phase_output, flush=True)
             process = await asyncio.to_thread(
@@ -615,7 +615,7 @@ async def test_conversation_lifecycle_through_real_workbench(
             )
         for scenario, node_name, session in audit_targets:
             owner = section8_product_nodes[node_name]
-            resolver = get_session_path_resolver(owner.workspace / ".boxteam/sessions")
+            resolver = get_session_path_resolver(owner.workspace / ".bkyd/sessions")
             threads = {capture["identity"]["thread_id"] for capture in captures.values()
                        if capture["identity"]["session_id"] == session}
             assert threads, f"场景缺少真实transport请求: {scenario}/{session}"

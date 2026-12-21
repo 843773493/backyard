@@ -95,9 +95,9 @@ async def test_remote_catalog_sync_uses_registered_target_gateway_and_original_s
             assert [request.url.path for request in requests] == expected_paths
             request = requests[0]
             assert request.headers[TARGET_GATEWAY_ID_HEADER] == remote_gateway_id
-            assert request.headers["X-BoxTeam-Gateway-Id"] == OWNER.gateway_id
-            assert request.headers["X-BoxTeam-Workspace-Id"] == OWNER.workspace_id
-            assert request.headers["X-BoxTeam-Federation-Token"] == credential.token
+            assert request.headers["X-Backyard-Gateway-Id"] == OWNER.gateway_id
+            assert request.headers["X-Backyard-Workspace-Id"] == OWNER.workspace_id
+            assert request.headers["X-Backyard-Federation-Token"] == credential.token
             assert "X-Local-Token" not in request.headers
             assert request.headers["X-Request-ID"].startswith("req_")
             registry._assert_route_references_drained(projection.key)
@@ -534,7 +534,7 @@ async def test_catalog_failures_preserve_target_and_snapshot_without_publishing_
         assert all(request.headers["X-Request-ID"] in diagnostic.getMessage() for request in failed_requests)
         expected_owners = {"failed.test": target.workspace_id, "healthy.test": healthy.workspace_id}
         assert len(calls) == (3 if failure == "cache" else 2) and {request.url.host for request in calls} == set(expected_owners)
-        assert all(request.headers["X-BoxTeam-Workspace-Id"] == expected_owners[request.url.host] for request in calls)
+        assert all(request.headers["X-Backyard-Workspace-Id"] == expected_owners[request.url.host] for request in calls)
         if failure == "transport":
             assert "error=ReadError" in message and "ReadError: 目录传输失败" in caplog.text
         elif failure == "cache":

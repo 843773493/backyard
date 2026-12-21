@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { FederatedSearchRequest } from "../../types/protocol_generated/boxteam/search/v1/public";
+import { FederatedSearchRequest } from "../../types/protocol_generated/backyard/search/v1/public";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../session/sessionApiFetchMock";
 import { IncompleteSearchStreamError, SearchStreamReadError, searchBranchKey, streamFederatedSearch } from "./federatedSearch";
 
@@ -81,7 +81,7 @@ test.each([false, true])("未收到完整终态时保留响应头请求身份：
 });
 
 test("同 owner 多根各自结算，续查只接受原文件根而不合并游标", async () => {
-  const roots = ["one", "two"].map(name => `boxteam://workspace/A/resources/files/root/${name}`);
+  const roots = ["one", "two"].map(name => `backyard://workspace/A/resources/files/root/${name}`);
   const input = FederatedSearchRequest.create({ scope: { mode: "selected", owners }, max_results: 3,
     queries: [{ category: "file", operation: "name", contract_version: 1, query: "needle", match_mode: "fuzzy", limit: 1,
       file_targets: roots.map(uri => ({ owner: owners[0], target: { uri, max_bytes: 65536 } })), diagnostic_targets: [] }] });

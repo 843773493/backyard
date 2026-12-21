@@ -18,8 +18,8 @@ _session: Perf | None = None
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("performance")
-    group.addoption("--perf", choices=("off", "basic", "core", "diagnostic"), default=os.getenv("BOXTEAM_TEST_PERF_MODE", "basic"))
-    selected = os.getenv("BOXTEAM_TEST_PERF_TOOL")
+    group.addoption("--perf", choices=("off", "basic", "core", "diagnostic"), default=os.getenv("BACKYARD_TEST_PERF_MODE", "basic"))
+    selected = os.getenv("BACKYARD_TEST_PERF_TOOL")
     group.addoption("--perf-profile", choices=("cpu", "allocations"), default=selected if selected in {"cpu", "allocations"} else None,
                     help="仅在 diagnostic 档位显式追踪当前进程；不记录模型或HTTP正文")
 
@@ -136,6 +136,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if _session is not None:
         _session.record("session_end", "pytest.session", status=str(exitstatus), collected=session.testscollected)
         _session.close()
-        if _session.mode != "off" and not os.getenv("BOXTEAM_TEST_PERF_DIR"):
+        if _session.mode != "off" and not os.getenv("BACKYARD_TEST_PERF_DIR"):
             summarize(_session.directory)
         set_active(None)

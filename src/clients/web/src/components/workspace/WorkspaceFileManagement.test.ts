@@ -22,7 +22,7 @@ import type { WorkspaceFileMutationIntent } from "../../types/backend";
 const FILE_OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000002" };
 const FILE_SELECTION = gatewayWorkspaceKey(FILE_OWNER);
 
-const FILESYSTEM_ROOT = "boxteam://gateway/gateway_00000000000040008000000000000001/resources/files/root";
+const FILESYSTEM_ROOT = "backyard://gateway/gateway_00000000000040008000000000000001/resources/files/root";
 const FILESYSTEM_HOME = `${FILESYSTEM_ROOT}/home/hyf`;
 const FILESYSTEM_HOME_FILE = `${FILESYSTEM_HOME}/torch_home`;
 
@@ -58,7 +58,7 @@ function installFileManagementBackend(
         return Response.json({ request_id: "req_file_handshake", data: { missing: [createHash("sha512").update("hello\n").digest().subarray(0, 33).toString("base64url")] } });
       }
       if (pathname === `${operation}/parts/0/chunk`) {
-        return Response.json({ request_id: "req_file_chunk", data: { confirmed: new Headers(init?.headers).get("X-BoxTeam-Upload-Hash") } });
+        return Response.json({ request_id: "req_file_chunk", data: { confirmed: new Headers(init?.headers).get("X-Backyard-Upload-Hash") } });
       }
       if (pathname === `${operation}/complete` || ["/entries", "/paste", "/copy"].some((suffix) => pathname.endsWith(suffix))) {
         return Response.json({ request_id: "req_file_accepted", data: { operation_id: intent.client_operation_id,
@@ -200,10 +200,10 @@ describe("文件树管理 API", () => {
     expect(manifest.intent).toEqual(intent);
     expect(manifest.client_id).toBe("file-management-browser");
     const chunk = businessRequest(requests, `${route}/${intent.client_operation_id}/parts/0/chunk`);
-    const hash = new Headers(chunk.init?.headers).get("X-BoxTeam-Upload-Hash");
+    const hash = new Headers(chunk.init?.headers).get("X-Backyard-Upload-Hash");
     expect(manifest.files).toEqual([{ path: file.name, size: file.size, hashes: [hash] }]);
     expect(await (chunk.init?.body as Blob).text()).toEqual("hello\n");
-    expect(new Headers(chunk.init?.headers).get("X-BoxTeam-Upload-Sender")).toBe("registered-sender");
+    expect(new Headers(chunk.init?.headers).get("X-Backyard-Upload-Sender")).toBe("registered-sender");
     // 上传直接复用本机凭据，不初始化用户或游客。
     expect(
       requests.some(
@@ -227,7 +227,7 @@ describe("文件树管理 API", () => {
     expect(request.path).toBe(
       "/api/v1/workspace/files/download?path=models%2Fmodel.bin&scope=workspace",
     );
-    expect(request.headers["X-BoxTeam-Workspace-Id"]).toBe(FILE_OWNER.workspaceId);
+    expect(request.headers["X-Backyard-Workspace-Id"]).toBe(FILE_OWNER.workspaceId);
     // 凭据由实际下载时的统一请求屏障读取，不提前固化进描述对象。
     expect(request.headers["X-Local-Token"]).toBeUndefined();
     expect(requests).toHaveLength(0);

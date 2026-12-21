@@ -213,7 +213,7 @@ async def test_public_remote_fork_transfer_failure_keeps_history_and_can_retry(
     app.dependency_overrides[sessions.verify_local_token] = lambda: "test-local-token"
     app.dependency_overrides[sessions.get_session_context_fork_service] = lambda: target.session_context_fork_service
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://workspace",
-                                 headers={"X-BoxTeam-Gateway-Id": TARGET_GATEWAY}) as client:
+                                 headers={"X-Backyard-Gateway-Id": TARGET_GATEWAY}) as client:
         with monkeypatch.context() as patch:
             if fault == "receive_path":
                 patch.setattr(transfer, "_artifact_file", receive_path)

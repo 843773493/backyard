@@ -46,7 +46,7 @@ def list_ssh_connection_options(
     options: list[SshConnectionOptionDTO] = []
     for connection in registry.remote_gateway_connections():
         options.append(SshConnectionOptionDTO(
-            connection_id=connection.connection_id, source="boxteam", label=connection.name,
+            connection_id=connection.connection_id, source="backyard", label=connection.name,
             host=connection.host, port=connection.port, username=connection.username,
             ssh_config_host=connection.ssh_config_host,
         ))

@@ -63,7 +63,7 @@ def _binding(
 ) -> ResourceProvenanceRef:
     return ResourceProvenanceRef(
         resource_id=resource_id,
-        display_uri=None if boundary == "model_call" else f"boxteam://workspace/test/resources/skills/{resource_id.replace(':', '-')}/SKILL.md",
+        display_uri=None if boundary == "model_call" else f"backyard://workspace/test/resources/skills/{resource_id.replace(':', '-')}/SKILL.md",
         resource_kind="mcp_tool_catalog" if boundary == "model_call" else "skills",
         owner_scope="workspace",
         facet="activation",
@@ -145,7 +145,7 @@ def _model_call_snapshot(
 
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     seed_catalog_session_bundle(root, SESSION_ID)
     return root

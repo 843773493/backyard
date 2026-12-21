@@ -58,8 +58,8 @@ export async function buildMcpStdioDirectory(options) {
       mkdirSync(path.dirname(path.join(source, sdkPath)), { recursive: true });
       cpSync(sdk.archive, path.join(source, sdkPath));
       const project = readFileSync(path.join(packageRoot, "pyproject.toml"), "utf8")
-        .replace("dependencies = [", `dependencies = [\n    "boxteam-plugin-sdk==${sdk.version}",`)
-        + `\n[tool.uv.sources]\nboxteam-plugin-sdk = { path = "${sdkPath}" }\n`;
+        .replace("dependencies = [", `dependencies = [\n    "backyard-plugin-sdk==${sdk.version}",`)
+        + `\n[tool.uv.sources]\nbackyard-plugin-sdk = { path = "${sdkPath}" }\n`;
       await Bun.write(path.join(source, "pyproject.toml"), project);
       cpSync(path.join(packageRoot, "uv.lock"), path.join(source, "uv.lock"));
       const home = path.join(stage, "home");
@@ -85,7 +85,7 @@ export async function buildMcpStdioDirectory(options) {
     const directory = path.join(stage, "package");
     cpSync(cache, directory, { recursive: true });
     for (const file of ["LICENSE", "bridge.py"]) cpSync(path.join(packageRoot, file), path.join(directory, file));
-    cpSync(processBinding, path.join(directory, "boxteam_process_runtime.py"));
+    cpSync(processBinding, path.join(directory, "backyard_process_runtime.py"));
     await Bun.write(path.join(directory, "plugin.jsonc"), JSON.stringify({ ...manifest, target: targetManifest }, null, 2) + "\n");
     renameSync(directory, output);
     return output;

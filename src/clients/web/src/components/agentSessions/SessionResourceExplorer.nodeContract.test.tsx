@@ -15,7 +15,7 @@ import { createDeferredResult, flushReactEffects } from "../../tests/fixtures/se
 import SessionResourceExplorer from "./SessionResourceExplorer";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
-import { FederatedSearchEventDTO } from "../../types/protocol_generated/boxteam/search/v1/public";
+import { FederatedSearchEventDTO } from "../../types/protocol_generated/backyard/search/v1/public";
 
 const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
 const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_ID });
@@ -148,7 +148,7 @@ test("树选择与已读取会话独立，后端迟到更新不抢回高亮", as
 
 test("叶子会话显示单气泡，名称和查看按钮都能打开会话", async () => {
   const session = { session_id: "ses_threads", workspace_id: WORKSPACE_ID, thread_id: "thr_main", title: "独立会话",
-    resource_identity: "session:ses_threads", uri: "boxteam://gateway-test/workspace/test/resources/session/ses_threads",
+    resource_identity: "session:ses_threads", uri: "backyard://gateway-test/workspace/test/resources/session/ses_threads",
     scope: "workspace", parent_session_id: null,
     created_at: "2026-11-17T00:00:00Z", updated_at: "2026-11-17T00:00:00Z" };
   let catalogReads = 0;

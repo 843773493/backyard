@@ -30,8 +30,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias, cast
 
-from boxteam_plugin_sdk.failures import PublicError, bounded_failure_text, public_error
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.failures import PublicError, bounded_failure_text, public_error
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from httpx import HTTPStatusError
 from langchain_core.tools import BaseTool
 

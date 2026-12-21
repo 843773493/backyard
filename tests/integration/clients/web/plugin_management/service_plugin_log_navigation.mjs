@@ -7,9 +7,9 @@ import { expect } from 'playwright/test';
 import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
 import { waitForPluginWorkbench, selectPluginScope, selectPluginTarget } from '../../../../support/workbench/service_plugin_controls.mjs';
 
-const input = JSON.parse(process.env.BOXTEAM_PLUGIN_LOG_UI_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_PLUGIN_LOG_UI_FIXTURE);
 assert(input.artifacts && input.resultPath, '必须显式设置正式测试产物目录');
-const result = { phase: 'initialization', navigationOnly: process.env.BOXTEAM_PLUGIN_LOG_UI_NAVIGATION_ONLY === '1',
+const result = { phase: 'initialization', navigationOnly: process.env.BACKYARD_PLUGIN_LOG_UI_NAVIGATION_ONLY === '1',
   pageErrors: [], externalRequests: [], requests: [],
   boundaries: ['SSH 执行与隧道使用原 loopback 装具', '管理视图缺失声明场景只删除真实库存响应的 packages；日志与实例保持真实'] };
 result.boundaries.push('仅对本场景隔离 Home 的明确日志文件注入截断、替换和删除；diagnostics/query/locate 不使用响应替身');
@@ -29,7 +29,7 @@ try {
     if (['http:', 'https:'].includes(url.protocol) && url.origin !== new URL(input.baseUrl).origin) result.externalRequests.push(request.url());
     if (url.pathname.startsWith('/api/gateway/diagnostics')) result.requests.push({ path: url.pathname,
       connection_id: url.searchParams.get('gateway_connection_id'), log_id: url.searchParams.get('log_id'),
-      gateway_id: request.headers()['x-boxteam-target-gateway-id'], include_tail: url.searchParams.get('include_tail') });
+      gateway_id: request.headers()['x-backyard-target-gateway-id'], include_tail: url.searchParams.get('include_tail') });
   });
   await page.route('**/api/gateway/service-plugins/inventory', async route => {
     if (!hideInventory || route.request().postDataJSON().gateway_id !== input.gatewayB) return route.continue();
@@ -56,7 +56,7 @@ try {
     subscribe(request) {
       const url = new URL(request.url);
       if (url.pathname !== '/api/gateway/diagnostics/logs/stream') return;
-      const target = { gateway_id: request.headers['x-boxteam-target-gateway-id'],
+      const target = { gateway_id: request.headers['x-backyard-target-gateway-id'],
         log_id: url.searchParams.get('log_id'), connection_id: url.searchParams.get('gateway_connection_id') };
       targets.set(request, target);
       subscriptions.add(target.log_id);
@@ -78,7 +78,7 @@ try {
   const api = (path, options = {}, target, expectedStatus = 200) => page.evaluate(async ({ path, options, target, expectedStatus }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { ...options, headers: { 'X-Local-Token': credential.data.token,
-      'Content-Type': 'application/json', ...(target ? { 'X-BoxTeam-Target-Gateway-Id': target } : {}) },
+      'Content-Type': 'application/json', ...(target ? { 'X-Backyard-Target-Gateway-Id': target } : {}) },
       body: options.body && JSON.stringify(options.body) });
     const body = await response.json();
     if (response.status !== expectedStatus || response.headers.get('X-Request-ID') !== body.request_id) throw new Error(`${path}: ${response.status} ${JSON.stringify(body)}`);
@@ -144,7 +144,7 @@ try {
     hideInventory = false;
 
     result.phase = 'diagnostics-panel-log';
-    await command('boxteam.gateway.diagnostics', { gateway_id: input.gatewayB, gateway_connection_id: input.connectionId,
+    await command('backyard.gateway.diagnostics', { gateway_id: input.gatewayB, gateway_connection_id: input.connectionId,
       name: input.remoteName, connection_kind: 'remote_gateway' });
     const diagnostics = page.locator('.part.panel').getByTestId('gateway-diagnostics-panel');
     await expect(diagnostics).toBeVisible();
@@ -164,9 +164,9 @@ try {
     const metadataReady = page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.pathname === '/api/gateway/diagnostics/logs' && !url.searchParams.has('log_id')
-        && response.request().headers()['x-boxteam-target-gateway-id'] === input.gatewayA;
+        && response.request().headers()['x-backyard-target-gateway-id'] === input.gatewayA;
     });
-    const [ready] = await Promise.all([metadataReady, command('boxteam.output.focus')]);
+    const [ready] = await Promise.all([metadataReady, command('backyard.output.focus')]);
     const metadata = await ready.json();
     assert.equal(ready.status(), 200);
     assert.equal(ready.headers()['x-request-id'], metadata.request_id);
@@ -186,7 +186,7 @@ try {
   assert(match, '真实插件日志必须包含刚完成的业务访问记录');
   const location = { scope, reference: match.reference };
   const locatedResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/diagnostics/locate');
-  const [located] = await Promise.all([locatedResponse, command('boxteam.output.openLog', { ...targetB, location })]);
+  const [located] = await Promise.all([locatedResponse, command('backyard.output.openLog', { ...targetB, location })]);
   const envelope = await located.json();
   assert.equal(located.status(), 200);
   assert.equal(located.headers()['x-request-id'], envelope.request_id);
@@ -197,7 +197,7 @@ try {
   const expectedSelection = Array.from(locatedWindow.text).slice(locatedSelection.start_codepoint, locatedSelection.end_codepoint).join('');
   assert.equal(expectedSelection, marker);
   await expect(output.locator('.view-lines')).toContainText(marker);
-  await command('boxteam.output.focus');
+  await command('backyard.output.focus');
   await expect(output).toHaveClass(/focused/);
   result.selectionBeforeCopy = await output.locator('textarea').evaluate(element => ({
     focused: element.getRootNode().activeElement === element, value: element.value,
@@ -222,12 +222,12 @@ try {
   result.phase = 'late-location-target-change';
   holdLocate = true;
   await page.evaluate(target => {
-    globalThis.oldLogNavigation = globalThis.workbench.commands.executeCommand('boxteam.output.openLog', target)
+    globalThis.oldLogNavigation = globalThis.workbench.commands.executeCommand('backyard.output.openLog', target)
       .then(() => ({ ok: true }), error => ({ ok: false, message: error.message }));
   }, { ...targetB, location });
   await locateHeld;
   const aRead = readResponse(targetA);
-  const [aResponse] = await Promise.all([aRead, command('boxteam.output.openLog', targetA)]);
+  const [aResponse] = await Promise.all([aRead, command('backyard.output.openLog', targetA)]);
   result.localLog = await verifyRead(aResponse, targetA);
   releaseLocate();
   await expect.poll(() => result.heldLocationDelivered).toBe(true);
@@ -255,10 +255,10 @@ try {
   assert.notEqual(second.start_codepoint, coordinatePrefix.length, '非 BMP 必须使码点与 UTF-16 列不同');
   assert.equal(second.content_version, createHash('sha256').update(logBytes.subarray(second.line_start, second.line_end)).digest('hex'));
   const coordinateLocation = { scope, reference: second };
-  await command('boxteam.output.openLog', { ...targetB, location: coordinateLocation });
+  await command('backyard.output.openLog', { ...targetB, location: coordinateLocation });
   await expect(output.locator('.view-lines')).toContainText(coordinateText);
   const copySelection = async expected => {
-    await command('boxteam.output.focus');
+    await command('backyard.output.focus');
     await page.keyboard.press('ControlOrMeta+c');
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
     return expected;
@@ -279,7 +279,7 @@ try {
     && response.request().postDataJSON()?.query === pageQuery);
   const firstPage = queryResponse();
   await page.evaluate(target => {
-    globalThis.pagedLogNavigation = globalThis.workbench.commands.executeCommand('boxteam.output.openLog', target)
+    globalThis.pagedLogNavigation = globalThis.workbench.commands.executeCommand('backyard.output.openLog', target)
       .then(() => ({ ok: true }), error => ({ ok: false, message: error.message }));
   }, { ...targetB, request_id: pageQuery });
   let response = await firstPage, pages = 0, candidates = [];
@@ -316,15 +316,15 @@ try {
 
   result.phase = 'log-body-and-status';
   const savedBytes = await readFile(input.remoteLogPath);
-  await command('boxteam.output.openLog', targetB);
+  await command('backyard.output.openLog', targetB);
   await expect(panel.getByRole('button', { name: '加载更早的日志', exact: true })).toBeVisible();
   await expect(output.locator('.view-lines')).not.toContainText('仅显示最新尾部');
   try {
     await truncate(input.remoteLogPath, 0);
-    await command('boxteam.output.openLog', targetB);
+    await command('backyard.output.openLog', targetB);
     await expect.poll(async () => (await output.locator('.view-lines').innerText()).trim()).toBe('');
   } finally { await writeFile(input.remoteLogPath, savedBytes); }
-  await command('boxteam.output.openLog', targetB);
+  await command('backyard.output.openLog', targetB);
   await expect.poll(() => output.locator('.view-lines').innerText()).toMatch(/\S/);
   const snapshotText = await output.locator('.view-lines').innerText();
   const connection = targetB.gateway_connection_id;
@@ -345,7 +345,7 @@ try {
 
   result.phase = 'stale-reference-no-tail-fallback';
   result.staleReferences = [];
-  const rejectedNavigation = target => page.evaluate(target => globalThis.workbench.commands.executeCommand('boxteam.output.openLog', target)
+  const rejectedNavigation = target => page.evaluate(target => globalThis.workbench.commands.executeCommand('backyard.output.openLog', target)
     .then(() => ({ ok: true }), error => ({ ok: false, message: error.message })), target);
   const checkStale = async (testCase, reason) => {
     const denied = await api(`/api/gateway/diagnostics/locate?gateway_connection_id=${input.connectionId}`,
@@ -410,14 +410,14 @@ try {
     await api(`/api/gateway/diagnostics/${path}`, body, input.gatewayB);
   }
   assert.equal((await rejectedNavigation({ ...targetB, location: coordinateLocation })).ok, false);
-  await command('boxteam.output.openLog', { ...targetB, gateway_connection_id: secondConnection, location: coordinateLocation });
+  await command('backyard.output.openLog', { ...targetB, gateway_connection_id: secondConnection, location: coordinateLocation });
   await copySelection(coordinateQuery);
   result.connections.deleted_connection_rejected = true;
 
   result.phase = 'federated-workspace-log-history';
   const managedWorkspace = { gateway_id: input.gatewayB, gateway_connection_id: secondConnection,
     workspace_id: input.managedWorkspaceId, log_id: `workspace:${input.managedWorkspaceId}:workspace_api` };
-  await command('boxteam.output.openLog', managedWorkspace);
+  await command('backyard.output.openLog', managedWorkspace);
   const { log: workspaceLog } = await readResponse(managedWorkspace);
   assert.equal(workspaceLog.workspace_id, managedWorkspace.workspace_id);
   assert.equal(workspaceLog.source, 'workspace');
@@ -456,13 +456,13 @@ try {
   assert.equal(historic.data.source.log_id, targetB.log_id);
   const replacementTarget = { ...targetB, gateway_connection_id: secondConnection, log_id: replacement.log_id };
   const replacementRead = readResponse(replacementTarget);
-  const [replacementResponse] = await Promise.all([replacementRead, command('boxteam.output.openLog', replacementTarget)]);
+  const [replacementResponse] = await Promise.all([replacementRead, command('backyard.output.openLog', replacementTarget)]);
   result.replacement = { original_log_id: targetB.log_id, replacement: await verifyRead(replacementResponse, replacementTarget),
     restart_request_id: restarted.request_id, historic_request_id: historic.request_id, historic_reference: historic.data.reference };
 
   result.phase = 'revoke-remote-log-read';
   const historicalTarget = { ...targetB, gateway_connection_id: secondConnection, location: coordinateLocation };
-  await command('boxteam.output.openLog', historicalTarget);
+  await command('backyard.output.openLog', historicalTarget);
   await copySelection(coordinateQuery);
   const historicalFrame = (await readResponse(historicalTarget)).log;
   let authorizedStatus, releaseAuthorizedLocate;
@@ -499,7 +499,7 @@ try {
   await outputChannel.selectOption({ label: '窗口' });
   await expect(outputChannel).toHaveValue('窗口');
   await expect.poll(() => output.locator('.view-lines').innerText()).toMatch(/\S/);
-  await expect(panel.locator(':scope > .title .boxteam-panel-scope:visible')).toHaveCount(0);
+  await expect(panel.locator(':scope > .title .backyard-panel-scope:visible')).toHaveCount(0);
   const windowReads = result.requests.length;
   await page.waitForTimeout(3400);
   assert.equal(result.requests.length, windowReads, '本地窗口日志不能借用远端 Gateway 诊断读取');

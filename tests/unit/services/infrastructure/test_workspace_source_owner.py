@@ -98,7 +98,7 @@ def test_shared_source_owner_distinguishes_a_b_a_and_deduplicates_adjacent_obser
 ) -> None:
     first_owner = WorkspaceSourceOwner(path=tmp_path / "source-owner.sqlite")
     second_owner = WorkspaceSourceOwner(path=tmp_path / "source-owner.sqlite")
-    uri = "boxteam://workspace/ws-1/resources/config/workspace_mutable_override"
+    uri = "backyard://workspace/ws-1/resources/config/workspace_mutable_override"
 
     first = first_owner.observe(
         uri=uri,
@@ -198,7 +198,7 @@ async def test_obsolete_deliveries_settle_after_a_newer_source_applies(
     config_workspace_roots: tuple[Path, Path], historical: str | None,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     workspace = config_workspace_roots[0]
     workspace_id = load_or_create_workspace_id(workspace)
     config = home / "config"
@@ -236,7 +236,7 @@ async def test_obsolete_deliveries_settle_after_a_newer_source_applies(
                 generations.append(generation)
                 pending = store.get_pending_config_candidate(config_domain="workspace")
                 active = store.get_active_config_snapshot("workspace")
-                plan = preview_runtime_logging_migration(boxteam_home=home, workspaces=(workspace,))
+                plan = preview_runtime_logging_migration(backyard_home=home, workspaces=(workspace,))
                 assert (source_key, generation, workspace_id) not in plan.source_settlements
                 assert any(item["id"] == f"{source_key}:{generation}:{workspace_id}" for item in plan.unsettled)
                 if not failed:
@@ -263,10 +263,10 @@ async def test_obsolete_deliveries_settle_after_a_newer_source_applies(
         return
     assert statuses() == [original_status] * len(generations)
     original = owner.get_fanout(source_key=source_key, source_generation=generations[0], workspace_id=workspace_id)
-    entry = workspace / ".boxteam/workspace.jsonc"
+    entry = workspace / ".bkyd/workspace.jsonc"
     legacy = {"config_version": 6, "extends": "user:workspace_local", "settings": {}}
     entry.write_text(json.dumps(legacy), encoding="utf-8")
-    options = {"boxteam_home": home, "gateway_root": home / "state/gateway", "project_root": Path.cwd(), "workspaces": (workspace,)}
+    options = {"backyard_home": home, "gateway_root": home / "state/gateway", "project_root": Path.cwd(), "workspaces": (workspace,)}
     assert prepare_startup_migrations(**options, preview=True)["configuration"]["state"] == "migration_required"
     assert statuses() == [original_status] * len(generations)
     report = prepare_startup_migrations(**options)
@@ -463,7 +463,7 @@ def test_shared_source_owner_prepares_stopped_workspace_and_preserves_failed_res
     tmp_path: Path,
 ) -> None:
     owner = WorkspaceSourceOwner(path=tmp_path / "source-owner.sqlite")
-    uri = "boxteam://workspace/ws-1/resources/config/workspace_mutable_override"
+    uri = "backyard://workspace/ws-1/resources/config/workspace_mutable_override"
     first = owner.observe(
         uri=uri,
         presence="present",
@@ -590,7 +590,7 @@ def test_config_service_catches_up_stopped_workspace_from_source_high_water(
         warning_digest = read_stable_config_file(config_path).digest
         assert warning_digest is not None
         owner.observe(
-            uri="boxteam://workspace/stopped-workspace/resources/config/workspace_mutable_override",
+            uri="backyard://workspace/stopped-workspace/resources/config/workspace_mutable_override",
             presence="present",
             layer_digest=warning_digest,
             origin="file-watcher",
@@ -599,7 +599,7 @@ def test_config_service_catches_up_stopped_workspace_from_source_high_water(
         restored_digest = read_stable_config_file(config_path).digest
         assert restored_digest is not None
         owner.observe(
-            uri="boxteam://workspace/stopped-workspace/resources/config/workspace_mutable_override",
+            uri="backyard://workspace/stopped-workspace/resources/config/workspace_mutable_override",
             presence="present",
             layer_digest=restored_digest,
             origin="file-watcher",
@@ -652,7 +652,7 @@ async def test_shared_source_fanout_reports_candidate_application_not_layer_impo
         workspace_root=workspace, workspace_state_store=store, source_owner=owner,
         source_owner_workspace_id="workspace-a")
     if outcome == "unchanged":
-        (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({
+        (workspace / ".bkyd/workspace.jsonc").write_text(json.dumps({
             "config_version": 7, "extends": "user:workspace_local",
             "settings": {"workspace": {"default_agent": "default"}},
         }))
@@ -671,7 +671,7 @@ async def test_shared_source_fanout_reports_candidate_application_not_layer_impo
             payload["unexpected"] = True
             config_path.write_text(json.dumps(payload))
         if outcome == "source_read_failed":
-            (workspace / ".boxteam/workspace.jsonc").write_text("{broken")
+            (workspace / ".bkyd/workspace.jsonc").write_text("{broken")
 
     async def apply(_previous, _candidate, _scope, _record_side_effect) -> ConfigPublication:
         progress = owner.get_fanout(source_key="workspace:user", source_generation=2,

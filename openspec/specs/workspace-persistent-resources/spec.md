@@ -10,7 +10,7 @@
 
 ### Requirement: 领域 owner 是跨 Turn 资源的唯一权威
 
-每项跨 Turn 资源 MUST 具有稳定的 `resource_id`，并由对应领域 owner 权威维护资源状态、保留范围、不可变来源 `(session_id, thread_id)`、当前 Thread 关联、operation lease 和外部副作用。保留范围 MUST 是 `thread` 或 `workspace`。Browser、Terminal 等 Agent 资源创建工具 MUST 暴露 `retention_scope` 参数且默认值 MUST 为 `thread`；省略该参数不得隐式创建持久资源。用户或工具参数明确选择 `workspace` 时，资源才可在创建时持久化；用户或明确的工具操作也可将已有 `thread` 资源提升为 `workspace`。Thread 范围资源只关联其来源 Thread；即使解除关联，owner 仍 MUST 保留来源身份以便 Thread unload 或 Session 删除时清理。`workspace` 资源可以关联同工作区内零个或多个 Thread。工作区持久记录 MUST 存在于 `${workspace_abs_path}/.boxteam/` 下的 owner 存储，并独立于 Session 物理目录；Session/Thread 只保存可解析的资源引用，不复制资源详情或运行句柄。通用 Registry MUST 只向 owner 查询、路由命令并投影结果，不得另存生命周期事实、推断资源是否停止或绕过 owner 修改外部资源。
+每项跨 Turn 资源 MUST 具有稳定的 `resource_id`，并由对应领域 owner 权威维护资源状态、保留范围、不可变来源 `(session_id, thread_id)`、当前 Thread 关联、operation lease 和外部副作用。保留范围 MUST 是 `thread` 或 `workspace`。Browser、Terminal 等 Agent 资源创建工具 MUST 暴露 `retention_scope` 参数且默认值 MUST 为 `thread`；省略该参数不得隐式创建持久资源。用户或工具参数明确选择 `workspace` 时，资源才可在创建时持久化；用户或明确的工具操作也可将已有 `thread` 资源提升为 `workspace`。Thread 范围资源只关联其来源 Thread；即使解除关联，owner 仍 MUST 保留来源身份以便 Thread unload 或 Session 删除时清理。`workspace` 资源可以关联同工作区内零个或多个 Thread。工作区持久记录 MUST 存在于 `${workspace_abs_path}/.bkyd/` 下的 owner 存储，并独立于 Session 物理目录；Session/Thread 只保存可解析的资源引用，不复制资源详情或运行句柄。通用 Registry MUST 只向 owner 查询、路由命令并投影结果，不得另存生命周期事实、推断资源是否停止或绕过 owner 修改外部资源。
 
 本 requirement 中的 `workspace_id` 身份与「哪个工作区」的确定方式 MUST 以 `add-multi-workspace-backend-mounting` change 的**已挂载工作区注册表**与显式寻址载体为准：一个后端进程 MAY 挂载多个工作区，`${workspace_abs_path}` MUST 由显式 `workspace_id` 解析得到，MUST NOT 依赖「当前激活工作区」；来源 `(session_id, thread_id)` 所属工作区 MUST 一并作为显式身份保留，跨工作区引用 MUST 使用寻址层身份而非进程激活态。
 
@@ -197,7 +197,7 @@ Thread runtime unload（包括连续30分钟闲置获准的idle unload）或 Thr
 
 ### Requirement: 工作区资源 API 提供权威查询和生命周期操作
 
-Workspace backend MUST 在 `/api/v1/resources` 提供工作区级资源列表和详情查询，以及资源持久化、Thread attach/detach、显式 stop 和 delete 操作。终端和浏览器的创建请求仅在显式使用 `retention_scope=workspace` 且未指定 `thread_id` 时 MAY 省略 `session_id`。提供 Session 时，owner MUST 验证来源归属；省略 Thread 时解析该 Session 的主 Thread。列表 MUST 支持按资源类型、保留范围、当前 Thread 关联和不可变来源 `(session_id, thread_id)` 过滤；查询来源 Thread 时也 MUST 返回仍在 30 分钟宽限期内的临时孤儿资源。列表 MUST 能查询没有任何 Thread 关联的 Workspace 资源。写操作 MUST 由领域 owner 执行并返回完整权威结果；失败时返回具体错误且不返回虚假的成功状态。此 API MUST 通过 Workspace Gateway 透明代理，Gateway 不得直接读写工作区 `.boxteam/` 业务数据。
+Workspace backend MUST 在 `/api/v1/resources` 提供工作区级资源列表和详情查询，以及资源持久化、Thread attach/detach、显式 stop 和 delete 操作。终端和浏览器的创建请求仅在显式使用 `retention_scope=workspace` 且未指定 `thread_id` 时 MAY 省略 `session_id`。提供 Session 时，owner MUST 验证来源归属；省略 Thread 时解析该 Session 的主 Thread。列表 MUST 支持按资源类型、保留范围、当前 Thread 关联和不可变来源 `(session_id, thread_id)` 过滤；查询来源 Thread 时也 MUST 返回仍在 30 分钟宽限期内的临时孤儿资源。列表 MUST 能查询没有任何 Thread 关联的 Workspace 资源。写操作 MUST 由领域 owner 执行并返回完整权威结果；失败时返回具体错误且不返回虚假的成功状态。此 API MUST 通过 Workspace Gateway 透明代理，Gateway 不得直接读写工作区 `.bkyd/` 业务数据。
 
 `available_actions` SHALL 表示 owner 按已核实生命周期状态与当前持久 Thread 关联筛选的候选用户动作。有 Thread 关联的资源 MUST NOT 包含 `delete`；未知或不允许操作的过渡状态 MUST NOT 提供虚假的动作。该列表不承诺提交时没有 operation lease 或版本竞争；执行入口 MUST 继续校验 `expected_revision`、实时关联和 lease，拒绝时保持原有错误与零副作用合同。客户端 MUST 消费该 owner 投影，不另行推导第二套动作事实。
 

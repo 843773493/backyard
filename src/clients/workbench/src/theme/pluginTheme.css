@@ -1,128 +1,128 @@
 /* 宿主固定角色和属性；只有明确覆盖的属性才参与层叠，不改变其它原生样式。 */
-.monaco-workbench.boxteam-theme-background {
-  background-image: var(--bt-background-overlay), var(--bt-background-image);
-  background-position: center, var(--bt-background-position);
-  background-size: cover, var(--bt-background-size);
-  background-repeat: no-repeat, var(--bt-background-repeat);
+.monaco-workbench.backyard-theme-background {
+  background-image: var(--bkyd-background-overlay), var(--bkyd-background-image);
+  background-position: center, var(--bkyd-background-position);
+  background-size: cover, var(--bkyd-background-size);
+  background-repeat: no-repeat, var(--bkyd-background-repeat);
 }
 /* 原现代布局将 shell 颜色转为实色；有全局背景时让 Grid 透出宿主背景。 */
-.monaco-workbench.boxteam-plugin-theme.floating-panels > .monaco-grid-view {
+.monaco-workbench.backyard-plugin-theme.floating-panels > .monaco-grid-view {
   background-color: transparent;
 }
 /* 壁纸材质覆盖原生 Grid 槽位及其浮动留白，避免栏内模糊、栏外露出锐利亮带。 */
-.monaco-workbench.boxteam-theme-background.floating-panels .split-view-view:has(> .part.sidebar) {
-  background: var(--boxteam-theme-sidebar-tint, var(--vscode-surface-background));
-  backdrop-filter: var(--boxteam-theme-sidebar-filter, none);
+.monaco-workbench.backyard-theme-background.floating-panels .split-view-view:has(> .part.sidebar) {
+  background: var(--backyard-theme-sidebar-tint, var(--vscode-surface-background));
+  backdrop-filter: var(--backyard-theme-sidebar-filter, none);
 }
-.monaco-workbench.boxteam-theme-background.floating-panels .split-view-view:has(> .part.auxiliarybar) {
-  background: var(--boxteam-theme-sidebar-tint, var(--vscode-sideBar-background));
-  backdrop-filter: var(--boxteam-theme-sidebar-filter, none);
+.monaco-workbench.backyard-theme-background.floating-panels .split-view-view:has(> .part.auxiliarybar) {
+  background: var(--backyard-theme-sidebar-tint, var(--vscode-sideBar-background));
+  backdrop-filter: var(--backyard-theme-sidebar-filter, none);
 }
-.monaco-workbench.boxteam-theme-background.floating-panels .split-view-view:has(> .part.activitybar) {
-  background: var(--boxteam-theme-chrome-tint, var(--vscode-modernActivityBar-background));
-  backdrop-filter: var(--boxteam-theme-chrome-filter, none);
+.monaco-workbench.backyard-theme-background.floating-panels .split-view-view:has(> .part.activitybar) {
+  background: var(--backyard-theme-chrome-tint, var(--vscode-modernActivityBar-background));
+  backdrop-filter: var(--backyard-theme-chrome-filter, none);
 }
-.monaco-workbench.boxteam-theme-background.floating-panels:has(.part.titlebar.inactive) .split-view-view:has(> .part.activitybar) {
-  background: var(--boxteam-theme-chrome-tint, var(--vscode-modernActivityBar-inactiveBackground));
+.monaco-workbench.backyard-theme-background.floating-panels:has(.part.titlebar.inactive) .split-view-view:has(> .part.activitybar) {
+  background: var(--backyard-theme-chrome-tint, var(--vscode-modernActivityBar-inactiveBackground));
 }
-.monaco-workbench.boxteam-plugin-theme.boxteam-theme-background.floating-panels .part:is(.sidebar, .auxiliarybar, .activitybar) {
+.monaco-workbench.backyard-plugin-theme.backyard-theme-background.floating-panels .part:is(.sidebar, .auxiliarybar, .activitybar) {
   background: transparent !important;
   backdrop-filter: none;
 }
 /* 工作台留白透出壁纸，编辑器正文由各自的渲染器绘制。 */
-.monaco-workbench.boxteam-theme-background :is(.part.editor, .part.editor > .content) {
+.monaco-workbench.backyard-theme-background :is(.part.editor, .part.editor > .content) {
   background-color: transparent !important;
 }
 /* 壁纸模式下标签栏直接使用主题底色，保留原本会被编辑器底色合成为实色的透明度。 */
-.monaco-workbench.boxteam-theme-background.modern-ui-connected-editor-tabs .part.editor {
+.monaco-workbench.backyard-theme-background.modern-ui-connected-editor-tabs .part.editor {
   --modern-ui-connected-tab-strip-background: var(--vscode-editorGroupHeader-connectedTabsBackground);
   --modern-ui-connected-tab-upper-hover-background: var(--vscode-modernEditorTab-hoverBackground);
 }
-.monaco-workbench.boxteam-theme-background .part.editor .editor-container:has(> .editor-instance > .boxteam-thread) {
+.monaco-workbench.backyard-theme-background .part.editor .editor-container:has(> .editor-instance > .backyard-thread) {
   background-color: var(--vscode-editorPane-background, var(--vscode-editor-background)) !important;
 }
-.monaco-workbench.boxteam-theme-background .editor-group-watermark .watermark-box {
-  background: var(--bt-reading-background);
-  border-radius: var(--bt-control-radius-medium, 6px);
+.monaco-workbench.backyard-theme-background .editor-group-watermark .watermark-box {
+  background: var(--bkyd-reading-background);
+  border-radius: var(--bkyd-control-radius-medium, 6px);
 }
-.monaco-workbench.boxteam-theme-background .editor-group-watermark .watermark-entry {
-  color: var(--bt-reading-foreground);
+.monaco-workbench.backyard-theme-background .editor-group-watermark .watermark-entry {
+  color: var(--bkyd-reading-foreground);
 }
-.monaco-workbench.boxteam-theme-background.floating-panels .part.editor {
+.monaco-workbench.backyard-theme-background.floating-panels .part.editor {
   box-shadow: 0 0 0 var(--modern-ui-floating-card-margin) var(--vscode-modernUI-shellBackground);
 }
-.monaco-workbench.boxteam-theme-background.floating-panels:has(.part.titlebar.inactive) .part.editor {
+.monaco-workbench.backyard-theme-background.floating-panels:has(.part.titlebar.inactive) .part.editor {
   box-shadow: 0 0 0 var(--modern-ui-floating-card-margin) var(--vscode-modernUI-inactiveShellBackground);
 }
 /* 原标题栏为文字抗锯齿合成为实色；外观覆盖沿原生 token 保留其 alpha。 */
-.monaco-workbench.boxteam-plugin-theme .part.titlebar {
+.monaco-workbench.backyard-plugin-theme .part.titlebar {
   background-color: var(--vscode-titleBar-activeBackground) !important;
 }
-.monaco-workbench.boxteam-plugin-theme .part.titlebar.inactive {
+.monaco-workbench.backyard-plugin-theme .part.titlebar.inactive {
   background-color: var(--vscode-titleBar-inactiveBackground) !important;
 }
-.monaco-workbench.boxteam-theme-chrome-radius :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-radius: var(--boxteam-theme-chrome-radius); }
-.monaco-workbench.boxteam-theme-chrome-filter :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { backdrop-filter: var(--boxteam-theme-chrome-filter); }
-.monaco-workbench.boxteam-plugin-theme.boxteam-theme-chrome-tint :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { background: var(--boxteam-theme-chrome-tint) !important; }
-.monaco-workbench.boxteam-theme-chrome-border_width :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-width: var(--boxteam-theme-chrome-border-width) !important; }
-.monaco-workbench.boxteam-theme-chrome-border_color :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-color: var(--boxteam-theme-chrome-border-color) !important; }
-.monaco-workbench.boxteam-theme-chrome-shadow :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { box-shadow: var(--boxteam-theme-chrome-shadow); }
-.monaco-workbench.boxteam-theme-sidebar-radius :is(.part.sidebar, .part.auxiliarybar) { border-radius: var(--boxteam-theme-sidebar-radius); }
-.monaco-workbench.boxteam-theme-sidebar-filter :is(.part.sidebar, .part.auxiliarybar) { backdrop-filter: var(--boxteam-theme-sidebar-filter); }
-.monaco-workbench.boxteam-plugin-theme.boxteam-theme-sidebar-tint :is(.part.sidebar, .part.auxiliarybar) { background: var(--boxteam-theme-sidebar-tint) !important; }
+.monaco-workbench.backyard-theme-chrome-radius :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-radius: var(--backyard-theme-chrome-radius); }
+.monaco-workbench.backyard-theme-chrome-filter :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { backdrop-filter: var(--backyard-theme-chrome-filter); }
+.monaco-workbench.backyard-plugin-theme.backyard-theme-chrome-tint :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { background: var(--backyard-theme-chrome-tint) !important; }
+.monaco-workbench.backyard-theme-chrome-border_width :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-width: var(--backyard-theme-chrome-border-width) !important; }
+.monaco-workbench.backyard-theme-chrome-border_color :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-color: var(--backyard-theme-chrome-border-color) !important; }
+.monaco-workbench.backyard-theme-chrome-shadow :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { box-shadow: var(--backyard-theme-chrome-shadow); }
+.monaco-workbench.backyard-theme-sidebar-radius :is(.part.sidebar, .part.auxiliarybar) { border-radius: var(--backyard-theme-sidebar-radius); }
+.monaco-workbench.backyard-theme-sidebar-filter :is(.part.sidebar, .part.auxiliarybar) { backdrop-filter: var(--backyard-theme-sidebar-filter); }
+.monaco-workbench.backyard-plugin-theme.backyard-theme-sidebar-tint :is(.part.sidebar, .part.auxiliarybar) { background: var(--backyard-theme-sidebar-tint) !important; }
 /* 原生视图的内容底色不能盖住宿主已声明的整区材质。 */
-.monaco-workbench.boxteam-theme-sidebar-tint :is(.part.sidebar, .part.auxiliarybar) :is(.composite.title, .pane) { background-color: transparent !important; }
-.monaco-workbench.boxteam-theme-sidebar-border_width :is(.part.sidebar, .part.auxiliarybar) { border-width: var(--boxteam-theme-sidebar-border-width) !important; }
-.monaco-workbench.boxteam-theme-sidebar-border_color :is(.part.sidebar, .part.auxiliarybar) { border-color: var(--boxteam-theme-sidebar-border-color) !important; }
-.monaco-workbench.boxteam-theme-sidebar-shadow :is(.part.sidebar, .part.auxiliarybar) { box-shadow: var(--boxteam-theme-sidebar-shadow); }
-.monaco-workbench.boxteam-theme-dialog-radius .monaco-dialog-box { border-radius: var(--boxteam-theme-dialog-radius); }
-.monaco-workbench.boxteam-theme-dialog-filter .monaco-dialog-box { backdrop-filter: var(--boxteam-theme-dialog-filter); }
-.monaco-workbench.boxteam-theme-dialog-tint .monaco-dialog-box { background: var(--boxteam-theme-dialog-tint); }
-.monaco-workbench.boxteam-theme-dialog-border_width .monaco-dialog-box { border-width: var(--boxteam-theme-dialog-border-width) !important; }
-.monaco-workbench.boxteam-theme-dialog-border_color .monaco-dialog-box { border-color: var(--boxteam-theme-dialog-border-color) !important; }
-.monaco-workbench.boxteam-theme-dialog-shadow .monaco-dialog-box { box-shadow: var(--boxteam-theme-dialog-shadow); }
+.monaco-workbench.backyard-theme-sidebar-tint :is(.part.sidebar, .part.auxiliarybar) :is(.composite.title, .pane) { background-color: transparent !important; }
+.monaco-workbench.backyard-theme-sidebar-border_width :is(.part.sidebar, .part.auxiliarybar) { border-width: var(--backyard-theme-sidebar-border-width) !important; }
+.monaco-workbench.backyard-theme-sidebar-border_color :is(.part.sidebar, .part.auxiliarybar) { border-color: var(--backyard-theme-sidebar-border-color) !important; }
+.monaco-workbench.backyard-theme-sidebar-shadow :is(.part.sidebar, .part.auxiliarybar) { box-shadow: var(--backyard-theme-sidebar-shadow); }
+.monaco-workbench.backyard-theme-dialog-radius .monaco-dialog-box { border-radius: var(--backyard-theme-dialog-radius); }
+.monaco-workbench.backyard-theme-dialog-filter .monaco-dialog-box { backdrop-filter: var(--backyard-theme-dialog-filter); }
+.monaco-workbench.backyard-theme-dialog-tint .monaco-dialog-box { background: var(--backyard-theme-dialog-tint); }
+.monaco-workbench.backyard-theme-dialog-border_width .monaco-dialog-box { border-width: var(--backyard-theme-dialog-border-width) !important; }
+.monaco-workbench.backyard-theme-dialog-border_color .monaco-dialog-box { border-color: var(--backyard-theme-dialog-border-color) !important; }
+.monaco-workbench.backyard-theme-dialog-shadow .monaco-dialog-box { box-shadow: var(--backyard-theme-dialog-shadow); }
 
 /* 只渐隐独立材质，内容与原生 Sash 保持原样；锚点沿原布局自动跟随拖拽。 */
-.monaco-workbench.boxteam-theme-sidebar-mask .split-view-view:has(> .part.sidebar) { anchor-name: --boxteam-sidebar-material; }
-.monaco-workbench.boxteam-theme-sidebar-mask .split-view-view:has(> .part.activitybar) { anchor-name: --boxteam-activity-material; }
-.monaco-workbench.boxteam-theme-sidebar-mask .split-view-view:has(> .part.auxiliarybar) { anchor-name: --boxteam-auxiliary-material; }
-.monaco-workbench.boxteam-theme-sidebar-mask > .monaco-grid-view,
-.monaco-workbench.boxteam-theme-sidebar-mask .split-view-view:has(> .part:is(.sidebar, .auxiliarybar, .activitybar)) {
+.monaco-workbench.backyard-theme-sidebar-mask .split-view-view:has(> .part.sidebar) { anchor-name: --backyard-sidebar-material; }
+.monaco-workbench.backyard-theme-sidebar-mask .split-view-view:has(> .part.activitybar) { anchor-name: --backyard-activity-material; }
+.monaco-workbench.backyard-theme-sidebar-mask .split-view-view:has(> .part.auxiliarybar) { anchor-name: --backyard-auxiliary-material; }
+.monaco-workbench.backyard-theme-sidebar-mask > .monaco-grid-view,
+.monaco-workbench.backyard-theme-sidebar-mask .split-view-view:has(> .part:is(.sidebar, .auxiliarybar, .activitybar)) {
   background: transparent !important;
   backdrop-filter: none !important;
 }
-.monaco-workbench.boxteam-plugin-theme.boxteam-theme-sidebar-mask .part:is(.sidebar, .auxiliarybar, .activitybar) {
+.monaco-workbench.backyard-plugin-theme.backyard-theme-sidebar-mask .part:is(.sidebar, .auxiliarybar, .activitybar) {
   background: transparent !important;
   backdrop-filter: none;
 }
-.monaco-workbench.boxteam-theme-sidebar-mask :is(.part.sidebar, .part.auxiliarybar) :is(.composite.title, .pane) { background-color: transparent !important; }
-.monaco-workbench.boxteam-theme-sidebar-mask .part.editor { box-shadow: none !important; }
-.boxteam-theme-corner-material {
+.monaco-workbench.backyard-theme-sidebar-mask :is(.part.sidebar, .part.auxiliarybar) :is(.composite.title, .pane) { background-color: transparent !important; }
+.monaco-workbench.backyard-theme-sidebar-mask .part.editor { box-shadow: none !important; }
+.backyard-theme-corner-material {
   position: absolute;
   z-index: -1;
   pointer-events: none;
-  background: var(--boxteam-theme-sidebar-tint, var(--vscode-surface-background));
-  backdrop-filter: var(--boxteam-theme-sidebar-filter, none);
-  mask: var(--boxteam-theme-sidebar-mask);
+  background: var(--backyard-theme-sidebar-tint, var(--vscode-surface-background));
+  backdrop-filter: var(--backyard-theme-sidebar-filter, none);
+  mask: var(--backyard-theme-sidebar-mask);
 }
-.boxteam-theme-corner-material.primary {
-  left: min(anchor(--boxteam-sidebar-material left, 100%), anchor(--boxteam-activity-material left, 100%));
-  top: min(anchor(--boxteam-sidebar-material top, 100%), anchor(--boxteam-activity-material top, 100%));
-  right: min(anchor(--boxteam-sidebar-material right, 100%), anchor(--boxteam-activity-material right, 100%));
-  bottom: min(anchor(--boxteam-sidebar-material bottom, 100%), anchor(--boxteam-activity-material bottom, 100%));
+.backyard-theme-corner-material.primary {
+  left: min(anchor(--backyard-sidebar-material left, 100%), anchor(--backyard-activity-material left, 100%));
+  top: min(anchor(--backyard-sidebar-material top, 100%), anchor(--backyard-activity-material top, 100%));
+  right: min(anchor(--backyard-sidebar-material right, 100%), anchor(--backyard-activity-material right, 100%));
+  bottom: min(anchor(--backyard-sidebar-material bottom, 100%), anchor(--backyard-activity-material bottom, 100%));
 }
-.boxteam-theme-corner-material.auxiliary {
-  left: anchor(--boxteam-auxiliary-material left, 0px);
-  top: anchor(--boxteam-auxiliary-material top, 0px);
-  width: anchor-size(--boxteam-auxiliary-material width, 0px);
-  height: anchor-size(--boxteam-auxiliary-material height, 0px);
+.backyard-theme-corner-material.auxiliary {
+  left: anchor(--backyard-auxiliary-material left, 0px);
+  top: anchor(--backyard-auxiliary-material top, 0px);
+  width: anchor-size(--backyard-auxiliary-material width, 0px);
+  height: anchor-size(--backyard-auxiliary-material height, 0px);
 }
-.monaco-workbench:has(.part.sidebar.right) > .boxteam-theme-corner-material.primary,
-.monaco-workbench:has(.part.sidebar.left) > .boxteam-theme-corner-material.auxiliary { mask: var(--boxteam-theme-sidebar-mask-right); }
+.monaco-workbench:has(.part.sidebar.right) > .backyard-theme-corner-material.primary,
+.monaco-workbench:has(.part.sidebar.left) > .backyard-theme-corner-material.auxiliary { mask: var(--backyard-theme-sidebar-mask-right); }
 
 /* 背景画布在所有内容与侧栏材质下方，覆盖原预览；遮罩在同一背景层中。 */
-.monaco-workbench:has(> .boxteam-scene-wallpaper) { isolation: isolate; }
-.boxteam-scene-wallpaper {
+.monaco-workbench:has(> .backyard-scene-wallpaper) { isolation: isolate; }
+.backyard-scene-wallpaper {
   position: absolute;
   inset: 0;
   z-index: -2;
@@ -130,12 +130,12 @@
   pointer-events: none;
   visibility: hidden;
 }
-.boxteam-scene-wallpaper > iframe { display: block; width: 100%; height: 100%; border: 0; }
-.boxteam-scene-wallpaper.is-ready { visibility: visible; }
-.boxteam-scene-wallpaper::after {
+.backyard-scene-wallpaper > iframe { display: block; width: 100%; height: 100%; border: 0; }
+.backyard-scene-wallpaper.is-ready { visibility: visible; }
+.backyard-scene-wallpaper::after {
   content: '';
   position: absolute;
   inset: 0;
-  background-image: var(--bt-background-overlay, none);
+  background-image: var(--bkyd-background-overlay, none);
   background-size: cover;
 }

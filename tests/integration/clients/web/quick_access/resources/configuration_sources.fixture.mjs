@@ -27,14 +27,14 @@ export async function configurationSourcesContract(mode) {
   const ok = data => Response.json({ code: 0, data, request_id: 'configuration-source-contract' }, { headers: { 'X-Request-ID': 'configuration-source-contract' } });
   let releaseRead, aborted = false, maximum = 0, active = 0, rowsBeforeCancel;
   installSessionApiFetchMock(async ({ path, init, method }) => {
-    const headers = new Headers(init.headers), workspaceId = headers.get('X-BoxTeam-Workspace-Id');
+    const headers = new Headers(init.headers), workspaceId = headers.get('X-Backyard-Workspace-Id');
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
-    requests.push({ path, method, body, gatewayId: headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId });
+    requests.push({ path, method, body, gatewayId: headers.get('X-Backyard-Target-Gateway-Id'), workspaceId });
     active++; maximum = Math.max(maximum, active);
     try {
       if (path === '/api/gateway/workspaces') return ok({ items: targets });
       if (path === '/api/gateway/resource-addresses/parse') return ok({ uri: body.uri,
-        reference_uri: body.uri.replace('boxteam://', `boxteam://${body.resource_gateway_id}/`),
+        reference_uri: body.uri.replace('backyard://', `backyard://${body.resource_gateway_id}/`),
         gateway_id: body.resource_gateway_id, scope: 'inline', scope_id: 'probe', kind: 'config' });
       if (path === '/api/gateway/config/sources' || path === '/api/v1/config/sources') {
         if (mode === 'failure' && workspaceId === owners[0].workspaceId) return Response.json({ detail: '配置读取权限已撤销', request_id: 'source-denied' },
@@ -45,7 +45,7 @@ export async function configurationSourcesContract(mode) {
         }
         // inline 有正式 URI；SQLite 逻辑层无文件 URI，也仍可经原配置 writer 查看。
         return ok({ sources: [{ source_key: 'inline:0', layer: 'inline', precedence: 0, presence: 'present',
-          uri: 'boxteam://inline/probe/resources/config/workspace_inline' },
+          uri: 'backyard://inline/probe/resources/config/workspace_inline' },
         { source_key: 'mutable', layer: 'user', precedence: 1, presence: 'present' },
         { layer: 'runtime_override', presence: 'present', precedence: 9 }] });
       }
@@ -119,20 +119,20 @@ export async function configurationSourcesContract(mode) {
 export async function configurationReferenceContract(mode) {
   const previous = workspaceContext.getSnapshot(), gatewayId = `gateway_${'a'.repeat(32)}`;
   const target = { gateway_id: `gateway_${'b'.repeat(32)}`, ...(mode === 'gateway' ? {} : { workspace_id: '019a0000-0000-7000-8000-000000000002' }) };
-  const uri = 'boxteam://inline/probe/resources/config/workspace_inline';
+  const uri = 'backyard://inline/probe/resources/config/workspace_inline';
   const requests = [];
   workspaceContext.publish({ ...previous, gatewayId });
   const ok = data => Response.json({ code: 0, data, request_id: 'config-reference' }, { headers: { 'X-Request-ID': 'config-reference' } });
   installSessionApiFetchMock(({ path, method, init }) => {
     const body = init.body ? JSON.parse(String(init.body)) : undefined, headers = new Headers(init.headers);
-    requests.push({ path, method, body, gatewayId: headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId: headers.get('X-BoxTeam-Workspace-Id') });
+    requests.push({ path, method, body, gatewayId: headers.get('X-Backyard-Target-Gateway-Id'), workspaceId: headers.get('X-Backyard-Workspace-Id') });
     if (path.endsWith('/config/sources')) {
       if (mode === 'identity-list') invalidateGatewayToken(0);
       return ok({ sources: [{ source_key: 'formal-key', ...(mode === 'logical' ? {} : { uri }) }] });
     }
     if (path.endsWith('/parse')) {
       if (mode === 'identity-parse') invalidateGatewayToken(0);
-      return ok({ uri, reference_uri: uri.replace('boxteam://', `boxteam://${target.gateway_id}/`),
+      return ok({ uri, reference_uri: uri.replace('backyard://', `backyard://${target.gateway_id}/`),
         gateway_id: mode === 'wrong-owner' ? gatewayId : target.gateway_id,
         scope: mode === 'wrong-scope' ? 'workspace' : 'inline', scope_id: 'probe', kind: mode === 'wrong-kind' ? 'files' : 'config' });
     }
@@ -150,12 +150,12 @@ export async function configurationUriContract(mode) {
   const previous = workspaceContext.getSnapshot(), gatewayId = `gateway_${'a'.repeat(32)}`;
   const remoteGatewayId = `gateway_${'b'.repeat(32)}`;
   const owner = { gatewayId, workspaceId: '019a0000-0000-7000-8000-000000000001' };
-  const uri = 'boxteam://inline/distribution/resources/config/workspace_inline';
-  const gatewayUri = 'boxteam://inline/distribution/resources/config/gateway_inline';
+  const uri = 'backyard://inline/distribution/resources/config/workspace_inline';
+  const gatewayUri = 'backyard://inline/distribution/resources/config/gateway_inline';
   const remoteFixture = {
     gatewayId: remoteGatewayId,
-    sourceUri: 'boxteam://inline/source-development-0_0_2/resources/config/gateway_inline',
-    referenceUri: `boxteam://${remoteGatewayId}/inline/source-development-0_0_2/resources/config/gateway_inline`,
+    sourceUri: 'backyard://inline/source-development-0_0_2/resources/config/gateway_inline',
+    referenceUri: `backyard://${remoteGatewayId}/inline/source-development-0_0_2/resources/config/gateway_inline`,
   };
   const requests = [], commands = [], errors = [], references = [];
   let release, group = { id: 7 }, addedGroups = 0;
@@ -165,15 +165,15 @@ export async function configurationUriContract(mode) {
     { headers: { 'X-Request-ID': 'configuration-uri-contract' } });
   installSessionApiFetchMock(async ({ path, method, init }) => {
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
-    const headers = new Headers(init.headers), workspaceId = headers.get('X-BoxTeam-Workspace-Id');
-    requests.push({ path, method, body, gatewayId: headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId });
+    const headers = new Headers(init.headers), workspaceId = headers.get('X-Backyard-Workspace-Id');
+    requests.push({ path, method, body, gatewayId: headers.get('X-Backyard-Target-Gateway-Id'), workspaceId });
     if (path === '/api/gateway/resource-addresses/parse') {
       if (mode === 'parse-identity') invalidateGatewayToken(0);
       if (mode === 'remote') return ok({ uri: body.resource_gateway_id ? remoteFixture.sourceUri : remoteFixture.referenceUri,
         reference_uri: remoteFixture.referenceUri, gateway_id: remoteGatewayId, scope: 'inline', scope_id: 'source-development-0_0_2', kind: 'config' });
       const parsedUri = mode === 'gateway' ? gatewayUri : uri;
       const parsedGatewayId = mode === 'wrong-owner' ? 'gateway-other' : gatewayId;
-      return ok({ uri: parsedUri, reference_uri: `boxteam://${parsedGatewayId}/inline/distribution/resources/config/${mode === 'gateway' ? 'gateway_inline' : 'workspace_inline'}`,
+      return ok({ uri: parsedUri, reference_uri: `backyard://${parsedGatewayId}/inline/distribution/resources/config/${mode === 'gateway' ? 'gateway_inline' : 'workspace_inline'}`,
       gateway_id: parsedGatewayId, scope: 'inline', scope_id: 'distribution', kind: 'config' });
     }
     if (path.endsWith('/config/sources')) {
@@ -195,7 +195,7 @@ export async function configurationUriContract(mode) {
     { executeCommand: async (id, request) => { commands.push({ id, request }); } }, { getAssociationsForResource: () => [] });
   try {
     const opened = opener.open(mode === 'gateway' ? gatewayUri : mode === 'remote' ? remoteFixture.referenceUri : uri, {
-      ...(mode === 'remote' ? {} : { boxteamResourceOwner: owner }),
+      ...(mode === 'remote' ? {} : { backyardResourceOwner: owner }),
       openToSide: mode === 'side', editorOptions: { sourceGroup: 7, pinned: mode === 'pinned', preserveFocus: mode === 'background' } });
     if (mode === 'freeze') {
       for (let i = 0; i < 200 && !release; i++) await new Promise(resolve => setTimeout(resolve, 5));

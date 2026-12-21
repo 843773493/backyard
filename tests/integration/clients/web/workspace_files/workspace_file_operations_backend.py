@@ -9,11 +9,11 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 import uvicorn
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     verify_local_control_request,
     verify_runtime_control_token,
 )
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from fastapi import FastAPI, HTTPException, Request
 
 from app.api import workspace as workspace_api
@@ -122,8 +122,8 @@ def make_app(output_root: Path, runtime_root: Path) -> FastAPI:
         return token
 
     def route_for(request: Request) -> str:
-        workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
-        if request.headers.get("X-BoxTeam-Target-Gateway-Id") != gateway_id or workspace_id not in routes_by_workspace:
+        workspace_id = request.headers.get("X-Backyard-Workspace-Id")
+        if request.headers.get("X-Backyard-Target-Gateway-Id") != gateway_id or workspace_id not in routes_by_workspace:
             raise HTTPException(409, "测试必须显式指定固定 Gateway 和工作区 UUID")
         return routes_by_workspace[workspace_id]
 
@@ -152,9 +152,9 @@ def make_app(output_root: Path, runtime_root: Path) -> FastAPI:
     async def record_request(request: Request, call_next):
         if request.url.path.startswith("/api/v1/"):
             requests.append({"path": request.url.path, "query": request.url.query,
-                             "route": routes_by_workspace.get(request.headers.get("X-BoxTeam-Workspace-Id")),
-                             "workspace_id": request.headers.get("X-BoxTeam-Workspace-Id"),
-                             "gateway_id": request.headers.get("X-BoxTeam-Target-Gateway-Id"),
+                             "route": routes_by_workspace.get(request.headers.get("X-Backyard-Workspace-Id")),
+                             "workspace_id": request.headers.get("X-Backyard-Workspace-Id"),
+                             "gateway_id": request.headers.get("X-Backyard-Target-Gateway-Id"),
                              "method": request.method})
         return await call_next(request)
 

@@ -15,7 +15,7 @@ from tests.contracts.api.openapi_snapshots import (
     load_openapi_snapshot,
 )
 
-PUBLIC_PROTO = Path.cwd() / "proto/boxteam/workspace/v2/public.proto"
+PUBLIC_PROTO = Path.cwd() / "proto/backyard/workspace/v2/public.proto"
 
 
 def test_child_thread_status_has_one_authoritative_openapi_field(

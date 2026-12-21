@@ -186,14 +186,14 @@ async def build_catalog_tree(
 
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
-    # parent 即 .boxteam/ 根：orphaned 隔离区落位 .boxteam/orphaned/。
-    return tmp_path / ".boxteam" / "sessions"
+    # parent 即 .bkyd/ 根：orphaned 隔离区落位 .bkyd/orphaned/。
+    return tmp_path / ".bkyd" / "sessions"
 
 
 @pytest.fixture
 def store(tmp_path: Path, sessions_root: Path) -> SessionCatalogStore:
     catalog = SessionCatalogStore(
-        tmp_path / ".boxteam" / "navigation" / "session-catalog.sqlite",
+        tmp_path / ".bkyd" / "navigation" / "session-catalog.sqlite",
         sessions_root,
     )
     yield catalog
@@ -569,7 +569,7 @@ class TestReadMethods:
         assert relative.startswith("20")  # YYYY/MM/DD/ses_x
         assert relative.endswith(session_id)
         workspace_relative = resolver.workspace_relative_path(session_id)
-        assert workspace_relative == f".boxteam/sessions/{relative}"
+        assert workspace_relative == f".bkyd/sessions/{relative}"
 
     def test_relative_path_rejects_folder(
         self, resolver: SessionCatalogPathResolver

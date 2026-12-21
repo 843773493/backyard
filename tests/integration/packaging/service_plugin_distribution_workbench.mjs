@@ -9,7 +9,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // 驱动也只用发行物的 Node、Playwright 和 Chromium，不借开发依赖。
-const input = JSON.parse(process.env.BOXTEAM_DISTRIBUTION_WORKBENCH);
+const input = JSON.parse(process.env.BACKYARD_DISTRIBUTION_WORKBENCH);
 const localOrigins = new Set([new URL(input.baseUrl).origin]);
 const { chromium, _electron, expect } = await import(pathToFileURL(path.join(input.application, 'node_modules/playwright/test.mjs')).href);
 const result = { phase: 'initialize', pageErrors: [], externalRequests: [], exitedPids: [], calls: [],
@@ -37,7 +37,7 @@ const observePage = next => {
 const openNative = async () => {
   nativeApp = await _electron.launch({ executablePath: input.electron,
     args: ['--no-sandbox', `--gateway=${input.baseUrl}`], cwd: input.cwd,
-    env: { ...process.env, BOXTEAM_HOME: input.profile, PATH: input.emptyPath }, timeout: 60_000 });
+    env: { ...process.env, BACKYARD_HOME: input.profile, PATH: input.emptyPath }, timeout: 60_000 });
   nativeApp.process().stdout.on('data', chunk => process.stdout.write(chunk));
   nativeApp.process().stderr.on('data', chunk => process.stderr.write(chunk));
   const location = await nativeApp.evaluate(({ app }) => ({ packaged: app.isPackaged,
@@ -225,9 +225,9 @@ try {
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
     await globalThis.workbench.commands.executeCommand(id, ...args);
   }, { id, args });
-  await command('_workbench.open', `boxteam-thread://${active.gateway_id}/${active.workspace_id}/${session.session_id}/${main.thread_id}`,
+  await command('_workbench.open', `backyard-thread://${active.gateway_id}/${active.workspace_id}/${session.session_id}/${main.thread_id}`,
     [undefined, { pinned: true }]);
-  const thread = () => page.locator(`section.boxteam-thread[data-workspace-id="${active.workspace_id}"]`
+  const thread = () => page.locator(`section.backyard-thread[data-workspace-id="${active.workspace_id}"]`
     + `[data-session-id="${session.session_id}"][data-thread-id="${main.thread_id}"]`);
   const prompt = '验证发行客户端会话与设置恢复。';
   await thread().getByTestId('composer-input').fill(prompt);

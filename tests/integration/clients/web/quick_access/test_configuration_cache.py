@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -38,13 +38,13 @@ def _protected_command(context: TestRunContext, command: list[str], seconds: int
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_CONFIGURATION_WEB_ASSETS"))
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_CONFIGURATION_WEB_ASSETS"))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def _owned_data(client: httpx.AsyncClient, path: str, owner: dict[str, str]) -> dict:
     response = await client.get(path, headers={
-        "X-BoxTeam-Target-Gateway-Id": owner["gatewayId"], "X-BoxTeam-Workspace-Id": owner["workspaceId"],
+        "X-Backyard-Target-Gateway-Id": owner["gatewayId"], "X-Backyard-Workspace-Id": owner["workspaceId"],
     })
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -65,8 +65,8 @@ async def test_empty_window_real_profile_and_normal_close(
         workspace_root=context.workspace_root / context.run_root.name / runtime.name / "configuration-B",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
     )
-    (other / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
-    shutil.copyfile(workspace / ".boxteam/workspace.jsonc", other / ".boxteam/workspace.jsonc")
+    (other / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
+    shutil.copyfile(workspace / ".bkyd/workspace.jsonc", other / ".bkyd/workspace.jsonc")
     # 两个普通业务文件内容冲突；Workbench 的实际设置只来自 Profile。
     for target, font_size in ((workspace, 17), (other, 23)):
         (target / ".vscode").mkdir(exist_ok=True)
@@ -102,10 +102,10 @@ async def test_empty_window_real_profile_and_normal_close(
     with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
         process = await asyncio.to_thread(
             subprocess.run, supervised, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_FIXTURE": json.dumps({"owners": owners}),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                 "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "configuration-cache-browser.png"),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_FIXTURE": json.dumps({"owners": owners}),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "configuration-cache-browser.png"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=195, check=False,
         )

@@ -43,7 +43,7 @@ async def observation_client(lifecycle_case: _Case):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         base_url="http://observation-owner.test", headers={
-            GATEWAY_ID_HEADER: GATEWAY, "X-BoxTeam-Communication-Origin": GATEWAY,
+            GATEWAY_ID_HEADER: GATEWAY, "X-Backyard-Communication-Origin": GATEWAY,
             "X-Request-ID": "observation-owner-failure",
         },
     ) as client:

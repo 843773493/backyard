@@ -73,7 +73,7 @@ def test_plugin_config_uses_gateway_service_reference(workspace_root: Path, work
         "service": {
             "gateway_id": "gateway_00000000000000000000000000000001",
             **({"workspace_id": workspace_id} if workspace_id else {}),
-            "package_id": "boxteam.mcp-stdio",
+            "package_id": "backyard.mcp-stdio",
             "package_version": "1.0.0",
             "plugin_id": "stdio",
             "service_id": "mcp",

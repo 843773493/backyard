@@ -10,7 +10,7 @@ from contextvars import Context
 from datetime import UTC, datetime
 from typing import Literal, cast
 
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     set_current_request_id,
 )

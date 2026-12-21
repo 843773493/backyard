@@ -26,7 +26,7 @@ import { watchPluginRuntimeStatus } from '../../../web/src/api/pluginRuntimeStat
 import { DEFAULT_API_REQUEST_TIMEOUT_MS, HttpRequestError, onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import type { GatewayDiagnosticLog } from '../../../web/src/types/backend.js';
-import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogQueryScopeDTO, GatewayDiagnosticLogRangeDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
+import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogQueryScopeDTO, GatewayDiagnosticLogRangeDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { managementGateway, managementWorkspace, selectManagementTarget, createManagementTargetLifecycle, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -65,7 +65,7 @@ export function diagnosticLogSelection(text: string, start: number, end: number)
 
 /** 只消费原诊断能力；原生 OutputService 管理通道、模型和展示态。 */
 class WorkspaceOutput extends Disposable {
-  static readonly ID = 'boxteam.workspaceOutput';
+  static readonly ID = 'backyard.workspaceOutput';
   private readonly registry = Registry.as<IOutputChannelRegistry>(Extensions.OutputChannels);
   private readonly sources = new Map<string, LogSource>();
   private readonly statusAction = this._register(new MutableDisposable());
@@ -94,30 +94,30 @@ class WorkspaceOutput extends Disposable {
     @ICommandService commands: ICommandService,
   ) {
     super();
-    this.workspaceScopedContext = contexts.createKey('boxteamOutputWorkspaceScoped', false);
-    this.earlierContext = contexts.createKey('boxteamOutputCanPageEarlier', false);
-    this.laterContext = contexts.createKey('boxteamOutputCanPageLater', false);
+    this.workspaceScopedContext = contexts.createKey('backyardOutputWorkspaceScoped', false);
+    this.earlierContext = contexts.createKey('backyardOutputCanPageEarlier', false);
+    this.laterContext = contexts.createKey('backyardOutputCanPageLater', false);
     this._register({ dispose: workspaceContext.subscribe(() => this.updateScope()) });
     this._register(onDidChangePanelManagementTarget(() => this.updateScope(true)));
     this._register({ dispose: onGatewayTokenInvalidated(0, () => this.clearScope()) });
     this._register(views.onDidChangeViewVisibility(event => { if (event.id === OUTPUT_VIEW_ID) this.updateScope(); }));
     this._register(output.onActiveOutputChannel(id => {
-      if (!id.startsWith('boxteam.log.')) this.useInitialDiagnosticChannel = false;
+      if (!id.startsWith('backyard.log.')) this.useInitialDiagnosticChannel = false;
       if (this.navigation?.channelId && this.navigation.channelId !== id) this.navigation.abort.abort();
       if (this.observed?.id !== id) this.stopReading();
       if (!this.navigation) void this.readSelected();
       else this.updateActiveSource();
     }));
-    this._register(CommandsRegistry.registerCommand('boxteam.output.refresh', () => {
+    this._register(CommandsRegistry.registerCommand('backyard.output.refresh', () => {
       const source = this.sources.get(this.output.getActiveChannel()?.id ?? '');
       if (source) return this.openLog(source.target, true);
       this.updateScope(true);
     }));
     for (const [direction, key, title, icon] of [
-      ['before', 'boxteamOutputCanPageEarlier', 'bottom.gatewayLog.loadEarlier', 'chevron-up'],
-      ['after', 'boxteamOutputCanPageLater', 'bottom.gatewayLog.loadLater', 'chevron-down'],
+      ['before', 'backyardOutputCanPageEarlier', 'bottom.gatewayLog.loadEarlier', 'chevron-up'],
+      ['after', 'backyardOutputCanPageLater', 'bottom.gatewayLog.loadLater', 'chevron-down'],
     ] as const) {
-      const id = `boxteam.output.history.${direction}`;
+      const id = `backyard.output.history.${direction}`;
       this._register(CommandsRegistry.registerCommand(id, () => this.page(direction)));
       this._register(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
         command: { id, title: t(title), icon: ThemeIcon.fromId(icon) },
@@ -125,7 +125,7 @@ class WorkspaceOutput extends Disposable {
         group: direction === 'before' ? 'navigation' : '3_output', order: 1.2,
       }));
     }
-    this._register(CommandsRegistry.registerCommand('boxteam.output.problem', () => this.retry()));
+    this._register(CommandsRegistry.registerCommand('backyard.output.problem', () => this.retry()));
     this._register(commands.onDidExecuteCommand(event => {
       const source = this.observed;
       if (!source) return;
@@ -143,7 +143,7 @@ class WorkspaceOutput extends Disposable {
       }
     }));
     this._register(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-      command: { id: 'boxteam.output.refresh', title: t('bottom.gatewayLog.refreshOutput'), icon: ThemeIcon.fromId('refresh') },
+      command: { id: 'backyard.output.refresh', title: t('bottom.gatewayLog.refreshOutput'), icon: ThemeIcon.fromId('refresh') },
       when: ContextKeyExpr.equals('view', OUTPUT_VIEW_ID), group: '3_output', order: 99,
     }));
     this._register({ dispose: () => this.clearScope() });
@@ -151,7 +151,7 @@ class WorkspaceOutput extends Disposable {
   }
 
   private idFor(gatewayId: string, logId: string): string {
-    return `boxteam.log.${encodeURIComponent(gatewayId)}.${encodeURIComponent(logId)}`;
+    return `backyard.log.${encodeURIComponent(gatewayId)}.${encodeURIComponent(logId)}`;
   }
 
   private showStatus(source?: LogSource): void {
@@ -160,7 +160,7 @@ class WorkspaceOutput extends Disposable {
     if (title === this.statusLabel) return;
     this.statusLabel = title;
     this.statusAction.value = title ? MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-      command: { id: 'boxteam.output.problem', title, icon: ThemeIcon.fromId('warning') },
+      command: { id: 'backyard.output.problem', title, icon: ThemeIcon.fromId('warning') },
       when: ContextKeyExpr.equals('view', OUTPUT_VIEW_ID), group: 'navigation', order: 1.1,
     }) : undefined;
   }
@@ -262,7 +262,7 @@ class WorkspaceOutput extends Disposable {
           const active = this.output.getActiveChannel()?.id;
           if (initial && active !== initial
             && (!active || active === activeBeforeDiscovery && (this.useInitialDiagnosticChannel
-              || !previous || previous.startsWith('boxteam.log.')))) await this.output.showChannel(initial, true);
+              || !previous || previous.startsWith('backyard.log.')))) await this.output.showChannel(initial, true);
           else await this.readSelected();
         }
         this.useInitialDiagnosticChannel = false;
@@ -715,5 +715,5 @@ class WorkspaceOutput extends Disposable {
   }
 }
 registerWorkbenchContribution2(WorkspaceOutput.ID, WorkspaceOutput, WorkbenchPhase.AfterRestored);
-CommandsRegistry.registerCommand('boxteam.output.openLog', (_accessor, request: GatewayLogTarget) =>
+CommandsRegistry.registerCommand('backyard.output.openLog', (_accessor, request: GatewayLogTarget) =>
   getWorkbenchContribution<WorkspaceOutput>(WorkspaceOutput.ID).openLog(request));

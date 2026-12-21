@@ -27,7 +27,7 @@ from app.gateway.routes import ui_assets
 @pytest.fixture
 def asset_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, Path, bytes]]:
     root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     state = GatewayStateStore(path=root / "gateway.sqlite")
     application = FastAPI()
     application.add_middleware(TraceMiddleware)

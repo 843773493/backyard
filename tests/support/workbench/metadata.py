@@ -31,7 +31,7 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(web_workbench_assets))
 
 
 @pytest.fixture
@@ -50,7 +50,7 @@ async def metadata_case(
         workspace_root=context.workspace_root / context.run_root.name / context.runtime_root_for_node(request.node.nodeid).name / "metadata",
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
-    (workspace / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
+    (workspace / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
     config_path = install_test_workspace_config(
         workspace_root=workspace, config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
         schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
@@ -65,7 +65,7 @@ async def metadata_case(
     ) as provider:
         gateway = await asyncio.to_thread(
             start_gateway_process, workspace_root=workspace, default_backend_url=None, port=gateway_port,
-            boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+            backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
             extra_env=provider.environment,
             asgi_app=getattr(request, "param", "app.gateway.main:app"),
         )

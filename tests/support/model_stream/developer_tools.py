@@ -248,17 +248,17 @@ def scripted_gateway_process(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.run_root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
-    boxteam_home = context.boxteam_home_for_node("debug-prompt-flow")
-    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    backyard_home = context.backyard_home_for_node("debug-prompt-flow")
+    seed_developer_tools_package(prepared_developer_tools_package, backyard_home)
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=None,
         port=gateway_port,
-        boxteam_home=boxteam_home,
+        backyard_home=backyard_home,
         artifacts_dir=artifacts / "gateway",
         extra_env={
-            "BOXTEAM_DEFAULT_BACKEND_PORT": str(scripted_debug_backend_port),
-            "BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(state.config_path),
+            "BACKYARD_DEFAULT_BACKEND_PORT": str(scripted_debug_backend_port),
+            "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(state.config_path),
             **state.control.environment,
         },
         asgi_app="tests.support.e2e_control.gateway_app:app",
@@ -294,9 +294,9 @@ async def scripted_client(
         timeout=60,
         headers={
             "X-Local-Token": "local-dev-token",
-            "X-BoxTeam-Target-Gateway-Id": scripted_gateway_process.gateway_id,
-            "X-BoxTeam-Gateway-Id": scripted_gateway_process.gateway_id,
-            "X-BoxTeam-Workspace-Id": scripted_gateway_process.workspace_id,
+            "X-Backyard-Target-Gateway-Id": scripted_gateway_process.gateway_id,
+            "X-Backyard-Gateway-Id": scripted_gateway_process.gateway_id,
+            "X-Backyard-Workspace-Id": scripted_gateway_process.workspace_id,
         },
     ) as client:
         yield client

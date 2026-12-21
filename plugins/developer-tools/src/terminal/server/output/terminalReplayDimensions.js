@@ -1,4 +1,4 @@
-import { stripCommandMarkerLines } from "@boxteam/plugin-sdk/terminal-command-markers";
+import { stripCommandMarkerLines } from "@backyard/plugin-sdk/terminal-command-markers";
 
 const MAX_SIZE_CHANGES = 256;
 

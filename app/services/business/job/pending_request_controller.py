@@ -124,7 +124,7 @@ class JobPendingRequestController:
             message = await run_sync_shielded(self._input_owner.accepted_job_message, reference)
             content, attachments = message.content, message.attachments
             created_at = message.created_at.isoformat()
-            metadata = {**message.metadata, "boxteam_model_plan_id": job.message_metadata.get("boxteam_model_plan_id")}
+            metadata = {**message.metadata, "backyard_model_plan_id": job.message_metadata.get("backyard_model_plan_id")}
         display = project_message_for_display(content, metadata)
         return PendingRequestDTO(
             **reference.model_dump(), content=display.content, attachments=list(attachments) if display.visible else [],

@@ -37,7 +37,7 @@ export function resolveWorkspaceTarget({ target, experimentPath, homeOverride, b
   if (target === "root" || backendRoot) {
     checkout = backendRoot ? path.resolve(cwd, backendRoot) : context.root;
     role = backendRoot ? "custom" : "root";
-    portOffset = parseDevelopmentPortOffset(environment.BOXTEAM_DEV_PORT_OFFSET);
+    portOffset = parseDevelopmentPortOffset(environment.BACKYARD_DEV_PORT_OFFSET);
   } else {
     const selected = target === "dev" ? "dev" : experimentPath;
     const managed = requireManaged(context, selected);
@@ -53,24 +53,24 @@ export function resolveWorkspaceTarget({ target, experimentPath, homeOverride, b
   }
 
   if (homeOverride && role !== "experiment") throw new Error("只有实验 worktree 支持 --home");
-  const isolatedHome = path.resolve(homeOverride ?? path.join(checkout, "out", "development-runtime", "boxteam-home"));
-  if (environment.BOXTEAM_HOME?.trim() && path.resolve(environment.BOXTEAM_HOME) !== isolatedHome) {
-    throw new Error(`${role} 实例拒绝外部 BOXTEAM_HOME: expected=${isolatedHome}`);
+  const isolatedHome = path.resolve(homeOverride ?? path.join(checkout, "out", "development-runtime", "backyard-home"));
+  if (environment.BACKYARD_HOME?.trim() && path.resolve(environment.BACKYARD_HOME) !== isolatedHome) {
+    throw new Error(`${role} 实例拒绝外部 BACKYARD_HOME: expected=${isolatedHome}`);
   }
-  const expectedWorkspace = path.join(isolatedHome, "boxteam_workspace");
-  if (environment.BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT?.trim() &&
-      path.resolve(environment.BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT) !== expectedWorkspace) {
-    throw new Error(`${role} 实例拒绝外部 BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT: expected=${expectedWorkspace}`);
+  const expectedWorkspace = path.join(isolatedHome, "backyard_workspace");
+  if (environment.BACKYARD_DEFAULT_USER_WORKSPACE_ROOT?.trim() &&
+      path.resolve(environment.BACKYARD_DEFAULT_USER_WORKSPACE_ROOT) !== expectedWorkspace) {
+    throw new Error(`${role} 实例拒绝外部 BACKYARD_DEFAULT_USER_WORKSPACE_ROOT: expected=${expectedWorkspace}`);
   }
   const environmentForTarget = {
     ...environment,
-    BOXTEAM_PROJECT_ROOT: checkout,
-    BOXTEAM_FRONTEND_ROOT: role === "experiment" ? checkout : context.root,
-    BOXTEAM_HOME: isolatedHome,
-    BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT: expectedWorkspace,
-    BOXTEAM_DEV_PORT_OFFSET: String(portOffset),
+    BACKYARD_PROJECT_ROOT: checkout,
+    BACKYARD_FRONTEND_ROOT: role === "experiment" ? checkout : context.root,
+    BACKYARD_HOME: isolatedHome,
+    BACKYARD_DEFAULT_USER_WORKSPACE_ROOT: expectedWorkspace,
+    BACKYARD_DEV_PORT_OFFSET: String(portOffset),
   };
-  return { context, checkout, frontendRoot: environmentForTarget.BOXTEAM_FRONTEND_ROOT,
+  return { context, checkout, frontendRoot: environmentForTarget.BACKYARD_FRONTEND_ROOT,
     role, portOffset, environment: environmentForTarget };
 }
 

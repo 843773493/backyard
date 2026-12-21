@@ -42,16 +42,16 @@ export default class AppErrorBoundary extends Component<
 
     return (
       <main className="app-fatal-error" role="alert">
-        <div className="app-fatal-error-card bt-error-notice">
+        <div className="app-fatal-error-card bkyd-error-notice">
           <h1>{t("shell.renderFailed")}</h1>
           <p>{t("shell.renderFailedDetail")}</p>
           <p className="app-fatal-error-summary">{errorSummary(this.state.error)}</p>
           <details>
-            <summary className="bt-error-action">{t("shell.diagnostic")}</summary>
+            <summary className="bkyd-error-action">{t("shell.diagnostic")}</summary>
             <pre>{errorDiagnostic(this.state.error)}</pre>
           </details>
-          <CopyButton className="bt-error-action" label={t("shell.copyDiagnostic")} text={errorDiagnostic(this.state.error)} />
-          <button type="button" className="bt-error-action" onClick={() => window.location.reload()}>
+          <CopyButton className="bkyd-error-action" label={t("shell.copyDiagnostic")} text={errorDiagnostic(this.state.error)} />
+          <button type="button" className="bkyd-error-action" onClick={() => window.location.reload()}>
             {t("shell.reload")}
           </button>
         </div>

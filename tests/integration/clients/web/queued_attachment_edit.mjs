@@ -7,9 +7,9 @@ import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { testControl } from "../../../support/e2e_control/browser_client.mjs";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_attachment_directory.py");
-const screenshotDir = dirname(process.env.BOXTEAM_BROWSER_RESULT_PATH);
+const screenshotDir = dirname(process.env.BACKYARD_BROWSER_RESULT_PATH);
 const bytes = Buffer.from("排队附件原始字节 Ω\n");
 const image = await readFile(new URL("../../../fixtures/workspaces/default_test_workspace/assets/test.jpg", import.meta.url));
 const attachmentRequests = [];
@@ -17,20 +17,20 @@ const result = { pageErrors: [], attachmentRequests, stage: "opening" };
 let controllerPage;
 let failure;
 try {
-  const cdpPort = process.env.BOXTEAM_BROWSER_CDP_PORT;
+  const cdpPort = process.env.BACKYARD_BROWSER_CDP_PORT;
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     headless: true, args: [`--remote-debugging-port=${cdpPort}`] });
   scope.addCleanup("关闭排队附件 Chromium", () => browser.close());
-  const editor = target => target.locator(`section.boxteam-thread[data-thread-id="${fixture.threadId}"]`);
+  const editor = target => target.locator(`section.backyard-thread[data-thread-id="${fixture.threadId}"]`);
   const input = target => editor(target).getByTestId("composer-input");
-  const resource = `boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${fixture.sessionId}/threads/${fixture.threadId}`;
+  const resource = `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${fixture.sessionId}/threads/${fixture.threadId}`;
   const open = async name => {
     const context = await browser.newContext({ viewport: { width: 1200, height: 920 } });
     scope.addCleanup(`关闭排队附件客户端 ${name}`, () => context.close());
     const page = await context.newPage();
     if (name === "receiver") controllerPage = page;
     page.on("pageerror", error => result.pageErrors.push(error.message));
-    const url = new URL(process.env.BOXTEAM_BROWSER_BASE_URL);
+    const url = new URL(process.env.BACKYARD_BROWSER_BASE_URL);
     url.searchParams.set("test-view", name);
     await page.goto(url.href, { waitUntil: "domcontentloaded" });
     await expect(page.locator(`button[data-session-id="${fixture.sessionId}"]`)).toBeVisible({ timeout: 80_000 });
@@ -66,7 +66,7 @@ try {
   const uploadQueueAttachment = async file => {
     const pending = page.waitForResponse(response => response.request().method() === "GET"
       && new URL(response.url()).pathname.startsWith(transferRoot + "/op_")
-      && response.request().headers()["x-boxteam-attachment-result-key"]);
+      && response.request().headers()["x-backyard-attachment-result-key"]);
     await editor(page).locator("input.composer-file-input").setInputFiles(file);
     const response = await pending;
     assert.equal(response.status(), 200, await response.text());
@@ -175,14 +175,14 @@ try {
     await expect(controllerPage.locator(".monaco-workbench")).toHaveClass(new RegExp(`(?:^| )${css}(?: |$)`));
     const contrast = spawnSync("bun", ["run", "check:theme-contrast", "--", controllerPage.url(),
       "--cdp", `http://127.0.0.1:${cdpPort}`, "--selector",
-      `section.boxteam-thread[data-thread-id="${fixture.threadId}"] .boxteam-react-surface >> .composer-attachments`],
+      `section.backyard-thread[data-thread-id="${fixture.threadId}"] .backyard-react-surface >> .composer-attachments`],
     { encoding: "utf8", timeout: 25_000 });
     await writeFile(join(screenshotDir, `contrast-queue-attachments-${css}.log`), contrast.stdout + contrast.stderr);
     assert.equal(contrast.status, 0, contrast.error?.message ?? contrast.stderr);
     await receiver.screenshot({ path: join(screenshotDir, `queue-attachments-${css}.png`) });
   }
   result.stage = "reload-and-resend";
-  await controllerPage.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await controllerPage.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await controllerPage.reload({ waitUntil: "domcontentloaded" });
   await expect(controllerPage.locator(`button[data-session-id="${fixture.sessionId}"]`)).toBeVisible({ timeout: 80_000 });
   await expect(input(controllerPage)).toHaveValue(queuedText, { timeout: 30_000 });
@@ -212,9 +212,9 @@ try {
   assert.ok(attachmentRequests.every(request => request.method === "GET" && request.path === contentPath
     && request.fileId === queuedImage.file_id && request.variant === "thumbnail"), JSON.stringify(attachmentRequests));
   const headers = Object.fromEntries(Object.entries(await resent.request.allHeaders())
-    .filter(([key]) => ["x-boxteam-target-gateway-id", "x-boxteam-workspace-id", "x-local-token"].includes(key)));
+    .filter(([key]) => ["x-backyard-target-gateway-id", "x-backyard-workspace-id", "x-local-token"].includes(key)));
   const original = await controllerPage.request.get(new URL(`${contentPath}?${new URLSearchParams({ file_id: queuedFile.file_id })}`,
-    process.env.BOXTEAM_BROWSER_BASE_URL).href, { headers });
+    process.env.BACKYARD_BROWSER_BASE_URL).href, { headers });
   assert.equal(original.status(), 200, await original.text());
   assert.deepEqual(await original.body(), bytes);
   await testControl({ action: "release", ...barrier });
@@ -227,7 +227,7 @@ try {
   failure = error;
 } finally {
   const errors = failure ? [failure] : [];
-  try { await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2)); }
+  try { await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2)); }
   catch (error) { errors.push(error); }
   if (failure && controllerPage) {
     try { await controllerPage.screenshot({ path: join(screenshotDir, "queue-attachments-failure.png"), timeout: 5_000 }); }

@@ -7,8 +7,8 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
 
-const baseURL = process.env.BOXTEAM_BROWSER_BASE_URL;
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
+const baseURL = process.env.BACKYARD_BROWSER_BASE_URL;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACT_ROOT;
 const profile = await mkdtemp(join(tmpdir(), 'composer-status-'));
 const firstContext = await chromium.launchPersistentContext(profile, {
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, viewport: { width: 1280, height: 900 },
@@ -98,13 +98,13 @@ try {
   await Promise.all([a, b].map(page => page.goto(baseURL, { waitUntil: 'domcontentloaded' })));
   await Promise.all([a, b].map(page => expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 })));
   const owner = (await api('/api/gateway/workspaces')).data.active_workspace;
-  const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
+  const headers = { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id };
   const session = (await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '双端确认 Composer 提示' }) })).data;
   const sessionBase = `/api/v1/sessions/${session.session_id}`;
   const { thread_id: threadId } = (await api(`${sessionBase}/main-thread`, { headers })).data;
   const noticePath = `${sessionBase}/threads/${threadId}/status-notices`;
-  const uri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${threadId}`;
-  const surface = page => page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${threadId}"]`);
+  const uri = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${threadId}`;
+  const surface = page => page.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${threadId}"]`);
   const composer = page => surface(page).getByTestId('composer-input');
   const summary = page => surface(page).locator('[data-status-section="system"]');
   const details = page => surface(page).locator('[data-status-panel="system"]');
@@ -137,7 +137,7 @@ try {
     await planChatCalls(session.session_id, threadId, [
       ...(calls.length ? [{ label: name, calls }] : []),
       { label: `${name}-completed`, text: reply },
-    ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     const accepted = await post(name);
     await expect(surface(a).getByText(reply, { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => transcript.a.some(frame => frame.event === 'stream.completed'
@@ -150,7 +150,7 @@ try {
     await send(name, calls, `已处理调用 ${name}。`);
     await Promise.all([a, b].map(page => expect(summary(page)).toHaveText(`提示 ${count}`, { timeout: 30_000 })));
   };
-  if (process.env.BOXTEAM_MESSAGE_STREAM_RETIREMENT_TEST !== '1') {
+  if (process.env.BACKYARD_MESSAGE_STREAM_RETIREMENT_TEST !== '1') {
     result.phase = 'local-composer-feedback';
     const command = '/unknown-command 参数';
     const reason = '未知指令：/unknown-command';
@@ -166,7 +166,7 @@ try {
     await summary(a).press('Enter');
     await expect(details(a).getByText(reason, { exact: true })).toBeVisible();
     await mkdir(artifacts, { recursive: true });
-    if (process.env.BOXTEAM_COMPOSER_STATUS_CONTRAST === '1') {
+    if (process.env.BACKYARD_COMPOSER_STATUS_CONTRAST === '1') {
       // 对比度脚本按完整 URL 选页。另一端打开同一地址，但不会看到本地错误。
       await a.evaluate(() => history.replaceState(history.state, '', '#composer-status-contrast'));
       const [debugPort] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
@@ -185,7 +185,7 @@ try {
           background: getComputedStyle(node.closest('.thread-status')).backgroundColor,
         }));
         const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', a.url(),
-          '--cdp', `http://127.0.0.1:${debugPort}`, '--selector', '.boxteam-react-surface >> .thread-status-region'], { timeout: 25_000 });
+          '--cdp', `http://127.0.0.1:${debugPort}`, '--selector', '.backyard-react-surface >> .thread-status-region'], { timeout: 25_000 });
         await writeFile(join(artifacts, `contrast-${scheme}.log`), stdout + stderr);
         expect(stdout + stderr).not.toContain('[低对比度]');
         await a.screenshot({ path: join(artifacts, `status-${scheme}.png`) });
@@ -202,7 +202,7 @@ try {
       { label: 'single-notice', calls: [{ id: 'single-notice-0', name: 'task',
         arguments: { description: '验证子 Agent 失败状态', agent_id: 'missing-test-agent' } }] },
       { label: 'single-notice-completed', text: singleReply },
-    ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     await testControl({ action: 'arm', operation_id: singleCall, phase: readyPhase });
     let singleRun;
     let activityURL;
@@ -408,7 +408,7 @@ try {
     await Promise.all([a, b].map(page => expect(summary(page)).toHaveCount(0)));
     const failureMessage = 'historical-provider-bad-request';
     await testControl({ action: 'plan_model', session_id: session.session_id, thread_id: threadId, interactions: [{
-      request: { method: 'POST', url: process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT,
+      request: { method: 'POST', url: process.env.BACKYARD_BROWSER_MODEL_ENDPOINT,
         match: { model: 'browser-chat-tool-loop-stub', stream: true } },
       response: { status: 200, headers: { 'content-type': 'text/event-stream' }, frames: [
         { kind: 'data', encoding: 'json', payload: { error: { message: failureMessage, type: 'invalid_request_error' } } },
@@ -441,7 +441,7 @@ try {
     // 实时失败先于历史快照提交。只读原缓存，确认本次失败已可离线读取再重载。
     const historyKey = JSON.stringify([owner.gateway_id, 'thread-history', owner.workspace_id, session.session_id, threadId]);
     await expect.poll(() => b.evaluate(({ historyKey, turnId }) => new Promise((resolve, reject) => {
-      const open = indexedDB.open('boxteam-browser-views');
+      const open = indexedDB.open('backyard-browser-views');
       open.onupgradeneeded = () => open.transaction.abort();
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
@@ -489,7 +489,7 @@ try {
     }));
     const [, nextCandidate, thirdCandidate, endCandidate] = await planChatCalls(session.session_id, threadId,
       [...candidatePlan, { label: 'candidate-completed', text: candidateReply }],
-      'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+      'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     await testControl({ action: 'arm', operation_id: nextCandidate, phase: readyPhase });
     await testControl({ action: 'arm', operation_id: thirdCandidate, phase: readyPhase });
     await testControl({ action: 'arm', operation_id: endCandidate, phase: readyPhase });
@@ -562,7 +562,7 @@ try {
         arguments: { description: '生成持久提示分页样本', agent_id: 'missing-test-agent' },
       })),
     }));
-    const endpoint = process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT;
+    const endpoint = process.env.BACKYARD_BROWSER_MODEL_ENDPOINT;
     const failureBatch = (await planChatCalls(session.session_id, threadId, failures,
       'browser-chat-tool-loop-stub', endpoint)).at(-1);
     await testControl({ action: 'arm', operation_id: failureBatch, phase: readyPhase });
@@ -653,7 +653,7 @@ try {
     result.phase = 'retirement-history';
     const history = Array.from({ length: 32 }, (_, index) => `回收验收的阅读锚点 ${index + 1}`).join('\n\n');
     await planChatCalls(session.session_id, threadId, [{ label: 'retirement-history', text: history }],
-      'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+      'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     const seed = await post('准备一条可滚动的历史');
     await expect(surface(b).getByText('回收验收的阅读锚点 32', { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => transcript.a.some(frame => frame.event === 'stream.completed' && frame.data.job_id === seed.job_id)).toBe(true);
@@ -664,7 +664,7 @@ try {
       { label: 'retirement-failure', calls: [{ id: 'retirement-tool', name: 'task',
         arguments: { description: '生成一条待确认失败', agent_id: 'missing-test-agent' } }] },
       { label: 'retirement-reply', text: reply },
-    ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     await testControl({ action: 'arm', operation_id: pendingCall, phase: readyPhase });
     let retiringRun;
     let oldStream;
@@ -717,8 +717,8 @@ try {
     expect(activity.notice_id).toContain(oldStream.turn_stream_id);
 
     const control = (method = 'GET', query = '') => fetch(
-      `${process.env.BOXTEAM_BROWSER_BACKEND_URL}/api/internal/test-message-stream-retirement${query}`,
-      { method, headers: { 'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-Local-Token': 'local-dev-token' } },
+      `${process.env.BACKYARD_BROWSER_BACKEND_URL}/api/internal/test-message-stream-retirement${query}`,
+      { method, headers: { 'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Local-Token': 'local-dev-token' } },
     );
     result.phase = 'retirement-reconnect';
     const sweep = control('POST', `?turn_stream_id=${oldStream.turn_stream_id}`).then(response => response.json());
@@ -774,7 +774,7 @@ try {
       await details(b).getByRole('button', { name: '关闭提示' }).tap();
       await Promise.all([a, b].map(page => expect(summary(page)).toHaveCount(0)));
       await planChatCalls(session.session_id, threadId, [{ label: 'successor-during-retirement', text: successorReply }],
-        'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+        'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
       const successor = await post('清理期间开始下一轮');
       const successorFrame = () => transcript.b.find(frame => frame.event === 'stream.opened' && frame.data.job_id === successor.job_id);
       await expect.poll(() => successorFrame()?.data.turn_stream_id).toBeTruthy();
@@ -803,6 +803,6 @@ try {
   await Promise.all([a, b].map((page, index) => page.screenshot({ path: join(artifacts, `failure-${index}.png`) })));
   throw error;
 } finally {
-  await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
+  await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
   await firstContext.close();
 }

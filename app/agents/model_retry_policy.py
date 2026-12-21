@@ -173,7 +173,7 @@ class ModelAttempt:
             )
 
 
-CURRENT_MODEL_ATTEMPT: ContextVar[ModelAttempt | None] = ContextVar("boxteam_model_attempt", default=None)
+CURRENT_MODEL_ATTEMPT: ContextVar[ModelAttempt | None] = ContextVar("backyard_model_attempt", default=None)
 
 
 def admit_model_attempt() -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from langchain_core.messages import HumanMessage
 
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.runtime.provider_model import build_model_from_provider
 
 
@@ -84,7 +84,7 @@ async def test_minimal_model_does_not_send_unspecified_generation_parameters(
         return empty_chat_completion_stream
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
@@ -131,7 +131,7 @@ async def test_nonstream_call_keeps_nonstream_request_parameters(
     }
 
     def fake_completion_with_retry(
-        self: BoxteamLiteLLMChatModel,
+        self: BackyardLiteLLMChatModel,
         **kwargs: object,
     ) -> dict[str, object]:
         del self
@@ -139,22 +139,22 @@ async def test_nonstream_call_keeps_nonstream_request_parameters(
         return response
 
     async def fake_acompletion_with_retry(
-        self: BoxteamLiteLLMChatModel,
+        self: BackyardLiteLLMChatModel,
         **kwargs: object,
     ) -> dict[str, object]:
         return fake_completion_with_retry(self, **kwargs)
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "completion_with_retry",
         fake_completion_with_retry,
     )
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -197,7 +197,7 @@ def test_build_model_passes_provider_request_parameters(direct_proxy_routes):
         request_overrides={},
     )
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert model.model == "gpt-5.4-mini"
     assert model.custom_llm_provider == "openai"
     assert model.api_base == "https://example.com/v1"
@@ -247,7 +247,7 @@ def test_build_model_resolves_direct_proxy_routes(provider_with_direct_network):
         request_overrides={},
     )
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert model.proxy_routes is provider_with_direct_network["proxy_routes"]
 
 
@@ -266,13 +266,13 @@ def test_build_model_uses_provider_network_policy(provider_with_direct_network):
         request_overrides={},
     )
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert model.proxy_routes is provider_with_direct_network["proxy_routes"]
 
 
 def test_direct_route_injects_trust_env_false_client(direct_proxy_routes):
     """显式路由策略创建不读取环境代理的 HTTP 客户端。"""
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/DeepSeek-V4.1-Flash",
         api_key="test-key",
         api_base="http://100.64.0.58:8079/v1",
@@ -328,7 +328,7 @@ async def test_litellm_stream_sends_extra_body(
     class FakeClient:
         chat = FakeChat()
 
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/gpt-5.4-mini",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -344,7 +344,7 @@ async def test_litellm_stream_sends_extra_body(
         return await FakeClient().chat.completions.create(**kwargs)
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )

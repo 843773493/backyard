@@ -48,10 +48,10 @@ ${description}
 
   --platform <目标>     默认本机；支持 ${supported.join(" / ")}
                        仅支持本机构建，不支持交叉构建
-  --project-root <目录> 源码 checkout 根目录，默认 BOXTEAM_PROJECT_ROOT 或当前目录
+  --project-root <目录> 源码 checkout 根目录，默认 BACKYARD_PROJECT_ROOT 或当前目录
   --output-root <目录>  全部构建与验收产物根；默认 out/packaging/${product === "runtime" ? "<目标>" : "electron"}
   --development        根/实验 checkout 试装；制品及摘要就绪后返回
-  --insiders           构建 BoxTeam Insiders；使用独立安装身份与 npm 包
+  --insiders           构建 Backyard Insiders；使用独立安装身份与 npm 包
 ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，保留 npm 包与后台 ZIP${installerHelp}
   --reuse-components-from <目录>    手动选择同目标的可信 component-release
                        正式构建默认复用当前输出或上次成功的组件，跨输出目录生效
@@ -83,7 +83,7 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
       windowsArtifacts === "portable")) {
     throw new Error("--reuse-components-from 必须指定以前构建的同一目标组件目录");
   }
-  const projectRoot = path.resolve(values["project-root"] ?? process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd());
+  const projectRoot = path.resolve(values["project-root"] ?? process.env.BACKYARD_PROJECT_ROOT ?? process.cwd());
   const edition = productEdition(values.insiders ? "insiders" : "stable");
   const defaultOutput = product === "runtime" ? target : "electron";
   const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out/packaging",
@@ -130,9 +130,9 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
     const started = performance.now();
     const result = spawnSync(process.execPath, [path.join(projectRoot, script), "--output-root", output, ...stageArgs], {
       cwd: projectRoot,
-      env: { ...process.env, BOXTEAM_PROJECT_ROOT: projectRoot, BOXTEAM_RELEASE_COMMIT: source.commit,
-        BOXTEAM_RELEASE_DATE: source.date,
-        BOXTEAM_WINDOWS_UPDATE_TRUST: windowsTrust, BOXTEAM_PACKAGE_EDITION: edition.id },
+      env: { ...process.env, BACKYARD_PROJECT_ROOT: projectRoot, BACKYARD_RELEASE_COMMIT: source.commit,
+        BACKYARD_RELEASE_DATE: source.date,
+        BACKYARD_WINDOWS_UPDATE_TRUST: windowsTrust, BACKYARD_PACKAGE_EDITION: edition.id },
       stdio: "inherit",
     });
     console.log(`[package:stage] ${script} ms=${Math.round(performance.now() - started)} exit=${result.status}`);
@@ -151,7 +151,7 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
   try {
     // Windows 从短暂存路径直接构建，供 NSIS 与桌面组装消费，避免再复制展开后的运行时。
     if (target === "windows-x64" && windowsArtifacts !== "portable") {
-      installStagingDir = mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"));
+      installStagingDir = mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bkyd-"));
     }
     const installStagingArgs = installStagingDir ? ["--install-staging-dir", installStagingDir] : [];
     const runtimeOutput = product === "runtime" ? outputRoot : path.join(outputRoot, "runtime");

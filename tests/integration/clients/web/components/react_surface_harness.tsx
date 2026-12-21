@@ -56,9 +56,9 @@ function Content({ name }: { name: string }): ReactNode {
         <div role="listbox" aria-label="选择示例"><button role="option" type="button" aria-selected="false">一个选项</button></div>
       </AnchoredOverlay>
     </WarmActionDialog>
-    <div data-bt-surface="layout">内部布局</div>
-    <div data-bt-surface="panel">内部面板</div>
-    <div data-testid="expected-panel" style={{ background: "var(--bt-panel-surface)" }}>面板颜色基准</div>
+    <div data-bkyd-surface="layout">内部布局</div>
+    <div data-bkyd-surface="panel">内部面板</div>
+    <div data-testid="expected-panel" style={{ background: "var(--bkyd-panel-surface)" }}>面板颜色基准</div>
     <select aria-label={`${name} 资源标签`} value={tab} onChange={event => setTab(event.target.value as SessionResourceTab)}>
       {["files", "tasks", "connections", "threads", "teams", "debug"].map(value => <option key={value}>{value}</option>)}
     </select>

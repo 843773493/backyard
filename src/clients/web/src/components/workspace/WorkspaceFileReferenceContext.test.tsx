@@ -13,7 +13,7 @@ import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 const port = 49_601;
 const OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
-const workspaceRoot = `boxteam://workspace/${OWNER.workspaceId}/resources/files/root`;
+const workspaceRoot = `backyard://workspace/${OWNER.workspaceId}/resources/files/root`;
 
 const originalFetch = globalThis.fetch;
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(
@@ -54,8 +54,8 @@ function installBackend(
       const url = new URL(String(input), `http://127.0.0.1:${port}`);
       if (url.pathname.startsWith("/api/v1/")) {
         const headers = new Headers(init?.headers);
-        expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-        expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+        expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+        expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
       }
       if (url.pathname === "/api/gateway/auth/local-credential") {
         return Response.json({
@@ -78,7 +78,7 @@ function installBackend(
             directory_key: { workspace_id: OWNER.workspaceId, scope: "workspace", root: workspaceRoot, path: listed },
             directory_revision: 1,
             items: path ? [] : [
-              { name: ".boxteam", path: `${workspaceRoot}/.boxteam`, kind: "directory", has_children: true },
+              { name: ".bkyd", path: `${workspaceRoot}/.bkyd`, kind: "directory", has_children: true },
               {
                 name: "broken.ts",
                 path: `${workspaceRoot}/broken.ts`,
@@ -192,7 +192,7 @@ describe("文件引用固定目标与 URI 回执", () => {
     "/native/外部 目录%/broken.ts",
     String.raw`C:\目标 目录\broken.ts`,
     String.raw`\\server\share\broken.ts`,
-    `boxteam://${OWNER.gatewayId}/workspace/${OWNER.workspaceId}/resources/files/root/含%20%252F.ts`,
+    `backyard://${OWNER.gatewayId}/workspace/${OWNER.workspaceId}/resources/files/root/含%20%252F.ts`,
   ])("显式输入原样直达后端且不枚举同名文件：%s", async (target) => {
     installWindow();
     const observed = installBackend(() => fileContent());
@@ -227,7 +227,7 @@ describe("文件引用固定目标与 URI 回执", () => {
     expect(result).toMatchObject({ status: "resolved", reference: { path: `${workspaceRoot}/broken.ts`,
       selection: { startLine: 4, endLine: 4, startColumn: 2 } } });
     expect(observed.contentPaths).toEqual(["broken.ts", `${workspaceRoot}/broken.ts`]);
-    expect(observed.listingPaths).toEqual(["", `${workspaceRoot}/.boxteam`]);
+    expect(observed.listingPaths).toEqual(["", `${workspaceRoot}/.bkyd`]);
     renderer.unmount();
   });
 
@@ -239,7 +239,7 @@ describe("文件引用固定目标与 URI 回执", () => {
     await copyReferenceUri("broken.ts:4:2");
     const uri = `${workspaceRoot}/broken.ts`;
     expect(observed.metadataPaths).toEqual(["broken.ts", uri]);
-    expect(observed.listingPaths).toEqual(["", `${workspaceRoot}/.boxteam`]);
+    expect(observed.listingPaths).toEqual(["", `${workspaceRoot}/.bkyd`]);
     expect(observed.referencePaths).toEqual([uri]);
     expect(observed.contentPaths).toEqual([]);
     expect(copied).toEqual([uri]);

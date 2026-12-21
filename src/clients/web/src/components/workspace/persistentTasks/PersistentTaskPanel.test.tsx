@@ -17,7 +17,7 @@ test('任务编辑首次保留原版本，冲突重读后保留草稿并允许�
       name: '编辑目标', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
       condition: { type_id: 'builtin.always', version: '1' },
       context: { type_id: 'builtin.literal', version: '1', content: '初始正文' },
-      action: { type_id: 'builtin.runtime_source', version: '1', target_uri: 'boxteam://workspace/backend/resources/session/session/threads/thread', delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
+      action: { type_id: 'builtin.runtime_source', version: '1', target_uri: 'backyard://workspace/backend/resources/session/session/threads/thread', delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
       policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
     },
   };

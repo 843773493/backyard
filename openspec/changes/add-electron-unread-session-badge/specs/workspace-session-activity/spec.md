@@ -53,16 +53,16 @@ Windows Electron 安装版、Linux Electron 和浏览器 Workbench SHALL 在会�
 
 - **WHEN** 工作台处于后台，已打开会话从无未读变为有未读
 - **THEN** 蓝点、可用的任务栏徽标和系统通知由同一次未读变化触发
-- **AND** 点击系统通知恢复 BoxTeam 工作台
+- **AND** 点击系统通知恢复 Backyard 工作台
 
 #### Scenario: 另一工作台窗口在前台
 
-- **WHEN** 已打开会话新增蓝点，但 BoxTeam 的任意窗口仍在前台
+- **WHEN** 已打开会话新增蓝点，但 Backyard 的任意窗口仍在前台
 - **THEN** 工作台更新蓝点和任务栏计数，系统通知保持静默
 
 #### Scenario: 修改当前客户端的通知偏好
 
-- **WHEN** 用户在「界面与编辑器 → 通知」更改 `boxteam.notifications.newReply.enabled` 或 `boxteam.notifications.newReply.sound`
+- **WHEN** 用户在「界面与编辑器 → 通知」更改 `backyard.notifications.newReply.enabled` 或 `backyard.notifications.newReply.sound`
 - **THEN** 更改保存在当前 Workbench 用户 Profile，从下一次未读变化生效
 - **AND** 两项均默认开启，静音只关闭通知声音，关闭通知不影响蓝点与任务栏计数
 

@@ -32,7 +32,7 @@ server/
 - 端口默认 Gateway `7910`、前端 `7911`、后端 `7912`
 - 相对目标配置、私钥和数据文件路径都相对 demo 根目录解析；外部位置必须传绝对路径
 - 浏览器 API origin 的 Gateway 端口从 `/runtime-config` 读取，不在页面中固定默认端口
-- 文件默认写入 demo 根目录下的 `.boxteam/`
+- 文件默认写入 demo 根目录下的 `.bkyd/`
 - backend、gateway、frontend 并行监听；任一监听失败时等待其余结果并关闭所有已监听服务和 SSH 隧道
 - 收到关闭信号时先等待 HTTP 服务启动收敛，再将隧道管理器置为终止态并拒绝新连接；每条 SSH 隧道先发 `SIGTERM` 并等待 1 秒，再发 `SIGKILL` 并等待 1 秒确认子进程关闭；关闭隧道后再等待 HTTP 请求退出，清理失败必须汇总报错
 - SSH stderr 日志跨 Buffer chunk 解码时必须保留完整 UTF-8 字符；诊断尾部按原始字节数限制

@@ -25,16 +25,16 @@ from anyio.abc import (
 )
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from anyio.streams.text import TextReceiveStream
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     verify_local_control_request,
     verify_runtime_control_token,
 )
-from boxteam_plugin_sdk.logging import require_runtime_log_sink
-from boxteam_plugin_sdk.management import (
+from backyard_plugin_sdk.logging import require_runtime_log_sink
+from backyard_plugin_sdk.management import (
     PluginRuntimeIdentity,
     plugin_management_router,
 )
-from boxteam_process_runtime import (
+from backyard_process_runtime import (
     OwnedProcess,
     process_supervisor_path,
     spawn_owned_process,
@@ -88,7 +88,7 @@ async def mcp_stdio_transport(parameters: StdioServerParameters,
                                         MemoryObjectSendStream[SessionMessage]]]:
     incoming, read = anyio.create_memory_object_stream[SessionMessage | Exception](0)
     write, outgoing = anyio.create_memory_object_stream[SessionMessage](0)
-    root = os.environ.get("BOXTEAM_PROJECT_ROOT")
+    root = os.environ.get("BACKYARD_PROJECT_ROOT")
     if not root or not Path(root).is_absolute():
         raise RuntimeError("MCP stdio 插件缺少本机产品运行时根目录")
     command = get_windows_executable_command(parameters.command) if sys.platform == "win32" else parameters.command
@@ -539,7 +539,7 @@ async def _wait_session_started(session: _HttpSession) -> None:
 
 
 def _stdio_parameters() -> StdioServerParameters:
-    parameters = json.loads(os.environ.get("BOXTEAM_PLUGIN_PARAMETERS", "{}"))
+    parameters = json.loads(os.environ.get("BACKYARD_PLUGIN_PARAMETERS", "{}"))
     command, args = parameters.get("command"), parameters.get("args", [])
     if (
         not isinstance(command, str)
@@ -582,7 +582,7 @@ def main() -> None:
     config = uvicorn.Config(
         app,
         host="127.0.0.1",
-        port=int(os.environ["BOXTEAM_PLUGIN_PORT"]),
+        port=int(os.environ["BACKYARD_PLUGIN_PORT"]),
         lifespan="on",
     )
     server = uvicorn.Server(config)

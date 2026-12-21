@@ -1,7 +1,7 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
 const logger = createRuntimeLogger("browser", "browser.browserRuntime")
-  .withContext({ workspace_id: process.env.BOXTEAM_WORKSPACE_ID });
+  .withContext({ workspace_id: process.env.BACKYARD_WORKSPACE_ID });
 
 export const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
 export const NAVIGATION_TIMEOUT_MS = 30000;

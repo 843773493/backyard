@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.logging import (
     RuntimeLoggingApply,
     RuntimeLoggingConflictError,
     RuntimeLoggingHttpService,
@@ -64,7 +64,7 @@ def runtime_logging_processes(
         return RuntimeLoggingStatus.model_validate(asdict(apply_runtime_logging(**request.model_dump())))
 
     processes = [RuntimeLoggingProcess("gateway", (), gateway_status, gateway_apply, lambda: True)]
-    launcher = os.environ.get("BOXTEAM_LAUNCHER_CONTROL")
+    launcher = os.environ.get("BACKYARD_LAUNCHER_CONTROL")
     if launcher is not None:
         endpoint = json.loads(launcher)
         if (not isinstance(endpoint, dict) or set(endpoint) != {"address", "pid"}

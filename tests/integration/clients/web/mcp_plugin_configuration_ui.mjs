@@ -6,8 +6,8 @@ import { expect } from 'playwright/test';
 import { parse, modify, applyEdits } from 'jsonc-parser';
 import { pluginScopeAction, selectPluginSource } from '../../../support/workbench/service_plugin_controls.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须指定浏览器产物目录');
 const result = { phase: 'initialization', pageErrors: [], writes: [], initialization: [], mcpOperations: [], managementReads: [], sourceCatalogRequests: [], externalRequests: [] };
 let browser;
@@ -25,7 +25,7 @@ try {
     if (request.method() === 'PUT' && url.pathname.includes('/config/sources/')) result.writes.push(request.postDataJSON());
     if (request.method() === 'POST' && url.pathname.endsWith('/service-plugins/configuration-schemas')) result.managementReads.push({ kind: 'schemas', target: request.postDataJSON() });
     if (request.method() === 'GET' && /\/config\/sources\/[^/]+$/.test(url.pathname)) result.managementReads.push({ kind: 'source', path: url.pathname,
-      gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+      gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     if (url.pathname.endsWith('/service-plugins/source-catalog')) result.sourceCatalogRequests.push(request.postDataJSON());
     if (['http:', 'https:'].includes(url.protocol) && url.origin !== new URL(fixture.baseUrl).origin) result.externalRequests.push(request.url());
   });
@@ -37,7 +37,7 @@ try {
     const results = [];
     for (const url of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) {
       const response = await fetch(url, { headers: { 'X-Local-Token': credential.data.token,
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } });
+        'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId } });
       results.push({ url, status: response.status, requestId: response.headers.get('X-Request-ID'), body: await response.json() });
     }
     return results;
@@ -67,7 +67,7 @@ try {
     await input(id);
     await expect(page.getByRole('textbox', { name: '选择 MCP 服务来源', exact: true })).toBeVisible();
   };
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.mcp.focus', { preserveFocus: true }));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.mcp.focus', { preserveFocus: true }));
   result.phase = 'cancel-add';
   await start('ui-cancelled');
   const sourcePicker = page.getByRole('textbox', { name: '选择 MCP 服务来源', exact: true });
@@ -78,7 +78,7 @@ try {
   result.phase = 'plugin-service-add';
   await start('ui-plugin');
   await pick('已就绪的 MCP 插件服务');
-  await pick(`boxteam.mcp-stdio@${fixture.packageVersion}`);
+  await pick(`backyard.mcp-stdio@${fixture.packageVersion}`);
   await quick.getByText('启用此 Server', { exact: true }).click();
   const pluginSave = page.waitForResponse(response => response.request().method() === 'PUT'
     && new URL(response.url()).pathname.endsWith('/config/sources/workspace_root_mutable_override'));
@@ -110,7 +110,7 @@ try {
   assert.equal(saved['ui-plugin'].service.workspace_id, fixture.scope === 'workspace' ? fixture.workspaceId : undefined);
   assert.equal(saved['ui-http'].url, fixture.endpoint);
   result.phase = 'original-directory';
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.mcp.focus', { preserveFocus: true }));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.mcp.focus', { preserveFocus: true }));
   const panel = page.locator('.part.panel .mcp-servers-list').filter({ visible: true });
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('listitem', { name: 'ui-plugin', exact: true })).toBeVisible();
@@ -127,7 +127,7 @@ try {
     headers: { 'X-Request-ID': 'mcp-retained-catalog' }, body: JSON.stringify({ code: 503,
       message: unavailableMessage, request_id: 'mcp-retained-catalog' }) }));
   await page.locator('.part.panel').getByRole('button', { name: '刷新 MCP 状态', exact: true }).click();
-  const feedback = page.locator('.boxteam-mcp-connections .message-container');
+  const feedback = page.locator('.backyard-mcp-connections .message-container');
   await expect(feedback).toContainText(unavailableMessage);
   await expect(pluginRow).toBeVisible();
   const rowsDuringFailure = await pluginRow.boundingBox();
@@ -136,7 +136,7 @@ try {
   const failedDetails = page.locator('.mcp-server-editor:visible');
   await failedDetails.getByRole('button', { name: '管理所属插件', exact: true }).click();
   const pluginEditor = page.locator('.service-plugin-editor:visible');
-  await expect(pluginEditor).toHaveAttribute('data-package-id', 'boxteam.mcp-stdio');
+  await expect(pluginEditor).toHaveAttribute('data-package-id', 'backyard.mcp-stdio');
   await expect(pluginEditor).toHaveAttribute('data-scope', fixture.scope);
   await expect(pluginEditor).toHaveAttribute('data-workspace-id', fixture.scope === 'workspace' ? fixture.workspaceId : '');
   await expect(pluginEditor.locator('.subtitle-entry.last-non-empty')).toHaveAttribute('title', `${fixture.gatewayId} · ${fixture.scope === 'workspace' ? fixture.workspaceId : 'gateway'}`);
@@ -193,14 +193,14 @@ try {
     if (request.method() === 'GET' && url.pathname === '/api/v1/mcp/servers'
       && url.searchParams.get('refresh') === 'false') {
       const headers = request.headers();
-      mcpCatalogReads.push({ phase: result.phase, gatewayId: headers['x-boxteam-target-gateway-id'],
-        workspaceId: headers['x-boxteam-workspace-id'], url: request.url() });
+      mcpCatalogReads.push({ phase: result.phase, gatewayId: headers['x-backyard-target-gateway-id'],
+        workspaceId: headers['x-backyard-workspace-id'], url: request.url() });
     }
     if (result.phase === 'resource-quick-access' && request.method() === 'GET'
       && url.pathname.startsWith('/api/v1/resources')) {
       const headers = request.headers();
-      resourceOwnerReads.push({ path: url.pathname, gatewayId: headers['x-boxteam-target-gateway-id'],
-        workspaceId: headers['x-boxteam-workspace-id'] });
+      resourceOwnerReads.push({ path: url.pathname, gatewayId: headers['x-backyard-target-gateway-id'],
+        workspaceId: headers['x-backyard-workspace-id'] });
     }
   });
   page.on('response', response => {
@@ -211,8 +211,8 @@ try {
       try {
         const body = await response.json();
         return { phase: result.phase, status: response.status(), requestId: response.headers()['x-request-id'],
-          gatewayId: response.request().headers()['x-boxteam-target-gateway-id'],
-          workspaceId: response.request().headers()['x-boxteam-workspace-id'],
+          gatewayId: response.request().headers()['x-backyard-target-gateway-id'],
+          workspaceId: response.request().headers()['x-backyard-workspace-id'],
           serverIds: body.data.map(server => server.server_id) };
       } catch (error) {
         return { phase: result.phase, status: response.status(), requestId: response.headers()['x-request-id'],
@@ -234,7 +234,7 @@ try {
     return settledRow;
   };
   const openResourcePicker = async () => {
-    await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.quickAccess.resources'));
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.quickAccess.resources'));
     await expect(quick.locator('input').first()).toHaveValue('resource ');
     await quick.getByRole('button', { name: '选择来源所属工作区', exact: true }).click();
     const owner = quick.locator('.monaco-list-row').filter({ hasText: workspace.name }).first();
@@ -310,8 +310,8 @@ try {
     assert.equal(body.target.gateway_id, fixture.gatewayId);
     assert.equal(body.target.workspace_id, fixture.workspaceId);
     const headers = await response.request().allHeaders();
-    assert.equal(headers['x-boxteam-target-gateway-id'], fixture.gatewayId);
-    assert.equal(headers['x-boxteam-workspace-id'], fixture.workspaceId);
+    assert.equal(headers['x-backyard-target-gateway-id'], fixture.gatewayId);
+    assert.equal(headers['x-backyard-workspace-id'], fixture.workspaceId);
     assert.equal(body.data.server_id, 'ui-plugin');
     assert.equal(body.data.action, action);
     result.mcpOperations.push(body.data);
@@ -320,7 +320,7 @@ try {
         const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
         const response = await fetch(`${baseUrl}/api/v1/mcp/connection-operations/${operationId}`, {
           headers: { 'X-Local-Token': credential.data.token,
-            'x-boxteam-target-gateway-id': gatewayId, 'x-boxteam-workspace-id': workspaceId },
+            'x-backyard-target-gateway-id': gatewayId, 'x-backyard-workspace-id': workspaceId },
         });
         return { status: response.status, requestId: response.headers.get('x-request-id'), envelope: await response.json() };
       }, { baseUrl: fixture.baseUrl, gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId, operationId: body.data.operation_id });
@@ -360,7 +360,7 @@ try {
   const schemaStart = result.managementReads.length;
   await pluginParameters.click();
   await expect(quick).toContainText('查看参数 schema');
-  await expect(quick).toContainText(`boxteam.mcp-stdio/stdio@${fixture.packageVersion}`);
+  await expect(quick).toContainText(`backyard.mcp-stdio/stdio@${fixture.packageVersion}`);
   await quick.locator('input').first().press('Escape');
   await expect(quick).not.toBeVisible();
   assert.deepEqual(result.managementReads.slice(schemaStart).filter(item => item.kind === 'schemas').map(item => item.target), [{
@@ -411,7 +411,7 @@ try {
   await expect(settings.locator('[data-key="plugins.sources.entries"]')).toBeVisible();
   const api = (url, options = {}) => page.evaluate(async ({ url, options, gatewayId }) => {
     const auth = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
-    const response = await fetch(url, { ...options, headers: { 'X-Local-Token': auth.token, 'X-BoxTeam-Target-Gateway-Id': gatewayId,
+    const response = await fetch(url, { ...options, headers: { 'X-Local-Token': auth.token, 'X-Backyard-Target-Gateway-Id': gatewayId,
       'Content-Type': 'application/json' }, body: options.body && JSON.stringify(options.body) });
     const envelope = await response.json();
     if (!response.ok || envelope.code !== 0 || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(envelope));

@@ -66,7 +66,7 @@ async def live_gateway(
     live_gateway_plugins: tuple[str, ...],
 ) -> AsyncIterator[tuple[str, dict[str, str]]]:
     context = TestRunContext.from_test_file(request.path)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     package = (
         seed_developer_tools_package(request.getfixturevalue("prepared_developer_tools_package"), home)
         if live_gateway_plugins else None
@@ -75,8 +75,8 @@ async def live_gateway(
     url = f"http://127.0.0.1:{port}"
     gateway = start_gateway_process(
         workspace_root=Path(e2e_workspace_root_path), default_backend_url=None, port=port,
-        boxteam_home=home, artifacts_dir=context.run_root / "artifacts",
-        extra_env={"BOXTEAM_DEFAULT_BACKEND_PORT": str(e2e_service_ports.port(0))},
+        backyard_home=home, artifacts_dir=context.run_root / "artifacts",
+        extra_env={"BACKYARD_DEFAULT_BACKEND_PORT": str(e2e_service_ports.port(0))},
     )
     try:
         async with httpx.AsyncClient(base_url=url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as setup:
@@ -84,8 +84,8 @@ async def live_gateway(
             gateway_id, workspace_id = active["gateway_id"], active["workspace_id"]
             headers = {
                 **LOCAL_TOKEN_HEADERS,
-                "X-BoxTeam-Workspace-Id": workspace_id,
-                "X-BoxTeam-Target-Gateway-Id": gateway_id,
+                "X-Backyard-Workspace-Id": workspace_id,
+                "X-Backyard-Target-Gateway-Id": gateway_id,
             }
             assert data(await setup.get("/api/v1/workspace", headers=headers))["workspace_id"] == workspace_id
             if package is not None:

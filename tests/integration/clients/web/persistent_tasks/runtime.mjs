@@ -5,8 +5,8 @@ import { chromium } from "playwright";
 import { openWorkbench, selectThread, sessionTasks, persistentTasksPanel } from "./workbench.mjs";
 import { testControl } from "../../../../support/e2e_control/browser_client.mjs";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, "必须指定浏览器产物目录");
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
 let context;
@@ -34,8 +34,8 @@ try {
       if (url === "/api/gateway/workspaces") {
         const owner = body.data.items.find((item) => item.gateway_id === expectedOwner.gatewayId && item.workspace_id === expectedOwner.workspaceId);
         if (!owner) throw new Error("Gateway未登记目标");
-        headers["X-BoxTeam-Workspace-Id"] = owner.workspace_id;
-        headers["X-BoxTeam-Target-Gateway-Id"] = owner.gateway_id;
+        headers["X-Backyard-Workspace-Id"] = owner.workspace_id;
+        headers["X-Backyard-Target-Gateway-Id"] = owner.gateway_id;
       }
     }
     return { headers, receipts };

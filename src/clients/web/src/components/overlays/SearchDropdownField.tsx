@@ -45,7 +45,7 @@ export function SearchDropdownField<T extends SearchDropdownChoice>({ caption, d
     return () => close.current?.();
   }, [locked]);
 
-  return <button id={id} type="button" className={['boxteam-search-trigger', className].filter(Boolean).join(' ')}
+  return <button id={id} type="button" className={['backyard-search-trigger', className].filter(Boolean).join(' ')}
     autoFocus={autoFocus} disabled={locked} aria-label={options.label} aria-haspopup="listbox" aria-expanded={false}
     onClick={event => {
       if (!open) throw new Error('缺少下拉菜单宿主');

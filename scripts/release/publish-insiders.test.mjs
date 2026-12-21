@@ -30,7 +30,7 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
     import { cp } from "node:fs/promises";
     import { parseArgs } from "node:util";
     const {values} = parseArgs({options: {insiders: {type:"boolean"}, "output-root": {type:"string"}}});
-    if (!values.insiders || process.env.BOXTEAM_PROJECT_ROOT !== process.cwd()) throw new Error("构建入口上下文不匹配");
+    if (!values.insiders || process.env.BACKYARD_PROJECT_ROOT !== process.cwd()) throw new Error("构建入口上下文不匹配");
     await cp(${JSON.stringify(linuxFixture)}, values["output-root"], {recursive: true});
   `);
   const configuration = "packages/launcher/src/configuration";

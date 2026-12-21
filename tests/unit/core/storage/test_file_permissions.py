@@ -167,7 +167,7 @@ def test_windows_acl_limits_directory_file_and_inherited_file(tmp_path: Path) ->
 
     def read_acl_entries(path: Path) -> set[tuple[str, str, str]]:
         environment = os.environ.copy()
-        environment["BOXTEAM_TEST_ACL_PATH"] = str(path)
+        environment["BACKYARD_TEST_ACL_PATH"] = str(path)
         result = subprocess.run(
             [
                 "powershell.exe",
@@ -175,7 +175,7 @@ def test_windows_acl_limits_directory_file_and_inherited_file(tmp_path: Path) ->
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "(Get-Acl -LiteralPath $env:BOXTEAM_TEST_ACL_PATH).Sddl",
+                "(Get-Acl -LiteralPath $env:BACKYARD_TEST_ACL_PATH).Sddl",
             ],
             capture_output=True,
             text=True,

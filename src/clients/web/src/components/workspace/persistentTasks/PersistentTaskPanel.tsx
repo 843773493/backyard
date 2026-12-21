@@ -58,7 +58,7 @@ export default function PersistentTaskPanel({ apiPort, target, sessionId, goalSe
       let targetUri: string | undefined;
       if (sessionId) {
         const [workspace, main] = await Promise.all([getWorkspace(apiPort, target), getSessionMainThread(apiPort, sessionId, target)]);
-        targetUri = `boxteam://workspace/${encodeURIComponent(workspace.workspace_id)}/resources/session/${encodeURIComponent(main.session_id)}/threads/${encodeURIComponent(main.thread_id)}`;
+        targetUri = `backyard://workspace/${encodeURIComponent(workspace.workspace_id)}/resources/session/${encodeURIComponent(main.session_id)}/threads/${encodeURIComponent(main.thread_id)}`;
       }
       setEditor({ task: null, key: crypto.randomUUID(), template, targetUri });
     } catch (cause) { setNavigationError(errorMessage(cause)); }
@@ -204,7 +204,7 @@ export default function PersistentTaskPanel({ apiPort, target, sessionId, goalSe
               setNavigationError(null);
               void onOpenSession(task.goal!.session_id).catch((cause: unknown) => setNavigationError(errorMessage(cause)));
             }}>{t("tasks.detail.openSession")}</button> : null}
-          </> : <div className="bt-error-notice" role="alert">{t("tasks.detail.unsupported", task.application_type, task.application_version)}</div>}
+          </> : <div className="bkyd-error-notice" role="alert">{t("tasks.detail.unsupported", task.application_type, task.application_version)}</div>}
           <h4 ref={historyHeading} tabIndex={-1}>{t("tasks.history.title")} {state.history?.error && <PanelFeedback message={state.history.error} />}</h4>
           {state.history?.nextBefore ? <button disabled={state.history.loading} onClick={state.loadOlder}>{t("tasks.history.older")}</button> : null}
           {state.history?.runs.length ? <TaskRunHistory apiPort={apiPort} target={target} runs={state.history.runs} onOpenThread={onOpenThread} /> : !state.history?.loading && !state.history?.error ? <p className="persistent-task-hint">{t("tasks.history.empty")}</p> : null}

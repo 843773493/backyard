@@ -67,7 +67,7 @@ Session内部用`outputSequence`表示已产生的最后输出，`modelReadThrou
 
 监督器与 Node 流处理 PTY 字节传递及背压。Session 产生输出 `sequence` 供 UI 累计确认，聊天消息 ID 归业务层。
 
-输出的字节边界、增量重放与逐连接流控集中在`output/`，见[输出目录约束](output/AGENTS.md)。Session持有PTY事实与输出序号，output管理保留字节及各消费者的游标，协议编码仍只引用`@boxteam/plugin-sdk/terminal-protocol`。
+输出的字节边界、增量重放与逐连接流控集中在`output/`，见[输出目录约束](output/AGENTS.md)。Session持有PTY事实与输出序号，output管理保留字节及各消费者的游标，协议编码仍只引用`@backyard/plugin-sdk/terminal-protocol`。
 
 ## 状态观察与恢复落盘
 
@@ -83,7 +83,7 @@ Worker退出诊断也复用同一函数，日志次错延至原进程树停止�
 
 Manager拥有唯一在途状态保存：同轮请求共享批次确认，再取当前终端记录串行写入；写入期间新增请求由下一轮快照覆盖。每个调用只等待包含其状态的批次成功，后续输出不延长此前等待。快照或writer的同步、异步异常交给当前及尚未开始批次的等待方，不追溯已确认调用；释放在途Promise、保留待写标记，让后续显式保存可恢复，不缓存旧异常或自动重试。同尺寸resize也必须提交失败后尚未落盘的状态，或等待既有在途保存；干净的同尺寸请求不重复写入。
 
-StateStore的`TerminalStateWriteSnapshot`只承载Manager本轮恢复记录；`.boxteam/terminal-manager/terminals.sqlite`是唯一恢复事实，使用SQLite WAL。主线程保留最近成功提交的不可变记录引用，仅比较字段和顺序，将变化记录交给独立Worker编码与事务写入，不复制未变化的输出正文。每批的增删、顺序和`updated_at`一起提交，确认后才推进差异观察；Worker意外失败后丢弃观察，下次显式操作重新读库。顶层`updated_at`在Manager组装记录前生成，不表示提交完成。关闭在最终保存后关闭数据库和Worker。
+StateStore的`TerminalStateWriteSnapshot`只承载Manager本轮恢复记录；`.bkyd/terminal-manager/terminals.sqlite`是唯一恢复事实，使用SQLite WAL。主线程保留最近成功提交的不可变记录引用，仅比较字段和顺序，将变化记录交给独立Worker编码与事务写入，不复制未变化的输出正文。每批的增删、顺序和`updated_at`一起提交，确认后才推进差异观察；Worker意外失败后丢弃观察，下次显式操作重新读库。顶层`updated_at`在Manager组装记录前生成，不表示提交完成。关闭在最终保存后关闭数据库和Worker。
 
 StateStore按实际阶段发布workspace/artifact/stage/code，真实位置与完整原异常保留在日志和cause。事务失败回滚整批，保留已提交记录，Manager释放在途保存后仍允许下一次显式请求，不自动重试。回滚或诊断也失败时通过AggregateError保留原异常，公开主错误码和阶段不变。真实PTY/HTTP验收通过SQLite事务失败核原进程身份、解除故障后的同尺寸保存和真实资源回收。
 
@@ -121,12 +121,12 @@ PTY自发退出也须经原Worker关闭入口确认宿主退出后才清除句�
 
 - 不要把主聊天前端组件放到这里。
 - 不要直接依赖 FastAPI 容器或 Python 服务。
-- 不要把终端状态持久化到 `.boxteam/terminal-manager/` 以外的位置。
+- 不要把终端状态持久化到 `.bkyd/terminal-manager/` 以外的位置。
 
 ## 规范
 
 - 使用 Node.js ESM。
-- 产品诊断统一使用 `@boxteam/plugin-sdk/logging`；独立启动时显式提供 `BOXTEAM_PROJECT_ROOT` 或从 application root 启动。PTY 和网页 console 原始输出不经过诊断等级过滤。
+- 产品诊断统一使用 `@backyard/plugin-sdk/logging`；独立启动时显式提供 `BACKYARD_PROJECT_ROOT` 或从 application root 启动。PTY 和网页 console 原始输出不经过诊断等级过滤。
 - 失败时返回明确 HTTP 错误或 WebSocket error 消息。
 - detach 只断开客户端，不杀死 PTY；kill/delete 才终止终端。
 - 保留“模板示例；在整理 `AGENTS.md` 时请保留此行。”这一行。

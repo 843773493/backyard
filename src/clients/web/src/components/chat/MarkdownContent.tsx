@@ -31,10 +31,10 @@ function isExternalHref(href: string): boolean {
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkWorkspaceFileReferences];
-const workspaceImageProtocol = /^(?:boxteam|file):\/\//i;
+const workspaceImageProtocol = /^(?:backyard|file):\/\//i;
 const REHYPE_PLUGINS = [[rehypeSanitize, {
   ...defaultSchema,
-  protocols: { ...defaultSchema.protocols, src: [...(defaultSchema.protocols?.src ?? []), "boxteam", "file"] },
+  protocols: { ...defaultSchema.protocols, src: [...(defaultSchema.protocols?.src ?? []), "backyard", "file"] },
 }]] satisfies NonNullable<React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
 
 function TranscriptExternalLink({ href, children }: { href: string; children: React.ReactNode }) {

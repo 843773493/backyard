@@ -81,7 +81,7 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
         </button>
       </div>
     </header>
-    {!status && error ? <p className="bt-error-notice" role="alert">{error}</p> : null}
+    {!status && error ? <p className="bkyd-error-notice" role="alert">{error}</p> : null}
     {!error && status && units.length === 0 && status.source_failures.length === 0
       ? <p>{t('settings.maintenance.empty')}</p> : null}
     {units.length > 0 ? <table>

@@ -39,7 +39,7 @@ from tests.unit.services.business.job.test_pending_persistence import (
     store_factory as store_factory,  # noqa: PLC0414
 )
 
-_MODEL_PLAN_METADATA = {"boxteam_model_plan_id": "default"}
+_MODEL_PLAN_METADATA = {"backyard_model_plan_id": "default"}
 
 
 class _DummyJobExecutor:
@@ -417,7 +417,7 @@ async def test_pending_request_uses_safe_display_content(job_service_factory,
     assert internal.content == "生成分支已结束，主会话正在处理返回结果。"
     assert "generated_session_result" not in internal.content
     assert "secret_route" not in internal.message_metadata
-    assert "boxteam_model_plan_id" not in internal.message_metadata
+    assert "backyard_model_plan_id" not in internal.message_metadata
 
 
 @pytest.mark.asyncio
@@ -588,7 +588,7 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
 
 @pytest.mark.asyncio
 async def test_take_pending_rejects_missing_attachment_before_queue_mutation():
-    reference = AttachmentRef(file_id="boxteam://gateway/attachment/original/missing.txt")
+    reference = AttachmentRef(file_id="backyard://gateway/attachment/original/missing.txt")
     pending = SimpleNamespace(message_id="message", operation_id="operation", job_id=None,
                               task_trigger=None, attachments=[reference])
     withdraw = AsyncMock(return_value={"message": "withdrawn"})

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Awaitable
 from contextlib import aclosing
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Depends,
@@ -586,7 +586,7 @@ async def get_workspace_file_roots(
 
 @router.get("/files/display-path", response_model=APIResponse[str], summary="复制目标主机上的文件路径")
 async def get_workspace_file_display_path(
-    uri: Annotated[str, Query(min_length=1, max_length=8192, pattern=r"^boxteam://")],
+    uri: Annotated[str, Query(min_length=1, max_length=8192, pattern=r"^backyard://")],
     relative: bool,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],

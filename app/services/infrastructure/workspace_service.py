@@ -155,7 +155,7 @@ class WorkspaceService:
         return WorkspaceDTO(
             workspace_id=self.workspace_id,
             name=self.name,
-            data_directory=str(self._workspace_root / ".boxteam"),
+            data_directory=str(self._workspace_root / ".bkyd"),
             project_type="python",
             git={
                 "enabled": False,

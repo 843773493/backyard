@@ -2,11 +2,11 @@
   width: min(620px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   overflow: auto;
-  border: var(--boxteam-theme-dialog-border-width, 1px) solid var(--boxteam-theme-dialog-border-color, var(--bt-panel-border));
-  border-radius: var(--boxteam-theme-dialog-radius, var(--bt-radius-large));
-  background: var(--bt-menu-background);
-  color: var(--bt-menu-foreground);
-  box-shadow: var(--boxteam-theme-dialog-shadow, 0 22px 48px color-mix(in srgb, var(--bt-text-primary) 28%, transparent));
+  border: var(--backyard-theme-dialog-border-width, 1px) solid var(--backyard-theme-dialog-border-color, var(--bkyd-panel-border));
+  border-radius: var(--backyard-theme-dialog-radius, var(--bkyd-radius-large));
+  background: var(--bkyd-menu-background);
+  color: var(--bkyd-menu-foreground);
+  box-shadow: var(--backyard-theme-dialog-shadow, 0 22px 48px color-mix(in srgb, var(--bkyd-text-primary) 28%, transparent));
 }
 
 .workspace-action-dialog {
@@ -22,8 +22,8 @@
 .workspace-action-dialog-description {
   margin: 0;
   padding: 14px 16px 2px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   line-height: 1.55;
   white-space: pre-line;
 }
@@ -34,7 +34,7 @@
   justify-content: space-between;
   gap: 16px;
   padding: 14px 16px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bt-text-muted) 16%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--bkyd-text-muted) 16%, transparent);
 }
 
 .workspace-dialog-header > :first-child { flex: 1; min-width: 0; }
@@ -50,22 +50,22 @@
 
 .workspace-dialog-heading p {
   margin: 4px 0 0;
-  color: var(--bt-text-subtle);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-subtle);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .workspace-dialog-icon-button {
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: var(--bt-radius-small);
+  border-radius: var(--bkyd-radius-small);
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   cursor: pointer;
 }
 
 .workspace-dialog-icon-button:hover {
-  background: var(--bt-toolbar-hover-background);
+  background: var(--bkyd-toolbar-hover-background);
 }
 
 .workspace-dialog-grid {
@@ -74,7 +74,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   padding: 12px 16px;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 fieldset.workspace-dialog-grid {
@@ -91,8 +91,8 @@ fieldset.workspace-dialog-grid {
   min-width: 0;
   flex-direction: column;
   gap: 5px;
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
 }
 
 .workspace-dialog-grid input,
@@ -101,10 +101,10 @@ fieldset.workspace-dialog-grid {
   width: 100%;
   height: 30px;
   min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--bt-text-muted) 24%, transparent);
-  border-radius: var(--bt-radius-small);
-  background: color-mix(in srgb, var(--bt-surface-raised) 72%, transparent);
-  color: var(--bt-text-primary);
+  border: 1px solid color-mix(in srgb, var(--bkyd-text-muted) 24%, transparent);
+  border-radius: var(--bkyd-radius-small);
+  background: color-mix(in srgb, var(--bkyd-surface-raised) 72%, transparent);
+  color: var(--bkyd-text-primary);
   font: inherit;
   padding: 0 8px;
 }
@@ -121,7 +121,7 @@ fieldset.workspace-dialog-grid {
 .workspace-dialog-grid input:focus,
 .workspace-dialog-grid textarea:focus,
 .workspace-dialog-grid select:focus {
-  outline: 1px solid color-mix(in srgb, var(--bt-accent) 70%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--bkyd-accent) 70%, transparent);
   outline-offset: 1px;
 }
 
@@ -143,8 +143,8 @@ fieldset.workspace-dialog-grid {
 .workspace-dialog-error {
   margin: 0 16px;
   padding: 8px 10px;
-  border-radius: var(--bt-radius-small);
-  font-size: var(--bt-font-size-small);
+  border-radius: var(--bkyd-radius-small);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .workspace-dialog-actions {
@@ -157,10 +157,10 @@ fieldset.workspace-dialog-grid {
 .workspace-dialog-actions button {
   min-width: 74px;
   height: 30px;
-  border: 1px solid color-mix(in srgb, var(--bt-text-muted) 24%, transparent);
-  border-radius: var(--bt-radius-small);
-  background: color-mix(in srgb, var(--bt-surface-raised) 72%, transparent);
-  color: var(--bt-text-primary);
+  border: 1px solid color-mix(in srgb, var(--bkyd-text-muted) 24%, transparent);
+  border-radius: var(--bkyd-radius-small);
+  background: color-mix(in srgb, var(--bkyd-surface-raised) 72%, transparent);
+  color: var(--bkyd-text-primary);
   font: inherit;
   cursor: pointer;
 }
@@ -171,19 +171,19 @@ fieldset.workspace-dialog-grid {
 }
 
 .workspace-dialog-actions .workspace-dialog-primary {
-  border-color: var(--bt-accent);
-  background: var(--bt-accent);
-  color: var(--bt-text-on-strong);
+  border-color: var(--bkyd-accent);
+  background: var(--bkyd-accent);
+  color: var(--bkyd-text-on-strong);
 }
 
 .workspace-dialog-actions .workspace-dialog-danger {
-  border-color: var(--bt-status-danger);
-  background: var(--bt-button-secondary-background);
-  color: var(--bt-button-secondary-foreground);
+  border-color: var(--bkyd-status-danger);
+  background: var(--bkyd-button-secondary-background);
+  color: var(--bkyd-button-secondary-foreground);
 }
 
 .workspace-dialog-actions .workspace-dialog-danger:hover:not(:disabled) {
-  background: var(--bt-button-secondary-hover-background);
+  background: var(--bkyd-button-secondary-hover-background);
 }
 
 .workspace-add-panel.product-modal {
@@ -215,7 +215,7 @@ fieldset.workspace-dialog-grid {
 
 .workspace-add-header {
   flex-wrap: wrap;
-  border-bottom: 1px solid var(--bt-panel-border);
+  border-bottom: 1px solid var(--bkyd-panel-border);
 }
 
 .workspace-add-header h2 {
@@ -227,8 +227,8 @@ fieldset.workspace-dialog-grid {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .workspace-add-close {
@@ -258,7 +258,7 @@ fieldset.workspace-dialog-grid {
 .workspace-add-icon-button:hover:not(:disabled),
 .workspace-add-row:hover:not(:disabled),
 .workspace-add-connect:hover {
-  background: var(--bt-hover-background);
+  background: var(--bkyd-hover-background);
 }
 
 .workspace-add-icon-button:disabled,
@@ -268,7 +268,7 @@ fieldset.workspace-dialog-grid {
 }
 
 .workspace-add-panel :is(button, input, h3):focus-visible {
-  outline: 1px solid var(--bt-focus-border);
+  outline: 1px solid var(--bkyd-focus-border);
   outline-offset: -1px;
 }
 
@@ -286,14 +286,14 @@ fieldset.workspace-dialog-grid {
 .workspace-add-path {
   flex: 1 1 150px;
   min-width: 0;
-  border: 1px solid var(--bt-input-border, var(--bt-panel-border));
+  border: 1px solid var(--bkyd-input-border, var(--bkyd-panel-border));
   border-radius: 5px;
-  background: var(--bt-input-background);
-  color: var(--bt-input-foreground);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-input-foreground);
 }
 
 .workspace-add-path:focus-within {
-  border-color: var(--bt-focus-border);
+  border-color: var(--bkyd-focus-border);
 }
 
 .workspace-add-path input {
@@ -311,7 +311,7 @@ fieldset.workspace-dialog-grid {
 .workspace-add-location {
   justify-content: space-between;
   flex-wrap: wrap;
-  border-bottom: 1px solid var(--bt-panel-border);
+  border-bottom: 1px solid var(--bkyd-panel-border);
 }
 
 .workspace-add-location h3 {
@@ -328,8 +328,8 @@ fieldset.workspace-dialog-grid {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   cursor: pointer;
 }
 
@@ -370,7 +370,7 @@ fieldset.workspace-dialog-grid {
 .workspace-add-row > .codicon:last-child,
 .workspace-add-state,
 .workspace-add-progress {
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .workspace-add-state {
@@ -385,7 +385,7 @@ fieldset.workspace-dialog-grid {
 .workspace-add-volumes {
   padding-bottom: 4px;
   margin-bottom: 4px;
-  border-bottom: 1px solid var(--bt-panel-border);
+  border-bottom: 1px solid var(--bkyd-panel-border);
 }
 
 .workspace-add-progress {
@@ -400,7 +400,7 @@ fieldset.workspace-dialog-grid {
 .workspace-add-footer {
   justify-content: space-between;
   flex-wrap: wrap;
-  border-top: 1px solid var(--bt-panel-border);
+  border-top: 1px solid var(--bkyd-panel-border);
 }
 
 .workspace-add-footer .workspace-dialog-actions {
@@ -414,7 +414,7 @@ fieldset.workspace-dialog-grid {
   align-items: center;
   gap: 7px;
   padding: 5px;
-  color: var(--bt-link-foreground);
+  color: var(--bkyd-link-foreground);
 }
 
 .workspace-details-dialog { height: min(680px, calc(100dvh - 48px)); }
@@ -423,7 +423,7 @@ fieldset.workspace-dialog-grid {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 .workspace-rename-dialog form { max-height: inherit; }
 .workspace-details-dialog, .browser-activity-dialog, .navigation-diagnostic-dialog, .workspace-rename-dialog form {
@@ -434,7 +434,7 @@ fieldset.workspace-dialog-grid {
 .workspace-details-dialog .workspace-dialog-heading p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-details-dialog .workspace-dialog-actions { flex: none; max-height: 30dvh; overflow: auto; }
 .workspace-details-dialog[aria-busy="true"] .workspace-dialog-actions button:disabled { cursor: wait; }
-.workspace-details-help { padding: 8px 16px; color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
+.workspace-details-help { padding: 8px 16px; color: var(--bkyd-text-muted); font-size: var(--bkyd-font-size-small); }
 .workspace-details-help summary { cursor: pointer; }
 .workspace-dialog-grid.property-list { grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); margin: 0; }
 .browser-activity-dialog .dialog-scroll-body { padding: 0 16px 12px; overflow-wrap: anywhere; }

@@ -12,9 +12,9 @@ test("日志状态核实际描述符和路径替换，同时拒绝篡改设备�
   const fixture = path.join(context.workspaceRoot, randomUUID());
   mkdirSync(fixture, { recursive: true });
   const logPath = path.join(fixture, "actual.log");
-  const result = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", ["--input-type=module", "--eval", `
+  const result = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", ["--input-type=module", "--eval", `
     import {closeSync,openSync,renameSync,writeFileSync} from 'node:fs';
-    import {registerRuntimeLogSink,runtimeLoggingState,loadRuntimeLogContract} from '@boxteam/plugin-sdk/logging';
+    import {registerRuntimeLogSink,runtimeLoggingState,loadRuntimeLogContract} from '@backyard/plugin-sdk/logging';
     const contract=loadRuntimeLogContract(), logPath=${JSON.stringify(logPath)};
     const descriptor=openSync(logPath,'a+'), other=openSync(logPath+'.other','a+');
     const sink={path:logPath,owner_id:'actual-owner',role:'terminal',source:'test',...contract.fileIdentity(descriptor)};
@@ -40,8 +40,8 @@ test("日志状态核实际描述符和路径替换，同时拒绝篡改设备�
 });
 
 test("受管 Node 在首条日志前读取启动 revision，后续读取不重放启动设置", () => {
-  const result = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", ["--input-type=module", "--eval", `
-    import { createRuntimeLogger, runtimeLoggingState, applyRuntimeLogging } from '@boxteam/plugin-sdk/logging';
+  const result = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", ["--input-type=module", "--eval", `
+    import { createRuntimeLogger, runtimeLoggingState, applyRuntimeLogging } from '@backyard/plugin-sdk/logging';
     const lines = [];
     const logger = createRuntimeLogger("terminal", "startup", {write(value) { lines.push(value); }});
     logger.info("应过滤");
@@ -50,7 +50,7 @@ test("受管 Node 在首条日志前读取启动 revision，后续读取不重�
       revision: "hot-r2", level: "error", pretty: true}, "terminal");
     process.stdout.write(JSON.stringify({before, after: runtimeLoggingState("terminal"), lines}));
   `], {
-    env: { ...process.env, BOXTEAM_RUNTIME_LOGGING: JSON.stringify({revision: "startup-r1", level: "warning", pretty: false}) },
+    env: { ...process.env, BACKYARD_RUNTIME_LOGGING: JSON.stringify({revision: "startup-r1", level: "warning", pretty: false}) },
     encoding: "utf8", timeout: 5000,
   });
   expect(result.status).toBe(0);

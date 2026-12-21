@@ -1094,7 +1094,7 @@ describe("浏览器统一操作队列", () => {
     await browser.setDeviceProfile("pixel-7");
     expect(urls).toHaveLength(2);
     expect(urls[0]).toBe(urls[1]);
-    expect(new URL(urls[0]).searchParams.get("__boxteam_device_profile")).toContain("pixel-7-portrait-");
+    expect(new URL(urls[0]).searchParams.get("__backyard_device_profile")).toContain("pixel-7-portrait-");
     expect(restored).toBe(entry.url);
     expect(cdpCalls.filter(({ method }) => method === "Network.setCacheDisabled").map(({ params }) => params.cacheDisabled)).toEqual([true, false]);
     expect(browser.record.reconciliation_status).toBe("verified");

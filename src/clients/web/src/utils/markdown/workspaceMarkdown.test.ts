@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { resolveWorkspaceMarkdownTarget } from "./workspaceMarkdown";
 
-const ROOT = "boxteam://workspace/backend_files/resources/files/root";
-const EXTERNAL = "boxteam://gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001";
-const ATTACHMENT = "boxteam://gateway_01900000000070008000000000000001/workspace/backend_files/resources/attachments/att_00000000000000000000000000000000";
+const ROOT = "backyard://workspace/backend_files/resources/files/root";
+const EXTERNAL = "backyard://gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001";
+const ATTACHMENT = "backyard://gateway_01900000000070008000000000000001/workspace/backend_files/resources/attachments/att_00000000000000000000000000000000";
 
 describe("工作区 Markdown 资源地址", () => {
   test("附件文档的相对链接停在同一目录资源，并保留绝对路径输入", () => {

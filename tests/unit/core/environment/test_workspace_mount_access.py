@@ -17,11 +17,11 @@ def test_mount_access_rejects_unwritable_root(
         lambda *_: False,
     )
 
-    with pytest.raises(PermissionError, match=r"无法创建 \.boxteam") as caught:
+    with pytest.raises(PermissionError, match=r"无法创建 \.bkyd") as caught:
         check_workspace_mount_access(workspace_root)
     assert str(workspace_root) not in str(caught.value)
     assert str(workspace_root) in caplog.text
-    assert not (workspace_root / ".boxteam").exists()
+    assert not (workspace_root / ".bkyd").exists()
 
 
 def test_mount_access_rejects_unwritable_metadata_root(
@@ -30,7 +30,7 @@ def test_mount_access_rejects_unwritable_metadata_root(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     workspace_root = tmp_path / "workspace"
-    metadata_root = workspace_root / ".boxteam"
+    metadata_root = workspace_root / ".bkyd"
     metadata_root.mkdir(parents=True)
     calls: list[Path] = []
 
@@ -55,13 +55,13 @@ def test_invalid_workspace_directory_keeps_native_location_in_log_only(
     workspace_root = tmp_path / "native-location"
     if invalid_metadata:
         workspace_root.mkdir()
-        (workspace_root / ".boxteam").write_bytes(b"preserve this file")
+        (workspace_root / ".bkyd").write_bytes(b"preserve this file")
     error_type = NotADirectoryError if invalid_metadata else FileNotFoundError
     with pytest.raises(error_type) as caught:
         check_workspace_mount_access(workspace_root)
     assert str(workspace_root) not in str(caught.value)
     assert str(workspace_root) in caplog.text
     if invalid_metadata:
-        assert (workspace_root / ".boxteam").read_bytes() == b"preserve this file"
+        assert (workspace_root / ".bkyd").read_bytes() == b"preserve this file"
     else:
         assert not workspace_root.exists()

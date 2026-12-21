@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     require_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -372,7 +372,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     )
     settings = AgentToolSettingsService(
         tool_catalog=SimpleNamespace(list_tool_definitions=list_tool_definitions),
-        selection_store=ToolSelectionStore(boxteam_root=workspace_root / ".boxteam"),
+        selection_store=ToolSelectionStore(backyard_root=workspace_root / ".bkyd"),
         config_service=config, test_supported_tools={"read_file"})
     _, tool_set = settings.derived_tools("default", ("read_file",))
     parent = prepare("parent-file-tools", supplier=lambda: tool_set) if sealed else None

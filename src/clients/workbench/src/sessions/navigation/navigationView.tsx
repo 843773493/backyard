@@ -172,7 +172,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
   }, [archiveMount, archiveRequestKey, state.activeGatewayWorkspaceId, state.gatewayWorkspaces]);
   const openArchive = useCallback((workspaceKey: string, gatewayConnectionId?: string) => {
     setArchiveRequestKey(workspaceRequestKey({ ...workspaceOwnerFromKey(workspaceKey), gatewayConnectionId }));
-    void commands.executeCommand('boxteam.archivedSessions.focus').catch(cause => reportError(String(cause)));
+    void commands.executeCommand('backyard.archivedSessions.focus').catch(cause => reportError(String(cause)));
   }, [commands, reportError]);
   const showWorkspaceDetails = useCallback(async (workspaceKey: string) => {
     requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, workspaceKey);
@@ -201,12 +201,12 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
   const detailsWorkspace = useCallback((id: string) => commands.executeCommand<void>(workspaceActionCommands.details, workspaceOwnerFromKey(id)), [commands]);
   const openWorkspaceSettings = async (workspace: GatewayWorkspace, connectionId?: string) => {
     const current = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, gatewayWorkspaceOwner(workspace));
-    await commands.executeCommand('boxteam.settings.openTarget', { gateway_id: current.gateway_id, name: current.name,
+    await commands.executeCommand('backyard.settings.openTarget', { gateway_id: current.gateway_id, name: current.name,
       connection_kind: current.connection_kind, gateway_connection_id: connectionId }, { workspace_id: current.workspace_id });
   };
   const openWorkspaceLogs = async (workspace: GatewayWorkspace, connectionId?: string) => {
     const current = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, gatewayWorkspaceOwner(workspace));
-    await commands.executeCommand('boxteam.gateway.diagnostics', { gateway_id: current.gateway_id, gateway_connection_id: connectionId,
+    await commands.executeCommand('backyard.gateway.diagnostics', { gateway_id: current.gateway_id, gateway_connection_id: connectionId,
       name: current.name, connection_kind: current.connection_kind }, current.workspace_id);
   };
   useEffect(() => { if (state.status) console.info(t('navigation.statusPrefix'), state.status); }, [state.status]);
@@ -226,7 +226,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     // Session DTO 已携带 catalog 冻结的 main Thread，不再串行查询同一身份。
     if (session.session_id !== sessionId || !session.thread_id) throw new Error(t('workbench.session.mainThreadOwnerMismatch'));
     if (openRequests.current.get(group) !== request) return;
-    const editorOptions: ThreadEditorOptions = { pinned: options.pinned, sourceGroup: group, boxteamSession: session };
+    const editorOptions: ThreadEditorOptions = { pinned: options.pinned, sourceGroup: group, backyardSession: session };
     await editors.openEditor(new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id), gatewayConnectionId,
       sessionId, threadId: session.thread_id, title: session.title }), threadOpenOptions(gatewayConnectionId, editorOptions), preferredGroup);
   }, [editors, groups, setActiveSession, selectionIntent]);
@@ -282,7 +282,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       const source = workspaceRequestTargetFromKey(sourceKey);
       const gatewayConnectionId = source.gateway_id === target.gateway_id
         ? source.gateway_connection_id : undefined;
-      const editorOptions: ThreadEditorOptions = { pinned: true, boxteamSession: result.session };
+      const editorOptions: ThreadEditorOptions = { pinned: true, backyardSession: result.session };
       await editors.openEditor(new ThreadInput({ gatewayId: result.target_gateway_id, workspaceKey: gatewayWorkspaceKey(target), workspaceId: result.session.workspace_id,
         sessionId: result.session.session_id, threadId: result.thread_id, gatewayConnectionId,
         title: result.creation_kind === 'new_child_thread' ? result.title : result.session.title }), threadOpenOptions(gatewayConnectionId, editorOptions));
@@ -327,7 +327,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       onRefreshWorkspaceSessions={runtime.refreshGatewayWorkspaceSessions} onRemoveWorkspace={actions.removeWorkspace}
       onSetDefaultWorkspace={setDefaultWorkspace} onMigrateWorkspace={setMigrationSource}
       onAddWorkspace={runtime.addManagedGatewayWorkspace} onOpenGatewayControl={() => {
-        void commands.executeCommand('boxteam.gateway.connections').catch(cause => reportError(String(cause)));
+        void commands.executeCommand('backyard.gateway.connections').catch(cause => reportError(String(cause)));
       }}
       workspaceDetails={workspaceDetails} onCloseWorkspaceDetails={() => setWorkspaceDetails(current => current === workspaceDetails ? null : current)}
       onOpenWorkspaceDetails={detailsWorkspace} onOpenWorkspaceSettings={openWorkspaceSettings} onOpenWorkspaceLogs={openWorkspaceLogs}

@@ -69,7 +69,7 @@ def proxy_body():
 async def navigation_proxy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, navigation_relay: _NavigationRelay, proxy_body,
 ) -> AsyncIterator[tuple[httpx.AsyncClient, GatewayWorkspaceRegistry, list[httpx.Request]]]:
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path / "gateway-root"))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path / "gateway-root"))
     registry = GatewayWorkspaceRegistry(storage_path=get_gateway_root() / "targets.json")
     for workspace_id, host in (
         (WORKSPACE_ID, "original.test"),
@@ -142,12 +142,12 @@ async def test_shared_backend_gateway_scope_keeps_explicit_owner(
     owners = {"local": registry.gateway_id, "remote": REMOTE_GATEWAY_ID}
     authority = owners[authority] if authority is not None else None
     scope_id = owners[scope]
-    local_uri = f"boxteam://gateway/{scope_id}/resources/skills/test/SKILL.md"
-    uri = local_uri if authority is None else local_uri.replace("boxteam://", f"boxteam://{authority}/")
+    local_uri = f"backyard://gateway/{scope_id}/resources/skills/test/SKILL.md"
+    uri = local_uri if authority is None else local_uri.replace("backyard://", f"backyard://{authority}/")
     navigation_relay.response = {"node": {"uri": local_uri, "resource_shape": "file",
         "operations": ["describe", "read"]}, "content": "REMOTE SKILL"}
     response = await client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation",
-        json={"uri": uri, "operation": "read"}, headers={"X-BoxTeam-Workspace-Id": WORKSPACE_ID})
+        json={"uri": uri, "operation": "read"}, headers={"X-Backyard-Workspace-Id": WORKSPACE_ID})
     assert response.status_code == status, response.text
     if status != 200:
         assert response.json()["detail"]["code"] == "scope_mismatch"
@@ -156,7 +156,7 @@ async def test_shared_backend_gateway_scope_keeps_explicit_owner(
         outgoing, = forwarded
         assert outgoing.url.host == "original.test"
         assert outgoing.url.path == f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation"
-        assert outgoing.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+        assert outgoing.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
         assert json.loads(outgoing.content)["uri"] == local_uri
         assert not navigation_relay.calls
         assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
@@ -174,8 +174,8 @@ async def test_shared_backend_workspace_authority_routes_only_to_remote_owner(
 ):
     client, registry, forwarded = navigation_proxy
     publish_remote_workspace()
-    local_uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
-    uri = local_uri.replace("boxteam://", f"boxteam://{REMOTE_GATEWAY_ID}/")
+    local_uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = local_uri.replace("backyard://", f"backyard://{REMOTE_GATEWAY_ID}/")
     navigation_relay.response = {"node": {"uri": local_uri, "resource_shape": "directory",
         "operations": ["describe", "list"], "child_path": "file_segments"}}
     response = await client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation",
@@ -200,7 +200,7 @@ async def test_conflicting_root_registration_preserves_original_navigation(navig
     assert registry._capture_registry_state() == before
     assert registry._storage_path.read_bytes() == persisted
     response = await client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation", json={
-        "uri": f"boxteam://gateway/{registry.gateway_id}/resources/skills/test/SKILL.md", "operation": "read"})
+        "uri": f"backyard://gateway/{registry.gateway_id}/resources/skills/test/SKILL.md", "operation": "read"})
     assert response.status_code == 200, response.text
     outgoing, = forwarded
     assert outgoing.url.host == "original.test"
@@ -213,7 +213,7 @@ async def test_conflicting_root_registration_preserves_original_navigation(navig
     ("garbage", "invalid_deadline"), ("1", "deadline")])
 async def test_invalid_or_expired_execution_deadline_never_routes(navigation_proxy, navigation_relay, deadline_at, reason):
     client, _, forwarded = navigation_proxy
-    uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
     response = await client.post("/api/v1/resources/navigation", json={"uri": uri, "operation": "list"},
         headers={NAVIGATION_DEADLINE_HEADER: deadline_at})
     assert response.status_code == 400, response.text
@@ -224,8 +224,8 @@ async def test_invalid_or_expired_execution_deadline_never_routes(navigation_pro
 @pytest.mark.parametrize("remote", [False, True])
 async def test_execution_header_caps_route_without_changing_query(navigation_proxy, navigation_relay, remote):
     client, _, forwarded = navigation_proxy
-    local_uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
-    uri = local_uri.replace("boxteam://", f"boxteam://{REMOTE_GATEWAY_ID}/") if remote else local_uri
+    local_uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = local_uri.replace("backyard://", f"backyard://{REMOTE_GATEWAY_ID}/") if remote else local_uri
     navigation_relay.response = {"node": {"uri": local_uri, "resource_shape": "directory",
         "operations": ["describe", "list"], "child_path": "file_segments"}}
     cap = time.time() + 0.5
@@ -261,7 +261,7 @@ async def test_proxy_consumes_navigation_body_within_deadline_and_releases_route
     stream = proxy_body["stream"] = Stream()
     started = time.monotonic()
     response = await client.post("/api/v1/resources/navigation", json={
-        "uri": f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root", "operation": "list", "timeout_ms": 80})
+        "uri": f"backyard://workspace/{WORKSPACE_ID}/resources/files/root", "operation": "list", "timeout_ms": 80})
     assert response.status_code == 400, response.text
     assert response.json()["detail"]["reason"] == "deadline"
     assert time.monotonic() - started < 0.8
@@ -273,7 +273,7 @@ def federation_headers(navigation_proxy) -> dict[str, str]:
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").issue(
         connection_id="peer", peer_gateway_id="gateway_" + "b" * 32,
     )
-    return {"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token}
+    return {"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token}
 
 
 @pytest.mark.parametrize("canonical", [False, True])
@@ -283,7 +283,7 @@ async def test_federation_http_navigation_requires_signed_read_grant(
     client, registry, forwarded = navigation_proxy
     path = f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation" if canonical else "/api/v1/resources/navigation"
     response = await client.post(path, headers=federation_headers, json={
-        "uri": f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root", "operation": "list",
+        "uri": f"backyard://workspace/{WORKSPACE_ID}/resources/files/root", "operation": "list",
     })
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "联邦资源导航必须通过原 read grant relay"
@@ -297,10 +297,10 @@ async def test_workspace_service_navigation_requires_local_credential_and_regist
 ) -> None:
     client, registry, forwarded = navigation_proxy
     remote_gateway = "gateway_" + "c" * 32
-    local_uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
+    local_uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
     navigation_relay.response = {"node": {"uri": local_uri, "resource_shape": "directory",
         "operations": ["describe", "list"], "child_path": "file_segments"}}
-    uri = local_uri.replace("boxteam://", f"boxteam://{remote_gateway}/")
+    uri = local_uri.replace("backyard://", f"backyard://{remote_gateway}/")
     source = "00000000-0000-4000-8000-000000000099" if access == "unregistered" else WORKSPACE_ID
     headers = {"X-Local-Token": "wrong"} if access == "wrong-token" else federation_headers if access == "federation-token" else {}
     response = await client.post(f"/api/gateway/resource-navigation/workspaces/{source}",
@@ -322,11 +322,11 @@ async def test_canonical_remote_navigation_uses_read_grant_instead_of_http_proxy
     workspace_id = "00000000-0000-4000-8000-000000000003"
     remote = publish_remote_workspace(workspace_id)
     before = registry._capture_registry_state()
-    uri = f"boxteam://workspace/{workspace_id}/resources/files/root"
+    uri = f"backyard://workspace/{workspace_id}/resources/files/root"
     navigation_relay.response = {"node": {"uri": uri, "resource_shape": "directory",
                                           "operations": ["describe", "list"], "child_path": "file_segments"}}
-    qualified_uri = uri.replace("boxteam://", f"boxteam://{REMOTE_GATEWAY_ID}/")
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id, "X-Request-ID": "request-remote-navigation"}
+    qualified_uri = uri.replace("backyard://", f"backyard://{REMOTE_GATEWAY_ID}/")
+    headers = {"X-Backyard-Workspace-Id": workspace_id, "X-Request-ID": "request-remote-navigation"}
     if not explicit_authority:
         headers[TARGET_GATEWAY_ID_HEADER] = REMOTE_GATEWAY_ID
     started = time.time()
@@ -347,7 +347,7 @@ async def test_canonical_remote_navigation_uses_read_grant_instead_of_http_proxy
 async def test_navigation_path_selects_registered_target_without_selection_header(navigation_proxy) -> None:
     client, registry, forwarded = navigation_proxy
     assert registry.active_workspace == (registry.gateway_id, OTHER_WORKSPACE_ID)
-    uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
     response = await client.post(
         f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation",
         json={"uri": uri, "operation": "list"}, headers={"X-Request-ID": "request-fixed-navigation"},
@@ -357,7 +357,7 @@ async def test_navigation_path_selects_registered_target_without_selection_heade
     assert len(forwarded) == 1
     request = forwarded[0]
     assert request.url.path == f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation"
-    assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
     assert request.headers["X-Request-ID"] == response.headers["X-Request-ID"] == "request-fixed-navigation"
     assert json.loads(request.content) == {"uri": uri, "operation": "list"}
     assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
@@ -367,15 +367,15 @@ async def test_navigation_path_selects_registered_target_without_selection_heade
 async def test_native_directory_navigation_selects_same_machine_independent_of_active(navigation_proxy, explicit: bool) -> None:
     client, registry, forwarded = navigation_proxy
     before = registry._capture_registry_state()
-    uri = f"boxteam://gateway/{registry.gateway_id}/resources/files/01900000000070008000000000000001"
+    uri = f"backyard://gateway/{registry.gateway_id}/resources/files/01900000000070008000000000000001"
     endpoint = f"/api/v1/workspaces/{OTHER_WORKSPACE_ID}/resources/navigation" if explicit else "/api/v1/resources/navigation"
     response = await client.post(endpoint, json={"uri": uri, "operation": "list"},
-                                 headers={"X-BoxTeam-Workspace-Id": OTHER_WORKSPACE_ID})
+                                 headers={"X-Backyard-Workspace-Id": OTHER_WORKSPACE_ID})
     assert response.status_code == 200, response.text
     assert response.json()["data"]["selected"] == ("active.test" if explicit else "original.test")
     assert len(forwarded) == 1
     assert json.loads(forwarded[0].content)["uri"] == uri
-    assert forwarded[0].headers["X-BoxTeam-Workspace-Id"] == (OTHER_WORKSPACE_ID if explicit else WORKSPACE_ID)
+    assert forwarded[0].headers["X-Backyard-Workspace-Id"] == (OTHER_WORKSPACE_ID if explicit else WORKSPACE_ID)
     assert registry.active_workspace == (registry.gateway_id, OTHER_WORKSPACE_ID)
     assert registry._capture_registry_state() == before
 
@@ -394,7 +394,7 @@ async def test_native_directory_navigation_rejects_a_reply_from_an_invalidated_r
         return response
 
     monkeypatch.setattr(workspace_proxy, "send_upstream_request", invalidate_after_send)
-    uri = f"boxteam://gateway/{registry.gateway_id}/resources/files/01900000000070008000000000000001"
+    uri = f"backyard://gateway/{registry.gateway_id}/resources/files/01900000000070008000000000000001"
     response = await client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation",
                                  json={"uri": uri, "operation": "list"})
     assert response.status_code == 503, response.text
@@ -410,7 +410,7 @@ async def test_gateway_skill_navigation_keeps_explicit_workspace_audience(
     gateway_id = REMOTE_GATEWAY_ID if remote else registry.gateway_id
     if remote:
         publish_remote_workspace()
-    uri = f"boxteam://gateway/{gateway_id}/resources/skills/plugin_test/SKILL.md"
+    uri = f"backyard://gateway/{gateway_id}/resources/skills/plugin_test/SKILL.md"
     node = {"uri": uri, "resource_shape": "file", "operations": ["read"]}
     seen = []
 
@@ -422,7 +422,7 @@ async def test_gateway_skill_navigation_keeps_explicit_workspace_audience(
     monkeypatch.setattr(client._transport.app.state, "skill_source_owner", SkillOwner(), raising=False)
     navigation_relay.response = {"node": node, "content": "正文"}
     response = await client.post("/api/v1/resources/navigation", json={"uri": uri, "operation": "read"}, headers={
-        TARGET_GATEWAY_ID_HEADER: gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID,
+        TARGET_GATEWAY_ID_HEADER: gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID,
     })
     assert response.status_code == 200, response.text
     if remote:
@@ -431,7 +431,7 @@ async def test_gateway_skill_navigation_keeps_explicit_workspace_audience(
         assert navigation_relay.calls[0]["body"]["workspace_id"] == WORKSPACE_ID
         assert seen == []
     else:
-        assert len(forwarded) == 1 and forwarded[0].headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+        assert len(forwarded) == 1 and forwarded[0].headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
         assert forwarded[0].url.path == f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation"
         assert seen == [] and navigation_relay.calls == []
     assert all(registry.route_reference_counts(target.key) == (0, 0) for target in registry.targets())
@@ -444,7 +444,7 @@ async def test_navigation_unknown_target_never_uses_active(navigation_proxy, nav
     before = registry._capture_registry_state()
     response = await client.post(
         f"/api/v1/workspaces/{requested_id}/{suffix}",
-        json={"uri": f"boxteam://workspace/{requested_id}/resources/files/root", "operation": "list"},
+        json={"uri": f"backyard://workspace/{requested_id}/resources/files/root", "operation": "list"},
     )
     assert response.status_code == 404, response.text
     assert forwarded == navigation_relay.calls == []
@@ -460,13 +460,13 @@ async def test_same_uuid_remote_owner_does_not_replace_native_navigation(
     remote = publish_remote_workspace(activate=True)
     before = registry._capture_registry_state()
     response = await client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/{suffix}", json={
-        "uri": f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root", "operation": "list",
+        "uri": f"backyard://workspace/{WORKSPACE_ID}/resources/files/root", "operation": "list",
     })
     assert response.status_code == 200, response.text
     assert response.json()["data"]["selected"] == "original.test"
     outgoing, = forwarded
     assert outgoing.url.host == "original.test"
-    assert outgoing.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert outgoing.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
     assert TARGET_GATEWAY_ID_HEADER not in outgoing.headers
     assert navigation_relay.calls == []
     assert registry.active_workspace == remote.key
@@ -480,11 +480,11 @@ async def test_canonical_snapshot_and_runtime_path_keep_workspace_after_active_s
     assert registry.active_workspace == (registry.gateway_id, OTHER_WORKSPACE_ID)
     response = await client.get(
         f"/api/v1/workspaces/{WORKSPACE_ID}/{suffix}",
-        headers={"X-BoxTeam-Workspace-Id": WORKSPACE_ID},
+        headers={"X-Backyard-Workspace-Id": WORKSPACE_ID},
     )
     assert response.status_code == 200, response.text
     assert response.json()["data"]["selected"] == "original.test"
-    assert forwarded[0].headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert forwarded[0].headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
     assert forwarded[0].url.path == f"/api/v1/workspaces/{WORKSPACE_ID}/{suffix}"
     assert registry.active_workspace == (registry.gateway_id, OTHER_WORKSPACE_ID)
 
@@ -494,20 +494,20 @@ async def test_other_workspace_routes_keep_existing_active_selection(navigation_
     response = await client.get("/api/v1/workspace")
     assert response.status_code == 200
     assert response.json()["data"]["selected"] == "active.test"
-    assert forwarded[0].headers["X-BoxTeam-Workspace-Id"] == OTHER_WORKSPACE_ID
+    assert forwarded[0].headers["X-Backyard-Workspace-Id"] == OTHER_WORKSPACE_ID
 
 
 async def test_navigation_uri_selects_workspace_before_active_or_headers(navigation_proxy, navigation_relay) -> None:
     client, registry, forwarded = navigation_proxy
     before = registry._capture_registry_state()
-    uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
     response = await client.post("/api/v1/resources/navigation", json={"uri": uri, "operation": "list"},
-        headers={"X-BoxTeam-Workspace-Id": OTHER_WORKSPACE_ID, "X-Request-ID": "request-uri-before-context"})
+        headers={"X-Backyard-Workspace-Id": OTHER_WORKSPACE_ID, "X-Request-ID": "request-uri-before-context"})
     assert response.status_code == 200, response.text
     outgoing, = forwarded
     assert outgoing.url.host == "original.test"
     assert outgoing.url.path == "/api/v1/resources/navigation"
-    assert outgoing.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert outgoing.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
     assert outgoing.headers["X-Request-ID"] == response.headers["X-Request-ID"] == "request-uri-before-context"
     assert json.loads(outgoing.content)["uri"] == uri
     assert navigation_relay.calls == []
@@ -523,8 +523,8 @@ async def test_navigation_workspace_header_conflict_never_admits_route(
     before = registry._capture_registry_state()
     path = f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation"
     response = await client.post(path, json={
-        "uri": f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root", "operation": "list",
-    }, headers={"X-BoxTeam-Workspace-Id": OTHER_WORKSPACE_ID})
+        "uri": f"backyard://workspace/{WORKSPACE_ID}/resources/files/root", "operation": "list",
+    }, headers={"X-Backyard-Workspace-Id": OTHER_WORKSPACE_ID})
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "路径与请求头的工作区 UUID 不一致"
     assert forwarded == navigation_relay.calls == []
@@ -538,7 +538,7 @@ async def test_navigation_invalid_gateway_authority_is_rejected_before_owner_loo
 ) -> None:
     client, registry, forwarded = navigation_proxy
     before = registry._capture_registry_state()
-    uri = f"boxteam://gateway_other/workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = f"backyard://gateway_other/workspace/{WORKSPACE_ID}/resources/files/root"
     assert parse_resource_uri(uri).gateway_authority == "gateway_other"
     request_id = f"request-invalid-navigation-owner-{canonical}"
     path = f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation" if canonical else "/api/v1/resources/navigation"
@@ -558,7 +558,7 @@ async def test_navigation_unregistered_gateway_authority_keeps_not_found(
     client, registry, forwarded = navigation_proxy
     before = registry._capture_registry_state()
     assert not registry.has_target((REMOTE_GATEWAY_ID, WORKSPACE_ID))
-    uri = f"boxteam://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = f"backyard://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
     response = await client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation",
         json={"uri": uri, "operation": "list"}, headers={"X-Request-ID": "request-unknown-navigation-owner"})
     assert response.status_code == 404, response.text
@@ -572,7 +572,7 @@ async def test_navigation_unregistered_gateway_authority_keeps_not_found(
 async def test_navigation_canonical_scope_mismatch_never_reaches_backend(navigation_proxy) -> None:
     client, _, forwarded = navigation_proxy
     response = await client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation", json={
-        "uri": f"boxteam://workspace/{OTHER_WORKSPACE_ID}/resources/files/root", "operation": "list",
+        "uri": f"backyard://workspace/{OTHER_WORKSPACE_ID}/resources/files/root", "operation": "list",
     })
     assert response.status_code == 403
     assert response.json()["detail"]["code"] == "scope_mismatch"
@@ -580,13 +580,13 @@ async def test_navigation_canonical_scope_mismatch_never_reaches_backend(navigat
 
 
 @pytest.mark.parametrize("bad_uri", [
-    f"boxteam://workspace/{OTHER_WORKSPACE_ID}/resources/files/root/src/child.txt",
-    f"boxteam://gateway_other/workspace/{WORKSPACE_ID}/resources/files/root/src/child.txt",
-    f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root/outside.txt",
-    f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root/src",
+    f"backyard://workspace/{OTHER_WORKSPACE_ID}/resources/files/root/src/child.txt",
+    f"backyard://gateway_other/workspace/{WORKSPACE_ID}/resources/files/root/src/child.txt",
+    f"backyard://workspace/{WORKSPACE_ID}/resources/files/root/outside.txt",
+    f"backyard://workspace/{WORKSPACE_ID}/resources/files/root/src",
 ])
 def test_navigation_remote_response_cannot_change_owner_or_escape_root(bad_uri: str) -> None:
-    root = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root/src"
+    root = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root/src"
     result = ResourceNavigationResultDTO.model_validate({
         "node": {"uri": root, "resource_shape": "directory", "operations": ["describe", "list"], "child_path": "file_segments"},
         "entries": [{"uri": bad_uri, "resource_shape": "file", "operations": ["read"], "child_path": None}],
@@ -597,7 +597,7 @@ def test_navigation_remote_response_cannot_change_owner_or_escape_root(bad_uri: 
 
 
 def test_search_match_uris_are_qualified_and_must_belong_to_returned_files() -> None:
-    uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root/src/file.txt"
+    uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root/src/file.txt"
     result = ResourceNavigationResultDTO.model_validate({
         "node": {"uri": uri, "resource_shape": "file", "operations": ["describe", "read", "search"]},
         "entries": [{"uri": uri, "resource_shape": "file", "operations": ["read", "search"]}],
@@ -605,7 +605,7 @@ def test_search_match_uris_are_qualified_and_must_belong_to_returned_files() -> 
         "contexts": [{"uri": uri, "line": 2, "text": "before"}],
     })
     qualified = qualify_navigation_result(result, uri=uri, gateway_id="gateway_target")
-    expected = uri.replace("boxteam://", "boxteam://gateway_target/")
+    expected = uri.replace("backyard://", "backyard://gateway_target/")
     assert qualified.node.uri == qualified.entries[0].uri == qualified.matches[0].uri == qualified.contexts[0].uri == expected
     for member in ("matches", "contexts"):
         bad = getattr(result, member)[0].model_copy(update={"uri": uri.replace("file.txt", "unreturned.txt")})
@@ -616,19 +616,19 @@ def test_search_match_uris_are_qualified_and_must_belong_to_returned_files() -> 
 
 @pytest.mark.parametrize("invalid", [None, "authority", "workspace", "kind", "root", "depth", "grammar", "child_owner", "child_suffix", "child_without_root"])
 def test_canonical_file_reference_retains_target_owner_and_rejects_unpaired_frame(invalid: str | None) -> None:
-    root = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
+    root = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
     requested, canonical = root + "/mIXED", root + "/Mixed"
     node = {"uri": requested, "canonical_uri": canonical, "resource_shape": "directory", "operations": ["describe", "list"]}
     entry = {"uri": requested + "/Doc.json", "canonical_uri": canonical + "/Doc.json", "resource_shape": "file", "operations": ["read"]}
     result = ResourceNavigationResultDTO.model_validate({"node": node, "entries": [entry]})
     if invalid is None:
         qualified = qualify_navigation_result(result, uri=requested, gateway_id="gateway_target")
-        assert qualified.node.uri == requested.replace("boxteam://", "boxteam://gateway_target/")
+        assert qualified.node.uri == requested.replace("backyard://", "backyard://gateway_target/")
         assert qualified.node.canonical_uri == canonical
         assert qualified.entries[0].canonical_uri == canonical + "/Doc.json"
         return
     bad_roots = {
-        "authority": canonical.replace("boxteam://", "boxteam://gateway_foreign/"),
+        "authority": canonical.replace("backyard://", "backyard://gateway_foreign/"),
         "workspace": canonical.replace(WORKSPACE_ID, "01900000000070008000000000000099"),
         "kind": canonical.replace("/files/", "/skills/"),
         "root": canonical.replace("/root/", "/fs/"),
@@ -649,7 +649,7 @@ def test_canonical_file_reference_retains_target_owner_and_rejects_unpaired_fram
 @pytest.mark.parametrize("bad", ["uri", "entry", "match", "windows", "unc", "shape", "extra"])
 async def test_navigation_invalid_remote_frame_is_sanitized_at_http_boundary(navigation_proxy, navigation_relay: _NavigationRelay, bad: str) -> None:
     client, _, _ = navigation_proxy
-    uri = f"boxteam://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = f"backyard://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
     node = {"uri": uri, "resource_shape": "directory", "operations": ["describe", "list"], "child_path": "file_segments"}
     data = {"node": node}
     if bad == "uri":
@@ -677,7 +677,7 @@ async def test_navigation_invalid_remote_frame_is_sanitized_at_http_boundary(nav
 
 async def test_navigation_policy_denial_and_missing_resource_are_indistinguishable(navigation_proxy, navigation_relay: _NavigationRelay) -> None:
     client, _, _ = navigation_proxy
-    uri = f"boxteam://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
+    uri = f"backyard://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
     details = []
     for error in (
         FederationError("authorization-revoked", "策略不允许访问", detail={"capability": "read", "policy_revision": "rev-123"}),
@@ -692,7 +692,7 @@ async def test_navigation_policy_denial_and_missing_resource_are_indistinguishab
 
 async def test_navigation_preserves_only_explicit_owner_missing_as_not_found(navigation_proxy, navigation_relay: _NavigationRelay) -> None:
     client, _, _ = navigation_proxy
-    uri = f"boxteam://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root/.vscode/settings.json"
+    uri = f"backyard://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root/.vscode/settings.json"
     navigation_relay.error = FederationError(
         "federation-target-owner-rejected", "目标文件不存在",
         detail={"owner": "resource_file_operations", "code": "file_not_found", "reason": "not_found", "message": "目标文件不存在"},

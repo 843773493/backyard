@@ -31,9 +31,9 @@ def e2e_backend_composition(
     e2e_workspace_root_path: str, team_runtime_manifest_path: Path, team_bundled_package: dict[str, str],
 ) -> tuple[str, dict[str, str]]:
     # 模块级 Backend 在各测试的环境装具前启动，使用与外接 Gateway 相同的隔离 Home。
-    home = Path(e2e_workspace_root_path).resolve().parent / "boxteam-home"
-    install_bundled_plugins(boxteam_home=home, packages=[team_bundled_package])
-    return "app.main:app", {"BOXTEAM_RUNTIME_MANIFEST": str(team_runtime_manifest_path)}
+    home = Path(e2e_workspace_root_path).resolve().parent / "backyard-home"
+    install_bundled_plugins(backyard_home=home, packages=[team_bundled_package])
+    return "app.main:app", {"BACKYARD_RUNTIME_MANIFEST": str(team_runtime_manifest_path)}
 
 
 @pytest.fixture(scope="module")
@@ -69,7 +69,7 @@ def team_gateway(
         workspace_root=Path(e2e_workspace_root_path),
         default_backend_url=client_base_url,
         port=port,
-        extra_env={"BOXTEAM_RUNTIME_MANIFEST": str(team_runtime_manifest_path)},
+        extra_env={"BACKYARD_RUNTIME_MANIFEST": str(team_runtime_manifest_path)},
     )
     try:
         yield gateway
@@ -194,7 +194,7 @@ async def _run_required_tool_turn(
 
 def _team_control_path(workspace_root: Path, session_id: str) -> Path:
     session_node = get_session_path_resolver(
-        workspace_root / ".boxteam" / "sessions"
+        workspace_root / ".bkyd" / "sessions"
     ).resolve_session_node(session_id)
     path = session_node / "session-control.sqlite"
     assert path.is_file(), path

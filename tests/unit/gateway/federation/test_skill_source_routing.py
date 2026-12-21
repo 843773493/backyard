@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -210,10 +210,10 @@ async def test_metadata_projects_published_owner_without_body_or_source_mutation
 @pytest.mark.parametrize("uri", [
     "/private-skills/demo/SKILL.md", r"C:\private-skills\demo\SKILL.md",
     r"\\server\private-skills\demo\SKILL.md", "file:///private-skills/demo/SKILL.md",
-    "demo/SKILL.md", "", "boxteam://workspace/ws/resources/session",
-    "boxteam://workspace/ws/resources/skills/demo",
-    "boxteam://workspace/ws/resources/skills/demo/examples/SKILL.md",
-    "boxteam://workspace/ws/resources/files/root/SKILL.md",
+    "demo/SKILL.md", "", "backyard://workspace/ws/resources/session",
+    "backyard://workspace/ws/resources/skills/demo",
+    "backyard://workspace/ws/resources/skills/demo/examples/SKILL.md",
+    "backyard://workspace/ws/resources/files/root/SKILL.md",
 ])
 async def test_snapshot_response_rejects_non_skill_document_addresses(
     skill_route_case, uri: str, caplog: pytest.LogCaptureFixture,
@@ -344,7 +344,7 @@ async def test_spoke_rejects_transit_replay_and_outside_workspace_audience(skill
 
 async def test_skill_navigation_consumes_original_federation_deadline(skill_route_case, monkeypatch):
     case = skill_route_case
-    uri = f"boxteam://gateway/{SPOKE}/resources/skills/shared/SKILL.md"
+    uri = f"backyard://gateway/{SPOKE}/resources/skills/shared/SKILL.md"
     owner = case.spoke.gateway_skill_sources.owner
     original = owner._navigation._navigate_local
     seen = []

@@ -10,7 +10,7 @@ from uuid import uuid4
 import commentjson
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -150,7 +150,7 @@ async def debug_plugin_gateway(
             Path(integration_workspace_root_path),
             context.artifacts_dir / "debug-plugin",
             integration_ports_for_file(Path(__file__)).port(21),
-            context.boxteam_home_for_node(request.node.nodeid),
+            context.backyard_home_for_node(request.node.nodeid),
             plugin_id="debugging",
             prepared_package_root=prepared_developer_tools_package,
         ) as gateway:
@@ -736,9 +736,9 @@ async def test_node_debug_rejects_unimplemented_adapter(
     workspace_root = Path(integration_workspace_root_path).resolve() / "adapter-fixture"
     workspace_root.mkdir(parents=True, exist_ok=True)
     fixture_path, _ = _write_debug_fixture(workspace_root)
-    boxteam_root = workspace_root / ".boxteam"
-    boxteam_root.mkdir(parents=True, exist_ok=True)
-    workspace_config_path = boxteam_root / "workspace.jsonc"
+    backyard_root = workspace_root / ".bkyd"
+    backyard_root.mkdir(parents=True, exist_ok=True)
+    workspace_config_path = backyard_root / "workspace.jsonc"
     workspace_config_path.write_text(
         json.dumps(
             {
@@ -1062,9 +1062,9 @@ async def test_workspace_launch_configuration_is_restored_after_service_restart(
     )
     config_service.validate_workspace_config()
     resolver = _SessionCatalogResolverStub(
-        workspace_root / ".boxteam" / "test-debug-session-nodes"
+        workspace_root / ".bkyd" / "test-debug-session-nodes"
     )
-    store = NodeDebugSessionStore(resolver, workspace_debug_directory=workspace_root / ".boxteam/debug/node")
+    store = NodeDebugSessionStore(resolver, workspace_debug_directory=workspace_root / ".bkyd/debug/node")
     first = _debug_service(workspace_root, config_service, debug_plugin_gateway, session_store=store)
     try:
         configured = first.create_workspace_configuration(NodeDebugConfigurationDraftRequest(
@@ -1093,13 +1093,13 @@ async def test_node_debug_config_integration_profile_override_and_default(
     workspace_root = (
         Path(integration_workspace_root_path).resolve() / "config-profile-fixture"
     )
-    boxteam_root = workspace_root / ".boxteam"
-    boxteam_root.mkdir(parents=True, exist_ok=True)
+    backyard_root = workspace_root / ".bkyd"
+    backyard_root.mkdir(parents=True, exist_ok=True)
     default_source = {
         "config_version": WORKSPACE_CONFIG_VERSION, "extends": "builtin:workspace",
         "settings": {"workspace": {}},
     }
-    config_path = boxteam_root / "workspace.jsonc"
+    config_path = backyard_root / "workspace.jsonc"
     config_path.write_text(json.dumps(default_source), encoding="utf-8")
     default_service = ConfigService(config_dir=Path.cwd() / "configs", workspace_root=workspace_root)
     default_config = default_service.get_debug_runtime_config()

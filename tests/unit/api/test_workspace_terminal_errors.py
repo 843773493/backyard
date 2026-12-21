@@ -40,7 +40,7 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
     assert detached.status_code == 200, detached.text
     resource = detached.json()["data"]
     transport = TerminalPluginClient(gateway_url="http://terminal.test", workspace_id=WORKSPACE_ID,
-        binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
+        binding=PluginBinding(package_id="backyard.developer-tools", package_version="0.1.0",
             plugin_id="terminal", enabled=True, workspace_id=WORKSPACE_ID))
     attempted: list[tuple[str, str]] = []
     diagnostic: object
@@ -128,12 +128,12 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
     listed = terminal_resource_api_client.get("/api/v1/resources?kind=terminal")
     assert listed.status_code == 200, listed.text
     assert listed.json()["data"]["items"] == [current]
-    assert native_path not in (terminal_owner_bundle.root / ".boxteam/terminal-resources.json").read_text()
+    assert native_path not in (terminal_owner_bundle.root / ".bkyd/terminal-resources.json").read_text()
     pending, = terminal_owner_bundle.leases.leases_for_resource(rid)
     assert pending.status == "reconcile_required"
     retry = terminal_resource_api_client.post(f"/api/v1/resources/{rid}/delete", json=command)
     assert retry.status_code == 409, retry.text
-    assert attempted == [("DELETE", f"http://terminal.test/api/gateway/service-plugins/boxteam.developer-tools/terminal/services/http/api/terminals/{rid}?package_version=0.1.0&workspace_id={WORKSPACE_ID}")]
+    assert attempted == [("DELETE", f"http://terminal.test/api/gateway/service-plugins/backyard.developer-tools/terminal/services/http/api/terminals/{rid}?package_version=0.1.0&workspace_id={WORKSPACE_ID}")]
 
 
 def test_invalid_terminal_grant_keeps_the_original_lease_pending(
@@ -150,7 +150,7 @@ def test_invalid_terminal_grant_keeps_the_original_lease_pending(
         "grant_token": "temporary-grant-secret", "expires_at": "2026-10-05T00:00:30Z",
     }
     resource_http(lambda request: httpx.Response(200, json={"data": grant}, headers={
-        "X-BoxTeam-Plugin-Instance-Id": "terminal-instance", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test",
+        "X-Backyard-Plugin-Instance-Id": "terminal-instance", "X-Backyard-Plugin-Gateway-Id": "gateway_test",
     }))
     monkeypatch.setattr(terminal_owner_bundle.transport, "issue_transport_grant", terminal_plugin_client.issue_transport_grant)
     failed = terminal_resource_api_client.post(f"/api/v1/resources/{rid}/transport-grant", json={

@@ -4,7 +4,7 @@
 
 安装 SHALL 由目标唯一安装 owner 校验完整预构建制品、安全解包后原子发布，不在目标解析／安装／编译依赖，不自动运行服务或改工作区配置。更新发布新不可变版本，原运行实例继续绑定原版本；卸载 SHALL 在原实际运行／读取／使用引用结清后删除对应版本，有引用时明确拒绝并显示引用，不隐式关闭资源。
 
-Node 依赖 SHALL 在发布构建阶段以 `package.json` 与 Bun 文本 `bun.lock` 锁定准备，Python 依赖在同阶段以 `pyproject.toml` 与 `uv.lock` 准备。构建复用正常缓存并隔离凭据，禁止任意安装 hook。确有 Node 原生模块的插件仅可执行具名受控构建，按目标 ABI 生成制品。Developer Tools 的终端由 BoxTeam 平台原生监督器创建 PTY，监督器由产品运行时按目标 OS 和架构交付。Bun、uv、node-gyp 和编译工具 SHALL NOT 因插件安装而成为用户运行环境的必需组件。普通业务测试可复用同一已准备不可变包，运行 Home 与实例仍各自隔离，真实安装入口 SHALL 使用最终制品验收。
+Node 依赖 SHALL 在发布构建阶段以 `package.json` 与 Bun 文本 `bun.lock` 锁定准备，Python 依赖在同阶段以 `pyproject.toml` 与 `uv.lock` 准备。构建复用正常缓存并隔离凭据，禁止任意安装 hook。确有 Node 原生模块的插件仅可执行具名受控构建，按目标 ABI 生成制品。Developer Tools 的终端由 Backyard 平台原生监督器创建 PTY，监督器由产品运行时按目标 OS 和架构交付。Bun、uv、node-gyp 和编译工具 SHALL NOT 因插件安装而成为用户运行环境的必需组件。普通业务测试可复用同一已准备不可变包，运行 Home 与实例仍各自隔离，真实安装入口 SHALL 使用最终制品验收。
 
 卸载引用 SHALL 只从原 owner 的四类事实读取：实际运行或尚未核实退出的实例、原配置 active／pending 绑定（关闭但未解除也计入）、Gateway 新建模板及未结清创建 intent、原资源 owner 未完成的读取／使用 lease。可释放 UI 投影先结清，不形成永久引用；完整封存正文与未绑定参数残留不占包引用。原安装 owner SHALL 经现有登记定位引用 owner，并复用原拓扑／删除互斥边界，避免引用建立与删除竞争；不能确认引用时拒绝本次卸载并指出未知来源，不把未知当空集、不为检查启动 Backend、不扫描目录或建立全局引用账本／巡检器。
 

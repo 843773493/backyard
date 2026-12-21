@@ -140,7 +140,7 @@ assert __package__ is not None
 
 _WORKSPACE_MIGRATIONS: Annotated[
     tuple[Migration, ...],
-    "boxteam.version:workspace.state.sqlite", "boxteam.contract-files:migrations/*.sql",
+    "backyard.version:workspace.state.sqlite", "backyard.contract-files:migrations/*.sql",
 ] = (
     load_sql(__package__, "migrations/001.sql"),
     load_sql(__package__, "migrations/002.sql"),
@@ -186,7 +186,7 @@ WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)
 def preview_schema_version(workspace_root: Path) -> int | None:
     """只读预检：库缺失返回 None；不创建、不迁移、不加锁。"""
     return SQLiteStateDatabase.preview_upgrade(
-        workspace_root.expanduser() / ".boxteam" / "state" / "workspace.sqlite",
+        workspace_root.expanduser() / ".bkyd" / "state" / "workspace.sqlite",
         _WORKSPACE_MIGRATIONS,
     )
 
@@ -203,7 +203,7 @@ class WorkspaceStateStore(
     @staticmethod
     def inspect_configuration(workspace_root: Path) -> dict[str, object]:
         return inspect_config_database(
-            workspace_root / ".boxteam/state/workspace.sqlite",
+            workspace_root / ".bkyd/state/workspace.sqlite",
             partial(config_state_projection, include_fanout=True, pending_fields="candidate_ref"),
             migrations=_WORKSPACE_MIGRATIONS,
         )
@@ -211,7 +211,7 @@ class WorkspaceStateStore(
     def __init__(self, *, workspace_root: Path, require_current: bool = False) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self._database = SQLiteStateDatabase(
-            path=self.workspace_root / ".boxteam" / "state" / "workspace.sqlite",
+            path=self.workspace_root / ".bkyd" / "state" / "workspace.sqlite",
             schema_version=len(_WORKSPACE_MIGRATIONS),
             migrations=_WORKSPACE_MIGRATIONS,
             require_current=require_current,

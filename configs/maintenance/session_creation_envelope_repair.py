@@ -38,7 +38,7 @@ _LEGACY_FILTER = "WHERE json_type(session_metadata_json, ?) IS NOT NULL"
 
 
 def _catalog_path(workspace_root: Path) -> Path:
-    return catalog_database_path(workspace_root / ".boxteam/sessions")
+    return catalog_database_path(workspace_root / ".bkyd/sessions")
 
 
 def _canonical(metadata: dict[str, Any]) -> str:
@@ -84,7 +84,7 @@ def preview_legacy_creation_records(workspace_root: Path) -> int | None:
 def repair_legacy_creation_records(*, workspace_root: Path) -> dict[str, object]:
     """移除旧字段并重算 preimage；任何核验不一致都保留原件并显式失败。"""
     database = _catalog_path(workspace_root)
-    journal = workspace_root / ".boxteam" / JOURNAL_NAME
+    journal = workspace_root / ".bkyd" / JOURNAL_NAME
     if not database.exists():
         _write_journal(journal, repaired=0, database=database, backup=None)
         return {"state": "completed", "repaired": 0}

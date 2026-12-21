@@ -66,7 +66,7 @@ test('地址响应期间 Gateway 身份改变时丢弃迟到结果', async () =>
 
 test('最近打开 Thread 先确认目录可见性，复制 URI 不读取正文或打开 Thread', async () => {
   const result = await exercise('threadReferenceContract', 'quick-access-copy');
-  expect(result.commandIds).toEqual(['boxteam.resource.copyUri']);
+  expect(result.commandIds).toEqual(['backyard.resource.copyUri']);
   expect(result.clipboard).toEqual([result.expected]); expect(result.errors).toEqual([]);
   expect(result.requests).toHaveLength(2);
   expect(result.requests[0]).toEqual({ path: `/api/v1/sessions/${result.sessionId}/thread-directory`, method: 'GET',
@@ -83,8 +83,8 @@ test('活动 Thread 的 Composer 仍用原文件选择器，不解析 Thread 引
   expect(result.events.slice(0, 2)).toEqual(['capture:0', 'pick']);
   expect(result.requests.map(item => item.uri.split('/').at(-1))).toEqual(['alpha.txt', 'beta.txt']);
   expect(result.writes[0]).toEqual([[
-    `boxteam://gateway_${'a'.repeat(32)}/workspace/019a0000-0000-7000-8000-000000000001/resources/files/root/alpha.txt`,
-    `boxteam://gateway_${'a'.repeat(32)}/workspace/019a0000-0000-7000-8000-000000000001/resources/files/root/beta.txt`,
+    `backyard://gateway_${'a'.repeat(32)}/workspace/019a0000-0000-7000-8000-000000000001/resources/files/root/alpha.txt`,
+    `backyard://gateway_${'a'.repeat(32)}/workspace/019a0000-0000-7000-8000-000000000001/resources/files/root/beta.txt`,
   ].join('\n')]);
   expect(result.writes[1]).toEqual([]);
   expect(result.outcome).toEqual({});

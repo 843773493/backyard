@@ -21,13 +21,13 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const artifacts = requiredEnvironment("BOXTEAM_BROWSER_ARTIFACT_ROOT");
-const interactions = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_MODEL_CASSETTES")).map(cassette => cassette.interactions[0]);
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const artifacts = requiredEnvironment("BACKYARD_BROWSER_ARTIFACT_ROOT");
+const interactions = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_MODEL_CASSETTES")).map(cassette => cassette.interactions[0]);
 const prompts = ["较早提问：读取 README.md，保留完整工具上下文。", "后续提问：再次读取 README.md，供前缀排除核验。",
   "分支提问：仅沿用较早回答的上下文继续。"];
 const replies = ["较早回答：保留这次工具结果。", "后续回答：不应进入较早分支。", "分支续聊：只使用较早的完整工具历史。"];
-const resources = TestRunContext.fromTestFile(requiredEnvironment("BOXTEAM_BROWSER_TEST_OWNER"));
+const resources = TestRunContext.fromTestFile(requiredEnvironment("BACKYARD_BROWSER_TEST_OWNER"));
 const facts = { phase: "setup", prompts, modelCalls: [], sourceTurnIds: [], pageErrors: [], responses: [] };
 let page;
 let token;
@@ -39,7 +39,7 @@ async function responseBody(pathname, owner, data, method = data === undefined ?
   const response = await page.request.fetch(new URL(pathname, baseUrl).href, {
     method,
     headers: { "X-Local-Token": token, "X-Request-ID": sentRequestId, Connection: "close",
-      ...(owner ? { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId } : {}) },
+      ...(owner ? { "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId } : {}) },
     ...(data === undefined ? {} : { data }), timeout: 60_000,
   });
   try {
@@ -80,7 +80,7 @@ async function verifyVirtualBlankMenu(workspaceOwner, forkActions) {
     text: Array.from({ length: 18 }, (_, line) => `第 ${index + 1} 轮的正文段落 ${line + 1}。`).join("\n\n"),
   }));
   await planChatCalls(owner.sessionId, owner.threadId, messages, "browser-chat-tool-loop-stub",
-    requiredEnvironment("BOXTEAM_PREFIX_ENDPOINT"));
+    requiredEnvironment("BACKYARD_PREFIX_ENDPOINT"));
   const turns = [];
   for (const { label } of messages) {
     const accepted = await api(`${threadPath}/messages`, owner, {
@@ -201,7 +201,7 @@ async function send(owner, thread, index, responses) {
     thread_id: owner.threadId, interactions: responses }));
   const responsePromise = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/messages`
-    && response.request().headers()["x-boxteam-workspace-id"] === owner.workspaceId);
+    && response.request().headers()["x-backyard-workspace-id"] === owner.workspaceId);
   await thread.locator(webSelectors.composer).fill(prompts[index]);
   await thread.locator(webSelectors.sendButton).click();
   const response = await responsePromise;
@@ -221,7 +221,7 @@ async function openChild(owner) {
   await selectThread(page, facts.source, 0);
   const threads = await openSessionThreads(page, facts.source);
   await threads.locator(`.child-thread-item[data-thread-id="${owner.threadId}"] .child-thread-main`).click();
-  const child = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const child = page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(child.locator(webSelectors.composer)).toBeVisible();
   return child;
 }
@@ -235,7 +235,7 @@ async function assertPrefixVisible(thread, turnId) {
 async function verifyRunningToolForks(workspaceOwner, checkMenuThemes) {
   const created = await api("/api/v1/sessions", workspaceOwner, { title: "运行中工具分支", agent_id: "default" });
   const source = { ...workspaceOwner, sessionId: created.session_id, threadId: created.initial_thread_selection.thread_id };
-  const section = owner => page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const section = owner => page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   const sendMessage = async (owner, prompt) => {
     const pending = page.waitForResponse(response => response.request().method() === "POST"
       && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/messages`);
@@ -247,7 +247,7 @@ async function verifyRunningToolForks(workspaceOwner, checkMenuThemes) {
     return payload.data;
   };
   const plan = (owner, responses) => planChatCalls(owner.sessionId, owner.threadId, responses,
-    "browser-chat-tool-loop-stub", requiredEnvironment("BOXTEAM_PREFIX_ENDPOINT"));
+    "browser-chat-tool-loop-stub", requiredEnvironment("BACKYARD_PREFIX_ENDPOINT"));
   const calls = ["running-b", "running-c"];
   const [model] = await plan(source, [
     { label: "running-tool-batch", calls: calls.map(id => ({ id, name: "read_file", arguments: { path: "README.md" } })) },
@@ -364,7 +364,7 @@ async function verifyRunningToolForks(workspaceOwner, checkMenuThemes) {
         await expect(frozenTurn.locator(".chat-activity-duration")).toHaveCount(0);
       };
       if (!index) await checkMenuThemes("fork-truncated-turn", inspectFrozenTurn,
-        ".boxteam-react-surface >> .chat-turn-activity[data-status-kind=truncated]");
+        ".backyard-react-surface >> .chat-turn-activity[data-status-kind=truncated]");
       else await inspectFrozenTurn();
       const [call] = await plan(child, [{ label: `running-tool-child-${index}`, text: "分支回复完成。" }]);
       const run = await sendMessage(child, "沿截点继续。");
@@ -444,7 +444,7 @@ async function verifySharedForkDeletion(source, earlier, anchorItemId, completed
     await expect(forkDialog.getByRole("button", { name: "创建分支", exact: true })).toBeEnabled();
   };
   await checkMenuThemes("fork-completed-range", openCompletedRange,
-    ".boxteam-react-surface >> .session-context-fork-dialog", () => page.keyboard.press("Escape"));
+    ".backyard-react-surface >> .session-context-fork-dialog", () => page.keyboard.press("Escape"));
   await forkDialog.getByLabel("目标名称", { exact: true }).fill("同名分支");
   let rootDeadline = await beginForkSubmissionDeadline({ target: forkDestination });
   await page.route(url => url.pathname === forkCreatePath, async route => {
@@ -518,13 +518,13 @@ async function verifySharedForkDeletion(source, earlier, anchorItemId, completed
     await expect(dialog.locator("li > ul > li > ul > li")).toContainText("同名分支");
     return { request_id, data };
   };
-  await checkMenuThemes("fork-delete-tree", preview, ".boxteam-react-surface >> .workspace-action-dialog[open]", cancel);
+  await checkMenuThemes("fork-delete-tree", preview, ".backyard-react-surface >> .workspace-action-dialog[open]", cancel);
   await cancel();
   await expect(row(root.thread_id)).toBeVisible();
   await expect(row(middle.thread_id)).toBeVisible();
   const confirmedPreview = await preview();
   const rootSelection = await api(`${route(root.thread_id)}/selection`, source);
-  const tokenFile = requiredEnvironment("BOXTEAM_PREFIX_TEST_TOKEN_FILE");
+  const tokenFile = requiredEnvironment("BACKYARD_PREFIX_TEST_TOKEN_FILE");
   const originalToken = await readFile(tokenFile);
   const temporaryTokenFile = `${tokenFile}.${randomUUID()}`;
   const replaceToken = async content => {
@@ -537,7 +537,7 @@ async function verifySharedForkDeletion(source, earlier, anchorItemId, completed
   try {
     const denied = await page.request.put(new URL(`${route(root.thread_id)}/deletion`, baseUrl).href, {
       headers: { "X-Local-Token": token, "X-Request-ID": revokedRequestId, Connection: "close",
-        "X-BoxTeam-Target-Gateway-Id": source.gatewayId, "X-BoxTeam-Workspace-Id": source.workspaceId },
+        "X-Backyard-Target-Gateway-Id": source.gatewayId, "X-Backyard-Workspace-Id": source.workspaceId },
       data: { operation_id: revokedOperation, preview_operation_id: confirmedPreview.data.operation_id,
         expected_session_node_revision: rootSelection.session_node_revision,
         expected_thread_catalog_revision: rootSelection.thread_catalog_revision },
@@ -879,7 +879,7 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
       [request.mode, request.creation_kind, request.source_view_id, request.source_view_revision]);
     assert.equal(fork.session.session_id, source.sessionId);
     assert.notEqual(fork.thread_id, source.threadId);
-    const targetComposer = page.locator(`section.boxteam-thread[data-session-id="${source.sessionId}"][data-thread-id="${fork.thread_id}"]`)
+    const targetComposer = page.locator(`section.backyard-thread[data-session-id="${source.sessionId}"][data-thread-id="${fork.thread_id}"]`)
       .locator(webSelectors.composer);
     await expect(targetComposer).toBeEditable();
     facts.forkTiming.createToComposerMs = performance.now() - forkConfirmedAt;
@@ -913,8 +913,8 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
   // 离开真实页面关闭 SSE；首次正常关闭之前强杀，不让 shutdown 帮产品落盘。
   await page.goto("about:blank");
   // 原生强杀只作用于本次 Gateway 的测试 Backend；不调用 shutdown 帮产品保存恢复状态。
-  const gatewayIdentity = JSON.parse(requiredEnvironment("BOXTEAM_PREFIX_GATEWAY"));
-  const killed = await promisify(execFile)(requiredEnvironment("BOXTEAM_PREFIX_PYTHON"), [
+  const gatewayIdentity = JSON.parse(requiredEnvironment("BACKYARD_PREFIX_GATEWAY"));
+  const killed = await promisify(execFile)(requiredEnvironment("BACKYARD_PREFIX_PYTHON"), [
     "-m", "tests.integration.clients.web.itemized_context.fork_backend_crash",
     String(beforeCrash.process_id), String(gatewayIdentity.pid), String(gatewayIdentity.created_at),
   ], { timeout: 10_000, maxBuffer: 64 * 1024 });
@@ -1060,7 +1060,7 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
     assert.notEqual(payload.data.session.session_id, source.sessionId);
     assert.notEqual(payload.data.thread_id, source.threadId);
     const sessionOwner = { ...source, sessionId: payload.data.session.session_id, threadId: payload.data.thread_id };
-    const sessionThread = page.locator(`section.boxteam-thread[data-session-id="${sessionOwner.sessionId}"][data-thread-id="${sessionOwner.threadId}"]`);
+    const sessionThread = page.locator(`section.backyard-thread[data-session-id="${sessionOwner.sessionId}"][data-thread-id="${sessionOwner.threadId}"]`);
     await expect(sessionThread.locator(webSelectors.composer)).toBeEditable();
     const sessionHistory = await history(sessionOwner);
     assert.deepEqual(sessionHistory.items.map(turn => turn.turn_id), facts.sourceTurnIds);
@@ -1116,10 +1116,10 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
       assert.equal(new URL(preflight.url()).searchParams.get("upper_bound_item_id"), finalPart.source.item_id);
       assert.equal(point.data.anchor_item_id, finalPart.source.item_id);
       assert.equal(receipt.data.anchor_item_id, point.data.anchor_item_id);
-      const target = `section.boxteam-thread[data-session-id="${source.sessionId}"][data-thread-id="${receipt.data.thread_id}"]`;
+      const target = `section.backyard-thread[data-session-id="${source.sessionId}"][data-thread-id="${receipt.data.thread_id}"]`;
       // 用浏览器帧采样可输入状态，避免把自动重试断言的轮询间隔计入产品耗时。
       const timing = await waitForForkOperation(page.waitForFunction(({ target, composer, activation }) => {
-        const editor = document.querySelector(target)?.querySelector(".boxteam-react-surface")
+        const editor = document.querySelector(target)?.querySelector(".backyard-react-surface")
           ?.shadowRoot?.querySelector(composer);
         if (!(editor instanceof HTMLTextAreaElement) || editor.matches(":disabled") || editor.readOnly
           || !editor.getClientRects().length || getComputedStyle(editor).visibility !== "visible") return null;

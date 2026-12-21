@@ -9,8 +9,8 @@ import { finished } from "node:stream/promises";
 import { createLocker, Lock } from "@lickle/lock";
 import { captureRuntimeCommand } from "../runtime-command.mjs";
 
-export const SERVICE_LOG_PATH_ENV = "BOXTEAM_SERVICE_LOG_PATH";
-export const SERVICE_LOG_CAPTURED_ENV = "BOXTEAM_SERVICE_LOG_CAPTURED";
+export const SERVICE_LOG_PATH_ENV = "BACKYARD_SERVICE_LOG_PATH";
+export const SERVICE_LOG_CAPTURED_ENV = "BACKYARD_SERVICE_LOG_CAPTURED";
 const nativePlatform = process.platform;
 const fileLock = createLocker();
 
@@ -50,7 +50,7 @@ async function windowsLogHasOpenHandles(logPath, processRuntimeRoot) {
     $ErrorActionPreference = 'Stop'
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     try {
-      $stream = [IO.File]::Open($env:BOXTEAM_LOG_PROBE_PATH, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+      $stream = [IO.File]::Open($env:BACKYARD_LOG_PROBE_PATH, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
       $stream.Dispose()
       exit 0
     } catch {
@@ -63,7 +63,7 @@ async function windowsLogHasOpenHandles(logPath, processRuntimeRoot) {
   try {
     await captureRuntimeCommand(
       [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-      { processRuntimeRoot, env: { ...process.env, BOXTEAM_LOG_PROBE_PATH: path.toNamespacedPath(logPath) },
+      { processRuntimeRoot, env: { ...process.env, BACKYARD_LOG_PROBE_PATH: path.toNamespacedPath(logPath) },
         timeout: 20_000 },
     );
     return false;
@@ -112,10 +112,10 @@ function rotateServiceLog(logPath, contract) {
   renameSync(logPath, `${logPath}.1`);
 }
 
-export function resolveServiceLogPath(boxteamHome, environment, contract, role = "launcher") {
+export function resolveServiceLogPath(backyardHome, environment, contract, role = "launcher") {
   const configured = role === "launcher" ? environment[SERVICE_LOG_PATH_ENV]?.trim() : null;
   if (configured) return path.resolve(configured);
-  return contract.pathFor(contract.rootFor(boxteamHome), role);
+  return contract.pathFor(contract.rootFor(backyardHome), role);
 }
 
 /** 文件锁随实际 Unix 输出描述符保留；Windows 在同一临界区核对原生共享句柄。 */
@@ -227,7 +227,7 @@ export async function openServiceLogFile(logPath, contract, {
 }
 
 function capturedServiceLog(logPath, environment, stdout, stderr, contract) {
-  const sink = JSON.parse(environment.BOXTEAM_RUNTIME_LOG_SINK ?? "null");
+  const sink = JSON.parse(environment.BACKYARD_RUNTIME_LOG_SINK ?? "null");
   if (!sink || sink.path !== logPath || sink.role !== "launcher") throw new Error("外层日志捕获缺少冻结去向证明");
   if (!contract.sinkMatches(sink, [1, 2])) {
     throw new Error("外层日志捕获与实际输出描述符不匹配");
@@ -237,13 +237,13 @@ function capturedServiceLog(logPath, environment, stdout, stderr, contract) {
   return { path: logPath, sink, descriptors: [1, 2], stdout, stderr, close() {} };
 }
 
-export async function openServiceLog({ boxteamHome, contract, environment = process.env,
+export async function openServiceLog({ backyardHome, contract, environment = process.env,
   role = "launcher", stdout = process.stdout, stderr = process.stderr }) {
-  const logPath = resolveServiceLogPath(boxteamHome, environment, contract, role);
+  const logPath = resolveServiceLogPath(backyardHome, environment, contract, role);
   const captured = environment[SERVICE_LOG_CAPTURED_ENV] === "1";
   if (role === "launcher" && captured) return capturedServiceLog(logPath, environment, stdout, stderr, contract);
   const file = await openServiceLogFile(logPath, contract, { role,
-    processRuntimeRoot: environment.BOXTEAM_PROJECT_ROOT,
+    processRuntimeRoot: environment.BACKYARD_PROJECT_ROOT,
     source: role === "launcher" && environment[SERVICE_LOG_PATH_ENV]?.trim() ? SERVICE_LOG_PATH_ENV : "default" });
   // 两路输出共用一个有背压的队列，防止轮转期间交错写入或无界缓存。
   const writer = new Writable({

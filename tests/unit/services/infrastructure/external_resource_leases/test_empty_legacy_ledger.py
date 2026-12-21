@@ -13,7 +13,7 @@ from app.services.infrastructure.external_resource_leases.database import (
 @pytest.fixture
 def legacy_ledger(tmp_path: Path) -> tuple[Path, Path]:
     workspace = tmp_path / "workspace"
-    source = workspace / ".boxteam/resources.json"
+    source = workspace / ".bkyd/resources.json"
     source.parent.mkdir(parents=True)
     return workspace, source
 
@@ -49,7 +49,7 @@ def test_live_workspace_writer_blocks_empty_retirement(legacy_ledger) -> None:
     workspace, source = legacy_ledger
     original = b'{"records":[],"leases":[]}'
     source.write_bytes(original)
-    ownership = SQLiteProcessOwnership(workspace / ".boxteam/state/workspace.sqlite")
+    ownership = SQLiteProcessOwnership(workspace / ".bkyd/state/workspace.sqlite")
     ownership.acquire()
     try:
         with pytest.raises(RuntimeError, match="已被另一个进程占用"):

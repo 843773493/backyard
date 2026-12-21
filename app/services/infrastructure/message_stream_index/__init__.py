@@ -19,7 +19,7 @@ from app.schemas.internal_v2.thread_notices import (
 )
 
 _MIGRATION_FILES: Annotated[
-    tuple[str, ...], "boxteam.version:message-stream-activity.sqlite", "boxteam.contract-files:migrations/*.sql",
+    tuple[str, ...], "backyard.version:message-stream-activity.sqlite", "backyard.contract-files:migrations/*.sql",
 ] = ("migrations/001_activity_index.sql", "migrations/v1_sqlite_to_v2_sqlite.sql")
 _MIGRATIONS = tuple(load_sql(__package__, file) for file in _MIGRATION_FILES)
 ACTIVITY_INDEX_SCHEMA_VERSION = len(_MIGRATIONS)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends
 
 from app.api.deps import get_artifact_service, verify_local_token

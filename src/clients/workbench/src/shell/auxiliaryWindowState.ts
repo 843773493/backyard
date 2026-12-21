@@ -9,10 +9,10 @@ export interface AuxiliaryWindowIdentity {
 
 export interface AuxiliaryWindowState extends IAuxiliaryWindowOpenOptions {
   readonly state: IEditorPartUIState;
-  readonly boxteamIdentity?: AuxiliaryWindowIdentity;
+  readonly backyardIdentity?: AuxiliaryWindowIdentity;
 }
 
-const closedKey = 'boxteam.auxiliaryWindows.closed';
+const closedKey = 'backyard.auxiliaryWindows.closed';
 
 export function closedAuxiliaryWindows(storage: IStorageService): readonly AuxiliaryWindowState[] {
   return storage.getObject<AuxiliaryWindowState[]>(closedKey, StorageScope.WORKSPACE, []);
@@ -24,12 +24,12 @@ export function sameAuxiliaryWindow(left: AuxiliaryWindowIdentity | undefined, r
 
 export function rememberClosedAuxiliaryWindow(storage: IStorageService, state: AuxiliaryWindowState): void {
   // 只存原生编辑器快照；最多保留最近的 64 个命名窗口和一个临时窗口。
-  const previous = closedAuxiliaryWindows(storage).filter(item => !sameAuxiliaryWindow(item.boxteamIdentity, state.boxteamIdentity));
+  const previous = closedAuxiliaryWindows(storage).filter(item => !sameAuxiliaryWindow(item.backyardIdentity, state.backyardIdentity));
   storage.store(closedKey, [state, ...previous].slice(0, 65), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 }
 
 export function forgetClosedAuxiliaryWindow(storage: IStorageService, state: AuxiliaryWindowState): void {
   const previous = closedAuxiliaryWindows(storage);
-  storage.store(closedKey, previous.filter(item => !sameAuxiliaryWindow(item.boxteamIdentity, state.boxteamIdentity)),
+  storage.store(closedKey, previous.filter(item => !sameAuxiliaryWindow(item.backyardIdentity, state.backyardIdentity)),
     StorageScope.WORKSPACE, StorageTarget.MACHINE);
 }

@@ -28,7 +28,7 @@ export function createCodePreviewRenderer(instantiation: IInstantiationService):
     element.style.cssText = 'width:100%;height:100%;overflow:hidden';
     container.append(slot);
     root.host.append(element);
-    const resource = URI.from({ scheme: 'boxteam-preview', path: `/${generateUuid()}/${initial.path.split('/').at(-1)}` });
+    const resource = URI.from({ scheme: 'backyard-preview', path: `/${generateUuid()}/${initial.path.split('/').at(-1)}` });
     const model = models.createModel(initial.content, languages.isRegisteredLanguageId(initial.language)
       ? languages.createById(initial.language) : languages.createByFilepathOrFirstLine(resource, initial.content.split('\n', 1)[0]), resource);
     const options = (): IEditorOptions => ({ ...configuration.getValue<IEditorOptions>('editor'), readOnly: props.readOnly,

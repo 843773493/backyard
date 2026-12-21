@@ -11,8 +11,8 @@ export function searchRequest(request) {
   return { path, body, query: path === '/api/gateway/search' ? body.queries[0].query : new URL(request.url()).searchParams.get('query') ?? body?.query,
     owners: path === '/api/gateway/search' ? (body.scope.mode === 'resume' ? body.scope.scope.owners : body.scope.owners).map(owner => owner.workspace_id) : undefined,
     categories: body?.queries?.map(query => query.category),
-    route: request.headers()['x-boxteam-workspace-id'], issuedAt: Date.now() / 1000,
-    deadline: body?.deadline_at ?? request.headers()['x-boxteam-name-search-deadline'] ?? request.headers()['x-boxteam-resource-navigation-deadline'] };
+    route: request.headers()['x-backyard-workspace-id'], issuedAt: Date.now() / 1000,
+    deadline: body?.deadline_at ?? request.headers()['x-backyard-name-search-deadline'] ?? request.headers()['x-backyard-resource-navigation-deadline'] };
 }
 
 export async function searchReceipt(request) {

@@ -7,7 +7,7 @@ import subprocess
 import time
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.gateway.plugins.packages import PluginPackageStore
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -22,8 +22,8 @@ from tests.support.workspace_plugin_probe import (
 def test_workbench_workspace_team_scope_and_sync(
     request, monkeypatch, unused_tcp_port_factory, team_bundled_package, damaged_artifact,
 ):
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
     client, context, roots = request.getfixturevalue("workspace_plugin_case")
     names = ["Team A"] if damaged_artifact else ["Team A", "Team B"]
     targets = {}
@@ -43,9 +43,9 @@ def test_workbench_workspace_team_scope_and_sync(
     if damaged_artifact:
         listed = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["items"]
         current = next(item for item in listed if item["workspace_id"] == target["workspace_id"])
-        home = context.boxteam_home_for_node(request.node.nodeid)
+        home = context.backyard_home_for_node(request.node.nodeid)
         store = PluginPackageStore(home / "plugins/packages")
-        entrypoint = store.package_root("boxteam.team", team_bundled_package["package_version"]) / "entrypoint.py"
+        entrypoint = store.package_root("backyard.team", team_bundled_package["package_version"]) / "entrypoint.py"
         original = entrypoint.read_bytes()
         entrypoint.write_bytes(original + b"\n# fixture drift\n")
         try:
@@ -62,7 +62,7 @@ def test_workbench_workspace_team_scope_and_sync(
                     "gateway_id": target["gateway_id"],
                 }).raise_for_status().json()["data"]["plugins"]
                 if any(slot["binding"]["workspace_id"] == target["workspace_id"]
-                       and slot["binding"]["package_id"] == "boxteam.team"
+                       and slot["binding"]["package_id"] == "backyard.team"
                        and slot["state"] == "failed" for slot in slots):
                     break
                 time.sleep(0.1)
@@ -87,13 +87,13 @@ def test_workbench_workspace_team_scope_and_sync(
         "baseUrl": str(client.base_url), "artifacts": str(context.artifacts_dir), "names": names,
         "failedBackendGeneration": failed_generation,
         "cdpPort": unused_tcp_port_factory(), "sessionId": session_id, "threadId": thread_id,
-        "sessionUri": (f"boxteam://{target['gateway_id']}/workspace/{target['workspace_id']}"
+        "sessionUri": (f"backyard://{target['gateway_id']}/workspace/{target['workspace_id']}"
                        f"/resources/session/{session_id}/threads/{thread_id}"),
     }
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         result = subprocess.run(command, cwd=context.project_root, timeout=275, check=False, capture_output=True,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                 "BOXTEAM_TEAM_WORKBENCH_INPUT": json.dumps(payload)})
+                 "BACKYARD_TEAM_WORKBENCH_INPUT": json.dumps(payload)})
     (context.artifacts_dir / "browser.stdout.raw").write_bytes(result.stdout)
     (context.artifacts_dir / "browser.stderr.raw").write_bytes(result.stderr)
     (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": command, "exit_code": result.returncode}))

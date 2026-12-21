@@ -53,7 +53,7 @@ async def discovery_case(
     application.add_exception_handler(HTTPException, workspace_app.exception_handlers[HTTPException])
     application.dependency_overrides[get_configured_skill_sources] = lambda: owner
     async with httpx.AsyncClient(transport=httpx.ASGITransport(application), base_url="http://test", headers={
-        "X-Local-Token": "local-dev-token", "X-BoxTeam-Gateway-Id": "gateway_" + "a" * 32,
+        "X-Local-Token": "local-dev-token", "X-Backyard-Gateway-Id": "gateway_" + "a" * 32,
         "X-Request-ID": "skill-source-discovery",
     }) as client:
         case = DiscoveryCase(owner, client)

@@ -5,7 +5,7 @@ import type { GatewayDiagnosticLog } from './types/backend';
 import type { GatewayMaintenancePauseResult, GatewayMaintenanceStatus, GatewayMaintenanceUnit } from './types/maintenance';
 import { validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO, validateGatewayWorkspaceListDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
-import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, UpdateReverseGatewayAccessRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
+import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, UpdateReverseGatewayAccessRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/backyard/gateway/v2/public";
 import type {
   AddManagedGatewayWorkspaceRequest,
   AddRemoteGatewayConnectionRequest,
@@ -171,7 +171,7 @@ export function watchGatewayInstanceResources(
     ? `?${new URLSearchParams({ gateway_connection_id: target.gateway_connection_id })}` : "";
   return consumeRealtimeSubscription(port, () => ({
     path: `/api/gateway/diagnostics/resources/stream${query}`,
-    headers: { "X-BoxTeam-Target-Gateway-Id": target.gateway_id },
+    headers: { "X-Backyard-Target-Gateway-Id": target.gateway_id },
   }), { signal, onDisconnected, events: {
     snapshot: defineRealtimeEvent(data => {
       if (!validateGatewayInstanceResourcesDTO(data)) throw new Error(t("gateway.instanceResources.invalidSnapshot"));
@@ -185,7 +185,7 @@ function logRequest(target: GatewayLogTarget): { path: string; headers: Record<s
   if (target.gateway_connection_id) params.set('gateway_connection_id', target.gateway_connection_id);
   if (target.workspace_id) params.set('workspace_id', target.workspace_id);
   if (target.log_id) params.set('log_id', target.log_id);
-  return { path: `/api/gateway/diagnostics/logs?${params}`, headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id } };
+  return { path: `/api/gateway/diagnostics/logs?${params}`, headers: { 'X-Backyard-Target-Gateway-Id': target.gateway_id } };
 }
 
 export async function listGatewayDiagnosticLogs(port: number, target: GatewayLogTarget, signal: AbortSignal): Promise<GatewayDiagnosticLog[]> {
@@ -222,7 +222,7 @@ export async function readGatewayDiagnosticLogHistory(
   if (target.gateway_connection_id) params.set('gateway_connection_id', target.gateway_connection_id);
   return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogWindowDTO>>(
     port, `/api/gateway/diagnostics/logs/history${params.size ? `?${params}` : ''}`,
-    { method: 'POST', body: JSON.stringify(body), headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id }, signal },
+    { method: 'POST', body: JSON.stringify(body), headers: { 'X-Backyard-Target-Gateway-Id': target.gateway_id }, signal },
   ));
 }
 
@@ -250,8 +250,8 @@ export async function getGatewayDiagnostics(
     await requestJson<APIResponse<GatewayDiagnostics>>(
       port,
       `/api/gateway/diagnostics${query ? `?${query}` : ""}`,
-      { headers: target ? { "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-          ...(target.workspace_id ? { "X-BoxTeam-Workspace-Id": target.workspace_id } : {}) } : {},
+      { headers: target ? { "X-Backyard-Target-Gateway-Id": target.gateway_id,
+          ...(target.workspace_id ? { "X-Backyard-Workspace-Id": target.workspace_id } : {}) } : {},
         timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS, signal: options.signal },
     ),
   );
@@ -285,8 +285,8 @@ async function postMaintenanceAction<Result>(
       method: "POST",
       body: JSON.stringify(body),
       headers: target ? {
-        "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-        ...(target.workspace_id ? { "X-BoxTeam-Workspace-Id": target.workspace_id } : {}),
+        "X-Backyard-Target-Gateway-Id": target.gateway_id,
+        ...(target.workspace_id ? { "X-Backyard-Workspace-Id": target.workspace_id } : {}),
       } : {},
       timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
       signal: options.signal,
@@ -305,8 +305,8 @@ export async function getGatewayMaintenanceStatus(
       "/api/gateway/maintenance/status",
       {
         headers: target ? {
-          "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-          ...(target.workspace_id ? { "X-BoxTeam-Workspace-Id": target.workspace_id } : {}),
+          "X-Backyard-Target-Gateway-Id": target.gateway_id,
+          ...(target.workspace_id ? { "X-Backyard-Workspace-Id": target.workspace_id } : {}),
         } : {},
         timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
         signal: options.signal,
@@ -323,7 +323,7 @@ export async function queryGatewayDiagnosticLogs(
   const suffix = query.size ? `?${query}` : "";
   return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogQueryResultDTO>>(
     port, `/api/gateway/diagnostics/query${suffix}`, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-BoxTeam-Target-Gateway-Id": target.gateway_id },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Backyard-Target-Gateway-Id": target.gateway_id },
       body: JSON.stringify(request), signal,
     },
   ));

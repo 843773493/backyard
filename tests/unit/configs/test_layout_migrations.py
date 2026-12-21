@@ -38,7 +38,7 @@ def _gateway_and_workspace_schema_paths() -> tuple[Path, Path]:
 
 
 def test_migrate_legacy_user_configuration_splits_domains(tmp_path: Path) -> None:
-    legacy_path = tmp_path / "boxteam.jsonc"
+    legacy_path = tmp_path / "backyard.jsonc"
     legacy_path.write_text(json.dumps(_legacy_user_config_payload()), encoding="utf-8")
     gateway_schema_path, workspace_schema_path = _gateway_and_workspace_schema_paths()
 
@@ -63,7 +63,7 @@ def test_user_layout_migration_recovers_after_one_target_commit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    legacy_path = tmp_path / "boxteam.jsonc"
+    legacy_path = tmp_path / "backyard.jsonc"
     legacy_path.write_text(json.dumps(_legacy_user_config_payload()), encoding="utf-8")
     gateway_schema_path, workspace_schema_path = _gateway_and_workspace_schema_paths()
     writes = 0
@@ -98,7 +98,7 @@ def test_user_layout_migration_recovers_after_one_target_commit(
 
 
 def test_user_layout_migration_rejects_conflicting_new_target(tmp_path: Path) -> None:
-    (tmp_path / "boxteam.jsonc").write_text(
+    (tmp_path / "backyard.jsonc").write_text(
         json.dumps(_legacy_user_config_payload()), encoding="utf-8"
     )
     (tmp_path / "gateway.jsonc").write_text('{"user": "owned"}\n')
@@ -113,7 +113,7 @@ def test_user_layout_migration_rejects_conflicting_new_target(tmp_path: Path) ->
 
 
 def test_workspace_layout_migration_rejects_gateway_field(tmp_path: Path) -> None:
-    legacy_path = tmp_path / ".boxteam" / "boxteam.jsonc"
+    legacy_path = tmp_path / ".bkyd" / "backyard.jsonc"
     legacy_path.parent.mkdir()
     legacy_path.write_text(
         json.dumps({"config_version": 4, "gateway": {"workspaces": []}}),
@@ -132,11 +132,11 @@ def test_workspace_layout_migration_rejects_gateway_field(tmp_path: Path) -> Non
 def test_layout_checks_all_conflicts_before_writing_backup_or_journal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preview: bool, fault: str,
 ) -> None:
-    legacy_path = tmp_path / "boxteam.jsonc"
+    legacy_path = tmp_path / "backyard.jsonc"
     legacy_path.write_text(json.dumps(_legacy_user_config_payload()), encoding="utf-8")
     gateway_schema, workspace_schema = _gateway_and_workspace_schema_paths()
     if fault == "backup":
-        legacy_path.with_name("boxteam.jsonc.migrated.bak").write_bytes(b"different original")
+        legacy_path.with_name("backyard.jsonc.migrated.bak").write_bytes(b"different original")
         reason = "备份已存在不同内容"
     else:
         def interrupt(path: Path, content: bytes, mode: int) -> None:

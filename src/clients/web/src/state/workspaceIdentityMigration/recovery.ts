@@ -20,7 +20,7 @@ async function recoverViews(materials: readonly WorkspaceIdentityRecovery[]): Pr
   const database = await openBrowserViewDatabase();
   return new Promise((resolve, reject) => {
     const transaction = database.transaction("views", "readwrite");
-    let batch: RecoveryBatch = { storage: "boxteam-browser-views", changed: 0, issues: [] };
+    let batch: RecoveryBatch = { storage: "backyard-browser-views", changed: 0, issues: [] };
     let failure: Error | undefined;
     transformIdentityStores(transaction, ["views"], entries => {
       const stored = entries.get("views")!;
@@ -83,7 +83,7 @@ function validateSequences(records: Rewrite[], sequences: Rewrite[], partition: 
 }
 
 async function recoverQueue(materials: readonly WorkspaceIdentityRecovery[], kind: "files" | "catalog"): Promise<RecoveryBatch> {
-  const batch: RecoveryBatch = { storage: kind === "files" ? "boxteam-workspace-file-intents" : "boxteam-session-catalog-outbox", changed: 0, issues: [] };
+  const batch: RecoveryBatch = { storage: kind === "files" ? "backyard-workspace-file-intents" : "backyard-session-catalog-outbox", changed: 0, issues: [] };
   let failure: Error | undefined;
   const recordsName = kind === "files" ? "intents" : "operations", sequencesName = kind === "files" ? "sequences" : "partition-sequences";
   const upgrade: IdentityUpgrade = transaction => transformIdentityStores(transaction, [recordsName, sequencesName], entries => {
@@ -127,7 +127,7 @@ export async function recoverWorkspaceIdentity(value: unknown): Promise<Workspac
   const materials = parseWorkspaceIdentityRecoveries(value);
   const report: WorkspaceIdentityRecoveryReport = { migrations: materials.map(({ migration_id, registry_gateway_id }) => ({ migration_id, registry_gateway_id })), batches: [] };
   try { report.batches.push(await recoverViews(materials)); }
-  catch (error) { report.batches.push({ storage: "boxteam-browser-views", changed: 0, issues: [{ key: "views", message: error instanceof Error ? error.message : String(error) }] }); }
+  catch (error) { report.batches.push({ storage: "backyard-browser-views", changed: 0, issues: [{ key: "views", message: error instanceof Error ? error.message : String(error) }] }); }
   report.batches.push(await recoverQueue(materials, "files"));
   report.batches.push(await recoverQueue(materials, "catalog"));
   return report;

@@ -50,7 +50,7 @@ beforeAll(async () => {
     const state = current, requestId = 'file-dialog-' + (state.requests.length + 1);
     const body = request.method === 'POST' ? await request.json() : undefined;
     const item = { path, query: Object.fromEntries(url.searchParams), method: request.method, body, requestId,
-      workspaceId: request.headers.get('X-BoxTeam-Workspace-Id'), gatewayId: request.headers.get('X-BoxTeam-Target-Gateway-Id') };
+      workspaceId: request.headers.get('X-Backyard-Workspace-Id'), gatewayId: request.headers.get('X-Backyard-Target-Gateway-Id') };
     state.requests.push(item);
     if (path === '/api/gateway/auth/local-credential') return envelope({ token: 'test-local-credential' }, requestId);
     const fail = status => Response.json({ detail: { code: 'directory-read-failed', message: '原目录读取失败：' + requestId } },
@@ -113,7 +113,7 @@ async function inBrowser(name, body, policy = {}) {
       globalThis._VSCODE_FILE_ROOT = location.origin + '/';
       const m = await import('/fixture.mjs'), lifetime = new m.DisposableStore();
       const target = { gatewayId: 'gateway-a', workspaceId: 'workspace-a1' };
-      const root = m.workspaceFileUri(target, 'boxteam://workspace/workspace-a1/resources/files/root', 'boxteam://workspace/workspace-a1/resources/files/root');
+      const root = m.workspaceFileUri(target, 'backyard://workspace/workspace-a1/resources/files/root', 'backyard://workspace/workspace-a1/resources/files/root');
       const folders = [{ uri: root, name: 'A1', index: 0 }];
       m.workspaceContext.publish({ gatewayId: target.gatewayId, workspaces: [], activeId: 'active-a1', settings: null, loading: false, error: null });
       const prompts = [], filePicks = [], contextValues = new Map(), storageChanged = lifetime.add(new m.Emitter());
@@ -143,7 +143,7 @@ async function inBrowser(name, body, policy = {}) {
           { getWorkspace: () => ({ folders }) }, { info: message => prompts.push({ severity: 1, message, choices: [] }) },
           { preferredHome: async () => folders[0].uri }, { getModel: () => null }, { guessLanguageIdByFilepathOrFirstLine: () => null },
           {}, { getEnvironment: async () => null },
-          { defaultUriScheme: 'boxteam-file', getOperatingSystem: async () => m.OperatingSystem.Linux, getPath: async () => ({ sep: '/' }), userHome: async () => folders[0].uri },
+          { defaultUriScheme: 'backyard-file', getOperatingSystem: async () => m.OperatingSystem.Linux, getPath: async () => ({ sep: '/' }), userHome: async () => folders[0].uri },
           { lookupKeybinding: () => undefined }, { createKey: (key, value) => { contextValues.set(key, value); return { set: value => contextValues.set(key, value) }; } },
           { isScreenReaderOptimized: () => false }, { getBoolean: () => hiddenFiles, onDidChangeValue: () => storageChanged.event,
             store: (_key, value) => { hiddenFiles = value; storageChanged.fire(); } });
@@ -155,7 +155,7 @@ async function inBrowser(name, body, policy = {}) {
       const p = { m, filePicks, files, root, completed: false,
         openDialog(options = {}) {
           p.completed = false; p.error = undefined; p.selection = undefined;
-          const original = originalDialog({ defaultUri: root, availableFileSystems: ['boxteam-file'], canSelectFiles: true, ...options });
+          const original = originalDialog({ defaultUri: root, availableFileSystems: ['backyard-file'], canSelectFiles: true, ...options });
           p.activeDialog = original.dialog;
           p.outcome = original.result.then(value => { p.selection = Array.isArray(value) ? value.map(uri => uri.toString()) : value?.toString(); p.error = null; },
             error => { p.error = { name: error.name, message: error.message, status: error.status, requestId: error.requestId,
@@ -259,7 +259,7 @@ test('folder-only祖先检查的原权限拒绝不能误报不存在', async () 
       catch (error) { return { message: error.message, status: error.cause?.status, requestId: error.cause?.requestId }; }
     });
     expect(result).toMatchObject({ message: expect.stringContaining('原目录读取失败：'), status: 403, requestId: state.requests.at(-1).requestId });
-    expect(state.requests.at(-1).body.uri).toBe('boxteam://workspace/workspace-a1/resources/files/root');
+    expect(state.requests.at(-1).body.uri).toBe('backyard://workspace/workspace-a1/resources/files/root');
 
     await page.evaluate(() => globalThis.fileDialog.filePicks.at(-1).hide()); await pickerCompleted(page);
   }));
@@ -283,10 +283,10 @@ test('原dialog目录尾分隔符只留在输入框，真实HTTP stat与list均�
     expect(current.value).toEndWith('/packages/'); expect(current.currentFolder).toEndWith('/packages/');
     expect(current).toMatchObject({ busy: false, visible: true, disposed: false });
     expect(listRequests(state).map(item => item.query.path)).toEqual([
-      'boxteam://workspace/workspace-a1/resources/files/root', 'boxteam://workspace/workspace-a1/resources/files/root/packages',
+      'backyard://workspace/workspace-a1/resources/files/root', 'backyard://workspace/workspace-a1/resources/files/root/packages',
     ]);
     expect(state.requests.filter(item => item.path.endsWith('/resources/navigation') && item.body.uri.endsWith('/packages')).map(item => item.body.uri))
-      .toEqual(['boxteam://workspace/workspace-a1/resources/files/root/packages', 'boxteam://workspace/workspace-a1/resources/files/root/packages']);
+      .toEqual(['backyard://workspace/workspace-a1/resources/files/root/packages', 'backyard://workspace/workspace-a1/resources/files/root/packages']);
     await page.evaluate(() => globalThis.fileDialog.filePicks.at(-1).hide()); await pickerCompleted(page);
     expect((await page.evaluate(() => globalThis.fileDialog.result())).error).toBeNull();
   }));

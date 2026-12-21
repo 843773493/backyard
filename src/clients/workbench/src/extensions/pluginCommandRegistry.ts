@@ -9,13 +9,13 @@ import { CommandsRegistry } from '../../upstream/src/vs/platform/commands/common
 import { ContextKeyExpr, Parser, type ContextKeyExpression, type IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { KeybindingsRegistry } from '../../upstream/src/vs/platform/keybinding/common/keybindingsRegistry.js';
-import type { PluginCommandPublication, PluginCommandRegistration, PluginContributionTarget, PluginCommandSnapshotDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/plugin_commands.js';
-import type { PluginCommandContribution } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginCommandPublication, PluginCommandRegistration, PluginContributionTarget, PluginCommandSnapshotDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/plugin_commands.js';
+import type { PluginCommandContribution } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { t } from '../../../shared/core/i18n/index.js';
 
-export const pluginGatewayContextKey = 'boxteam.pluginGateway';
-export const pluginWorkspaceContextKey = 'boxteam.pluginWorkspace';
-export const pluginRouteContextKey = 'boxteam.pluginGatewayConnection';
+export const pluginGatewayContextKey = 'backyard.pluginGateway';
+export const pluginWorkspaceContextKey = 'backyard.pluginWorkspace';
+export const pluginRouteContextKey = 'backyard.pluginGatewayConnection';
 /** 首批公布的上下文和菜单；不因为上游支持更多位置而隐式开放。 */
 export const pluginCommandContextKeys = new Set([
   pluginGatewayContextKey, pluginWorkspaceContextKey, 'editorTextFocus', 'editorHasSelection',
@@ -47,10 +47,10 @@ export function pluginCommandPaletteActions(menus: IMenuService, live: IContextK
   return [...native, ...plugins];
 }
 
-export function isPluginCommandId(id: string): boolean { return id.startsWith('boxteam.plugin:'); }
+export function isPluginCommandId(id: string): boolean { return id.startsWith('backyard.plugin:'); }
 
 export function pluginCommandId(packageId: string, pluginId: string, commandId: string): string {
-  return 'boxteam.plugin:' + [packageId, pluginId, commandId].map(encodeURIComponent).join('/');
+  return 'backyard.plugin:' + [packageId, pluginId, commandId].map(encodeURIComponent).join('/');
 }
 
 export function pluginTargetKey(target: PluginContributionTarget): string {

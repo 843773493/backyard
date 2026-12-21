@@ -40,7 +40,7 @@ def test_installed_scene_assets_use_declared_theme_and_version(
     with ExitStack() as cleanup:
         gateway = start_gateway_process(workspace_root=Path(integration_workspace_root_path),
             default_backend_url=None, port=integration_ports_for_file(Path(request.node.path)).port(0),
-            boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir)
+            backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir)
         cleanup.callback(close_gateway_process, gateway)
         origin = f"http://127.0.0.1:{gateway.port}"
         client = cleanup.enter_context(httpx.Client(base_url=origin, headers=LOCAL_TOKEN_HEADERS))
@@ -51,7 +51,7 @@ def test_installed_scene_assets_use_declared_theme_and_version(
         background = inventory.raise_for_status().json()["data"]["packages"][0]["manifest"]["plugins"][0]["contributes"]["themes"][0]["background"]
         assert background["scene"] == {"path": "wallpaper"}
 
-        base = f"/api/gateway/theme-packages/{gateway_id}/boxteam.test-scene/{version}/scene/wallpaper/scene"
+        base = f"/api/gateway/theme-packages/{gateway_id}/backyard.test-scene/{version}/scene/wallpaper/scene"
         for filename, content in scene_asset_bytes.items():
             url = f"{base}/{filename}"
             delivered = client.get(url).raise_for_status()

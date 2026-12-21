@@ -6,7 +6,7 @@ import io
 import logging
 
 import pytest
-from boxteam_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.logging import configure_application_logging
 
 from tests.support.runtime_logging import isolated_root_logger as isolated_root_logger
 
@@ -15,8 +15,8 @@ from tests.support.runtime_logging import isolated_root_logger as isolated_root_
 async def test_internal_http_control_requires_private_token_and_loopback(
     isolated_root_logger: logging.Logger, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from boxteam_plugin_sdk.http import verify_runtime_control_token
-    from boxteam_plugin_sdk.logging import runtime_logging_router
+    from backyard_plugin_sdk.http import verify_runtime_control_token
+    from backyard_plugin_sdk.logging import runtime_logging_router
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -26,7 +26,7 @@ async def test_internal_http_control_requires_private_token_and_loopback(
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.include_router(runtime_logging_router(prefix="/control", verify_token=verify_runtime_control_token))
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", "private-gateway-token")
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", "private-gateway-token")
     transport = ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with AsyncClient(transport=transport, base_url="http://localhost") as client:
         for token in (None, "local-dev-token", "wrong-token"):
@@ -51,7 +51,7 @@ async def test_internal_http_control_requires_private_token_and_loopback(
         assert applied.headers["X-Request-ID"] == applied.json()["request_id"]
         conflict = await client.post("/control", headers=headers, json=payload | {"runtime_instance_id": "old"})
         assert conflict.status_code == 409
-        monkeypatch.delenv("BOXTEAM_RUNTIME_CONTROL_TOKEN")
+        monkeypatch.delenv("BACKYARD_RUNTIME_CONTROL_TOKEN")
         assert (await client.get("/control", headers=headers)).status_code == 503
     async with AsyncClient(transport=ASGITransport(app=app, client=("192.0.2.1", 1234)), base_url="http://localhost") as client:
         assert (await client.get("/control")).status_code == 403

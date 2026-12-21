@@ -221,8 +221,8 @@ def create_exec_command_tool(
             resolved_yield_time_ms = effective_yield_time_ms(yield_time_ms)
             started_at = monotonic()
             run_id = create_uuid_hex()
-            start_marker = f"__BOXTEAM_CMD_START_{run_id}__"
-            done_marker = f"__BOXTEAM_CMD_DONE_{run_id}__"
+            start_marker = f"__BACKYARD_CMD_START_{run_id}__"
+            done_marker = f"__BACKYARD_CMD_DONE_{run_id}__"
             command_input = None
             if independent is None:
                 command_input = _build_terminal_input(
@@ -238,8 +238,8 @@ def create_exec_command_tool(
                     command_input = (
                         f"printf '\\n{start_marker}\\n'; "
                         f"{command_input}; "
-                        f"__boxteam_rc=$?; "
-                        f"printf '\\n{done_marker}:%s\\n' \"$__boxteam_rc\"\r"
+                        f"__backyard_rc=$?; "
+                        f"printf '\\n{done_marker}:%s\\n' \"$__backyard_rc\"\r"
                     )
             try:
                 terminal = await terminal_client.create_terminal(

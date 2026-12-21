@@ -71,7 +71,7 @@ async def schema4_case(tmp_path: Path, session_bundle_factory) -> Schema4Case:
         workspace_id = store.workspace_id
         database = store._catalog.database_path
     # 字节和关联来自正式上传；固定旧 DDL 只构造存量格式，不另实现旧 owner。
-    remove_directory(tmp_path / ".boxteam/attachments/.versions")
+    remove_directory(tmp_path / ".bkyd/attachments/.versions")
     target = database.with_suffix(".schema4.sqlite")
     with closing(sqlite3.connect(target)) as connection:
         connection.executescript((Path.cwd() / "tests/unit/services/infrastructure/attachment_blob_catalog/schema4.sql").read_text())
@@ -92,7 +92,7 @@ async def schema4_case(tmp_path: Path, session_bundle_factory) -> Schema4Case:
 def upgraded_store(schema4_case: Schema4Case):
     case = schema4_case
     with closing(AttachmentBlobStore(case.root,
-        leases=ExternalResourceLeaseLedger(state_path=case.root / ".boxteam/resources.sqlite"))) as store:
+        leases=ExternalResourceLeaseLedger(state_path=case.root / ".bkyd/resources.sqlite"))) as store:
         yield store
 
 
@@ -303,4 +303,4 @@ async def test_unknown_schema4_shape_is_rejected_without_changing_original(
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
         assert connection.execute("SELECT schema_version FROM attachment_directory_metadata").fetchone()[0] == 4
     assert (case.directory / "original/content").read_bytes() == BODY
-    assert not (case.root / ".boxteam/attachments/.versions").exists()
+    assert not (case.root / ".bkyd/attachments/.versions").exists()

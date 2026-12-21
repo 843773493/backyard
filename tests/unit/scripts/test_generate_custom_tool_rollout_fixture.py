@@ -35,7 +35,7 @@ def test_generated_compaction_survives_later_checkpoints_and_cold_read(
     fixture_workspace: TestRunContext, checkpoint_each_turn: bool,
 ) -> None:
     context = fixture_workspace
-    sessions = context.workspace_root / ".boxteam/sessions"
+    sessions = context.workspace_root / ".bkyd/sessions"
     session_id = generator.COMPACTION_SESSION_ID
     generator._create_session(
         sessions_dir=sessions, artifacts_dir=context.artifacts_dir,

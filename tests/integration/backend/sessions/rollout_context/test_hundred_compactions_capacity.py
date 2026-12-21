@@ -91,12 +91,12 @@ async def test_hundred_compactions_single_thread(
         httpx.AsyncClient(base_url=f"http://127.0.0.1:{target.gateway_port}", timeout=110,
                           headers={**LOCAL_TOKEN_HEADERS, "X-Workspace-ID": target.mount.workspace_id}) as client,
         httpx.AsyncClient(base_url=f"http://127.0.0.1:{target.backend_port}", timeout=110,
-                          headers={"X-BoxTeam-Workspace-Id": target.mount.workspace_id}) as observer,
+                          headers={"X-Backyard-Workspace-Id": target.mount.workspace_id}) as observer,
     ):
         session = await create_session(client, "单 Thread 连续摘要容量")
         root = f"/api/v1/sessions/{session}"
         thread = (await client.get(f"{root}/main-thread")).raise_for_status().json()["data"]["thread_id"]
-        resolver = get_session_path_resolver(target.workspace / ".boxteam/sessions")
+        resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
         index = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
 
         for cycle in range(1, _CYCLES + 1):

@@ -1,4 +1,4 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import { describe, expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:http";

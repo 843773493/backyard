@@ -140,7 +140,7 @@ class ResourceRecordStore:
                  on_changed: Callable[[frozenset[str]], None] | None = None) -> None:
         self.kind = kind
         self.workspace_id = validate_workspace_id(workspace_id)
-        self.path = workspace_root / ".boxteam" / f"{kind}-resources.json"
+        self.path = workspace_root / ".bkyd" / f"{kind}-resources.json"
         self._records: dict[str, OwnedResourceRecord] = {}
         self._write_lock = asyncio.Lock()
         self._on_changed = on_changed

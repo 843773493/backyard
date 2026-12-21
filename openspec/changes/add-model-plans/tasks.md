@@ -1,6 +1,6 @@
 ## 1. 固定合同与完整调用方
 
-- [x] 1.1 复核本变更 design 的实际入口，检索 Agent primary／fallbacks、preferred_model、current_model、AgentDTO.models、model_by_agent、ExecutionQueueInput.model、boxteam_session_model、单模型 recipe 和直接生成调用；追到持续任务、生成会话、fork、委派种子、压缩工具与自动准备。区分业务方案选择与必须保留的真实 ModelReference，按纵向链路迁齐。
+- [x] 1.1 复核本变更 design 的实际入口，检索 Agent primary／fallbacks、preferred_model、current_model、AgentDTO.models、model_by_agent、ExecutionQueueInput.model、backyard_session_model、单模型 recipe 和直接生成调用；追到持续任务、生成会话、fork、委派种子、压缩工具与自动准备。区分业务方案选择与必须保留的真实 ModelReference，按纵向链路迁齐。
 - [x] 1.2 核对最新发布基线、Workspace 配置 v4、SessionDefaults v2、catalog／创建 intent 及派生／压缩冻结格式的 owner 和当前版本；只登记真实改变的格式，不按并发任务旧编号抢占版本，不转换真实 dev／用户数据。
 
 ## 2. 配置方案与唯一解析入口

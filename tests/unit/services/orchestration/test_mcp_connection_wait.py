@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.mcp_connection_wait import McpWaitCheckpoint, McpWaitPayload
 from app.agents.policy.tool_capability import ToolPolicyResolver

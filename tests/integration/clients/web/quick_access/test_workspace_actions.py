@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -34,7 +34,7 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_WORKSPACE_ACTIONS_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_WORKSPACE_ACTIONS_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as main:
@@ -42,7 +42,7 @@ def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "assets": str(assets), "main_sha256": fingerprint, "prepared": bool(prepared),
     }) + "\n", encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def test_workspace_discovery_scope_and_explicit_runtime_actions(
@@ -57,15 +57,15 @@ async def test_workspace_discovery_scope_and_explicit_runtime_actions(
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
         fresh_identity=True,
     )
-    install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
+    install_test_workspace_config(workspace_root=other, config_path=workspace / ".bkyd/workspace.jsonc",
                                   schema_path=context.project_root / "configs/workspace_schema.jsonc")
     result_path = context.artifacts_dir / "workspace-actions.json"
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
                "node", "tests/integration/clients/web/quick_access/workspace_actions.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_ACTION_OTHER_WORKSPACE": str(other),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_ACTION_OTHER_WORKSPACE": str(other),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=135, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
@@ -96,8 +96,8 @@ async def test_conditional_quick_access_modes_use_their_actual_services(
                "node", "tests/integration/clients/web/quick_access/conditional_providers.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=135, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
     (context.artifacts_dir / "browser.stderr.raw").write_text(completed.stderr, encoding="utf-8")

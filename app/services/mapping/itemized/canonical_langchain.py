@@ -128,7 +128,7 @@ def project_reasoning_carrier(item: CanonicalItemRecord) -> dict[str, object] | 
     if item.payload_kind == "extension":
         payload = item.payload
         if (
-            payload.get("extension_schema") != "boxteam.checkpoint.reasoning-carrier"
+            payload.get("extension_schema") != "backyard.checkpoint.reasoning-carrier"
             or payload.get("extension_version") != "1"
             or payload.get("encoding") != "json"
             or payload.get("schema_version") != "1"
@@ -205,7 +205,7 @@ def project_tool_result(item: CanonicalItemRecord) -> ToolMessage:
 def _internal_prompt_projection_metadata(item: CanonicalItemRecord) -> dict[str, object]:
     """只恢复已保存的结构标记，不按正文或当前 schema 补造历史身份。"""
     metadata: dict[str, object] = {"internal": True}
-    annotation = item.extensions.get("boxteam.checkpoint.annotations")
+    annotation = item.extensions.get("backyard.checkpoint.annotations")
     if annotation is not None:
         if annotation["extension_version"] != "1":
             raise ValueError(f"不支持的内部消息 annotation version: {annotation['extension_version']}")

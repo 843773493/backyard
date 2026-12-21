@@ -119,7 +119,7 @@ async def test_large_definition_is_read_through_file_tool_before_real_invocation
             ]
             assert secure.exchanges == 0
             assert all(record["tools"] == records[0]["tools"] for record in records)
-            resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+            resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
             with RolloutCheckpointSaver(resolver.sessions_root) as saver:
                 assemblies = read_retained_request_snapshots(saver._storage, session, thread)
                 assert len(assemblies) == len(records) == 5
@@ -165,7 +165,7 @@ async def test_initially_disabled_tool_is_known_but_never_reaches_server(
         assert all("input_schema" not in item and "description" not in item for item in found)
         assert "策略禁用" in results[1]["content"]
         assert not sibling.receipts.exists() or not sibling.receipts.read_text().strip()
-        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         with RolloutCheckpointSaver(resolver.sessions_root) as saver:
             assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 3
@@ -234,7 +234,7 @@ async def test_previously_verified_oauth_catalog_remains_discoverable_without_ex
         assert not secure.receipts.exists() or not secure.receipts.read_text().strip()
         assert len(sibling.receipts.read_text().splitlines()) == 1
         assert secure.exchanges == 1
-        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         with RolloutCheckpointSaver(resolver.sessions_root) as saver:
             assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 4
@@ -304,7 +304,7 @@ async def test_upstream_authorization_uses_published_remote_manager_without_reco
                 for name in ("upstream_query", "upstream_manage")
             ]
             assert secure.exchanges == 0
-            resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+            resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
             with RolloutCheckpointSaver(resolver.sessions_root) as saver:
                 items = saver._storage.storage.read_items(session, thread)
                 attempts = [item for item in items if item.semantic_kind == "tool_result"
@@ -370,7 +370,7 @@ async def test_invalid_extension_arguments_keep_diagnostics_out_of_canonical_res
                 {"name": "probe", "arguments": {"count": 2}},
             ]
             assert secure.exchanges == 0
-            resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+            resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
             with RolloutCheckpointSaver(resolver.sessions_root) as saver:
                 items = saver._storage.storage.read_items(session, thread)
                 attempts = [item for item in items if item.semantic_kind == "tool_result"
@@ -389,5 +389,5 @@ async def test_invalid_extension_arguments_keep_diagnostics_out_of_canonical_res
                     assert (assembly.session_id, assembly.thread_id) == (session, thread)
                     assert assembly.request_hash_preimage == normalize_wire_request(record)
                     assembly.validate_hashes()
-            diagnostics = "\n".join(path.read_text() for path in (case.mount.workspace_root / ".boxteam/logs").rglob("*.log"))
+            diagnostics = "\n".join(path.read_text() for path in (case.mount.workspace_root / ".bkyd/logs").rglob("*.log"))
             assert "extension-tool-arguments" in diagnostics and "input.json" in diagnostics

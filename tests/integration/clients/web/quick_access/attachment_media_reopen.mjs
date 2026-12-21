@@ -6,8 +6,8 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`附件媒体验收缺少 ${name}`); return value; };
-const base = required('BOXTEAM_BROWSER_BASE_URL'), output = required('BOXTEAM_BROWSER_RESULT_PATH');
-const [a, b] = JSON.parse(required('BOXTEAM_ATTACHMENT_MEDIA_FIXTURE'));
+const base = required('BACKYARD_BROWSER_BASE_URL'), output = required('BACKYARD_BROWSER_RESULT_PATH');
+const [a, b] = JSON.parse(required('BACKYARD_ATTACHMENT_MEDIA_FIXTURE'));
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_attachment_media_reopen.py');
 const result = { phase: 'initialize', classification: 'Integration', pageErrors: [], consoleErrors: [], rawReads: [], workerReads: [],
   copied: [], media: [], addressRequests: [], executions: [], fileWrites: [],
@@ -32,7 +32,7 @@ try {
     const request = response.request(), url = new URL(response.url());
     if (url.pathname === '/api/v1/workspace/files/raw') {
       result.rawReads.push({ phase: result.phase, path: url.searchParams.get('path'), method: request.method(), status: response.status(),
-        gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'],
+        gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'],
         range: request.headers().range ?? null, requestId: response.headers()['x-request-id'],
         mime: response.headers()['content-type']?.split(';')[0], filename: response.headers()['content-disposition'] });
     } else if (url.hostname.endsWith('.vscode-cdn.net') && url.pathname.endsWith('/original/content')) {
@@ -44,7 +44,7 @@ try {
   const api = (path, owner) => page.evaluate(async ({ path, owner }) => {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(path, { headers: { 'X-Local-Token': credential,
-      ...(owner ? { 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } : {}) } });
+      ...(owner ? { 'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId } : {}) } });
     const payload = await response.json();
     if (!response.ok || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, payload }));
     return payload.data;
@@ -57,13 +57,13 @@ try {
   expect((await api('/api/v1/workspace', a)).workspace_id).toBe(a.workspaceId);
   await command('workbench.action.closeAllEditors');
   await page.locator(`button[data-session-id="${a.sessionId}"]`).dblclick();
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${a.sessionId}"] textarea[data-testid="composer-input"]`))
+  await expect(page.locator(`section.backyard-thread[data-session-id="${a.sessionId}"] textarea[data-testid="composer-input"]`))
     .toBeEnabled({ timeout: 30_000 });
   const quick = page.locator('.quick-input-widget');
   const references = new Map();
   result.phase = 'copy-candidates';
   const tabs = await page.locator('.tabs-container .tab').count(), reads = result.rawReads.length;
-  await command('boxteam.quickAccess.resources', { gatewayId: a.gatewayId, workspaceId: a.workspaceId });
+  await command('backyard.quickAccess.resources', { gatewayId: a.gatewayId, workspaceId: a.workspaceId });
   for (const item of a.attachments) {
     await quick.locator('input').first().fill(`resource ${item.name}`);
     const row = quick.locator('.monaco-list-row').filter({ hasText: item.name });
@@ -81,7 +81,7 @@ try {
     expect(response.status()).toBe(200); expect(payload.request_id).toBe(response.headers()['x-request-id']);
     expect(payload.data).toMatchObject({ gateway_id: a.gatewayId, scope_id: a.workspaceId, kind: 'attachments', session_id: null, thread_id: null });
     const uri = payload.data.reference_uri;
-    expect(uri).toContain(`boxteam://${a.gatewayId}/workspace/${a.workspaceId}/resources/attachments/att_`);
+    expect(uri).toContain(`backyard://${a.gatewayId}/workspace/${a.workspaceId}/resources/attachments/att_`);
     expect(uri.split('/resources/attachments/')[1]).toBe(item.file_id.split('/resources/attachments/')[1]);
     expect(uri.endsWith('/original/content')).toBe(true);
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(uri);
@@ -99,7 +99,7 @@ try {
     await expect(quick).not.toBeVisible();
   };
   const reload = async () => {
-    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
     await page.reload({ waitUntil: 'domcontentloaded' }); await ready();
   };
   const image = async () => {
@@ -132,7 +132,7 @@ try {
   };
   const copyEditor = async uri => {
     const before = result.rawReads.length;
-    await command('boxteam.resource.copyUri');
+    await command('backyard.resource.copyUri');
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(uri);
     expect(result.rawReads).toHaveLength(before);
   };

@@ -23,9 +23,9 @@ async function clearHistoryCache(owner: ThreadHistoryOwner, dialogs: IDialogServ
 for (const operation of ['inspect', 'clear'] as const) registerAction2(class extends Action2 {
   constructor() {
     const key = operation === 'inspect' ? 'workbench.thread.inspectHistoryCache' : 'workbench.thread.clearHistoryCache';
-    super({ id: operation === 'inspect' ? 'boxteam.thread.inspectHistoryCache' : 'boxteam.thread.clearHistoryCache',
+    super({ id: operation === 'inspect' ? 'backyard.thread.inspectHistoryCache' : 'backyard.thread.clearHistoryCache',
       title: { value: t(key), original: actionTitles[key] }, f1: true,
-      menu: { id: MenuId.EditorTitleContext, group: '2_boxteam_cache', order: operation === 'inspect' ? 0 : 1,
+      menu: { id: MenuId.EditorTitleContext, group: '2_backyard_cache', order: operation === 'inspect' ? 0 : 1,
         when: ContextKeyExpr.equals('activeEditor', ThreadInput.ID) } });
   }
 

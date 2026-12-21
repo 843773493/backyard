@@ -34,7 +34,7 @@ def main() -> None:
     parser.add_argument("--max-output-bytes", type=int, default=16384)
     args = parser.parse_args()
     path = args.path.resolve(strict=True)
-    if not path.is_relative_to(Path.cwd().resolve()) or ".boxteam" in path.parts:
+    if not path.is_relative_to(Path.cwd().resolve()) or ".bkyd" in path.parts:
         parser.error("输入必须是当前仓库内的源码或合同 JSON，不得读取业务数据")
     if path.suffix.lower() != ".json" or args.max_output_bytes <= 0:
         parser.error("输入必须为 JSON 文件，输出预算必须为正数")

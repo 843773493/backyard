@@ -99,7 +99,7 @@ def _publish_child_thread(
 
 @pytest.fixture
 def storage(tmp_path: Path) -> RolloutContextStore:
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     seed_catalog_session_bundle(root, SESSION_ID, title="thread 定位")
     return RolloutContextStore(

@@ -25,9 +25,9 @@ export class ContentQuickAccess extends WorkspaceQuickAccess {
 }
 
 for (const [ctor, id, titleKey, order] of [
-  [SessionQuickAccess, 'boxteam.quickAccess.sessions', 'quickAccess.mode.sessions', 41],
-  [ThreadQuickAccess, 'boxteam.quickAccess.threads', 'quickAccess.mode.threads', 42],
-  [ContentQuickAccess, 'boxteam.quickAccess.content', 'quickAccess.mode.content', 43],
+  [SessionQuickAccess, 'backyard.quickAccess.sessions', 'quickAccess.mode.sessions', 41],
+  [ThreadQuickAccess, 'backyard.quickAccess.threads', 'quickAccess.mode.threads', 42],
+  [ContentQuickAccess, 'backyard.quickAccess.content', 'quickAccess.mode.content', 43],
 ] as const) {
   const title = t(titleKey);
   Registry.as<IQuickAccessRegistry>(Extensions.Quickaccess).registerQuickAccessProvider({

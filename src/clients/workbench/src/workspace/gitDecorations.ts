@@ -1,6 +1,6 @@
 import { t } from '../../../shared/core/i18n/index.js';
 import type { FileTreeDecoration } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTree.js';
-import type { WorkspaceGitChangeDTO, WorkspaceGitRepositoryDTO, WorkspaceGitStatusDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceGitChangeDTO, WorkspaceGitRepositoryDTO, WorkspaceGitStatusDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { asCssVariable } from '../../upstream/src/vs/platform/theme/common/colorUtils.js';
 import { Status } from '../../upstream/extensions/git/src/api/git.constants.js';
 import { gitStatusColor } from '../../upstream/extensions/git/src/repository.js';

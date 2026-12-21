@@ -28,7 +28,7 @@ Gateway SHALL 仅处理授权、路由及托管，不解释 Agent 工具策略�
 
 插件 SHALL 固定声明 gateway 或 workspace instance_scope。gateway 插件在原生 Gateway 绑定下单实例，workspace 插件按精确工作区独立运行；package_id／plugin_id／原生 Gateway／必要 workspace_id 组合 SHALL 只有一个生命周期槽位，确切包版本是该槽位属性及注册调用核验值，不得按版本并行创建第二槽位。每绑定持有确切包版本，service_id 仅为插件内协议路由，不另有启用开关。共享包或 Gateway 实例不共享业务权限／凭据。纯声明插件使用相同范围和开关但无进程实例。
 
-已启用 Gateway 插件 SHALL 随 Gateway 生命周期恢复，已启用 workspace 插件随所属工作区运行时恢复／完整停止；新启动所需的已提交非秘密绑定 SHALL 由 Workspace 配置 owner 重新认证交付，尚未交付则等待，不读 .boxteam 或从旧进程／库存推断 enabled。Backend 单独重启或 Gateway 正常换代时，已核实的独立进程实例沿原接管合同保留，不因暂待交接而停止、改绑或重复启动。Workspace 进程内实例随所属 Workspace 生命周期停止及恢复，原 Workspace 未退出时 Gateway 换代不替换实例。Backend 单独重启、页面关闭、Tab／导航切换不得改变 enabled。页面和导航变化不停止任何插件。普通工具、命令、Skill 访问及管理读取 MUST NOT 启动任何插件；新建工作区默认值不是第三种运行范围。
+已启用 Gateway 插件 SHALL 随 Gateway 生命周期恢复，已启用 workspace 插件随所属工作区运行时恢复／完整停止；新启动所需的已提交非秘密绑定 SHALL 由 Workspace 配置 owner 重新认证交付，尚未交付则等待，不读 .bkyd 或从旧进程／库存推断 enabled。Backend 单独重启或 Gateway 正常换代时，已核实的独立进程实例沿原接管合同保留，不因暂待交接而停止、改绑或重复启动。Workspace 进程内实例随所属 Workspace 生命周期停止及恢复，原 Workspace 未退出时 Gateway 换代不替换实例。Backend 单独重启、页面关闭、Tab／导航切换不得改变 enabled。页面和导航变化不停止任何插件。普通工具、命令、Skill 访问及管理读取 MUST NOT 启动任何插件；新建工作区默认值不是第三种运行范围。
 
 Workspace 配置 owner SHALL 向本地随附插件装配直接提供已提交绑定。Workspace SHALL 从当前发行已核验的本地制品装配随附实例，状态通过原受认证路径交付 Gateway 观察。随附绑定不得加入 Gateway 独立进程的启动、接管或等待交接集合；Gateway 暂不可达或尚未收到状态时，不影响该随附实例装配或普通 Workspace 就绪。当前绑定的制品、宿主或入口验证失败 SHALL 由 Workspace 报告该插件不可用。现有独立进程插件的交接合同继续适用。
 

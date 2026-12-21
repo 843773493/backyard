@@ -107,7 +107,7 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     case = runtime_case
     container, saver = case.runner.container, case.runner.saver
     # 使用正常配置发布入口选择 model_call 边界，不替换 coordinator 或来源 owner。
-    config_path = case.runner.workspace / ".boxteam" / "workspace.jsonc"
+    config_path = case.runner.workspace / ".bkyd" / "workspace.jsonc"
     config = read_jsonc_object(config_path)
     workspace = config["settings"]["workspace"]
     activation = workspace.setdefault("context", {}).setdefault("resource_activation", {})
@@ -123,7 +123,7 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     bodies = ("第一份冻结 Skill 正文 Ω", "第二份冻结 Skill 正文 é")
     provider_ids = ("parallel-call-first", "parallel-call-second")
     for name, body in zip(names, bodies, strict=True):
-        skill = case.runner.workspace / ".boxteam" / "skills" / name / "SKILL.md"
+        skill = case.runner.workspace / ".bkyd" / "skills" / name / "SKILL.md"
         skill.parent.mkdir(parents=True, exist_ok=True)
         skill.write_text(f"---\nname: {name}\ndescription: 并行来源闭包\n---\n{body}\n", encoding="utf-8")
 
@@ -258,7 +258,7 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     assert max(datetime.fromisoformat(value.started_at) for value in evidence) < min(
         datetime.fromisoformat(value.execution_completed_at) for value in evidence)
     assert len({(value.session_id, value.thread_id, value.turn_stream_id) for value in evidence}) == 1
-    cold = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    cold = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     history = RolloutHistoryReader(RolloutContextReader(cold._storage))
     summary = history.load(session, thread, TurnHistoryLoadRequest(include=["tool_summary"])).items[0]
     page = history.load(session, thread, TurnHistoryLoadRequest(

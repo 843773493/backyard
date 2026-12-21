@@ -11,7 +11,7 @@ export async function typingSearchContract(mode) {
   const owner = { gatewayId: 'gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workspaceId: '019a0000-0000-7000-8000-000000000001' };
   const wireOwner = { gateway_id: owner.gatewayId, workspace_id: owner.workspaceId };
   const target = { ...wireOwner, status: 'ready', name: '逐键工作区', remote_gateways: [] };
-  const root = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
+  const root = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
   const frozen = { version: 1, gateway_id: owner.gatewayId, resolved_at: '2026-11-12T00:00:00Z', mode: 'selected', owners: [wireOwner] };
   const requests = [], metadata = [], errors = [], roots = [], changes = new Emitter(), accepts = new Emitter();
   const cancellation = new CancellationTokenSource(), deferredRoot = Promise.withResolvers();

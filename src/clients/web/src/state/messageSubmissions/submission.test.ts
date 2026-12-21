@@ -71,8 +71,8 @@ test("首次POST之前完整冻结输入，草稿B与清空不改变A及有序�
       }
       if (suffix === "complete") return response({ state: "committed" });
       expect(method).toBe("GET");
-      return response({ result: { file_id: `boxteam://attachments/${file.path}`,
-        directory_uri: `boxteam://attachments/${file.path}/`, name: file.path } });
+      return response({ result: { file_id: `backyard://attachments/${file.path}`,
+        directory_uri: `backyard://attachments/${file.path}/`, name: file.path } });
     }
     expect(method).toBe("POST");
     sent = JSON.parse(String(init?.body)) as MessageRunRequest;
@@ -148,7 +148,7 @@ test("重新打开时原提交确认接纳，按前端身份更新列表且保�
 
 test("重发历史 H 只提交留在 H 的附件，已取回的 A、B 和默认草稿 D 仍可继续编辑", async () => {
   const scope = `composer-list-${owner.threadId}`;
-  const attachment = { file_id: "boxteam://attachments/history/image.png", directory_uri: "boxteam://attachments/history/",
+  const attachment = { file_id: "backyard://attachments/history/image.png", directory_uri: "backyard://attachments/history/",
     name: "image.png", content_type: "image/png" };
   const attachments = attachmentsFromMessage([attachment]);
   const operationId = `op_${crypto.randomUUID()}`;
@@ -277,8 +277,8 @@ test("原生文件输入只上传一次，结果未知后重试使用冻结引�
       return response({ state: "committed" });
     }
     if (path === `${transferRoot}/${transferId}`) {
-      return response({ result: { file_id: "boxteam://attachments/native/a.txt",
-        directory_uri: "boxteam://attachments/native/", name: "a.txt" } });
+      return response({ result: { file_id: "backyard://attachments/native/a.txt",
+        directory_uri: "backyard://attachments/native/", name: "a.txt" } });
     }
     if (method === "POST") {
       posts += 1; bodies.push(JSON.parse(String(init?.body)) as MessageRunRequest);
@@ -289,8 +289,8 @@ test("原生文件输入只上传一次，结果未知后重试使用冻结引�
   await expect(sendUserMessage(PORT, owner.sessionId, "输入", "default", [{ file_id: "/target/native/a.txt" }],
     workspaceKey, "after_execution", owner.threadId, operationId)).rejects.toBeInstanceOf(MessageSubmissionUnknownError);
   const record = (await loadMessageSubmissions(owner))[0]!;
-  expect(record.request.message.attachments![0]).toEqual({ file_id: "boxteam://attachments/native/a.txt",
-    directory_uri: "boxteam://attachments/native/", name: "a.txt" });
+  expect(record.request.message.attachments![0]).toEqual({ file_id: "backyard://attachments/native/a.txt",
+    directory_uri: "backyard://attachments/native/", name: "a.txt" });
   await submitFrozenMessage(PORT, record);
   expect(transfers).toBe(1); expect(posts).toBe(2); expect(bodies[1]).toEqual(bodies[0]);
 });

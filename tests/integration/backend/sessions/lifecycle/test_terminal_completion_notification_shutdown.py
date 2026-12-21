@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app import main
 from app.abstractions.workspace_resources import ResourceChanges
@@ -136,7 +136,7 @@ async def test_terminal_monitor_failure_blocks_dependencies_then_retries_same_wo
         assert not activity.store._database._closed and record in activity.store.read_activity_page().records
         for container in maintenance_case.containers:
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                container.workspace_root / ".boxteam/attachments", exclusive=True,
+                container.workspace_root / ".bkyd/attachments", exclusive=True,
             ):
                 pytest.fail("原监控失败尚未交回关闭方前不能释放维护锁")
         await backend.close()
@@ -147,7 +147,7 @@ async def test_terminal_monitor_failure_blocks_dependencies_then_retries_same_wo
             assert record in cold.store.read_activity_page().records
         finally:
             cold.close()
-        with AttachmentMaintenanceLock(selected.workspace_root / ".boxteam/attachments", exclusive=True):
+        with AttachmentMaintenanceLock(selected.workspace_root / ".bkyd/attachments", exclusive=True):
             pass
     finally:
         release.set()
@@ -207,7 +207,7 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
         activity = selected.workspace_activity_service
         assert not activity.store._database._closed and record in activity.store.read_activity_page().records
         with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-            selected.workspace_root / ".boxteam/attachments", exclusive=True,
+            selected.workspace_root / ".bkyd/attachments", exclusive=True,
         ):
             pytest.fail("原扫描尚未结算，不能释放维护锁")
         # 只释放原外设回执；迟到原错必须交回Backend，不重启监控或重放通知。
@@ -228,7 +228,7 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
             assert record in cold.store.read_activity_page().records
         finally:
             cold.close()
-        with AttachmentMaintenanceLock(selected.workspace_root / ".boxteam/attachments", exclusive=True):
+        with AttachmentMaintenanceLock(selected.workspace_root / ".bkyd/attachments", exclusive=True):
             pass
     finally:
         release.set()

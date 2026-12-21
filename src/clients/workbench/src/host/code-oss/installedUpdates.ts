@@ -18,26 +18,26 @@ interface PreparationDetails {
 }
 
 export function installedUpdateDetails(state: State): PreparationDetails | undefined {
-  return (state as State & { boxteamPreparation?: PreparationDetails }).boxteamPreparation;
+  return (state as State & { backyardPreparation?: PreparationDetails }).backyardPreparation;
 }
 
 function toWorkbenchState(value: InstalledUpdateState): State {
   const release = 'release' in value ? { version: value.release.commit, productVersion: value.release.version } : undefined;
   switch (value.phase) {
     case 'idle': return Object.assign(State.Idle(UpdateType.Setup, value.error), {
-      boxteamPreparation: { backgroundError: value.backgroundError },
+      backyardPreparation: { backgroundError: value.backgroundError },
     });
     case 'checking': return State.CheckingForUpdates(true);
     case 'cancelling': return State.Cancelling;
     case 'available': return Object.assign(State.AvailableForDownload(release!), {
-      boxteamPreparation: { downloadBudget: value.release.bytes },
+      backyardPreparation: { downloadBudget: value.release.bytes },
     });
     case 'downloading': return Object.assign(
       State.Downloading(release, true, false, value.progress?.received, value.progress?.planned, value.started),
-      { boxteamPreparation: { reused: value.progress?.reused } },
+      { backyardPreparation: { reused: value.progress?.reused } },
     );
-    case 'preparing': return Object.assign(State.Updating(release!, true), { boxteamPreparation: { preparing: true } });
-    case 'ready': return Object.assign(State.Ready(release!, true, false), { boxteamPreparation: { error: value.error } });
+    case 'preparing': return Object.assign(State.Updating(release!, true), { backyardPreparation: { preparing: true } });
+    case 'ready': return Object.assign(State.Ready(release!, true, false), { backyardPreparation: { error: value.error } });
     case 'restarting': return State.Restarting(release!);
   }
 }
@@ -57,7 +57,7 @@ export class InstalledUpdateService extends Disposable implements IUpdateService
       seenEvent = true;
       this.setState(toWorkbenchState(value));
     })));
-    this._register(CommandsRegistry.registerCommand('boxteam.update.cancel', () => this.bridge.cancel()));
+    this._register(CommandsRegistry.registerCommand('backyard.update.cancel', () => this.bridge.cancel()));
     void this.bridge.state().then(value => {
       if (!seenEvent) this.setState(toWorkbenchState(value));
     }, error => {

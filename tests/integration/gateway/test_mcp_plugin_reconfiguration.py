@@ -38,11 +38,11 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     receipts = artifacts / "receipts.jsonl"
     live_catalog_gate = artifacts / "release-live-catalog"
     live_catalog_gate.touch()
-    database = case.workspace_root / ".boxteam/state/workspace.sqlite"
+    database = case.workspace_root / ".bkyd/state/workspace.sqlite"
     server_module = "tests.integration.workspace_services.mcp.single_instance_server"
     runtime_bindings = [
-        {"package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": True},
-        {"package_id": "boxteam.team", "package_version": "@bundled", "plugin_id": "team", "enabled": True},
+        {"package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": True},
+        {"package_id": "backyard.team", "package_version": "@bundled", "plugin_id": "team", "enabled": True},
     ]
 
     async def team_instance() -> str:
@@ -50,7 +50,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
             while True:
                 response = await case.client.post("/api/gateway/service-plugins/status", json={"gateway_id": case.gateway_id})
                 slots = response.raise_for_status().json()["data"]["plugins"]
-                team = next((slot for slot in slots if slot["binding"]["package_id"] == "boxteam.team"
+                team = next((slot for slot in slots if slot["binding"]["package_id"] == "backyard.team"
                              and slot["binding"]["workspace_id"] == case.workspace_id), None)
                 if team is not None:
                     assert team["state"] != "failed", team
@@ -72,7 +72,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
 
     await _publish(case, {"plugins": {
         "runtime": {"entries": runtime_bindings},
-        "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+        "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
             "command": sys.executable,
             "args": ["-m", server_module, *map(str, (lock, lifecycle, definitions, receipts, database))],
             "cwd": str(Path.cwd()),
@@ -83,21 +83,21 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     slot_revision = enabled_plugin["revision"]
     restarted = await case.client.post("/api/gateway/service-plugins/restart", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-        "package_id": "boxteam.mcp-stdio", "plugin_id": "stdio",
+        "package_id": "backyard.mcp-stdio", "plugin_id": "stdio",
         "package_version": case.package_version, "revision": slot_revision,
     })
     restarted.raise_for_status()
     assert restarted.json()["data"]["state"] == "ready", restarted.text
     stale = await case.client.post("/api/gateway/service-plugins/restart", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-        "package_id": "boxteam.mcp-stdio", "plugin_id": "stdio",
+        "package_id": "backyard.mcp-stdio", "plugin_id": "stdio",
         "package_version": case.package_version, "revision": enabled_plugin["revision"] + "-stale",
     })
     assert stale.status_code == 409, stale.text
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+            "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"mcp-plugin-reconfigure-connect-{uuid4().hex}")
@@ -125,7 +125,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
                 slots = (await case.client.post("/api/gateway/service-plugins/status", json={
                     "gateway_id": case.gateway_id,
                 })).raise_for_status().json()["data"]["plugins"]
-                team = next(slot for slot in slots if slot["binding"]["package_id"] == "boxteam.team"
+                team = next(slot for slot in slots if slot["binding"]["package_id"] == "backyard.team"
                             and slot["binding"]["workspace_id"] == case.workspace_id)
                 if team["state"] == "stopped":
                     assert not team["binding"]["enabled"]
@@ -145,7 +145,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     current = await case.client.get("/api/v1/config/sources/workspace_root_mutable_override")
     current.raise_for_status()
     source_document = current.json()["data"]
-    source_file = case.workspace_root / ".boxteam/workspace.jsonc"
+    source_file = case.workspace_root / ".bkyd/workspace.jsonc"
     ordinary = commentjson.loads(source_file.read_text(encoding="utf-8"))
     ordinary["settings"]["workspace"].setdefault("ui", {})["ignored_paths"] = ["ordinary-config-no-plugin"]
     before_trace = gateway_log.read_text(encoding="utf-8")
@@ -161,7 +161,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     assert (await _plugin(case, state="ready"))["instance"]["process_id"] == before_pid
     assert before_config_requests == gateway_log.read_text(encoding="utf-8").count("/apply-candidate HTTP/")
     source = commentjson.loads(source_document["jsonc"])
-    source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "new"
+    source["settings"]["workspace"]["plugins"]["configuration"]["values"]["backyard.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "new"
     dropped = artifacts / "drop-plugin-candidate-response"
     dropped.touch()
     source_response = await case.client.put("/api/v1/config/sources/workspace_root_mutable_override", json={
@@ -215,7 +215,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     failed_key = f"mcp-plugin-bad-directory-{uuid4().hex}"
     failed_publish = await _publish_expect_failure(case, {"plugins": {
         "runtime": {"entries": runtime_bindings},
-        "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+        "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
             "command": sys.executable,
             "args": ["-m", server_module, *map(str, (lock, lifecycle, definitions, receipts, database))],
             "cwd": str(Path.cwd()),
@@ -229,7 +229,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     source_after_failure.raise_for_status()
     failed_source = source_after_failure.json()["data"]
     assert failed_source["edit"]["state"] == "recovery_required"
-    assert failed_source["effective"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] == "new"
+    assert failed_source["effective"]["plugins"]["configuration"]["values"]["backyard.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] == "new"
     status = await case.client.get("/api/v1/config/reload-status")
     status.raise_for_status()
     assert status.json()["data"]["state"] == "recovery_required"
@@ -251,7 +251,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
                            encoding="utf-8")
     source_document = (await case.client.get("/api/v1/config/sources/workspace_root_mutable_override")).json()["data"]
     source = commentjson.loads(source_document["jsonc"])
-    source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "fixed"
+    source["settings"]["workspace"]["plugins"]["configuration"]["values"]["backyard.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "fixed"
     response = await case.client.put("/api/v1/config/sources/workspace_root_mutable_override", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
         "source_key": "workspace_root_mutable_override", "jsonc": json.dumps(source, ensure_ascii=False),
@@ -293,7 +293,7 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
     artifacts = case.context.artifacts_dir
     lock, lifecycle, definitions, receipts = (artifacts / name for name in
         ("mcp.lock", "mcp-lifecycle.jsonl", "definitions.json", "receipts.jsonl"))
-    database = case.workspace_root / ".boxteam/state/workspace.sqlite"
+    database = case.workspace_root / ".bkyd/state/workspace.sqlite"
     definitions.write_text(json.dumps({"probe": {"type": "object"}, "second": {"type": "object"}}))
     archive = _package(artifacts / "mcp-bridge.zip", prepared_mcp_stdio_package)
     await install_plugin_async(
@@ -301,9 +301,9 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
         path=str(archive), expected_digest=hashlib.sha256(archive.read_bytes()).hexdigest(),
     )
     await _publish(case, {"plugins": {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+        "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "enabled": True}]},
-        "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+        "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
             "command": sys.executable,
             "args": ["-m", "tests.integration.workspace_services.mcp.single_instance_server",
                      *map(str, (lock, lifecycle, definitions, receipts, database))],
@@ -314,7 +314,7 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+            "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"mcp-close-connect-{uuid4().hex}")
@@ -326,7 +326,7 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
     blocked_key = f"mcp-plugin-blocked-catalog-{uuid4().hex}"
     source_document = (await case.client.get(source_path)).raise_for_status().json()["data"]
     source = commentjson.loads(source_document["jsonc"])
-    parameters = source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]
+    parameters = source["settings"]["workspace"]["plugins"]["configuration"]["values"]["backyard.mcp-stdio"]["stdio"]
     parameters["env"] = {"MCP_TEST_VERSION": "blocked", "MCP_TEST_CATALOG_GATE": str(gate)}
     blocked = asyncio.create_task(case.client.put(source_path, json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
@@ -379,7 +379,7 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
                     status = (await case.client.post("/api/gateway/service-plugins/status", json={
                         "gateway_id": case.gateway_id,
                     })).raise_for_status().json()["data"]
-                    if not any(item["binding"]["package_id"] == "boxteam.mcp-stdio"
+                    if not any(item["binding"]["package_id"] == "backyard.mcp-stdio"
                                and item["binding"].get("workspace_id") == case.workspace_id
                                for item in status["plugins"]):
                         break
@@ -406,14 +406,14 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
         assert len([row for row in phases_after_close if row["phase"] == "start" and row["version"] == "blocked"]) == 1
         # 关闭态修改同一参数仍只保存，不能创建 client 或进程。
         lifecycle_after_close = lifecycle.read_text(encoding="utf-8")
-        close_source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "offline"
+        close_source["settings"]["workspace"]["plugins"]["configuration"]["values"]["backyard.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "offline"
         await _publish(case, {"plugins": close_source["settings"]["workspace"]["plugins"]}, f"mcp-plugin-offline-edit-{uuid4().hex}")
         assert lifecycle.read_text(encoding="utf-8") == lifecycle_after_close
         if unbind:
             status = (await case.client.post("/api/gateway/service-plugins/status", json={
                 "gateway_id": case.gateway_id,
             })).raise_for_status().json()["data"]
-            assert not any(item["binding"]["package_id"] == "boxteam.mcp-stdio"
+            assert not any(item["binding"]["package_id"] == "backyard.mcp-stdio"
                            and item["binding"].get("workspace_id") == case.workspace_id
                            for item in status["plugins"]), status
         else:

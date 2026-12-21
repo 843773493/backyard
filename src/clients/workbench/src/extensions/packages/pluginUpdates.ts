@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, PluginSourceArtifact, PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, PluginSourceArtifact, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { errorDiagnostic } from '../../../../web/src/utils/errorMessage.js';
 import type { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';

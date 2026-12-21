@@ -1,6 +1,6 @@
 # 目录用途
 
-`packages/launcher/` 实现用户可执行的 `boxteam` 本地启动与控制命令，不是终端对话式 Agent。
+`packages/launcher/` 实现用户可执行的 `backyard` 本地启动与控制命令，不是终端对话式 Agent。
 
 # 可修改内容
 

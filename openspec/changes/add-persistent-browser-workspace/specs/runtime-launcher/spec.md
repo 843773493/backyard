@@ -2,7 +2,7 @@
 
 ### Requirement: 运行时诊断按主机与实例统计受管进程资源
 
-现有 Gateway 运行时诊断 SHALL 按实际目标主机和 Launcher 受管 BoxTeam 实例提供 CPU、内存及可确认的服务明细。完整实例总量 MUST 覆盖该实例的 Launcher、Gateway、Backend、插件及受管后代，包括已纳入实例的 Chromium、渲染和窗口辅助进程；同一受管进程不得因跨工作区挂载、多个连接或父子明细而重复计入。未受管的外部服务、另一实例及用户的 Web 浏览器进程 MUST NOT 计入。远端 SHALL 在目标主机采样并独立展示，不能混入本地主机总量。
+现有 Gateway 运行时诊断 SHALL 按实际目标主机和 Launcher 受管 Backyard 实例提供 CPU、内存及可确认的服务明细。完整实例总量 MUST 覆盖该实例的 Launcher、Gateway、Backend、插件及受管后代，包括已纳入实例的 Chromium、渲染和窗口辅助进程；同一受管进程不得因跨工作区挂载、多个连接或父子明细而重复计入。未受管的外部服务、另一实例及用户的 Web 浏览器进程 MUST NOT 计入。远端 SHALL 在目标主机采样并独立展示，不能混入本地主机总量。
 
 Launcher／原进程管理层 SHALL 提供实例身份、代次和可核实的计量边界；只有**目标 Gateway** SHALL 读取并发布该实例的操作系统总量。整实例统计 MUST NOT 要求插件或 Backend 安装采样器、修改现有 SDK 接入、定时上报或响应为总量而发起的周期查询。已有单进程和 HTTP 诊断行为保持不变，不作为总量计算输入。
 
@@ -10,7 +10,7 @@ Launcher／原进程管理层 SHALL 提供实例身份、代次和可核实的�
 
 #### Scenario: 一个实例启动多个服务并与另一实例并存
 
-- **WHEN** 同一主机运行两个 BoxTeam 实例，其中一个 Backend 挂载多个工作区，且该实例的 Browser 启动 Chromium、渲染进程和窗口辅助进程
+- **WHEN** 同一主机运行两个 Backyard 实例，其中一个 Backend 挂载多个工作区，且该实例的 Browser 启动 Chromium、渲染进程和窗口辅助进程
 - **THEN** 在支持完整统计的运行方式下，诊断总量与该实例的操作系统计量边界一致，包含其受管后代但不包含另一个实例；共享 Backend 在实例总量只计一次，明细不再叠加到总量
 
 #### Scenario: 远端、短命进程和代次变化按真实覆盖显示

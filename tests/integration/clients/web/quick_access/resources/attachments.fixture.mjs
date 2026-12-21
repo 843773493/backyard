@@ -19,8 +19,8 @@ import { copySourceDiagnostic } from './source_diagnostic.fixture.mjs';
 export async function attachmentContract(mode) {
   const previous = workspaceContext.getSnapshot(), changes = new Emitter(), accepts = new Emitter(), itemButtons = new Emitter();
   const cancellation = new CancellationTokenSource(), requests = [], opened = [], errors = [], copied = [], drafts = [[], []];
-  const attachment = { file_id: 'boxteam://workspace/019a0000-0000-7000-8000-000000000001/resources/attachments/att_' + 'a'.repeat(32) + '/original/content',
-    directory_uri: 'boxteam://workspace/019a0000-0000-7000-8000-000000000001/resources/attachments/att_' + 'a'.repeat(32), name: '原图片.png', content_type: 'image/png', availability: 'available' };
+  const attachment = { file_id: 'backyard://workspace/019a0000-0000-7000-8000-000000000001/resources/attachments/att_' + 'a'.repeat(32) + '/original/content',
+    directory_uri: 'backyard://workspace/019a0000-0000-7000-8000-000000000001/resources/attachments/att_' + 'a'.repeat(32), name: '原图片.png', content_type: 'image/png', availability: 'available' };
   const owners = ['a', 'b'].map(letter => ({ gatewayId: `gateway_${letter.repeat(32)}`, workspaceId: '019a0000-0000-7000-8000-000000000001' }));
   const targets = owners.map((owner, index) => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: `附件目标 ${index}`, status: 'ready' }));
   workspaceContext.publish({ ...previous, gatewayId: owners[0].gatewayId, workspaces: targets, activeId: gatewayWorkspaceKey(owners[0]), loading: false, error: null });
@@ -47,14 +47,14 @@ export async function attachmentContract(mode) {
   installSessionApiFetchMock(async ({ path: pathname, url, init, method }) => {
     const query = new URL(url, 'http://127.0.0.1').search;
     const path = pathname.endsWith('/attachments') ? pathname + query : pathname;
-    const headers = new Headers(init.headers), gatewayId = headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId = headers.get('X-BoxTeam-Workspace-Id');
+    const headers = new Headers(init.headers), gatewayId = headers.get('X-Backyard-Target-Gateway-Id'), workspaceId = headers.get('X-Backyard-Workspace-Id');
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ path, method, gatewayId, workspaceId, ...(body ? { body } : {}) });
     if (path === '/api/gateway/resource-addresses/parse') {
       if (['copy-identity', 'attach-identity'].includes(mode)) await new Promise(resolve => { releaseParse = resolve; });
       return ok({ gateway_id: mode === 'copy-mismatch' ? owners[0].gatewayId : body.resource_gateway_id,
         scope: 'workspace', scope_id: owners[1].workspaceId, kind: 'attachments', uri: attachment.file_id,
-        reference_uri: `boxteam://${body.resource_gateway_id}/workspace/${owners[1].workspaceId}/resources/attachments/att_${'a'.repeat(32)}/original/content` });
+        reference_uri: `backyard://${body.resource_gateway_id}/workspace/${owners[1].workspaceId}/resources/attachments/att_${'a'.repeat(32)}/original/content` });
     }
     if (path === '/api/gateway/workspaces') return ok({ items: targets });
     if (path.includes('/attachments?')) {

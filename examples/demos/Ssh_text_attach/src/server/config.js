@@ -187,7 +187,7 @@ export function resolveRuntimeConfig({ environment = process.env, argv = process
   const frontendPort = parsePort(environment.SSH_TEXT_FRONTEND_PORT || readOptionValue("--frontend-port", argv) || DEFAULT_FRONTEND_PORT, "前端端口");
   const dataFilePath = resolveProjectPath(
     demoRoot,
-    environment.SSH_TEXT_DATA_FILE || readOptionValue("--data-file", argv) || ".boxteam/managed-note.txt",
+    environment.SSH_TEXT_DATA_FILE || readOptionValue("--data-file", argv) || ".bkyd/managed-note.txt",
   );
   const dataLabel = environment.SSH_TEXT_DATA_LABEL || readOptionValue("--data-label", argv) || "本地后端";
   const targetsConfigPath = resolveProjectPath(

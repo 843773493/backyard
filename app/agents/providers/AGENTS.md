@@ -33,7 +33,7 @@
 
 ```python
 def test_xxx_provider_format():
-    provider = BoxteamLiteLLMChatModel(...)
+    provider = BackyardLiteLLMChatModel(...)
     result = provider.self_check()
     assert result.all_passed, result.report()
 ```

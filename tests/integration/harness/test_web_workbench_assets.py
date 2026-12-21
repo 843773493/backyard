@@ -14,7 +14,7 @@ from pathlib import Path
 
 import psutil
 import pytest
-from boxteam_process_runtime import process_supervisor_path
+from backyard_process_runtime import process_supervisor_path
 
 
 def _owned_build_processes(project: Path) -> list[psutil.Process]:

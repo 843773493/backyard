@@ -36,8 +36,8 @@ from app.agents.model_capability_routing import (
     ProviderModelCandidate,
     current_selected_provider,
 )
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
     chat_wire_params,
     chat_wire_profile,
@@ -238,7 +238,7 @@ async def test_media_tool_loop_preserves_actual_http_body_hash_and_cold_state(
     saver, session, turn, sessions = dispatch_saver
     state, endpoint = native_http_server
     state.call_tool = True
-    model_type = BoxteamLiteLLMChatModel if protocol == "chat_completions" else BoxteamOpenAIResponsesModel
+    model_type = BackyardLiteLLMChatModel if protocol == "chat_completions" else BackyardOpenAIResponsesModel
     model = model_type(model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
                        custom_llm_provider="openai", streaming=True, max_retries=0,
                        image_input_replay=True, proxy_routes=ProxyRoutes(()))
@@ -289,7 +289,7 @@ async def test_native_dispatch_sends_sealed_selection_over_real_http(
 ) -> None:
     saver, session_id, turn_id, sessions = dispatch_saver
     state, endpoint = native_http_server
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="openai/gpt-4.1",
         api_key=state.api_key,
         api_base=endpoint,
@@ -406,7 +406,7 @@ async def test_concurrent_native_dispatch_does_not_share_context(
     state, endpoint = native_http_server
 
     async def dispatch(session_id: str) -> None:
-        model = BoxteamOpenAIResponsesModel(
+        model = BackyardOpenAIResponsesModel(
             model="openai/gpt-4.1",
             api_key=state.api_key,
             api_base=endpoint,
@@ -468,7 +468,7 @@ async def test_native_http_tool_loop_replays_canonical_call_and_result(
         "encrypted_content": "encrypted-native-reasoning",
         "provider_extension": {"trace_group": "native-group"},
     }
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="openai/gpt-4.1",
         api_key=state.api_key,
         api_base=endpoint,
@@ -570,7 +570,7 @@ async def test_missing_saver_owner_fails_before_provider_http(
 ) -> None:
     saver, session_id, turn_id, _ = dispatch_saver
     state, endpoint = native_http_server
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="openai/gpt-4.1",
         api_key=state.api_key,
         api_base=endpoint,
@@ -619,7 +619,7 @@ async def test_provider_parameters_cannot_override_sealed_input(
 ) -> None:
     saver, session_id, turn_id, _ = dispatch_saver
     state, endpoint = native_http_server
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="openai/gpt-4.1",
         api_key=state.api_key,
         api_base=endpoint,
@@ -669,8 +669,8 @@ async def test_new_seals_bind_effective_parameters_and_profile_over_real_http(
 
     for ordinal, temperature in enumerate((0.1, 0.8)):
         model_type = {
-            "chat_completions": BoxteamLiteLLMChatModel,
-            "responses": BoxteamOpenAIResponsesModel,
+            "chat_completions": BackyardLiteLLMChatModel,
+            "responses": BackyardOpenAIResponsesModel,
         }[target_format]
         model = model_type(
             model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
@@ -749,7 +749,7 @@ async def test_cold_dispatch_retry_reads_committed_owner_namespace_before_real_p
     bridge = dispatch_bridge(
         session_id=session_id, instruction="namespace owner contract", checkpointer=saver,
     )
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
         proxy_routes=ProxyRoutes(()),
@@ -824,8 +824,8 @@ async def test_cross_protocol_fallback_keeps_frozen_context_through_tool_loop_an
     state.call_tool = True
     options = {"model": "openai/gpt-4.1", "api_key": state.api_key, "api_base": endpoint,
                "custom_llm_provider": "openai", "streaming": True, "max_retries": 0, "proxy_routes": ProxyRoutes(())}
-    primary = BoxteamOpenAIResponsesModel(**options)
-    backup = BoxteamLiteLLMChatModel(**options)
+    primary = BackyardOpenAIResponsesModel(**options)
+    backup = BackyardLiteLLMChatModel(**options)
     routing = CapabilityRoutingMiddleware([
         ProviderModelCandidate("responses-first", "gpt-4.1", primary, frozenset({"text_input"})),
         ProviderModelCandidate("chat-backup", "gpt-4.1", backup, frozenset({"text_input"})),
@@ -896,8 +896,8 @@ async def test_profile_capability_is_bound_and_same_epoch_change_rejected_over_r
         tools=[inspect_file],
     )
     model_type = {
-        "chat_completions": BoxteamLiteLLMChatModel,
-        "responses": BoxteamOpenAIResponsesModel,
+        "chat_completions": BackyardLiteLLMChatModel,
+        "responses": BackyardOpenAIResponsesModel,
     }[target_format]
     profile = chat_wire_profile if target_format == "chat_completions" else responses_wire_profile
     model = model_type(
@@ -962,8 +962,8 @@ async def test_agent_without_dispatch_binding_fails_before_provider_http(
     saver, session_id, turn_id, _ = dispatch_saver
     state, endpoint = native_http_server
     model_type = {
-        "chat_completions": BoxteamLiteLLMChatModel,
-        "responses": BoxteamOpenAIResponsesModel,
+        "chat_completions": BackyardLiteLLMChatModel,
+        "responses": BackyardOpenAIResponsesModel,
     }[target_format]
     model = model_type(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
@@ -1196,7 +1196,7 @@ async def test_chat_rejects_unknown_overlay_before_assembly_and_provider_http(
         details_before = connection.execute(
             "SELECT * FROM context_plan_details ORDER BY assembly_id, detail_id"
         ).fetchall()
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
         proxy_routes=ProxyRoutes(()),
@@ -1270,7 +1270,7 @@ print('restarted-dispatch-ok')
     assert result.returncode == 0, result.stderr
     assert "restarted-dispatch-ok" in result.stdout
     assert len(state.requests) == 2
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
         proxy_routes=ProxyRoutes(()),
@@ -1374,7 +1374,7 @@ async def test_history_http_matches_inflight_dispatch_canonical_view(
     )
     assert response.status_code == 200, response.text
     session_id = response.json()["data"]["session_id"]
-    sessions = Path(integration_workspace_root_path) / ".boxteam/sessions"
+    sessions = Path(integration_workspace_root_path) / ".bkyd/sessions"
     state, endpoint = native_http_server
     with RolloutCheckpointSaver(sessions) as saver:
         turn_id = seed_dispatch_history(saver, session_id)
@@ -1489,7 +1489,7 @@ def nonagent_tool_probe_service(native_http_server, native_dispatch_workspace, m
             "extends": "context:workspace",
             "settings": {"model_options": {
                 "endpoint": endpoint,
-                "api_key": "${BOXTEAM_TEST_NONAGENT_MODEL_KEY}",
+                "api_key": "${BACKYARD_TEST_NONAGENT_MODEL_KEY}",
                 "custom_llm_provider": "openai",
                 "api_mode": {
                     "protocol": "responses",
@@ -1503,7 +1503,7 @@ def nonagent_tool_probe_service(native_http_server, native_dispatch_workspace, m
         "name": "非 Agent 本机探针", "primary": {"provider_id": "nonagent-probe", "model_id": "default"},
     }}
     config_path.write_text(json.dumps(config), encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_TEST_NONAGENT_MODEL_KEY", state.api_key)
+    monkeypatch.setenv("BACKYARD_TEST_NONAGENT_MODEL_KEY", state.api_key)
     config_service = ConfigService(config_dir=Path.cwd() / "configs", workspace_root=workspace)
     config_service.validate_workspace_config()
     assert [(model["provider_id"], model["endpoint"]) for model in config_service.list_llm_models()] == [
@@ -1544,7 +1544,7 @@ def nonagent_tool_probe_service(native_http_server, native_dispatch_workspace, m
     service = ToolTestService(
         config_service=config_service,
         registry=ToolTestRegistry(cases=[ProbeCase()]),
-        store=ToolTestStore(root=workspace / ".boxteam/tool_tests"),
+        store=ToolTestStore(root=workspace / ".bkyd/tool_tests"),
         workspace_root=workspace,
         asset_root=template,
     )
@@ -1577,7 +1577,7 @@ async def test_nonagent_tool_service_uses_real_default_builder_and_http(
         assert request["path"] == "/v1/responses"
         assert request["authorization"] == f"Bearer {state.api_key}"
         assert request["body"]["tools"][0]["name"] == "inspect_file"
-        assert not (workspace / ".boxteam/sessions").exists()
+        assert not (workspace / ".bkyd/sessions").exists()
         assert current_execution_admission() is None
         assert read_sealed_assembly_dispatch(invocation_purpose="tool_test") is None
     finally:
@@ -1601,7 +1601,7 @@ async def test_structured_output_graph_seals_registered_tools_once_over_http(
     uses_tool = strategy in {"tool", "auto_tool"}
     state.response_text = "native-http-result" if uses_tool else json.dumps({"answer": "native-http-result"})
     state.output_tool_name = "StructuredAnswer" if uses_tool else None
-    model_type = {"chat_completions": BoxteamLiteLLMChatModel, "responses": BoxteamOpenAIResponsesModel}[target_format]
+    model_type = {"chat_completions": BackyardLiteLLMChatModel, "responses": BackyardOpenAIResponsesModel}[target_format]
     model = model_type(
         model=("openai/gpt-3.5-turbo" if strategy == "auto_tool" else "openai/gpt-4.1"),
         api_key=state.api_key, api_base=endpoint,
@@ -1664,8 +1664,8 @@ async def test_schema_named_credentials_and_timestamp_survive_real_provider_http
         "required": ["answer"],
     }
     model_type = {
-        "chat_completions": BoxteamLiteLLMChatModel,
-        "responses": BoxteamOpenAIResponsesModel,
+        "chat_completions": BackyardLiteLLMChatModel,
+        "responses": BackyardOpenAIResponsesModel,
     }[target_format]
     model = model_type(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
@@ -1734,9 +1734,9 @@ def _build_toolset_dispatch_case(
     checkpoint_id = saver.get_tuple(build_checkpoint_config(thread)).checkpoint["id"]
     tools = (inspect_file, inspect_folder, search_notes)
     model_type = {
-        "responses": BoxteamOpenAIResponsesModel,
-        "chat_completions": BoxteamLiteLLMChatModel,
-        "anthropic_messages": BoxteamLiteLLMChatModel,
+        "responses": BackyardOpenAIResponsesModel,
+        "chat_completions": BackyardLiteLLMChatModel,
+        "anthropic_messages": BackyardLiteLLMChatModel,
     }[target_format]
     model = model_type(
         model="anthropic/claude-test" if target_format == "anthropic_messages" else "openai/gpt-4.1", api_key=api_key,

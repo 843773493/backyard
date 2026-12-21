@@ -41,7 +41,7 @@ app/runtime/
 
 # 不可修改内容
 
-- 插件通用命令、日志和诊断由 `boxteam_plugin_sdk.commands`／`logging`／`observation` 提供；不在产品目录恢复副本、转发入口或协议别名。完整扩展 API 不属于这些公共运行库。
+- 插件通用命令、日志和诊断由 `backyard_plugin_sdk.commands`／`logging`／`observation` 提供；不在产品目录恢复副本、转发入口或协议别名。完整扩展 API 不属于这些公共运行库。
 - 不在本目录实现业务规则或会话状态计算；这些属于 `app/services/`，本目录只做装配与编排转发。
 - Workspace 业务服务及其基础设施由 `app/container.py` 装配。Agent 运行时使用显式传入的服务，在所属生命周期内创建所需的模型和执行图。
 - 不通过文件位置向上推导仓库根目录；需要全局目录时使用 `app.core.path_utils` 提供的路径函数。
@@ -56,7 +56,7 @@ app/runtime/
 - `anthropic_messages.py` 只把最终 Messages 正文交给 LiteLLM 的传输与响应解析，复用已有连接池、认证、工具名还原和错误分类；不得重新转换历史或维护另一份请求正文。
 - `image_preparation.py` 在调用时加载 Pillow，统一图片源字节／像素和预览编码预算；附件与 `read_file` 复用它，UI 可请求较小缩略图。原件、资源版本与模型能力判断仍归原 owner，不在此建立缓存或持久化状态。
 - 文件发布、目录同步、原生 I/O 路径和私有权限由 `app.core.filesystem` 提供。子进程工作目录及启动路径由 `windows_process.py` 负责。
-- 日志的文件身份由 `boxteam_plugin_sdk.logging` 从实际描述符读取；Windows 使用原生卷序列号与文件索引，POSIX 使用描述符身份，与 Node 的 bigint fstat 表示一致。
+- 日志的文件身份由 `backyard_plugin_sdk.logging` 从实际描述符读取；Windows 使用原生卷序列号与文件索引，POSIX 使用描述符身份，与 Node 的 bigint fstat 表示一致。
 - `windows_process.py` 只转换程序和工作目录的原生表示，进程创建、挂载 Job 和退出确认由 `packages/process-runtime/` 提供。pywin32 仅在路径转换时加载。
 - `windows_ipc.py` 仅适配当前用户受保护ACL、拒绝远程客户端的单实例字节管道；asyncio持有原句柄和流控，不增加线程、TCP回退或RPC编码。CPython私有IOCP接点限定本模块并明确标记升级复验；取消须覆盖首次调度前并等待listener结清。
 - 失败必须显式抛出包含上下文的异常，禁止静默降级。

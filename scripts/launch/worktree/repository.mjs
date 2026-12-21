@@ -69,7 +69,7 @@ export function atomicJson(file, value) {
 }
 
 export function metadataPath(checkout) {
-  return path.join(gitText(checkout, ["rev-parse", "--absolute-git-dir"]), "boxteam-worktree.json");
+  return path.join(gitText(checkout, ["rev-parse", "--absolute-git-dir"]), "backyard-worktree.json");
 }
 
 export function readMetadata(checkout) {

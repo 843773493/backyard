@@ -7,38 +7,38 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
-import { createPluginCommands } from "@boxteam/plugin-sdk/commands";
+import { createPluginCommands } from "@backyard/plugin-sdk/commands";
 
 const projectRoot = process.cwd();
 const context = TestRunContext.fromTestFile(fileURLToPath(import.meta.url));
 const artifactRoot = context.artifactsDir;
 
 test("运行命令只消费执行合同，拒绝重复路由和错误字段", () => {
-  const previous = process.env.BOXTEAM_PLUGIN_COMMANDS;
+  const previous = process.env.BACKYARD_PLUGIN_COMMANDS;
   const command = {id: "inspect", handler: "inspect", arguments_schema: {type: "object"}, result_schema: {type: "object"}};
   const identity = {instance_id: "instance-test"};
   const handlers = {inspect: async () => ({})};
   try {
-    process.env.BOXTEAM_PLUGIN_COMMANDS = JSON.stringify([{...command, future_optional: {icon: "inspect"}}]);
+    process.env.BACKYARD_PLUGIN_COMMANDS = JSON.stringify([{...command, future_optional: {icon: "inspect"}}]);
     const registration = createPluginCommands(identity, handlers).registrations;
     assert.equal(registration.instance_id, identity.instance_id);
     assert.deepEqual(registration.commands.map(({command_id, handler}) => ({command_id, handler})),
       [{command_id: "inspect", handler: "inspect"}]);
     for (const declarations of [[command, command], [{...command, id: ""}], [{...command, handler: ""}],
       [{...command, handler: 42}], [{...command, arguments_schema: []}], [{...command, result_schema: null}]]) {
-      process.env.BOXTEAM_PLUGIN_COMMANDS = JSON.stringify(declarations);
+      process.env.BACKYARD_PLUGIN_COMMANDS = JSON.stringify(declarations);
       assert.throws(() => createPluginCommands(identity, handlers));
     }
   } finally {
-    if (previous === undefined) delete process.env.BOXTEAM_PLUGIN_COMMANDS;
-    else process.env.BOXTEAM_PLUGIN_COMMANDS = previous;
+    if (previous === undefined) delete process.env.BACKYARD_PLUGIN_COMMANDS;
+    else process.env.BACKYARD_PLUGIN_COMMANDS = previous;
   }
 });
 
 test("Launcher 从应用根解析并导入同一 SDK 日志和控制模块", async () => {
   const applicationRequire = createRequire(path.join(projectRoot, "package.json"));
   for (const name of ["logging", "control"]) {
-    const specifier = `@boxteam/plugin-sdk/${name}`;
+    const specifier = `@backyard/plugin-sdk/${name}`;
     const resolved = await import(pathToFileURL(applicationRequire.resolve(specifier)).href);
     assert.strictEqual(resolved, await import(specifier));
   }
@@ -57,23 +57,23 @@ test("受管 Node 插件提供生成合同身份、日志控制和原关闭回�
       import http from "node:http";
       import net from "node:net";
       import { writeFileSync } from "node:fs";
-      import { createJsonRequestReader } from "@boxteam/plugin-sdk/http";
-      import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+      import { createJsonRequestReader } from "@backyard/plugin-sdk/http";
+      import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
       const reservation = net.createServer();
       await new Promise(resolve => reservation.listen(0, "127.0.0.1", resolve));
-      process.env.BOXTEAM_PLUGIN_PORT = String(reservation.address().port);
+      process.env.BACKYARD_PLUGIN_PORT = String(reservation.address().port);
       await new Promise((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
-      const { createPluginRuntimeManagement, readPluginRuntimeEnvironment } = await import("@boxteam/plugin-sdk/runtime");
-      const workspaceInstance = process.env.BOXTEAM_PLUGIN_INSTANCE;
-      process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance),
+      const { createPluginRuntimeManagement, readPluginRuntimeEnvironment } = await import("@backyard/plugin-sdk/runtime");
+      const workspaceInstance = process.env.BACKYARD_PLUGIN_INSTANCE;
+      process.env.BACKYARD_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance),
         workspace_id: null, instance_scope: "gateway", services: [] });
       const gatewayEnvironment = readPluginRuntimeEnvironment();
       assert.equal(gatewayEnvironment.identity.workspace_id, null);
       assert.deepEqual(gatewayEnvironment.identity.services, []);
-      process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance), instance_id: "" });
+      process.env.BACKYARD_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance), instance_id: "" });
       assert.throws(readPluginRuntimeEnvironment, /instance_id 必须是非空字符串/);
-      process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance),
+      process.env.BACKYARD_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance),
         services: [{ service_id: "terminal", service_type: "terminal", protocol: 42 }] });
       assert.throws(readPluginRuntimeEnvironment, /生成的插件管理合同/);
       for (const services of [
@@ -82,12 +82,12 @@ test("受管 Node 插件提供生成合同身份、日志控制和原关闭回�
         [{ service_id: "echo", service_type: "future", protocol: "http" }],
         Array(2).fill({ service_id: "echo", service_type: "terminal", protocol: "http" }),
       ]) {
-        process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance), services });
+        process.env.BACKYARD_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance), services });
         assert.throws(readPluginRuntimeEnvironment, /运行服务标识|服务协议/);
       }
-      process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance), management_protocol_version: 2 });
+      process.env.BACKYARD_PLUGIN_INSTANCE = JSON.stringify({ ...JSON.parse(workspaceInstance), management_protocol_version: 2 });
       assert.throws(readPluginRuntimeEnvironment, /合同版本不受支持/);
-      process.env.BOXTEAM_PLUGIN_INSTANCE = workspaceInstance;
+      process.env.BACKYARD_PLUGIN_INSTANCE = workspaceInstance;
       const logger = createRuntimeLogger("terminal", "plugin.test");
       const readJson = createJsonRequestReader(logger);
       let shutdownCalled = false;
@@ -215,24 +215,24 @@ test("受管 Node 插件提供生成合同身份、日志控制和原关闭回�
       assert.equal(shutdownCalled, true);
       writeFileSync(process.env.RESULT_PATH, JSON.stringify({ status, logging_revision: "plugin-runtime-test", shutdown }));
     `;
-    const child = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", ["--input-type=module", "-e", script], {
+    const child = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", ["--input-type=module", "-e", script], {
       cwd: projectRoot,
       env: {
         ...process.env,
-        BOXTEAM_PROJECT_ROOT: projectRoot,
-        BOXTEAM_RUNTIME_CONTROL_TOKEN: "plugin-runtime-test-token",
-        BOXTEAM_PLUGIN_INSTANCE: JSON.stringify({ gateway_id: "gateway-plugin-test",
+        BACKYARD_PROJECT_ROOT: projectRoot,
+        BACKYARD_RUNTIME_CONTROL_TOKEN: "plugin-runtime-test-token",
+        BACKYARD_PLUGIN_INSTANCE: JSON.stringify({ gateway_id: "gateway-plugin-test",
           package_id: "plugin.test", plugin_id: "terminal", package_version: "1.0.0",
           workspace_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", instance_scope: "workspace",
           instance_id: "plugin-instance-test", management_protocol_version: 1,
           extension_contract_version: 1, future_optional: { hint: "同主版本的可选扩展" },
           services: [{ service_id: "terminal", service_type: "terminal", protocol: "websocket",
             ui: { future_presentation: true }, future_optional: "不参与路由" }] }),
-        BOXTEAM_RUNTIME_LOGGING: JSON.stringify({ revision: "initial", level: "info", pretty: false }),
-        BOXTEAM_RUNTIME_OBSERVATION: JSON.stringify({ instance_id: "plugin-instance-test", revision: "plugin-runtime-test",
+        BACKYARD_RUNTIME_LOGGING: JSON.stringify({ revision: "initial", level: "info", pretty: false }),
+        BACKYARD_RUNTIME_OBSERVATION: JSON.stringify({ instance_id: "plugin-instance-test", revision: "plugin-runtime-test",
           telemetry: { enabled: false, sample_ratio: 1, sample_buffer_limit: 256 },
           statistics: { enabled: false, collection_interval_ms: 5000 } }),
-        BOXTEAM_RUNTIME_LOG_SINK: JSON.stringify({ path: logPath, owner_id: "plugin-test-owner",
+        BACKYARD_RUNTIME_LOG_SINK: JSON.stringify({ path: logPath, owner_id: "plugin-test-owner",
           role: "service-plugin", source: "gateway", device: String(identity.dev), inode: String(identity.ino) }),
         EXPECTED_LOG_DEVICE: String(identity.dev),
         EXPECTED_LOG_INODE: String(identity.ino),

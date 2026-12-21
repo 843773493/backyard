@@ -53,10 +53,10 @@ def _write_gateway_sources(config_root: Path) -> tuple[Path, Path]:
 
 @pytest.fixture
 def diagnostic_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    boxteam_home = tmp_path / "boxteam-home"
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
-    return boxteam_home
+    backyard_home = tmp_path / "backyard-home"
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
+    return backyard_home
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def invoke_diagnostic(
         monkeypatch.setattr(
             "sys.argv",
             [
-                "boxteam",
+                "backyard",
                 action,
                 "--home",
                 str(tmp_path),
@@ -98,7 +98,7 @@ def test_cli_diagnostic_reports_actual_files_and_uris_read_only(
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     direct_workspace_parent = action == "diagnose"
     if direct_workspace_parent:
-        (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({
+        (workspace / ".bkyd/workspace.jsonc").write_text(json.dumps({
             "config_version": WORKSPACE_CONFIG_VERSION, "extends": "builtin:workspace", "settings": {},
         }), encoding="utf-8")
         (config_root / "workspace_local.jsonc").write_text("{ 这份文档不在父链中", encoding="utf-8")
@@ -133,7 +133,7 @@ def test_cli_diagnostic_reports_actual_files_and_uris_read_only(
         assert jsonc["effective"]["valid"] is True, jsonc["effective"]
         assert (
             jsonc["schema_uri"]
-            == f"boxteam://user/local/resources/config/{domain}_schema"
+            == f"backyard://user/local/resources/config/{domain}_schema"
         )
         assert jsonc["schema_address_error"] is None
         expected = [
@@ -161,13 +161,13 @@ def test_cli_diagnostic_reports_actual_files_and_uris_read_only(
             assert source["address_error"] is None
             expected_path = (
                 Path.cwd() / "configs" / f"{domain}_inline.jsonc" if scope == "inline"
-                else workspace / ".boxteam" / "workspace.jsonc" if scope == "workspace"
+                else workspace / ".bkyd" / "workspace.jsonc" if scope == "workspace"
                 else config_root / f"{name.removesuffix('_mutable_override')}.jsonc"
             )
             assert source["path"] == str(expected_path.resolve())
         assert jsonc["schema_path"] == str((config_root / f"{domain}_schema.jsonc").resolve())
         database = (diagnostic_home / "state" / "gateway" / "gateway.sqlite" if domain == "gateway"
-                    else workspace / ".boxteam" / "state" / "workspace.sqlite")
+                    else workspace / ".bkyd" / "state" / "workspace.sqlite")
         assert output[domain]["sqlite"]["path"] == str(database.resolve())
     assert output["gateway"]["sqlite"]["available"] is True
     assert output["action"] == "diagnose"
@@ -199,16 +199,16 @@ def test_cli_diagnostic_reports_unavailable_identity_without_creating_or_replaci
 ) -> None:
     workspace = tmp_path / "workspace"
     if missing:
-        monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST")
+        monkeypatch.delenv("BACKYARD_RUNTIME_MANIFEST")
     else:
         manifest = tmp_path / "manifest.json"
         manifest.write_text(
             json.dumps({"distribution": str(tmp_path), "version": "1.0.0"}),
             encoding="utf-8",
         )
-        monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
-        (workspace / ".boxteam").mkdir(parents=True)
-        (workspace / ".boxteam" / "workspace-identity.json").write_text(
+        monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
+        (workspace / ".bkyd").mkdir(parents=True)
+        (workspace / ".bkyd" / "workspace-identity.json").write_text(
             json.dumps({"workspace_id": str(tmp_path)}), encoding="utf-8"
         )
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
@@ -231,7 +231,7 @@ def test_cli_diagnostic_reports_unavailable_identity_without_creating_or_replaci
     )
     assert not diagnostic_home.exists()
     assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
-    assert output["workspace"]["jsonc"]["sources"][-1]["path"] == str((workspace / ".boxteam/workspace.jsonc").resolve())
+    assert output["workspace"]["jsonc"]["sources"][-1]["path"] == str((workspace / ".bkyd/workspace.jsonc").resolve())
     assert "logger=app.core.failures" in stderr
     assert "详情见诊断 JSON" in stderr
 
@@ -299,12 +299,12 @@ def test_real_cli_process_reports_actual_locations_without_initializing_target(
     if initialized:
         load_or_create_workspace_id(tmp_path / "workspace")
     else:
-        environment.pop("BOXTEAM_RUNTIME_MANIFEST", None)
+        environment.pop("BACKYARD_RUNTIME_MANIFEST", None)
     completed = subprocess.run(
         [
             sys.executable,
             "-m",
-            "configs.boxteam",
+            "configs.backyard",
             action,
             "--home",
             str(tmp_path),
@@ -329,7 +329,7 @@ def test_real_cli_process_reports_actual_locations_without_initializing_target(
     else:
         assert sources == []
     assert "stage=resolve_gateway" in report["gateway"]["jsonc"]["effective"]["error"]
-    assert report["workspace"]["jsonc"]["sources"][-1]["path"] == str((tmp_path / "workspace/.boxteam/workspace.jsonc").resolve())
+    assert report["workspace"]["jsonc"]["sources"][-1]["path"] == str((tmp_path / "workspace/.bkyd/workspace.jsonc").resolve())
     assert completed.stderr == (
         "" if initialized else "ERROR: logger=app.core.failures, 详情见诊断 JSON\n"
     )
@@ -463,7 +463,7 @@ def test_real_cli_missing_distribution_asset_reports_safe_failure(
         [
             sys.executable,
             "-m",
-            "configs.boxteam",
+            "configs.backyard",
             action,
             "--project-root",
             str(tmp_path / "missing-source"),
@@ -490,7 +490,7 @@ def test_real_cli_preserves_rejection_of_unrelated_migration_options(
     action: str,
 ) -> None:
     completed = subprocess.run(
-        [sys.executable, "-m", "configs.boxteam", action, "--preview"],
+        [sys.executable, "-m", "configs.backyard", action, "--preview"],
         env=dict(os.environ),
         capture_output=True,
         text=True,

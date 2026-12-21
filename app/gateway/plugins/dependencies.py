@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
 
 import commentjson
-from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
+from backyard_process_runtime import process_supervisor_path, spawn_owned_process
 from packaging.requirements import Requirement
 from packaging.utils import NormalizedName, canonicalize_name
 
@@ -34,9 +34,9 @@ def validate_gateway_runtime_target(target: PluginPackageTarget | None, *, runti
         return
     from app.gateway.runtime.workspace_process import resolve_python_executable
 
-    node = os.environ.get("BOXTEAM_NODE_BIN")
+    node = os.environ.get("BACKYARD_NODE_BIN")
     if "node" in runtimes and (not node or not Path(node).is_absolute()):
-        raise ValueError("Node 插件需要 Gateway 配置的绝对 BOXTEAM_NODE_BIN")
+        raise ValueError("Node 插件需要 Gateway 配置的绝对 BACKYARD_NODE_BIN")
     validate_runtime_target(target, runtimes=runtimes, node_executable=node,
                             python_executable=resolve_python_executable())
 
@@ -238,9 +238,9 @@ def _sdk_archive(root: Path, value: str, *, suffix: str) -> Path:
 def _sdk_wheel(root: Path, package: dict[str, object], sources: dict[str, object]) -> tuple[str, str]:
     source = package.get("source", {})
     value = source.get("path") if isinstance(source, dict) else None
-    if package.get("name") != "boxteam-plugin-sdk" or not isinstance(value, str):
+    if package.get("name") != "backyard-plugin-sdk" or not isinstance(value, str):
         raise ValueError("Python 插件本地依赖仅允许 SDK wheel")
-    if sources.get("boxteam-plugin-sdk") != {"path": value}:
+    if sources.get("backyard-plugin-sdk") != {"path": value}:
         raise ValueError("SDK wheel 声明与 uv.lock 来源不一致")
     archive = _sdk_archive(root, value, suffix=".whl")
     wheels = package.get("wheels")
@@ -253,7 +253,7 @@ def _sdk_wheel(root: Path, package: dict[str, object], sources: dict[str, object
             raise ValueError("SDK wheel 必须包含唯一 METADATA")
         metadata = Parser().parsestr(wheel.read(files[0]).decode("utf-8"))
     name, version = metadata.get("Name"), metadata.get("Version")
-    if canonicalize_name(name or "") != "boxteam-plugin-sdk" or version != package.get("version"):
+    if canonicalize_name(name or "") != "backyard-plugin-sdk" or version != package.get("version"):
         raise ValueError("SDK wheel 名称或版本与锁不一致")
     return value, str(version)
 
@@ -302,9 +302,9 @@ def _validate_python_lock(project_file: Path, lock_file: Path) -> list[Requireme
     locked = []
     for item in locked_requirements:
         if isinstance(item, dict) and "path" in item:
-            if sdk_source is None or canonicalize_name(item.get("name", "")) != "boxteam-plugin-sdk" or item["path"] != sdk_source[0]:
+            if sdk_source is None or canonicalize_name(item.get("name", "")) != "backyard-plugin-sdk" or item["path"] != sdk_source[0]:
                 raise ValueError("uv 根 SDK 来源不一致")
-            declared_sdk = next((requirement for requirement in active if canonicalize_name(requirement.name) == "boxteam-plugin-sdk"), None)
+            declared_sdk = next((requirement for requirement in active if canonicalize_name(requirement.name) == "backyard-plugin-sdk"), None)
             if declared_sdk is None or not declared_sdk.specifier.contains(sdk_source[1], prereleases=True):
                 raise ValueError("SDK wheel 版本不满足项目声明")
             item = {**item, "specifier": str(declared_sdk.specifier)}
@@ -350,8 +350,8 @@ def _validate_node_lock(manifest_path: Path, lock_path: Path) -> dict[str, set[t
     for key, package in packages.items():
         if isinstance(package, list) and len(package) == 3 and isinstance(package[0], str):
             name, separator, value = package[0].rpartition("@")
-            declared = manifest.get("dependencies", {}).get("@boxteam/plugin-sdk")
-            if name != "@boxteam/plugin-sdk" or not separator or declared != f"file:{value}":
+            declared = manifest.get("dependencies", {}).get("@backyard/plugin-sdk")
+            if name != "@backyard/plugin-sdk" or not separator or declared != f"file:{value}":
                 raise ValueError("Node 本地依赖仅允许声明的 SDK 归档")
             archive = _sdk_archive(manifest_path.parent, value, suffix=".tgz")
             integrity = "sha512-" + base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode("ascii")
@@ -364,7 +364,7 @@ def _validate_node_lock(manifest_path: Path, lock_path: Path) -> dict[str, set[t
                 sdk_manifest = json.load(member)
             version = sdk_manifest.get("version")
             archive_name = Path(value).name
-            archive_version = archive_name.removeprefix("boxteam-plugin-sdk-").removesuffix(".tgz")
+            archive_version = archive_name.removeprefix("backyard-plugin-sdk-").removesuffix(".tgz")
             metadata = package[1]
             if not isinstance(metadata, dict) or any(metadata.get(field, {}) != sdk_manifest.get(field, {})
                     for field in ("dependencies", "optionalDependencies", "peerDependencies")):

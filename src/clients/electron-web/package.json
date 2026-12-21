@@ -1,5 +1,5 @@
 {
-  "name": "@boxteam/electron-web",
+  "name": "@backyard/electron-web",
   "version": "0.0.1",
   "private": true,
   "type": "module",

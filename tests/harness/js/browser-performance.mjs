@@ -43,7 +43,7 @@ export async function observePage(page, perf, context) {
   const cdp = await context.newCDPSession(page);
   const listeners = [["request", request], ["response", response], ["requestfinished", complete], ["requestfailed", rejected]];
   for (const [event, handler] of listeners) page.on(event, handler);
-  const tool = process.env.BOXTEAM_TEST_PERF_TOOL;
+  const tool = process.env.BACKYARD_TEST_PERF_TOOL;
   let traceFd, traceBytes = 0, traceDropped = 0, traceFirst = true;
   try {
     await cdp.send("Performance.enable");

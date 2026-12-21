@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 
 from app.api import messages as messages_api
@@ -171,7 +171,7 @@ async def interrupt_client(runtime_case: RuntimeCase):
     application.dependency_overrides[get_request_id] = lambda: "request-thread-interrupt"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=application), base_url="http://test",
-        headers={"X-BoxTeam-Gateway-Id": "gateway_0123456789abcdef0123456789abcdef", "X-Request-ID": "request-thread-interrupt"},
+        headers={"X-Backyard-Gateway-Id": "gateway_0123456789abcdef0123456789abcdef", "X-Request-ID": "request-thread-interrupt"},
     ) as client:
         yield client
 

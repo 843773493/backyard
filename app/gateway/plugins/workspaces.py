@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import TypeVar
 
 import httpx
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 from pydantic import JsonValue
 
 from app.core.gateway_credentials import get_gateway_local_token
@@ -188,7 +188,7 @@ class WorkspacePluginBindings:
                 json={"operation": candidate.operation.model_dump(mode="json"),
                       "fencing_token": candidate.fencing_token.get_secret_value()},
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": self.registry.gateway_id},
+                         "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": self.registry.gateway_id},
             )
             if response.status_code == 409:
                 raise ValueError(str(response.json()["detail"]))
@@ -367,8 +367,8 @@ class WorkspacePluginBindings:
             response = await self.runtime.client.post(route.base_url + "/api/internal/service-plugins/initialize",
                 json=creation.model_dump(mode="json"),
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": target.workspace_id,
-                         "X-BoxTeam-Gateway-Id": self.registry.gateway_id})
+                         "X-Backyard-Workspace-Id": target.workspace_id,
+                         "X-Backyard-Gateway-Id": self.registry.gateway_id})
             response.raise_for_status()
             result = APIResponse[bool].model_validate_json(response.content)
             if result.code != 0 or result.data is not True or result.request_id != request_id:
@@ -390,8 +390,8 @@ class WorkspacePluginBindings:
             route = routes[0]
             response = await self.runtime.client.get(route.base_url + "/api/internal/service-plugins/bindings",
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": target.workspace_id,
-                         "X-BoxTeam-Gateway-Id": self.registry.gateway_id})
+                         "X-Backyard-Workspace-Id": target.workspace_id,
+                         "X-Backyard-Gateway-Id": self.registry.gateway_id})
             response.raise_for_status()
             result = APIResponse[WorkspacePluginSnapshot].model_validate_json(response.content)
             return self._confirm_owner_receipt(route, result, workspace_id=target.workspace_id,
@@ -421,7 +421,7 @@ class WorkspacePluginBindings:
                 route.base_url + "/api/internal/service-plugins/recover",
                 json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}),
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": self.registry.gateway_id},
+                         "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": self.registry.gateway_id},
             )
             if response.status_code == 409:
                 raise ValueError(str(response.json()["detail"]))
@@ -444,8 +444,8 @@ class WorkspacePluginBindings:
                 json=PluginParameterDeliveryRequest(binding=binding, revision=revision,
                     configuration_schema=self.runtime.declaration(binding).contributes.configuration).model_dump(mode="json"),
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": binding.workspace_id,
-                         "X-BoxTeam-Gateway-Id": self.registry.gateway_id})
+                         "X-Backyard-Workspace-Id": binding.workspace_id,
+                         "X-Backyard-Gateway-Id": self.registry.gateway_id})
             if response.status_code == 409:
                 try:
                     body = response.json()
@@ -488,7 +488,7 @@ class WorkspacePluginBindings:
                     response = await self.runtime.client.post(
                         route.base_url + "/api/internal/service-plugins/package-references", json=payload,
                         headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                                 "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": self.registry.gateway_id},
+                                 "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": self.registry.gateway_id},
                     )
                     response.raise_for_status()
                     result = APIResponse[WorkspacePluginPackageReferences].model_validate_json(response.content)

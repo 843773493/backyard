@@ -23,9 +23,9 @@ from tests.support.plugin_package import install_plugin_async
 
 @pytest.fixture(autouse=True)
 def entity_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    prepared = os.getenv("BOXTEAM_ENTITIES_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_ENTITIES_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
 
@@ -39,7 +39,7 @@ async def _run_browser(case: McpPluginCase, script: str) -> dict:
         result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
             capture_output=True, text=True, check=False, timeout=300,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                 "BOXTEAM_BROWSER_ARTIFACTS": str(case.context.artifacts_dir), "BOXTEAM_ENTITIES_FIXTURE": json.dumps({
+                 "BACKYARD_BROWSER_ARTIFACTS": str(case.context.artifacts_dir), "BACKYARD_ENTITIES_FIXTURE": json.dumps({
                      "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id, "workspaceId": case.workspace_id})})
     (case.context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
     (case.context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
@@ -56,7 +56,7 @@ async def test_configuration_entities_use_original_source_model(mcp_plugin_case:
     case = mcp_plugin_case
     observed = await _run_browser(case, "configuration_entities.mjs")
     secret = observed["namedSecret"]
-    home = case.context.boxteam_home_for_node(request.node.nodeid)
+    home = case.context.backyard_home_for_node(request.node.nodeid)
     vault = home / "state/gateway/credentials/secrets/vault.json"
     assert b"integration-secret-" not in vault.read_bytes()
     # 重启真实 Gateway 和所属后端，再核对同一稳定 ID、修订和可解密性。
@@ -82,7 +82,7 @@ async def test_configuration_entities_create_codex_provider(mcp_plugin_case: Mcp
 @pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["management"])
 async def test_workbench_management_layout(mcp_plugin_case: McpPluginCase) -> None:
     case = mcp_plugin_case
-    if os.getenv("BOXTEAM_ENTITIES_CONTRAST") == "1":
+    if os.getenv("BACKYARD_ENTITIES_CONTRAST") == "1":
         archive = case.context.artifacts_dir / "alpine-lake.zip"
         await asyncio.to_thread(subprocess.run, ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(archive)],
             cwd=case.context.project_root, check=True, timeout=60)

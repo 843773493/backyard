@@ -77,7 +77,7 @@ async def test_direct_tool_edit_preserves_original_call_and_completes_product_ex
         assert "<system_reminder>" in notice["content"]
         assert selected in notice["content"] and calls[0]["id"] in notice["content"]
         assert "approval-proof.txt" not in notice["content"]
-        with RolloutCheckpointSaver(case.mount.workspace_root / ".boxteam/sessions") as saver:
+        with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
             for record in records:
                 with saver._storage.storage.read_connection(session, thread) as connection:
                     assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (record["identity"]["model_call_id"],)).fetchone()
@@ -111,13 +111,13 @@ async def test_approval_resumes_original_calls_across_http_replacement(
         approval = approvals[0]
         assert [action["tool_call_id"] for action in approval["actions"]] == [call["id"] for call in calls]
         assert not original.receipts.exists() and not replacement.receipts.exists()
-        before = read_lease_snapshot(case.mount.workspace_root / ".boxteam/resources.sqlite")
+        before = read_lease_snapshot(case.mount.workspace_root / ".bkyd/resources.sqlite")
         qualified = [lease for lease in before["leases"] if lease["holder_session_id"] == session
                      and lease["lease_id"].startswith("mcp-prepared:") and lease["status"] == "active"]
         assert len(qualified) == 1 and qualified[0]["holder_thread_id"] == thread
 
         # 从产品配置输入替换 HTTP 连接；schema 保持相同，原资格不得迁投新 Server。
-        path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
+        path = case.mount.workspace_root / ".bkyd/workspace.jsonc"
         configuration = read_jsonc_object(path)
         mcp = configuration["settings"]["workspace"]["mcp"]
         assert isinstance(mcp, dict) and isinstance(mcp["servers"], dict)
@@ -169,14 +169,14 @@ async def test_approval_resumes_original_calls_across_http_replacement(
         if first_decision == "respond":
             assert calls[0]["id"] in notice["content"] and "结果正文由用户提供" in notice["content"]
             assert decisions[0]["message"] not in notice["content"]
-        with RolloutCheckpointSaver(case.mount.workspace_root / ".boxteam/sessions") as saver:
+        with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
             for record in records:
                 with saver._storage.storage.read_connection(session, thread) as connection:
                     assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (record["identity"]["model_call_id"],)).fetchone()
                 assembly = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
                 assert normalize_wire_request(record["request"]) == assembly.request_hash_preimage
                 assembly.validate_hashes()
-        after = read_lease_snapshot(case.mount.workspace_root / ".boxteam/resources.sqlite")
+        after = read_lease_snapshot(case.mount.workspace_root / ".bkyd/resources.sqlite")
         assert {lease["status"] for lease in after["leases"] if lease["holder_session_id"] == session} == {"released"}
 
 
@@ -205,7 +205,7 @@ async def test_approval_wait_obeys_current_execution_boundary(
         assert (await client.get("/api/v1/jobs/tool-approvals", params={"session_id": session, "thread_id": thread})).json()["data"] == approvals
         approval = approvals[0]
         assert len(approval["actions"]) == 2
-        ledger_path = case.mount.workspace_root / ".boxteam/resources.sqlite"
+        ledger_path = case.mount.workspace_root / ".bkyd/resources.sqlite"
         leases = read_lease_snapshot(ledger_path)["leases"]
         original_qualification = [lease for lease in leases if lease["holder_session_id"] == session
                                   and lease["lease_id"].startswith("mcp-prepared:") and lease["status"] == "active"]
@@ -277,7 +277,7 @@ async def test_approval_wait_obeys_current_execution_boundary(
             assert any(word in str(results[calls[0]["id"]]["content"]) for word in {
                 "expire": ["已到期"], "disconnect": ["不可用", "未就绪"], "revoke": ["禁用"],
             }[boundary])
-            with RolloutCheckpointSaver(case.mount.workspace_root / ".boxteam/sessions") as saver:
+            with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
                 for record in records:
                     with saver._storage.storage.read_connection(session, thread) as connection:
                         assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (record["identity"]["model_call_id"],)).fetchone()

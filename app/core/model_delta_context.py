@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Protocol
 
-from boxteam_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolUi
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessageChunk, ToolMessage
 
@@ -47,7 +47,7 @@ class ModelDeltaSink(Protocol):
 
 
 _CURRENT_MODEL_DELTA_SINK: ContextVar[ModelDeltaSink | None] = ContextVar(
-    "boxteam_current_model_delta_sink",
+    "backyard_current_model_delta_sink",
     default=None,
 )
 _MODEL_RUN_ID_QUEUES: dict[int, deque[str]] = {}
@@ -61,7 +61,7 @@ class _ToolInvocationIdentity:
 
 
 _CURRENT_TOOL_INVOCATION: ContextVar[_ToolInvocationIdentity | None] = ContextVar(
-    "boxteam_current_model_tool_invocation", default=None,
+    "backyard_current_model_tool_invocation", default=None,
 )
 
 

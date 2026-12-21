@@ -75,7 +75,7 @@ export function createWorkspaceSnapshot({
 } = {}) {
   const resolvedProjectRoot = path.resolve(projectRoot);
   assertCleanInitializedSubmodules(resolvedProjectRoot);
-  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), "boxteam-git-snapshot-"));
+  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), "backyard-git-snapshot-"));
   const indexPath = path.join(temporaryRoot, "index");
   const environment = { ...process.env, GIT_INDEX_FILE: indexPath };
   try {
@@ -105,14 +105,14 @@ export function createWorkspaceSnapshot({
     const timestamp = now.toISOString().replaceAll(/[-:.TZ]/g, "");
     const commitEnvironment = {
       ...environment,
-      GIT_AUTHOR_NAME: "BoxTeam Development Target",
-      GIT_AUTHOR_EMAIL: "boxteam-development-target@localhost",
-      GIT_COMMITTER_NAME: "BoxTeam Development Target",
-      GIT_COMMITTER_EMAIL: "boxteam-development-target@localhost",
+      GIT_AUTHOR_NAME: "Backyard Development Target",
+      GIT_AUTHOR_EMAIL: "backyard-development-target@localhost",
+      GIT_COMMITTER_NAME: "Backyard Development Target",
+      GIT_COMMITTER_EMAIL: "backyard-development-target@localhost",
     };
     const commit = git(
       resolvedProjectRoot,
-      ["commit-tree", tree, "-p", head, "-m", `BoxTeam workspace snapshot ${timestamp}`],
+      ["commit-tree", tree, "-p", head, "-m", `Backyard workspace snapshot ${timestamp}`],
       { environment: commitEnvironment, label: "创建临时快照提交" },
     );
     return {
@@ -121,7 +121,7 @@ export function createWorkspaceSnapshot({
       tree,
       files,
       bytes,
-      ref: `refs/boxteam/snapshots/${timestamp}-${commit.slice(0, 12)}`,
+      ref: `refs/backyard/snapshots/${timestamp}-${commit.slice(0, 12)}`,
     };
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });

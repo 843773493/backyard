@@ -95,16 +95,16 @@ def test_independent_full_launcher(
     workspace = Path(integration_workspace_root_path)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     runtime = context.runtime_root_for_node(request.node.nodeid)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     prepare_test_home(home, workspace_root=workspace)
-    npm_case = os.environ.get("BOXTEAM_TEST_NPM_RUNTIME_SWITCH")
+    npm_case = os.environ.get("BACKYARD_TEST_NPM_RUNTIME_SWITCH")
     upgrade = (
         json.loads(Path(npm_case).read_text(encoding="utf-8")) if npm_case else None
     )
     installed_runtime = (
         upgrade["before"]["runtime"]
         if upgrade
-        else os.environ.get("BOXTEAM_TEST_INSTALLED_RUNTIME")
+        else os.environ.get("BACKYARD_TEST_INSTALLED_RUNTIME")
     )
     if installed_runtime:
         root = Path(installed_runtime).resolve(strict=True)
@@ -116,7 +116,7 @@ def test_independent_full_launcher(
         package_version = next(
             item["package_version"]
             for item in packaged["bundled_plugins"]
-            if item["package_id"] == "boxteam.developer-tools"
+            if item["package_id"] == "backyard.developer-tools"
         )
         # 安装版使用固定端口，复用打包验收的隔离网络。
         port = 8014
@@ -138,7 +138,7 @@ def test_independent_full_launcher(
     credential.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_private(credential, token + "\n", sync_directory=False)
     gateway_url = f"http://127.0.0.1:{port}"
-    file = workspace / ".boxteam/workspace.jsonc"
+    file = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(file.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
     settings["llm"]["providers"]["primary"]["models"]["default"]["model"] = (
@@ -147,7 +147,7 @@ def test_independent_full_launcher(
     config["profiles"]["provider.primary"]["settings"]["model_options"].update(
         {
             "custom_llm_provider": "openai",
-            "api_key": "${BOXTEAM_LIFECYCLE_TEST_MODEL_KEY}",
+            "api_key": "${BACKYARD_LIFECYCLE_TEST_MODEL_KEY}",
         }
     )
     settings["llm"]["model_plans"]["default"]["fallbacks"] = []
@@ -156,7 +156,7 @@ def test_independent_full_launcher(
     )["url"] = gateway_url
     settings.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [
         {
-            "package_id": "boxteam.developer-tools",
+            "package_id": "backyard.developer-tools",
             "package_version": package_version,
             "plugin_id": "terminal",
             "enabled": True,
@@ -199,24 +199,24 @@ def test_independent_full_launcher(
         file.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         env = {
             **os.environ,
-            "BOXTEAM_HOME": str(home),
-            "BOXTEAM_PROJECT_ROOT": str(application_root),
-            "BOXTEAM_RUNTIME_MANIFEST": str(manifest),
-            "BOXTEAM_GATEWAY_PORT": str(port),
-            "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT": str(workspace),
-            "BOXTEAM_LIFECYCLE_TEST_MODEL_KEY": "isolated-model-replay",
+            "BACKYARD_HOME": str(home),
+            "BACKYARD_PROJECT_ROOT": str(application_root),
+            "BACKYARD_RUNTIME_MANIFEST": str(manifest),
+            "BACKYARD_GATEWAY_PORT": str(port),
+            "BACKYARD_DEFAULT_USER_WORKSPACE_ROOT": str(workspace),
+            "BACKYARD_LIFECYCLE_TEST_MODEL_KEY": "isolated-model-replay",
             "WORKSPACE_ROOT": str(workspace),
         }
         launcher_entry = (
-            "launcher/bin/boxteam.mjs"
+            "launcher/bin/bkyd.mjs"
             if installed_runtime
-            else "packages/launcher/bin/boxteam.mjs"
+            else "packages/launcher/bin/bkyd.mjs"
         )
         base = [node, str(root / launcher_entry)]
         if upgrade:
-            del env["BOXTEAM_RUNTIME_MANIFEST"]
+            del env["BACKYARD_RUNTIME_MANIFEST"]
             prefix = runtime / "npm"
-            base = [node, str(prefix / "node_modules/boxteam/bin/boxteam.mjs")]
+            base = [node, str(prefix / "node_modules/backyard/bin/bkyd.mjs")]
 
             def install_npm(candidate):
                 subprocess.run(
@@ -534,7 +534,7 @@ def test_independent_full_launcher(
                     json.dumps(result, ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
-                if os.environ.get("BOXTEAM_TEST_MEASURE_TERMINAL_RECEIPTS") == "1":
+                if os.environ.get("BACKYARD_TEST_MEASURE_TERMINAL_RECEIPTS") == "1":
                     samples = []
                     for index in range(21):
                         receipt = tool(
@@ -567,7 +567,7 @@ def test_independent_full_launcher(
                             systemctl,
                             "--user",
                             "stop",
-                            f"boxteam-{independent_id}.service",
+                            f"backyard-{independent_id}.service",
                         ],
                         capture_output=True,
                         check=False,

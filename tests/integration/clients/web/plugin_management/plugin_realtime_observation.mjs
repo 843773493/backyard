@@ -5,7 +5,7 @@ import { expect } from 'playwright/test';
 import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
 import { selectPluginScope, waitForPluginWorkbench } from '../../../../support/workbench/service_plugin_controls.mjs';
 
-const input = JSON.parse(process.env.BOXTEAM_PLUGIN_OBSERVATION_INPUT);
+const input = JSON.parse(process.env.BACKYARD_PLUGIN_OBSERVATION_INPUT);
 const report = { phase: 'initialization', subscriptions: [], events: [], http: [], errors: [] };
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
 const observationPath = '/api/gateway/service-plugins/stream.probe/streams/services/events/observations/state/events';

@@ -24,12 +24,12 @@ def get_python_executable() -> Path:
         Path("Scripts") / "python.exe" if os.name == "nt" else Path("bin") / "python"
     )
 
-    configured_python_executable = os.environ.get("BOXTEAM_PYTHON_EXECUTABLE")
+    configured_python_executable = os.environ.get("BACKYARD_PYTHON_EXECUTABLE")
     if configured_python_executable:
         executable_path = Path(configured_python_executable).expanduser()
         if not executable_path.is_file():
             raise FileNotFoundError(
-                f"BOXTEAM_PYTHON_EXECUTABLE 未指向现存 Python 文件: {executable_path}"
+                f"BACKYARD_PYTHON_EXECUTABLE 未指向现存 Python 文件: {executable_path}"
             )
         return executable_path
 
@@ -61,7 +61,7 @@ def get_python_executable() -> Path:
         "已检查以下路径：\n"
         f"{searched_executables}\n"
         "请确认仓库根目录或工作区根目录下存在 .venv 虚拟环境，"
-        "或者通过 BOXTEAM_PYTHON_EXECUTABLE 显式指定。"
+        "或者通过 BACKYARD_PYTHON_EXECUTABLE 显式指定。"
     )
 
 
@@ -82,7 +82,7 @@ def create_python_execution_tool(
             raise ToolException("code 不能为空")
 
         workspace_root = get_workspace_root()
-        cache_dir = workspace_root / ".boxteam" / "cache" / "python_exec"
+        cache_dir = workspace_root / ".bkyd" / "cache" / "python_exec"
         cache_dir.mkdir(parents=True, exist_ok=True)
 
         with tempfile.NamedTemporaryFile(

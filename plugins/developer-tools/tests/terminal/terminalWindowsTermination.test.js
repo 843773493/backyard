@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 
-const lifecycleModule = import.meta.resolve("@boxteam/plugin-sdk/process-lifecycle");
+const lifecycleModule = import.meta.resolve("@backyard/plugin-sdk/process-lifecycle");
 
 function observeWindowsTermination(scenario) {
   // 在独立进程中模拟Windows系统边界，绝不向宿主上的真实PID发送信号。

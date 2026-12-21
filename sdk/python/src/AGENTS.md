@@ -4,7 +4,7 @@
 
 # 可修改内容
 
-可添加 `boxteam_plugin_sdk` 运行库和 `boxteam` 协议生成包。
+可添加 `backyard_plugin_sdk` 运行库和 `backyard` 协议生成包。
 
 # 不可修改内容
 

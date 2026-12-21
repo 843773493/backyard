@@ -27,9 +27,9 @@ class DevelopmentRestartCommand:
 
 
 def resolve_development_restart_command() -> DevelopmentRestartCommand | None:
-    runner_path_value = os.environ.get("BOXTEAM_DEVELOPMENT_RESTART_RUNNER")
-    script_path_value = os.environ.get("BOXTEAM_DEVELOPMENT_RESTART_SCRIPT")
-    working_directory_value = os.environ.get("BOXTEAM_DEVELOPMENT_RESTART_CWD")
+    runner_path_value = os.environ.get("BACKYARD_DEVELOPMENT_RESTART_RUNNER")
+    script_path_value = os.environ.get("BACKYARD_DEVELOPMENT_RESTART_SCRIPT")
+    working_directory_value = os.environ.get("BACKYARD_DEVELOPMENT_RESTART_CWD")
     configured_values = (
         runner_path_value,
         script_path_value,

@@ -12,7 +12,7 @@ from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     require_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -239,7 +239,7 @@ class SessionCommunicationService:
     async def resolve_main(
         self, source: GlobalThreadAddress, target_session_id: str, target_workspace_id: str | None,
     ) -> ResolvedMainTargetBinding:
-        if target_session_id.startswith("boxteam://"):
+        if target_session_id.startswith("backyard://"):
             from app.core.resource_uri import (
                 parse_resource_uri,
             )

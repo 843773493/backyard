@@ -6,18 +6,18 @@ import { gatewaySupervisorControlAddress, requestGatewaySupervisorControl } from
 
 export const LAUNCHER_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 180_000 : 90_000;
 
-export async function connectLauncher({ boxteamHome, instance, timeoutMs = LAUNCHER_STARTUP_TIMEOUT_MS }) {
+export async function connectLauncher({ backyardHome, instance, timeoutMs = LAUNCHER_STARTUP_TIMEOUT_MS }) {
   const { readLauncherLock, processIsAlive } = await import("../instance-lock.mjs");
   const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
-    const current = readLauncherLock(boxteamHome);
+    const current = readLauncherLock(backyardHome);
     if (current?.value.token !== instance.token || !processIsAlive(instance.pid)) {
-      throw new Error(`等待连接时原 Launcher 已退出或被替换: home=${boxteamHome} pid=${instance.pid}`);
+      throw new Error(`等待连接时原 Launcher 已退出或被替换: home=${backyardHome} pid=${instance.pid}`);
     }
     const requestBudget = deadline - performance.now();
     if (requestBudget <= 0) break;
     const response = await requestGatewaySupervisorControl({
-      address: gatewaySupervisorControlAddress(boxteamHome),
+      address: gatewaySupervisorControlAddress(backyardHome),
       payload: { operation: "connect", pid: instance.pid, launcher_token: instance.token },
       timeoutMs: Math.ceil(requestBudget),
     });
@@ -32,7 +32,7 @@ export async function connectLauncher({ boxteamHome, instance, timeoutMs = LAUNC
     const remaining = deadline - performance.now();
     if (remaining > 0) await sleep(Math.min(100, Math.ceil(remaining)));
   }
-  throw new Error(`Launcher 在 ${timeoutMs}ms 内未完成启动: home=${boxteamHome} pid=${instance.pid}`);
+  throw new Error(`Launcher 在 ${timeoutMs}ms 内未完成启动: home=${backyardHome} pid=${instance.pid}`);
 }
 
 export async function openGatewayClient({ runtime, environment, url, logger, spawnImpl = spawn }) {

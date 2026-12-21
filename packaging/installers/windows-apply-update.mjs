@@ -12,7 +12,7 @@ import { productEdition } from "../../packages/launcher/src/configuration/produc
 import { setTimeout as delay } from "node:timers/promises";
 import { closeInstalledDesktop, DesktopQuitError, previewWindowsStartupUpgrade } from "./windows-lifecycle.mjs";
 
-const stateName = ".boxteam-updates";
+const stateName = ".backyard-updates";
 function runWindowsPowerShell(script) {
   const windowsRoot = process.env.SystemRoot;
   if (!windowsRoot) throw new Error("无法确定 Windows 系统目录");
@@ -79,15 +79,15 @@ async function updateRequest(descriptorPath) {
   const descriptor = path.resolve(descriptorPath);
   const cache = path.dirname(descriptor);
   const id = /^plan-([a-f\d-]{36})\.part$/.exec(path.basename(descriptor))?.[1];
-  const boxteamHome = path.resolve(cache, "../../../");
+  const backyardHome = path.resolve(cache, "../../../");
   const registeredHome = readWindowsInstalledHome(root);
-  if (!registeredHome || path.relative(registeredHome, boxteamHome) !== '' ||
-      path.dirname(cache) !== path.join(boxteamHome, "installations", "windows-update") ||
+  if (!registeredHome || path.relative(registeredHome, backyardHome) !== '' ||
+      path.dirname(cache) !== path.join(backyardHome, "installations", "windows-update") ||
       !/^[a-f\d]{64}$/.test(path.basename(cache)) || !id) {
     throw new Error("更新缓存与当前安装的 Home 不一致");
   }
   const protectedArea = await createProtectedArea(root);
-  return { root, installation, protectedArea, descriptor, cache, boxteamHome, id, runRoot: path.join(protectedArea, id) };
+  return { root, installation, protectedArea, descriptor, cache, backyardHome, id, runRoot: path.join(protectedArea, id) };
 }
 
 async function validatedPlan({ installation, descriptor, cache }) {
@@ -104,20 +104,20 @@ async function readUpdateRecord(file) {
 }
 
 async function prepareWindowsUpdate(request) {
-  const { root, installation, protectedArea, cache, boxteamHome, id, runRoot } = request;
+  const { root, installation, protectedArea, cache, backyardHome, id, runRoot } = request;
   // 原生入口串行化本机准备和切换交接，只回收同一 Home 尚未交给安装器的暂存。
   for (const entry of await readdir(protectedArea, { withFileTypes: true })) {
     if (!entry.isDirectory() || !/^[a-f\d-]{36}$/.test(entry.name)) continue;
     const previous = path.join(protectedArea, entry.name);
     const owner = await readUpdateRecord(path.join(previous, 'preparation.json'));
-    if (owner?.boxteamHome !== boxteamHome) continue;
+    if (owner?.backyardHome !== backyardHome) continue;
     const files = await readdir(previous);
     if (files.some(file => ['transaction.ini', 'committed', 'finished'].includes(file))) continue;
     await rm(previous, { recursive: true });
   }
   await mkdir(runRoot);
   const preparation = path.join(runRoot, 'preparation.json');
-  await writeFile(preparation, JSON.stringify({ boxteamHome }), { flag: 'wx' });
+  await writeFile(preparation, JSON.stringify({ backyardHome }), { flag: 'wx' });
   const incoming = path.join(runRoot, "payload");
   try {
     const plan = await validatedPlan(request);
@@ -143,9 +143,9 @@ async function prepareWindowsUpdate(request) {
     await copyFile(process.execPath, path.join(runRoot, "node.exe"));
     const current = await readWindowsComponentInstallation(root);
     if (current?.installed.generation !== installation.installed.generation) throw new Error("准备期间安装代次已改变");
-    previewWindowsStartupUpgrade(root, boxteamHome, incoming);
+    previewWindowsStartupUpgrade(root, backyardHome, incoming);
     const retained = plan.manifest.components.filter(component => !plan.required.includes(component)).map(component => component.id);
-    await writeFile(path.join(runRoot, "receipt-plan.json"), JSON.stringify({ id, boxteamHome,
+    await writeFile(path.join(runRoot, "receipt-plan.json"), JSON.stringify({ id, backyardHome,
       from: installation.installed.generation, sourceVersion: installation.installed.version, to: plan.manifest.version,
       sequence: plan.index.sequence, indexDigest: plan.index.digest, expiresAt: Date.parse(plan.index.expires_at),
       retained, applied: plan.required.map(component => component.id),
@@ -158,22 +158,22 @@ async function prepareWindowsUpdate(request) {
 }
 
 async function restartWithWindowsUpdate(request, whenIdle) {
-  const { id, runRoot, boxteamHome, installation } = request;
+  const { id, runRoot, backyardHome, installation } = request;
   const ready = await readUpdateRecord(path.join(runRoot, 'receipt-plan.json'));
   const plan = await validatedPlan(request);
-  if (ready?.id !== id || ready.from !== installation.installed.generation || ready.boxteamHome !== boxteamHome ||
+  if (ready?.id !== id || ready.from !== installation.installed.generation || ready.backyardHome !== backyardHome ||
       ready.indexDigest !== plan.index.digest || ready.to !== plan.manifest.version) {
     throw new Error('准备好的更新与当前安装不一致，请重新检查更新');
   }
   const engine = await directFile(path.join(runRoot, 'install.exe'), plan.manifest.executor.archive_bytes);
   const transaction = path.join(runRoot, 'transaction.ini');
   await writeFile(transaction, Buffer.from('\uFEFF' + iniSection('transaction', {
-    id, home: boxteamHome, from: ready.from, to: ready.to,
+    id, home: backyardHome, from: ready.from, to: ready.to,
     installer_pid: process.pid, expires_at: ready.expiresAt, when_idle: whenIdle ? 1 : 0,
   }), 'utf16le'), { flag: 'wx' });
   let processHandle;
   try {
-    processHandle = spawn(engine, ['/S', `/BOXTEAM_UPDATE=${id}`], {
+    processHandle = spawn(engine, ['/S', `/BACKYARD_UPDATE=${id}`], {
       cwd: runRoot, windowsHide: true, stdio: "ignore", detached: true,
     });
     await once(processHandle, "spawn");
@@ -188,7 +188,7 @@ async function restartWithWindowsUpdate(request, whenIdle) {
 async function worker(phase, root, runRoot) {
   const plan = JSON.parse(await readFile(path.join(runRoot, "receipt-plan.json"), "utf8"));
   const active = path.join(root, stateName, "active.json");
-  const receipt = path.join(plan.boxteamHome, "state", `windows-update-${plan.id}.json`);
+  const receipt = path.join(plan.backyardHome, "state", `windows-update-${plan.id}.json`);
   if (phase === "accept") {
     const installation = await readWindowsComponentInstallation(root);
     if (installation?.installed.generation !== plan.from || Date.now() >= plan.expiresAt ||
@@ -196,8 +196,8 @@ async function worker(phase, root, runRoot) {
           (plan.sequence === installation.accepted.sequence && plan.indexDigest !== installation.accepted.digest)))) {
       throw new Error("当前安装或信任渠道在准备后已变化");
     }
-    previewWindowsStartupUpgrade(root, plan.boxteamHome);
-    const lockPath = path.join(plan.boxteamHome, "state", "launcher.lock");
+    previewWindowsStartupUpgrade(root, plan.backyardHome);
+    const lockPath = path.join(plan.backyardHome, "state", "launcher.lock");
     const oldLauncher = JSON.parse(await readFile(lockPath, "utf8"));
     if (oldLauncher.version !== plan.sourceVersion ||
         path.resolve(oldLauncher.manifest_path).toLowerCase() !== path.join(root, "runtime", "runtime-manifest.json").toLowerCase()) {
@@ -226,15 +226,15 @@ async function worker(phase, root, runRoot) {
   }
   if (phase === "close-desktop" || phase === "before-trial" || phase === "commit" || phase === "rollback") {
     const owned = JSON.parse(await readFile(active, "utf8"));
-    if (owned.id !== plan.id || owned.boxteamHome !== plan.boxteamHome) throw new Error("安装事务归属变化");
+    if (owned.id !== plan.id || owned.backyardHome !== plan.backyardHome) throw new Error("安装事务归属变化");
     if (phase === "close-desktop") {
-      await closeInstalledDesktop(root, owned.boxteamHome, owned.id);
+      await closeInstalledDesktop(root, owned.backyardHome, owned.id);
       return;
     }
     if (phase === "before-trial") {
       // 停旧期间可以结算原操作。只用停写后的结论判定是否能自动回退程序。
       // 退出码交付预检结果，详细错误写入安装日志。
-      if (previewWindowsStartupUpgrade(root, plan.boxteamHome)) process.exitCode = 10;
+      if (previewWindowsStartupUpgrade(root, plan.backyardHome)) process.exitCode = 10;
       return;
     }
     await rename(active, path.join(runRoot, phase === "commit" ? "committed" : "finished"));
@@ -249,13 +249,13 @@ async function worker(phase, root, runRoot) {
     });
     if (bytes !== null) {
       const ready = JSON.parse(bytes);
-      if (ready.id !== plan.id || ready.version !== plan.to || ready.boxteamHome !== plan.boxteamHome ||
+      if (ready.id !== plan.id || ready.version !== plan.to || ready.backyardHome !== plan.backyardHome ||
           !Number.isSafeInteger(ready.pid) || ready.pid <= 0) {
         throw new Error("试启动回执缺少目标进程、版本或 Home 身份");
       }
       if (typeof ready.error === "string" && ready.error) throw new Error(`试启动桌面失败：${ready.error}`);
       if (!ready.workspaceId || !ready.requestId) throw new Error("试启动回执缺少工作区身份或请求 ID");
-      const desktop = path.join(root, "runtime", "desktop", "boxteam.exe");
+      const desktop = path.join(root, "runtime", "desktop", "backyard.exe");
       const installed = runWindowsPowerShell(
         `$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${ready.pid}'; if ($p) {$p.ExecutablePath}`,
       );
@@ -300,7 +300,7 @@ if (process.argv[2] === "--worker") {
     // 还没有可验证的回执路径时，沿原引导程序显示具体错误。
     if (process.platform === 'win32' && (!request ||
         !await directFile(path.join(request.runRoot, 'error.txt'), 1024 * 1024).catch(() => null))) {
-      const launcher = path.resolve(process.execPath, "../../../BoxTeam.exe");
+      const launcher = path.resolve(process.execPath, "../../../Backyard.exe");
       await once(spawn(launcher, ["--update-error", error.message], { windowsHide: true, stdio: "ignore" }), "exit");
     }
     process.exitCode = 1;

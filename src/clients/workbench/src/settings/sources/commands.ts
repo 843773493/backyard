@@ -36,7 +36,7 @@ import '../management/gatewayCommands.js';
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.settings.secrets', title: { value: t('settings.secrets.manage'), original: 'Manage API Keys' }, f1: true });
+    super({ id: 'backyard.settings.secrets', title: { value: t('settings.secrets.manage'), original: 'Manage API Keys' }, f1: true });
   }
   async run(accessor: ServicesAccessor, target?: GatewayRequestTarget): Promise<void> {
     const quick = accessor.get(IQuickInputService), dialogs = accessor.get(IDialogService);
@@ -58,8 +58,8 @@ const sourceLayerLabels: Record<ConfigSourceLayer, string> = {
   runtime_override: t('workbench.settings.layer.runtimeOverride'),
 };
 
-export const defaultAgentSourceCommand = 'boxteam.settings.defaultAgentSource';
-export const openConfigurationSourceCommand = 'boxteam.settings.openSource';
+export const defaultAgentSourceCommand = 'backyard.settings.defaultAgentSource';
+export const openConfigurationSourceCommand = 'backyard.settings.openSource';
 export interface ConfigurationSourceOpenRequest {
   location: TargetSettingsLocation;
   groupId?: number;
@@ -70,7 +70,7 @@ export interface ConfigurationSourceOpenRequest {
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.settings.pluginParameters', title: commandTitle('workbench.settings.openPluginParameters'),
+    super({ id: 'backyard.settings.pluginParameters', title: commandTitle('workbench.settings.openPluginParameters'),
       category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true });
   }
   run(accessor: ServicesAccessor, target?: PluginConfigurationTarget): Promise<void> { return configureServicePlugin(accessor, target); }
@@ -129,7 +129,7 @@ registerAction2(class extends Action2 {
       check();
       if (!source) return;
       const location: TargetSettingsLocation = { ...owner.target, version: 2, source_key: source.source_key, name: workspace.name };
-      await commandService.executeCommand('boxteam.settings.agents', location);
+      await commandService.executeCommand('backyard.settings.agents', location);
     } finally { release(); releaseContext(); cancellation.dispose(); controller.abort(); }
   }
 });
@@ -184,7 +184,7 @@ for (const operation of ['sourceStatus', 'rebaseSource'] as const) registerActio
     const title = operation === 'sourceStatus'
       ? commandTitle('workbench.settings.inspectSourceStatus')
       : commandTitle('workbench.settings.rebaseSourceDraft');
-    super({ id: `boxteam.settings.${operation}`, title,
+    super({ id: `backyard.settings.${operation}`, title,
     category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true,
     precondition: ContextKeyExpr.equals('resourceScheme', configSourceScheme),
     menu: { id: MenuId.EditorTitle, when: ContextKeyExpr.equals('resourceScheme', configSourceScheme), group: 'navigation', order: operation === 'sourceStatus' ? 0 : 1 } });
@@ -208,7 +208,7 @@ for (const operation of ['sourceStatus', 'rebaseSource'] as const) registerActio
 });
 
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.settings.openTarget', title: commandTitle('workbench.settings.openTarget'),
+  constructor() { super({ id: 'backyard.settings.openTarget', title: commandTitle('workbench.settings.openTarget'),
     category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true }); }
   async run(accessor: ServicesAccessor, target?: ManagementTarget, scope?: { workspace_id?: string; source_key?: string; source_scope?: 'gateway' | 'backend' | 'workspace' | 'default' }, options?: DefinitionEditorOptions): Promise<void> {
     const parent = accessor.get(IInstantiationService), editors = accessor.get(IEditorService);
@@ -233,7 +233,7 @@ registerAction2(class extends Action2 {
 
 // 实体入口只选择原 Settings 输入的内容，不建立专用输入或另一份配置草稿。
 for (const kind of ['providers', 'agents', 'modelPlans'] as const) registerAction2(class extends Action2 {
-  constructor() { super({ id: kind === 'providers' ? 'boxteam.settings.modelsProviders' : `boxteam.settings.${kind}`,
+  constructor() { super({ id: kind === 'providers' ? 'backyard.settings.modelsProviders' : `backyard.settings.${kind}`,
     title: commandTitle(kind === 'providers' ? 'workbench.settings.modelsProviders' : `workbench.settings.${kind}`),
     category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true }); }
   async run(accessor: ServicesAccessor, location?: TargetSettingsLocation | WorkspaceRouteOwner, definitionId?: string, definitionModelId?: string, revealAgentTools?: boolean): Promise<void> {

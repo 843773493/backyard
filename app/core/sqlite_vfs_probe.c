@@ -21,7 +21,7 @@ int sqlite3_extension_init(
     (void)error;
     sqlite_api = api;
     return api->create_function(
-        database, "boxteam_vfs_max_pathname", 0,
+        database, "backyard_vfs_max_pathname", 0,
         SQLITE_UTF8 | SQLITE_DIRECTONLY, 0, max_pathname, 0, 0
     );
 }

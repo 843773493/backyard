@@ -50,7 +50,7 @@ async def test_product_skill_modes_restore_the_selected_checkpoint(
     owner = ContextSourceOwnerKey(session, thread)
     name = "mode-recovery"
     body = "模式恢复验收的唯一正文 Ω\n"
-    skill = case.runner.workspace / ".boxteam/skills" / name / "SKILL.md"
+    skill = case.runner.workspace / ".bkyd/skills" / name / "SKILL.md"
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text(f"---\nname: {name}\ndescription: 模式恢复\n---\n{body}", encoding="utf-8")
     phase = "initial"
@@ -185,7 +185,7 @@ async def test_product_untrack_rejects_bad_response_and_retains_committed_histor
     owner = ContextSourceOwnerKey(session_id, thread_id)
     name = "untrack-response"
     body = "必须保留的原始 Skill 正文 Ω\n"
-    source = case.runner.workspace / ".boxteam/skills" / name / "SKILL.md"
+    source = case.runner.workspace / ".bkyd/skills" / name / "SKILL.md"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text(f"---\nname: {name}\ndescription: 响应地址验收\n---\n{body}", encoding="utf-8")
     loaded = False

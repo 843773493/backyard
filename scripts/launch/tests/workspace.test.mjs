@@ -53,40 +53,40 @@ describe("统一开发实例路由", () => {
     const { root, dev } = createRepository();
     const rootTarget = resolveWorkspaceTarget({ target: "root", cwd: dev, environment: {} });
     const rootOffsetTarget = resolveWorkspaceTarget({ target: "root", cwd: dev,
-      environment: { BOXTEAM_DEV_PORT_OFFSET: "16" } });
+      environment: { BACKYARD_DEV_PORT_OFFSET: "16" } });
     const devTarget = resolveWorkspaceTarget({ target: "dev", cwd: dev, environment: {} });
     expect(rootTarget.checkout).toBe(root);
-    expect(rootTarget.environment.BOXTEAM_PROJECT_ROOT).toBe(root);
+    expect(rootTarget.environment.BACKYARD_PROJECT_ROOT).toBe(root);
     expect(rootOffsetTarget.portOffset).toBe(16);
-    expect(rootOffsetTarget.environment.BOXTEAM_DEV_PORT_OFFSET).toBe("16");
+    expect(rootOffsetTarget.environment.BACKYARD_DEV_PORT_OFFSET).toBe("16");
     expect(devTarget.checkout).toBe(dev);
-    expect(devTarget.environment.BOXTEAM_PROJECT_ROOT).toBe(dev);
-    expect(devTarget.environment.BOXTEAM_FRONTEND_ROOT).toBe(root);
-    expect(devTarget.environment.BOXTEAM_HOME).toBe(path.join(dev, "out/development-runtime/boxteam-home"));
-    expect(devTarget.environment.BOXTEAM_DEV_PORT_OFFSET).toBe("100");
+    expect(devTarget.environment.BACKYARD_PROJECT_ROOT).toBe(dev);
+    expect(devTarget.environment.BACKYARD_FRONTEND_ROOT).toBe(root);
+    expect(devTarget.environment.BACKYARD_HOME).toBe(path.join(dev, "out/development-runtime/backyard-home"));
+    expect(devTarget.environment.BACKYARD_DEV_PORT_OFFSET).toBe("100");
     writeFileSync(path.join(artifacts, "route.json"), `${JSON.stringify({ root: rootTarget.checkout,
-      dev: devTarget.checkout, home: devTarget.environment.BOXTEAM_HOME, offset: devTarget.portOffset }, null, 2)}\n`);
+      dev: devTarget.checkout, home: devTarget.environment.BACKYARD_HOME, offset: devTarget.portOffset }, null, 2)}\n`);
   });
 
   test("固定 dev 拒绝外部 Home 与 workspace，并拒绝错误角色 metadata", () => {
     const { dev } = createRepository();
     expect(() => resolveWorkspaceTarget({ target: "dev", cwd: dev,
-      environment: { BOXTEAM_HOME: "/tmp/foreign-home" } })).toThrow("拒绝外部 BOXTEAM_HOME");
+      environment: { BACKYARD_HOME: "/tmp/foreign-home" } })).toThrow("拒绝外部 BACKYARD_HOME");
     expect(() => resolveWorkspaceTarget({ target: "dev", cwd: dev,
-      environment: { BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT: "/tmp/foreign-workspace" } })).toThrow("拒绝外部 BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT");
+      environment: { BACKYARD_DEFAULT_USER_WORKSPACE_ROOT: "/tmp/foreign-workspace" } })).toThrow("拒绝外部 BACKYARD_DEFAULT_USER_WORKSPACE_ROOT");
     expect(() => resolveWorkspaceTarget({ target: "root", cwd: dev,
-      environment: { BOXTEAM_HOME: "/tmp/foreign-home" } })).toThrow("拒绝外部 BOXTEAM_HOME");
+      environment: { BACKYARD_HOME: "/tmp/foreign-home" } })).toThrow("拒绝外部 BACKYARD_HOME");
   });
 
   test("experiment 默认 Home 隔离，外部路径只能通过 --home 显式给出", () => {
     const { root, dev } = createRepository("experiment");
     const isolated = resolveWorkspaceTarget({ target: "experiment", experimentPath: dev, cwd: root, environment: {} });
-    expect(isolated.environment.BOXTEAM_HOME).toBe(path.join(dev, "out/development-runtime/boxteam-home"));
+    expect(isolated.environment.BACKYARD_HOME).toBe(path.join(dev, "out/development-runtime/backyard-home"));
     expect(() => resolveWorkspaceTarget({ target: "experiment", experimentPath: dev, cwd: root,
-      environment: { BOXTEAM_HOME: "/tmp/root-home" } })).toThrow("拒绝外部 BOXTEAM_HOME");
+      environment: { BACKYARD_HOME: "/tmp/root-home" } })).toThrow("拒绝外部 BACKYARD_HOME");
     const explicit = resolveWorkspaceTarget({ target: "experiment", experimentPath: dev, homeOverride: "/tmp/explicit-experiment-home",
       cwd: root, environment: {} });
-    expect(explicit.environment.BOXTEAM_HOME).toBe("/tmp/explicit-experiment-home");
+    expect(explicit.environment.BACKYARD_HOME).toBe("/tmp/explicit-experiment-home");
   });
 
   test("实际 workspace CLI 用根启动器连接 dev 后端，status 与 start 选择同一布局", () => {
@@ -98,27 +98,27 @@ describe("统一开发实例路由", () => {
     });
     expect(observed.args).toEqual([path.join(root, "scripts/launch/dev.mjs"), "status"]);
     expect(observed.cwd).toBe(root);
-    expect(observed.environment.BOXTEAM_PROJECT_ROOT).toBe(dev);
-    expect(observed.environment.BOXTEAM_FRONTEND_ROOT).toBe(root);
-    expect(observed.environment.BOXTEAM_HOME).toBe(path.join(dev, "out/development-runtime/boxteam-home"));
+    expect(observed.environment.BACKYARD_PROJECT_ROOT).toBe(dev);
+    expect(observed.environment.BACKYARD_FRONTEND_ROOT).toBe(root);
+    expect(observed.environment.BACKYARD_HOME).toBe(path.join(dev, "out/development-runtime/backyard-home"));
     expect(result.exitCode).toBe(0);
     writeFileSync(path.join(artifacts, "cli-route.json"), `${JSON.stringify({ command: observed.command,
-      args: observed.args, cwd: observed.cwd, home: observed.environment.BOXTEAM_HOME }, null, 2)}\n`);
+      args: observed.args, cwd: observed.cwd, home: observed.environment.BACKYARD_HOME }, null, 2)}\n`);
   });
 
   test("显式后端源码可覆盖默认 dev，并将 Home 绑定到所选后端", () => {
     const { root, dev } = createRepository();
     let observed;
     const selected = workspaceMain(["dev", "start", "--backend-root", dev], root,
-      { BOXTEAM_DEV_PORT_OFFSET: "200" }, (command, args, options) => {
+      { BACKYARD_DEV_PORT_OFFSET: "200" }, (command, args, options) => {
         observed = options;
         return { status: 0, signal: null };
       });
     expect(selected.checkout).toBe(dev);
-    expect(observed.env.BOXTEAM_FRONTEND_ROOT).toBe(root);
-    expect(observed.env.BOXTEAM_PROJECT_ROOT).toBe(dev);
-    expect(observed.env.BOXTEAM_HOME).toBe(path.join(dev, "out/development-runtime/boxteam-home"));
-    expect(observed.env.BOXTEAM_DEV_PORT_OFFSET).toBe("200");
+    expect(observed.env.BACKYARD_FRONTEND_ROOT).toBe(root);
+    expect(observed.env.BACKYARD_PROJECT_ROOT).toBe(dev);
+    expect(observed.env.BACKYARD_HOME).toBe(path.join(dev, "out/development-runtime/backyard-home"));
+    expect(observed.env.BACKYARD_DEV_PORT_OFFSET).toBe("200");
     expect(() => workspaceMain(["dev", "start", "--backend-root="], root, {})).toThrow("非空源码路径");
   });
 
@@ -144,7 +144,7 @@ describe("统一开发实例路由", () => {
       return { loadState: "loaded", activeState: "inactive", subState: "dead" };
     };
     const observed = assertSystemdUnitIdle(dev, { port_offset: 100 }, { readState: stateReader });
-    expect(observed.unit).toMatch(/^boxteam-dev-[0-9a-f]{16}$/);
+    expect(observed.unit).toMatch(/^backyard-dev-[0-9a-f]{16}$/);
     expect(observed.state.activeState).toBe("inactive");
     expect(queries).toEqual([observed.unit]);
     for (const activeState of ["active", "activating", "deactivating", "unknown"]) {
@@ -165,15 +165,15 @@ describe("统一开发实例路由", () => {
 
   test("readUnitState 只对明确 not-found 返回缺省状态，保留 systemctl 失败", () => {
     const commands = [];
-    const state = readUnitState("boxteam-dev-fixture", (command, args, options) => {
+    const state = readUnitState("backyard-dev-fixture", (command, args, options) => {
       commands.push({ command, args, options });
       return { exitCode: 1, signalCode: null, stdout: "LoadState=not-found\n", stderr: "" };
     });
     expect(state).toEqual({ loadState: "not-found", activeState: "inactive", subState: "dead" });
     expect(commands[0].command).toBe("systemctl");
     expect(commands[0].args).toContain("show");
-    expect(commands[0].args).toContain("boxteam-dev-fixture");
-    expect(() => readUnitState("boxteam-dev-fixture", () => ({
+    expect(commands[0].args).toContain("backyard-dev-fixture");
+    expect(() => readUnitState("backyard-dev-fixture", () => ({
       exitCode: 1, signalCode: null, stdout: "", stderr: "fixture dbus unavailable",
     }))).toThrow("fixture dbus unavailable");
   });

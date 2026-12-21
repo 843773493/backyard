@@ -37,7 +37,7 @@ afterAll(() => writeFile(join(run.artifactsDir, 'source-fingerprint.json'), JSON
   path, sha256: createHash('sha256').update(sources[index]).digest('hex'),
 })) }, null, 2) + '\n'));
 
-const uri = 'boxteam://user/local/resources/config/workspace';
+const uri = 'backyard://user/local/resources/config/workspace';
 
 test('方案预览的草稿身份忽略状态补读，跟踪正文与参与来源变化', () => {
   let version = 1;

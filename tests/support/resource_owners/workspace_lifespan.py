@@ -65,18 +65,18 @@ class MountedCase:
 @pytest.fixture
 def mounted_case(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    install_user_configuration(config_root=context.boxteam_home / "config", profile="default", project_root=context.project_root)
+    install_user_configuration(config_root=context.backyard_home / "config", profile="default", project_root=context.project_root)
     roots = {}
     for name in ("a", "b"):
         root = context.workspace_root / name
         prepare_default_test_workspace(workspace_root=root, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace")
-        (root / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
+        (root / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
         roots[load_or_create_workspace_id(root)] = root
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
     # 旧进程根刻意指向未挂载目录，任何隐式回退都会破坏隔离或在此留下数据。
     unmounted_root = context.workspace_root / "unmounted-process-default"
     monkeypatch.setenv("WORKSPACE_ROOT", str(unmounted_root))
-    monkeypatch.setenv("BOXTEAM_MOUNTED_WORKSPACES", json.dumps([{"workspace_id": identity, "workspace_root": str(root), "config_candidate_ref": None, "config_generation": None, "config_fencing_token": None} for identity, root in roots.items()]))
+    monkeypatch.setenv("BACKYARD_MOUNTED_WORKSPACES", json.dumps([{"workspace_id": identity, "workspace_root": str(root), "config_candidate_ref": None, "config_generation": None, "config_fencing_token": None} for identity, root in roots.items()]))
     monkeypatch.setattr(main, "_model_stream_controller", None)
     case = MountedCase(roots)
     factory = container_module.build_app_container
@@ -150,7 +150,7 @@ def maintenance_case(mounted_case: MountedCase) -> MountedCase:
         options["api_key"] = ""
         options.pop("auth", None)
     for root in mounted_case.roots.values():
-        (root / ".boxteam/workspace.jsonc").write_text(json.dumps(config, ensure_ascii=False) + "\n")
+        (root / ".bkyd/workspace.jsonc").write_text(json.dumps(config, ensure_ascii=False) + "\n")
     return mounted_case
 
 

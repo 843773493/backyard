@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const input = JSON.parse(process.env.BOXTEAM_PLUGIN_UI_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_PLUGIN_UI_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], writes: [], queries: [], confirmations: [], results: [] };
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
 let page, releaseWrite;
@@ -142,11 +142,11 @@ try {
   assert(workspaceResult.includes('required'), workspaceResult);
   const workspaceWrites = result.writes.filter(write => write.path === '/api/v1/config/sources/workspace_root_mutable_override');
   assert.equal(workspaceWrites.length, 1, '响应丢失只查询原提交，失败插件不能写入或重放成功项');
-  assert.equal(workspaceWrites[0].headers['x-boxteam-workspace-id'], target.workspace_id);
+  assert.equal(workspaceWrites[0].headers['x-backyard-workspace-id'], target.workspace_id);
   assert(result.queries.some(query => query.key === result.originalKey));
   await page.unroute('**/api/v1/config/sources/workspace_root_mutable_override');
   const source = await api(`/api/v1/workspaces/${target.workspace_id}/config/sources/workspace_root_mutable_override`,
-    { headers: { 'X-BoxTeam-Workspace-Id': target.workspace_id } });
+    { headers: { 'X-Backyard-Workspace-Id': target.workspace_id } });
   assert.deepEqual(source.effective.plugins.runtime.entries.map(item => [item.plugin_id, item.enabled]), [['workspace-preference', true]]);
   const gatewayAfter = await api(gatewayPath);
   assert.deepEqual(gatewayAfter.effective.plugins.runtime, gatewayBefore.effective.plugins.runtime);

@@ -175,7 +175,7 @@
 
 ### Requirement: 会话产物引用必须迁入统一寻址并保留原 owner
 
-附件 MUST 使用唯一寻址 owner 登记的 workspace attachments 目录及文件 child 引用，按 `managed-attachment-directories` 保留每次独立上传的目录身份、精确关联和 30 天回收；旧 Session 附件 URI只用于迁入后的精确历史解析，不生成新引用。目录可通过同一文件 owner 导航，原件与预览只读，派生区复用现有授权文件写入；附件 URI 的能力 MUST 限于所属附件根，不扩展至其它资源；普通文件入口不按目录名限制访问。工具输出仍使用 Session 单文件引用，保留原 result ID、精确访问授权及生命周期，不开放产物目录遍历或通用修改。生成、读取、工具结果、Provider 输入及 Web/历史投影 MUST 使用同一规范 URI；`boxteam-session://` scheme 和旧解析分支迁齐调用方后物理下线，不保留别名、旧 blob writer 或双读。未授权与不存在遵守各原 owner 的披露合同。
+附件 MUST 使用唯一寻址 owner 登记的 workspace attachments 目录及文件 child 引用，按 `managed-attachment-directories` 保留每次独立上传的目录身份、精确关联和 30 天回收；旧 Session 附件 URI只用于迁入后的精确历史解析，不生成新引用。目录可通过同一文件 owner 导航，原件与预览只读，派生区复用现有授权文件写入；附件 URI 的能力 MUST 限于所属附件根，不扩展至其它资源；普通文件入口不按目录名限制访问。工具输出仍使用 Session 单文件引用，保留原 result ID、精确访问授权及生命周期，不开放产物目录遍历或通用修改。生成、读取、工具结果、Provider 输入及 Web/历史投影 MUST 使用同一规范 URI；`backyard-session://` scheme 和旧解析分支迁齐调用方后物理下线，不保留别名、旧 blob writer 或双读。未授权与不存在遵守各原 owner 的披露合同。
 
 统一 URI 的读取分派 MUST 将附件交原附件 owner 取得内容，保留既有 `original`/`thumbnail` 变体参数；变体不成为 URI query、fragment 或另一套文件身份。Web 附件内容接口仍消费同一 owner，既有 `read_file` 对受支持媒体返回原有媒体 block，并经现有 `project_tool_message_content` 和目标 Provider 能力处理。通用文本读取仅消费文本能力，不能替代二进制原件或将其以替换字符返回；不新增 `attachment.xxx` 工具、通用二进制写入平台或私有目录读取旁路。
 
@@ -196,7 +196,7 @@
 
 #### Scenario: 旧 scheme 被拒绝
 
-- **WHEN** 入口收到 boxteam-session scheme 或猜测会话私有目录
+- **WHEN** 入口收到 backyard-session scheme 或猜测会话私有目录
 - **THEN** 明确拒绝，不走旧 parser，不扫描旧开发数据或生成兼容地址
 
 ### Requirement: Webview 资源缓存沿原版加载与隔离规则

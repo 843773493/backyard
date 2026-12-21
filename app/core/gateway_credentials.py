@@ -9,7 +9,7 @@ from pathlib import Path
 from traceback import format_exception
 from typing import Literal
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.core.filesystem import atomic_write_private, open_private_file
 from app.core.path_utils import get_gateway_root

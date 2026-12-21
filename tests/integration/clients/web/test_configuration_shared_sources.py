@@ -27,9 +27,9 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def shared_source_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_ENTITIES_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_ENTITIES_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True)
@@ -43,9 +43,9 @@ async def test_shared_configuration_keeps_consumer_results_and_separate_drafts(
         template_root=case.context.project_root / "tests/fixtures/workspaces/default_test_workspace",
         fresh_identity=True)
     install_test_workspace_config(workspace_root=sibling,
-        config_path=case.workspace_root / ".boxteam/workspace.jsonc",
+        config_path=case.workspace_root / ".bkyd/workspace.jsonc",
         schema_path=case.context.project_root / "configs/workspace_schema.jsonc")
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     (case.context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
@@ -55,8 +55,8 @@ async def test_shared_configuration_keeps_consumer_results_and_separate_drafts(
         completed = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
             capture_output=True, text=True, check=False, timeout=195,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                "BOXTEAM_BROWSER_ARTIFACTS": str(case.context.artifacts_dir),
-                "BOXTEAM_SHARED_SOURCE_FIXTURE": json.dumps({"baseUrl": str(case.client.base_url),
+                "BACKYARD_BROWSER_ARTIFACTS": str(case.context.artifacts_dir),
+                "BACKYARD_SHARED_SOURCE_FIXTURE": json.dumps({"baseUrl": str(case.client.base_url),
                     "gatewayId": case.gateway_id, "workspaceId": case.workspace_id,
                     "siblingWorkspace": str(sibling)})})
     (case.context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)

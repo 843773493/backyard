@@ -115,7 +115,7 @@ export async function verifyFeishuCredentials({
       httpInstance: http,
       logger: sdkLogger(runtimeLogger, secrets),
       loggerLevel: sdk.LoggerLevel.info,
-      source: "boxteam",
+      source: "backyard",
     });
     return { account: await identityFromClient(client, signal), parameters: { domain } };
   } catch (error) {
@@ -131,7 +131,7 @@ function registrationUrl(value) {
   for (const key of ["from", "tp", "source", "createOnly"]) url.searchParams.delete(key);
   url.searchParams.set("from", "sdk");
   url.searchParams.set("tp", "sdk");
-  url.searchParams.set("source", "node-sdk/boxteam");
+  url.searchParams.set("source", "node-sdk/backyard");
   url.searchParams.set("createOnly", "true");
   return url.href;
 }
@@ -307,7 +307,7 @@ export class FeishuAccountConnection {
         httpInstance: http,
         logger,
         loggerLevel: sdk.LoggerLevel.info,
-        source: "boxteam",
+        source: "backyard",
       });
       this.client = client;
       this.identity = await identityFromClient(client, combined);
@@ -338,7 +338,7 @@ export class FeishuAccountConnection {
         loggerLevel: sdk.LoggerLevel.info,
         autoReconnect: true,
         handshakeTimeoutMs: 10_000,
-        source: "boxteam",
+        source: "backyard",
         onReady: () => resolveReady(),
         onError: error => {
           const safe = providerError(error, { secrets, code: "feishu_connection_failed", retryable: true });

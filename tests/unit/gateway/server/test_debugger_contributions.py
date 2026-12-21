@@ -38,7 +38,7 @@ def debugger_discovery(tmp_path: Path):
     process = SimpleNamespace(is_alive=lambda: True)
     slot = PluginSlot(
         binding=PluginBinding(
-            package_id="boxteam.developer-tools", plugin_id="debugging",
+            package_id="backyard.developer-tools", plugin_id="debugging",
             package_version="0.1.0", workspace_id=workspace_id, enabled=True,
         ),
         state="ready", process=process, receipt=receipt, stopped=asyncio.Event(), gateway_id=gateway_id,
@@ -71,8 +71,8 @@ async def test_debugger_discovery_returns_only_current_ready_workspace_instances
     app, gateway_id, workspace_id, debugger, slot = debugger_discovery
     headers = {
         "X-Local-Token": "local-token",
-        "X-BoxTeam-Workspace-Id": workspace_id,
-        "X-BoxTeam-Target-Gateway-Id": gateway_id,
+        "X-Backyard-Workspace-Id": workspace_id,
+        "X-Backyard-Target-Gateway-Id": gateway_id,
         "X-Request-ID": "debugger-discovery-request",
     }
     async with httpx.AsyncClient(
@@ -98,7 +98,7 @@ async def test_debugger_discovery_returns_only_current_ready_workspace_instances
                 "registration_id": "node-debugger:instance-original:workspace-revision-7:node",
                 "gateway_id": gateway_id,
                 "workspace_id": workspace_id,
-                "package_id": "boxteam.developer-tools",
+                "package_id": "backyard.developer-tools",
                 "plugin_id": "debugging",
                 "package_version": "0.1.0",
                 "package_digest": slot.package_digest,
@@ -135,8 +135,8 @@ async def test_debugger_discovery_rejects_workspace_or_gateway_mismatch(
             params={"workspace_id": workspace_id},
             headers={
                 "X-Local-Token": "local-token",
-                "X-BoxTeam-Workspace-Id": str(uuid4()),
-                "X-BoxTeam-Target-Gateway-Id": gateway_id,
+                "X-Backyard-Workspace-Id": str(uuid4()),
+                "X-Backyard-Target-Gateway-Id": gateway_id,
             },
         )
         wrong_gateway = await client.get(
@@ -144,8 +144,8 @@ async def test_debugger_discovery_rejects_workspace_or_gateway_mismatch(
             params={"workspace_id": workspace_id},
             headers={
                 "X-Local-Token": "local-token",
-                "X-BoxTeam-Workspace-Id": workspace_id,
-                "X-BoxTeam-Target-Gateway-Id": "gateway_" + "b" * 32,
+                "X-Backyard-Workspace-Id": workspace_id,
+                "X-Backyard-Target-Gateway-Id": "gateway_" + "b" * 32,
             },
         )
     assert wrong_workspace.status_code == 403

@@ -156,7 +156,7 @@ def runner_process(request: pytest.FixtureRequest) -> Iterator[RunnerProcess]:
     if control == "eof":
         command.append("--shutdown-on-stdin-eof")
     environment = {**os.environ, "PYTHONPATH": str(Path.cwd().resolve()),
-        "BOXTEAM_RUNTIME_CONTROL_TOKEN": "runner-control-token", "BOXTEAM_BACKEND_GENERATION": "runner-generation"}
+        "BACKYARD_RUNTIME_CONTROL_TOKEN": "runner-control-token", "BACKYARD_BACKEND_GENERATION": "runner-generation"}
     (artifacts / "command.json").write_text(json.dumps({"argv": command, "cwd": str(workspace)}, indent=2) + "\n")
     with (artifacts / "stdout.log").open("w", encoding="utf-8") as stdout, (
         artifacts / "stderr.log"

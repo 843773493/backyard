@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -29,10 +29,10 @@ from tests.support.ports import integration_ports_for_file
 
 @pytest.fixture(autouse=True)
 def channel_workbench_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file()
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 # 通道 Gateway 装具归 tests/support/channel_gateway.py，页面与 HTTP 验收共用同一业务入口。
@@ -63,7 +63,7 @@ async def test_channel_management_binding_and_reply_in_real_workbench(
             capture_output=True, text=True, check=False, timeout=255,
             env={**os.environ, **temporary, **case.replay.environment,
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                 "BOXTEAM_CHANNEL_BROWSER_INPUT": json.dumps({
+                 "BACKYARD_CHANNEL_BROWSER_INPUT": json.dumps({
                      "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id, "workspaceId": case.workspace_id,
                      "pluginPort": case.plugin_port, "pluginToken": case.plugin_token, "providerId": case.provider_id,
                      "modelInteractions": case.model_interactions, "expectedReply": case.expected_reply,

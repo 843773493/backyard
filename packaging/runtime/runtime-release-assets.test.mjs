@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 
-import { BOXTEAM_VERSION, NODE_RUNTIME_DEPENDENCIES } from "./versions.mjs";
+import { BACKYARD_VERSION, NODE_RUNTIME_DEPENDENCIES } from "./versions.mjs";
 import { stampReleasePackageManifest } from "./runtime-release-assets.mjs";
 
 const projectRoot = process.cwd();
@@ -41,12 +41,12 @@ describe("发布包版本注入", () => {
     const rootPackage = JSON.parse(
       readFileSync(path.join(process.cwd(), "package.json"), "utf8"),
     );
-    expect(BOXTEAM_VERSION).toBe(rootPackage.version);
+    expect(BACKYARD_VERSION).toBe(rootPackage.version);
     const runtimeDependencies = JSON.parse(readFileSync(path.join(projectRoot, "packaging/runtime/node-package.json"), "utf8")).dependencies;
     expect(runtimeDependencies).toEqual(NODE_RUNTIME_DEPENDENCIES);
     expect(runtimeDependencies).not.toHaveProperty("node-pty");
     const root = createManifestPackage("runtime-manifest-version", {
-      name: "@boxteam/runtime-linux-x64",
+      name: "@backyard/runtime-linux-x64",
       description: "runtime",
     });
 
@@ -55,14 +55,14 @@ describe("发布包版本注入", () => {
     const packageJson = JSON.parse(
       readFileSync(path.join(root, "package.json"), "utf8"),
     );
-    expect(packageJson.version).toBe(BOXTEAM_VERSION);
+    expect(packageJson.version).toBe(BACKYARD_VERSION);
   });
 
   test("launcher 包使用根版本并绑定同版本平台 runtime", () => {
     const root = createManifestPackage("launcher-platform-dependencies", {
-      name: "boxteam",
+      name: "backyard-ai",
       description: "launcher",
-      scripts: { test: "bun test src", doctor: "node bin/boxteam.mjs doctor" },
+      scripts: { test: "bun test src", doctor: "node bin/bkyd.mjs doctor" },
     });
 
     stampReleasePackageManifest(root, { launcher: true });
@@ -70,11 +70,11 @@ describe("发布包版本注入", () => {
     const packageJson = JSON.parse(
       readFileSync(path.join(root, "package.json"), "utf8"),
     );
-    expect(packageJson.version).toBe(BOXTEAM_VERSION);
-    expect(packageJson.scripts).toEqual({ doctor: "node bin/boxteam.mjs doctor" });
+    expect(packageJson.version).toBe(BACKYARD_VERSION);
+    expect(packageJson.scripts).toEqual({ doctor: "node bin/bkyd.mjs doctor" });
     expect(packageJson.optionalDependencies).toEqual({
-      "@boxteam/runtime-linux-x64": BOXTEAM_VERSION,
-      "@boxteam/runtime-windows-x64": BOXTEAM_VERSION,
+      "@backyard/runtime-linux-x64": BACKYARD_VERSION,
+      "@backyard/runtime-windows-x64": BACKYARD_VERSION,
     });
   });
 });
@@ -174,7 +174,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   };
   const target = mode === "linux" ? "linux-x64" : "windows-x64";
   const fixtureVersion = "0.0.0-staging-fixture";
-  write("LICENSE", "BoxTeam MIT License\n");
+  write("LICENSE", "Backyard MIT License\n");
   write("resources/branding/fixture.txt", "Runtime branding fixture\n");
   write("package.json", JSON.stringify({ version: fixtureVersion }));
   const { PYTHON_RUNTIME, PYTHON_RUNTIME_WINDOWS_X64 } = await import(new URL("./versions.mjs", builderUrl));
@@ -215,21 +215,21 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
       buildEvents.push(`${name}.zip`);
       assert.deepEqual(JSON.parse(JSON.stringify(options.target)), expectedTarget);
       write(path.relative(fixtureRoot, options.output), `ZIP fixture\n${JSON.stringify(options.target)}\n`);
-      return { package_id: `boxteam.${name}`, package_version: fixturePluginVersion };
+      return { package_id: `backyard.${name}`, package_version: fixturePluginVersion };
     };
   }
   const frontendBuilds = [];
   const downloadCalls = [];
   let buildStarts = 0;
   for (const name of ["developer-tools", "mcp-stdio"]) {
-    write(`plugins/${name}/plugin.jsonc`, JSON.stringify({ package_id: `boxteam.${name}`, version: "0.1.0" }));
+    write(`plugins/${name}/plugin.jsonc`, JSON.stringify({ package_id: `backyard.${name}`, version: "0.1.0" }));
   }
   fs.cpSync(themeSource, path.join(fixtureRoot, "plugins/alpine-lake"), { recursive: true });
   // 两份不同的旧产物用于识别构建、复制目录错配，不能由装具替构建入口选中来源。
   for (const client of ["web", "workbench"]) write(`src/clients/${client}/dist/index.html`, `stale-${client}`);
-  process.env.BOXTEAM_PROJECT_ROOT = fixtureRoot;
+  process.env.BACKYARD_PROJECT_ROOT = fixtureRoot;
   const context = createContext({ console: { ...console, log: console.error }, Buffer, process: {
-    env: { BOXTEAM_PROJECT_ROOT: fixtureRoot }, cwd: () => fixtureRoot,
+    env: { BACKYARD_PROJECT_ROOT: fixtureRoot }, cwd: () => fixtureRoot,
     execPath: process.execPath, arch: "x64",
     platform: mode === "windows-native" ? "win32" : "linux",
     argv: ["node", "builder", ...(mode === "windows-cross" ? ["--cross"] : [])],
@@ -301,8 +301,8 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
       copyApplicationSources(_, application) {
         fs.cpSync(path.join(fixtureRoot, "resources"), path.join(application, "resources"), { recursive: true });
         const entries = [
-          { package_id: "boxteam.developer-tools", package_version: "0.1.0" },
-          { package_id: "boxteam.team", package_version: "@bundled" },
+          { package_id: "backyard.developer-tools", package_version: "0.1.0" },
+          { package_id: "backyard.team", package_version: "@bundled" },
         ];
         write(path.relative(fixtureRoot, path.join(application, "configs/gateway_inline.jsonc")),
           JSON.stringify({ settings: { gateway: { plugins: { workspace_defaults: { entries } } } } }));
@@ -317,7 +317,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
         write(path.relative(fixtureRoot, path.join(outputRoot, "out/native/process-runtime", binary)), "supervisor fixture");
       },
     };
-    else if (specifier === "./versions.mjs") exports = { ...await import(new URL(specifier, builderUrl).href), BOXTEAM_VERSION: fixtureVersion };
+    else if (specifier === "./versions.mjs") exports = { ...await import(new URL(specifier, builderUrl).href), BACKYARD_VERSION: fixtureVersion };
     else if (specifier === "./windows-python-dependencies.mjs") exports = { installWindowsPythonDependencies() {} };
     else {
       exports = { ...await import(specifier.startsWith(".") ? new URL(specifier, builderUrl).href : specifier) };
@@ -333,7 +333,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
             assert.match(args[1], /process\.report\.getReport\(\)\.header\.glibcVersionRuntime/);
             return { status: 0, stdout: JSON.stringify({ version: "22.17.0", abi: "127", glibc: "2.35" }) };
           }
-          if (command === nodeExecutable && args.includes("await import('@boxteam/plugin-sdk/runtime');")) {
+          if (command === nodeExecutable && args.includes("await import('@backyard/plugin-sdk/runtime');")) {
             assert.equal(options.cwd, path.join(runtimePackageRoot, "application"));
             return { status: 0, stdout: "" };
           }
@@ -398,7 +398,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const builtFrontendFiles = frontendFiles.map(([path, content]) => ({ path, bytes: Buffer.byteLength(content) }))
     .sort((left, right) => left.path.localeCompare(right.path));
   const stagedFrontendFiles = snapshot(stagedFrontend);
-  const cliArgs = [path.join(launcherPackageRoot, "bin/boxteam.mjs"), "--version"];
+  const cliArgs = [path.join(launcherPackageRoot, "bin/bkyd.mjs"), "--version"];
   const cli = spawnSync(process.execPath, cliArgs, { cwd: fixtureRoot, timeout: 5000 });
   const summary = {
     mode, sourceFiles, stagedFiles, packCalls, pluginPackCalls, frontendBuilds, builtFrontendFiles, stagedFrontendFiles,
@@ -432,8 +432,8 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   assert.equal(launcherManifest.scripts.test, undefined);
   assert.equal(JSON.parse(fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8")).scripts.test, "bun test src");
   assert.deepEqual(launcherManifest.optionalDependencies, {
-    "@boxteam/runtime-linux-x64": fixtureVersion,
-    "@boxteam/runtime-windows-x64": fixtureVersion,
+    "@backyard/runtime-linux-x64": fixtureVersion,
+    "@backyard/runtime-windows-x64": fixtureVersion,
   });
   const runtimePackage = path.join(runtimePackageRoot, "package.json");
   assert.equal(fs.existsSync(runtimePackage), false);
@@ -449,14 +449,14 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   assert.equal(sameTheme.package_version, themeVersion, "同一组装内容不因不同发行目录而换号");
   assert.deepEqual(fs.readFileSync(repeat), fs.readFileSync(path.join(runtimePackageRoot, themeArchive)));
   assert.deepEqual(runtimeManifest.bundled_plugins, [
-    { package_id: "boxteam.developer-tools", package_version: fixturePluginVersion, archive: "application/resources/plugins/developer-tools.zip" },
+    { package_id: "backyard.developer-tools", package_version: fixturePluginVersion, archive: "application/resources/plugins/developer-tools.zip" },
     { package_id: themeManifest.package_id, package_version: themeVersion, archive: themeArchive },
-    { package_id: "boxteam.team", package_version: fixturePluginVersion, archive: "application/resources/plugins/team.zip" },
+    { package_id: "backyard.team", package_version: fixturePluginVersion, archive: "application/resources/plugins/team.zip" },
   ]);
   const stagedConfig = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, runtimeManifest.config_resources.gateway_inline), "utf8"));
   assert.deepEqual(stagedConfig.settings.gateway.plugins.workspace_defaults.entries, [
-    { package_id: "boxteam.developer-tools", package_version: fixturePluginVersion },
-    { package_id: "boxteam.team", package_version: "@bundled" },
+    { package_id: "backyard.developer-tools", package_version: fixturePluginVersion },
+    { package_id: "backyard.team", package_version: "@bundled" },
   ]);
   assert.deepEqual(themePackCalls, [{ ...pluginPackCalls[0][1], output: path.join(runtimePackageRoot, themeArchive) }]);
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, themeArchive)).subarray(0, 4).toString('hex'), '504b0304');
@@ -476,7 +476,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const nodeDependencyInstall = buildEvents.findIndex((event) => event.startsWith("bun install --production"));
   assert(nodeDependencyInstall >= 0, "构建入口必须先准备产品 Node 依赖");
   assert(nodeDependencyInstall < buildEvents.indexOf("developer-tools.zip"));
-  const runtimeImport = buildEvents.findIndex((event) => event.includes("await import('@boxteam/plugin-sdk/runtime');"));
+  const runtimeImport = buildEvents.findIndex((event) => event.includes("await import('@backyard/plugin-sdk/runtime');"));
   assert(runtimeImport > nodeDependencyInstall, "必须用目标 Node 校验发行应用的插件管理依赖");
   assert(runtimeImport < buildEvents.indexOf("developer-tools.zip"));
   assert(buildEvents.indexOf("developer-tools.zip") < buildEvents.indexOf("mcp-stdio.zip"));

@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.config_migration_guard import require_settled_migration_journal
 from app.core.sqlite_state import Migration, SQLiteStateDatabase, sqlite_file_uri
@@ -118,7 +118,7 @@ def _sqlite_upgrade(path: Path, migrations: tuple[Migration, ...]) -> dict[str, 
 
 
 def prepare_startup_migrations(
-    *, boxteam_home: Path, project_root: Path,
+    *, backyard_home: Path, project_root: Path,
     gateway_root: Path, workspaces: tuple[Path, ...] = (),
     preview: bool = False,
     allow_incompatible_workspaces: bool = False,
@@ -126,17 +126,17 @@ def prepare_startup_migrations(
 ) -> dict[str, object]:
     """自动升级受支持来源；不替 Workspace 的控制库 owner 决定能否就绪。"""
     reports: dict[str, object] = {}
-    model_journal = boxteam_home / "config/.model-plans-migration.json"
+    model_journal = backyard_home / "config/.model-plans-migration.json"
     if _journal_state(model_journal) not in {None, "completed"}:
         require_settled_migration_journal(model_journal)
-    logging_state = _journal_state(boxteam_home / "config/.runtime-logging-migration.json")
+    logging_state = _journal_state(backyard_home / "config/.runtime-logging-migration.json")
     identity_state = _journal_state(gateway_root / ".workspace-identity-migration.json")
     if preview and (logging_state not in {None, "completed"} or identity_state not in {None, "completed"}):
         return {"recovery": {"state": "migration_required"}}
     if logging_state not in {None, "completed"}:
         # 原冻结计划包含工作区集合；恢复原方向，不从部分发布的登记重建计划。
         reports["configuration"] = commit_runtime_logging_migration(
-            boxteam_home=boxteam_home, project_root=project_root,
+            backyard_home=backyard_home, project_root=project_root,
             gateway_sqlite_path=gateway_root / "gateway.sqlite", restore=logging_state == "restoring",
         )
         if logging_state == "restoring":
@@ -158,9 +158,9 @@ def prepare_startup_migrations(
     roots = list(dict.fromkeys(path.expanduser().resolve() for path in roots))
     gateway_database = (gateway_root / "gateway.sqlite", _GATEWAY_MIGRATIONS)
     gateway_upgrade = _sqlite_upgrade(*gateway_database)
-    memory_database = boxteam_home / _MEMORY_DATABASE
+    memory_database = backyard_home / _MEMORY_DATABASE
     memory_upgrade = _sqlite_upgrade(memory_database, _MEMORY_MIGRATIONS)
-    memory_owner_databases = [gateway_database[0], *(root / ".boxteam/state/workspace.sqlite" for root in roots)]
+    memory_owner_databases = [gateway_database[0], *(root / ".bkyd/state/workspace.sqlite" for root in roots)]
     session_upgrades: list[Path] = []
     session_recoveries: list[Path] = []
     # 旧索引阶段只恢复已经冻结的 journal，不以中间版本作为本次启动目标。
@@ -192,13 +192,13 @@ def prepare_startup_migrations(
         for name in (".session-task-turns-migration.json", ".session-thread-selection-migration.json",
                      ".session-queue-dispatch-migration.json",
                      ".session-history-migration.json", REQUEST_BUDGET_INDEX_JOURNAL):
-            journal = root / ".boxteam" / name
+            journal = root / ".bkyd" / name
             if _journal_state(journal) not in {None, "completed"}:
                 require_settled_migration_journal(journal)
-        state = _journal_state(root / ".boxteam" / SESSION_ARCHIVE_JOURNAL)
-        index_states = {key: _journal_state(root / ".boxteam" / journal) for key, journal in history_journals.items()}
+        state = _journal_state(root / ".bkyd" / SESSION_ARCHIVE_JOURNAL)
+        index_states = {key: _journal_state(root / ".bkyd" / journal) for key, journal in history_journals.items()}
         try:
-            sql_upgrade = _sqlite_upgrade(root / ".boxteam/state/workspace.sqlite", _WORKSPACE_MIGRATIONS)
+            sql_upgrade = _sqlite_upgrade(root / ".bkyd/state/workspace.sqlite", _WORKSPACE_MIGRATIONS)
             archive_upgrade = state in {None, "completed"} and preview_session_archive(root) is not None
             copy_upgrade = index_states["workspace_copy"] in {None, "completed"} and (
                 archive_upgrade or state not in {None, "completed"}
@@ -304,7 +304,7 @@ def prepare_startup_migrations(
     empty_resource_roots = [root for root in roots if retire_empty_legacy_ledger(root, preview=True)]
     databases = (
         gateway_database,
-        *((root / ".boxteam/state/workspace.sqlite", _WORKSPACE_MIGRATIONS) for root in roots),
+        *((root / ".bkyd/state/workspace.sqlite", _WORKSPACE_MIGRATIONS) for root in roots),
     )
     sql_upgrades = ([gateway_upgrade] if gateway_upgrade is not None else []) + workspace_sql_upgrades
     if sql_upgrades:
@@ -313,7 +313,7 @@ def prepare_startup_migrations(
             "databases": sql_upgrades,
         }
     plan = preview_runtime_logging_migration(
-        boxteam_home=boxteam_home, project_root=project_root, workspaces=tuple(roots),
+        backyard_home=backyard_home, project_root=project_root, workspaces=tuple(roots),
         gateway_sqlite_path=gateway_root / "gateway.sqlite", planned_files=planned_files,
     )
     identity = None
@@ -336,7 +336,7 @@ def prepare_startup_migrations(
         ))
         identity = asyncio.run(verify_remote_workspace_identities(
             identity, gateway_root=gateway_root,
-            log_dir=load_runtime_log_contract().root_for(boxteam_home),
+            log_dir=load_runtime_log_contract().root_for(backyard_home),
         ))
         if identity.blockers or not all(item.verified for item in identity.mappings):
             raise ValueError("身份迁移存在冲突或未结算来源，原件未改写: " + ", ".join(item.code for item in identity.blockers))
@@ -355,11 +355,11 @@ def prepare_startup_migrations(
                     excerpt += f"\n另有 {len(details) - 8} 项"
                 raise ValueError(
                     f"自动升级需要用户决定配置取舍或结算未完成操作，原件未改写。\n{excerpt}\n"
-                    "可用 configs.boxteam migrate-runtime-config --preview 查看全部来源"
+                    "可用 configs.backyard migrate-runtime-config --preview 查看全部来源"
                 )
             validate_runtime_logging_plan(plan, project_root=project_root)
             configuration = {"state": "migration_required"} if preview else commit_runtime_logging_migration(
-                boxteam_home=boxteam_home, project_root=project_root, workspaces=tuple(roots),
+                backyard_home=backyard_home, project_root=project_root, workspaces=tuple(roots),
                 gateway_sqlite_path=gateway_root / "gateway.sqlite",
             )
             retired_team_sources = [item.identity for item in plan.inputs if item.retires_workspace_team]
@@ -430,7 +430,7 @@ def prepare_startup_migrations(
             ("pending_delete_control", preview_pending_delete_controls),
         ):
             for root in changed_controls:
-                journal = root / ".boxteam" / history_journals[key]
+                journal = root / ".bkyd" / history_journals[key]
                 if journal.exists() or plan(root) is None:
                     continue
                 report = migrate_session_history(root, include_naming_rollouts=False, **{key: True})

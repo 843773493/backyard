@@ -5,8 +5,8 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`缺少 ${name}`); return value; };
-const fixture = JSON.parse(required('BOXTEAM_BROWSER_FIXTURE'));
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const fixture = JSON.parse(required('BACKYARD_BROWSER_FIXTURE'));
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_attachments.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], attachmentPages: [], contentReads: [],
   workspaceContentReads: [], browseContentReads: [], copiedReferences: [], initializationResponses: [], messageWrites: [],
@@ -46,8 +46,8 @@ try {
         method: request.method(),
         after: url.searchParams.get('after') ?? '',
         limit: url.searchParams.get('limit'),
-        gatewayId: headers['x-boxteam-target-gateway-id'],
-        workspaceId: headers['x-boxteam-workspace-id'],
+        gatewayId: headers['x-backyard-target-gateway-id'],
+        workspaceId: headers['x-backyard-workspace-id'],
       };
       result.attachmentPages.push(observed);
       pageRequests.set(request, observed);
@@ -71,13 +71,13 @@ try {
     })().catch(cause => collectionErrors.push(String(cause))));
   });
 
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = (path, owner, body) => page.evaluate(async ({ path, owner, body }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', body: body === undefined ? undefined : JSON.stringify(body),
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) } });
+        'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}) } });
     const payload = await response.json();
     if (!response.ok || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, status: response.status, payload }));
     return payload.data;
@@ -91,7 +91,7 @@ try {
   const sessionButton = page.locator(`button[data-session-id="${fixture.sessionId}"]`);
   await expect(sessionButton).toBeVisible({ timeout: 30_000 });
   await sessionButton.dblclick();
-  const threadSelector = `section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`;
+  const threadSelector = `section.backyard-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`;
   const thread = page.locator(threadSelector);
   await expect(thread).toBeVisible();
   await expect(thread.locator('textarea[data-testid="composer-input"]')).toBeEnabled({ timeout: 30_000 });
@@ -102,7 +102,7 @@ try {
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   const rows = name => quick.locator('.monaco-list-row').filter({ hasText: name });
   const openPicker = async () => {
-    await command('boxteam.quickAccess.resources', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId });
+    await command('backyard.quickAccess.resources', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId });
     await expect(input).toHaveValue('resource ');
   };
   const filter = async name => {
@@ -179,7 +179,7 @@ try {
     expect(payload.request_id).toBe(response.headers()['x-request-id']);
     expect(payload.data).toMatchObject({ gateway_id: fixture.gatewayId, scope: 'workspace', scope_id: fixture.workspaceId, kind: 'attachments' });
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(payload.data.reference_uri);
-    expect(payload.data.reference_uri).toContain(`boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/attachments/`);
+    expect(payload.data.reference_uri).toContain(`backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/attachments/`);
     result.copiedReferences.push({ fileId, request: response.request().postDataJSON(), data: payload.data,
       request_id: payload.request_id, header: response.headers()['x-request-id'] });
     await expect(quick).toBeVisible(); await expect(input).toBeFocused();
@@ -240,7 +240,7 @@ try {
   result.mediaPreview = true;
 
   await phase('restored');
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('.editor-group-container')).toHaveCount(2);
@@ -266,7 +266,7 @@ try {
   failure = cause;
   result.error = String(cause.stack ?? cause);
 } finally {
-  if (page) await page.screenshot({ path: required('BOXTEAM_BROWSER_SCREENSHOT_PATH'), fullPage: false });
+  if (page) await page.screenshot({ path: required('BACKYARD_BROWSER_SCREENSHOT_PATH'), fullPage: false });
   await writeFile(output, JSON.stringify(result, null, 2) + '\n');
   await run.close();
 }

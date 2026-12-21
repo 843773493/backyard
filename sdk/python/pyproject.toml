@@ -3,9 +3,9 @@ requires = ["setuptools==84.2.1", "wheel==0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "boxteam-plugin-sdk"
+name = "backyard-plugin-sdk"
 version = "0.0.61"
-description = "BoxTeam Python plugin SDK"
+description = "Backyard Python plugin SDK"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
@@ -23,9 +23,9 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["boxteam_plugin_sdk*", "boxteam*"]
+include = ["backyard_plugin_sdk*", "backyard*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-boxteam_plugin_sdk = ["resources/*"]
-boxteam = ["**/*.pyi"]
+backyard_plugin_sdk = ["resources/*"]
+backyard = ["**/*.pyi"]

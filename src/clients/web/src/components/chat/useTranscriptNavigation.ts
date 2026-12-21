@@ -8,7 +8,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import { errorMessage } from "../../utils/errorMessage";
 import { TranscriptVisibilityContext } from "./TranscriptViewContext";
 import { committedTranscriptAnchor, locatedItemNode, persistentTranscriptAnchor, readerAddress, resolveTranscriptNode, transcriptSlotUnavailable, type ChatTranscriptItem } from "./transcriptItems";
-import type { TurnToolResultDTO, TurnMessageLocationDTO, TurnMessageReferenceDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { TurnToolResultDTO, TurnMessageLocationDTO, TurnMessageReferenceDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { nodeKey, encodeNode, contextAnchorReference, readingAnchorAt, type ReadingAnchor, type DisclosureOverrides, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
 export interface TranscriptViewportPosition { reading_anchor: ReadingAnchor | null; follow_latest: boolean; disclosures?: DisclosureOverrides }
@@ -182,7 +182,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
         message:t(task.messageTarget ? "chat.turnNavigation.locatedMessage" : "chat.turnNavigation.locatedTurn")});
       if (!task.messageTarget) {
         retainedPosition.current = undefined;
-        node.element.animate?.([{backgroundColor:"var(--bt-match-background)"},{backgroundColor:"transparent"}],{duration:1200});
+        node.element.animate?.([{backgroundColor:"var(--bkyd-match-background)"},{backgroundColor:"transparent"}],{duration:1200});
         current.current.onViewStateChange?.({reading_anchor:anchor,follow_latest:false},"navigation");
       }
     }

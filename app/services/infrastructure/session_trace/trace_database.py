@@ -17,7 +17,7 @@ from .trace_cursor import TraceStreamRecord, encode_trace_cursor
 
 _OWNER_TYPES_SQL = "event_type IN ('job_created', 'job_started', 'message_created')"
 _MIGRATION_FILES: Annotated[
-    tuple[str, ...], "boxteam.version:trace.sqlite", "boxteam.contract-files:migrations/*.sql",
+    tuple[str, ...], "backyard.version:trace.sqlite", "backyard.contract-files:migrations/*.sql",
 ] = (
     "migrations/001_trace.sql",
     "migrations/002_thread_index.sql",

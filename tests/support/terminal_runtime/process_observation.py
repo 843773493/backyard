@@ -120,7 +120,7 @@ def wait_terminal_process_metadata(plugin: DeveloperToolsPluginProcess, terminal
 
 
 def terminal_state_record(workspace_root: str, terminal_id: str) -> dict[str, object]:
-    state_file = Path(workspace_root) / ".boxteam" / "terminal-manager" / "terminals.sqlite"
+    state_file = Path(workspace_root) / ".bkyd" / "terminal-manager" / "terminals.sqlite"
     raw = read_terminal_state(state_file)
     for terminal in raw["terminals"]:
         if terminal.get("terminal_id") == terminal_id:

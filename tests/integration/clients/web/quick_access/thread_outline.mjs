@@ -5,8 +5,8 @@ import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
 import { newOperationId } from '../../../../support/operation_ids.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshot = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
 if (!base || !output || !screenshot) throw new Error('Thread 大纲缺少隔离目标或产物目录');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_thread_outline.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], history: [], searches: [], viewWrites: [], executions: [], apiReceipts: [], workspaceRequests: [],
@@ -20,7 +20,7 @@ try {
   page = await browser.newPage({ viewport: { width: 1500, height: 1000 }, reducedMotion: 'reduce' });
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   const historyReads = new Map();
-  const requestOwner = request => ({ gateway_id: request.headers()['x-boxteam-target-gateway-id'], workspace_id: request.headers()['x-boxteam-workspace-id'] });
+  const requestOwner = request => ({ gateway_id: request.headers()['x-backyard-target-gateway-id'], workspace_id: request.headers()['x-backyard-workspace-id'] });
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
     if (path.startsWith('/api/v1/')) result.workspaceRequests.push({ path, targetOwner: requestOwner(request) });
@@ -46,7 +46,7 @@ try {
       const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
       const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
         headers: { 'X-Local-Token': token, 'Content-Type': 'application/json', ...(owner ? {
-          'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id,
+          'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id,
         } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
       const payload = await response.json(), header = response.headers.get('X-Request-ID');
       if (!response.ok || !payload.request_id || payload.request_id !== header) throw new Error(JSON.stringify({ path, status: response.status, payload }));
@@ -63,8 +63,8 @@ try {
   expect(targets.items).toContainEqual(expect.objectContaining(owner));
   expect((await api('/api/v1/workspace', owner)).workspace_id).toBe(owner.workspace_id);
   result.owner = owner;
-  const resourceUri = (session, thread) => `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session}/threads/${thread}`;
-  const threadSelector = (session, thread) => `section.boxteam-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${session}"][data-thread-id="${thread}"]`;
+  const resourceUri = (session, thread) => `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session}/threads/${thread}`;
+  const threadSelector = (session, thread) => `section.backyard-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${session}"][data-thread-id="${thread}"]`;
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   result.phase = 'empty-thread';
@@ -79,7 +79,7 @@ try {
   result.emptyThreadOutline = true;
   const session = await api('/api/v1/sessions', owner, { title: '大纲分页验收' });
   const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`, owner)).thread_id;
-  const interactions = JSON.parse(process.env.BOXTEAM_OUTLINE_INTERACTIONS);
+  const interactions = JSON.parse(process.env.BACKYARD_OUTLINE_INTERACTIONS);
   const send = async (thread, content) => {
     const started = performance.now();
     await testControl({ action: 'plan_model', session_id: session.session_id, thread_id: thread, interactions: [interactions.shift()] });
@@ -124,9 +124,9 @@ try {
   });
   // 只读原持久视图；位置必须由真实滚轮产生，预览不得覆写它。
   const storedPosition = () => page.evaluate(async key => {
-    if (!(await indexedDB.databases()).some(database => database.name === 'boxteam-browser-views')) return null;
+    if (!(await indexedDB.databases()).some(database => database.name === 'backyard-browser-views')) return null;
     return new Promise((resolve, reject) => {
-      const opening = indexedDB.open('boxteam-browser-views');
+      const opening = indexedDB.open('backyard-browser-views');
       opening.onerror = () => reject(opening.error);
       opening.onsuccess = () => {
         const database = opening.result, transaction = database.transaction('views', 'readonly');
@@ -239,7 +239,7 @@ try {
   result.error = String(error.stack ?? error);
   if (page) {
     result.quickInput = await page.locator('.quick-input-widget').ariaSnapshot().catch(() => '浮层已关闭');
-    result.threadSnapshots = await page.locator('section.boxteam-thread').evaluateAll(panes => panes.map(pane => ({
+    result.threadSnapshots = await page.locator('section.backyard-thread').evaluateAll(panes => panes.map(pane => ({
       thread: pane.dataset.threadId, text: pane.textContent.slice(-2500),
     })));
     await page.screenshot({ path: screenshot }).catch(error => { result.screenshotError = String(error); });

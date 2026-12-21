@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Event, get_ident
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from mcp.shared.exceptions import McpError
 from mcp.types import CONNECTION_CLOSED
 
@@ -56,7 +56,7 @@ async def publication_gate(
     schema_server_case: SchemaServerCase, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[PublicationGate]:
     """仅暂扣原账本事务；保留 SDK 原 task、账本锁与发布顺序。"""
-    gate = PublicationGate(schema_server_case.workspace_root / ".boxteam/resources.sqlite")
+    gate = PublicationGate(schema_server_case.workspace_root / ".bkyd/resources.sqlite")
     loop = asyncio.get_running_loop()
 
     def publish(target: Path, changes) -> None:
@@ -81,7 +81,7 @@ async def initializing_exit_owner(bridge_endpoint_factory):
     async with bridge_endpoint_factory(args=["-c", "import sys; sys.stdin.buffer.readline(); sys.exit(17)"]) as (endpoint, token):
         context = endpoint.context
         owner = McpCatalogOwner(
-            leases=ExternalResourceLeaseLedger(state_path=context.workspace_root / ".boxteam/resources.sqlite"),
+            leases=ExternalResourceLeaseLedger(state_path=context.workspace_root / ".bkyd/resources.sqlite"),
             raw_config={"servers": {"exiting": {"enabled": True, "transport": "streamable_http",
                 "url": endpoint.url, "headers": {"X-Local-Token": token}}}},
             workspace_root=context.workspace_root, event_service=EventChannelService(),
@@ -113,7 +113,7 @@ async def test_initialize_eof_keeps_protocol_error_and_cold_connection_state(ini
     record, = [record for record in owner._leases.records_by_kind("mcp_connection")
                if record.resource_id.startswith(f"mcp-connection:v1:{owner._instance_id}:")]
     assert record.status == "unknown" and record.process is None
-    cold = ExternalResourceLeaseLedger(state_path=context.workspace_root / ".boxteam/resources.sqlite")
+    cold = ExternalResourceLeaseLedger(state_path=context.workspace_root / ".bkyd/resources.sqlite")
     assert cold.get(record.resource_id) == record
     assert owner._session_scope is None
     await owner.shutdown()
@@ -223,7 +223,7 @@ async def test_initialization_callback_control_exception_still_closes_candidate(
         with pytest.raises(ConnectionAbort) as caught:
             await owner.connect_server("schema", admit=lambda: None, on_initialized=initialized)
         assert caught.value is original
-        records = ExternalResourceLeaseLedger(state_path=schema_server_case.workspace_root / ".boxteam/resources.sqlite").records_by_kind("mcp_connection")
+        records = ExternalResourceLeaseLedger(state_path=schema_server_case.workspace_root / ".bkyd/resources.sqlite").records_by_kind("mcp_connection")
         owned = [record for record in records if record.resource_id.startswith(f"mcp-connection:v1:{owner._instance_id}:")]
         assert len(owned) == 2 and all(record.status == "stopped" for record in owned)
         assert owner.get_tool_ids() == frozenset()

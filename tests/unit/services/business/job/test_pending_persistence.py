@@ -153,7 +153,7 @@ def _request(
         request.model_dump(include=set(PendingRequestControl.model_fields))
     )
     message = input_owner.accepted_job_message(reference)
-    return request.model_copy(update={"message_created_at": message.created_at.isoformat(), "message_metadata": {**message.metadata, "boxteam_model_plan_id": "default"}})
+    return request.model_copy(update={"message_created_at": message.created_at.isoformat(), "message_metadata": {**message.metadata, "backyard_model_plan_id": "default"}})
 
 
 @pytest.mark.asyncio
@@ -610,7 +610,7 @@ async def test_restore_and_new_send_keep_one_session_fifo_order(
             thread_id=pending_input_owner._resolve_main_thread_id("ses_019b8605a35b7fd6829e9dfec660d38c"),
             message_id="msg_new",
             message_created_at=new_created.isoformat(),
-            message_metadata={"boxteam_model_plan_id": "default"},
+            message_metadata={"backyard_model_plan_id": "default"},
             execution_binding=new_binding,
         ),
     )

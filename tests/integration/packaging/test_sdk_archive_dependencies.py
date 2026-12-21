@@ -44,7 +44,7 @@ def sdk_project(sdk_archive: tuple[str, Path, str], tmp_path: Path) -> tuple[str
     destination.parent.mkdir(parents=True)
     shutil.copyfile(archive, destination)
     if language == "node":
-        (project / "package.json").write_text(json.dumps({"name": "sdk-test", "dependencies": {"@boxteam/plugin-sdk": f"file:{relative}"}}))
+        (project / "package.json").write_text(json.dumps({"name": "sdk-test", "dependencies": {"@backyard/plugin-sdk": f"file:{relative}"}}))
         result = subprocess.run(["bun", "--no-env-file", "install", "--lockfile-only", "--ignore-scripts"], cwd=project,
                                 capture_output=True, text=True, timeout=30, check=False)
     else:
@@ -52,9 +52,9 @@ def sdk_project(sdk_archive: tuple[str, Path, str], tmp_path: Path) -> tuple[str
 name = "sdk-test"
 version = "1.0.0"
 requires-python = ">=3.12"
-dependencies = ["boxteam-plugin-sdk=={sdk_version}"]
+dependencies = ["backyard-plugin-sdk=={sdk_version}"]
 [tool.uv.sources]
-boxteam-plugin-sdk = {{ path = "{relative}" }}
+backyard-plugin-sdk = {{ path = "{relative}" }}
 ''')
         result = subprocess.run(["uv", "--no-config", "lock", "--project", str(project)], cwd=project,
                                 capture_output=True, text=True, timeout=30, check=False)
@@ -91,7 +91,7 @@ def test_native_sdk_lock_rejects_source_escape(sdk_project: tuple[str, Path]) ->
     if language == "node":
         file = project / "bun.lock"
         lock = commentjson.loads(file.read_text())
-        lock["packages"]["@boxteam/plugin-sdk"][0] = "@boxteam/plugin-sdk@../outside.tgz"
+        lock["packages"]["@backyard/plugin-sdk"][0] = "@backyard/plugin-sdk@../outside.tgz"
         file.write_text(json.dumps(lock))
     else:
         file = project / "uv.lock"

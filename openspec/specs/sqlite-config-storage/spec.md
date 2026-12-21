@@ -14,7 +14,7 @@ Gateway SHALL 将共享可变功能配置及 Gateway 工作区注册状态保存
 
 ### Requirement: Workspace 共享状态持久化
 
-工作区后端 SHALL 将工作区共享可变功能配置和工作区级会话活动状态保存到工作区 `.boxteam` 范围内的 SQLite；Gateway 不得直接读写这些工作区业务数据。
+工作区后端 SHALL 将工作区共享可变功能配置和工作区级会话活动状态保存到工作区 `.bkyd` 范围内的 SQLite；Gateway 不得直接读写这些工作区业务数据。
 
 #### Scenario: 不同客户端读取工作区配置
 
@@ -63,7 +63,7 @@ SQLite SHALL（必须）继续作为运行时可变配置的持久化权威，�
 - **THEN** 系统发现 digest 变化，校验并导入该配置层，或明确报告 pending/rejected，而不是继续无提示地使用旧 SQLite 值
 
 #### Scenario: 迁移后修改工作区级 Workspace JSONC
-- **WHEN** 当前工作区 `.boxteam/workspace.jsonc` 已经迁移到工作区 SQLite，用户随后修改该文件
+- **WHEN** 当前工作区 `.bkyd/workspace.jsonc` 已经迁移到工作区 SQLite，用户随后修改该文件
 - **THEN** 只有该工作区的配置层被更新，其他工作区和 Gateway 控制面状态不受影响
 
 #### Scenario: 文件与 API 并发修改

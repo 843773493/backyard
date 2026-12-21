@@ -17,7 +17,7 @@ from tests.integration.conftest import inprocess_model_replay
 @pytest.fixture
 def replay_owner_factory(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     """在同一 loop 顺序运行正式 fixture 的两个完整生命周期。"""
-    run_id = os.getenv("BOXTEAM_TEST_RUN_ID", "replay-owner-lifetime")
+    run_id = os.getenv("BACKYARD_TEST_RUN_ID", "replay-owner-lifetime")
     ordinal = 0
 
     @asynccontextmanager
@@ -25,7 +25,7 @@ def replay_owner_factory(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
         nonlocal ordinal
         ordinal += 1
         with monkeypatch.context() as owner_patch:
-            owner_patch.setenv("BOXTEAM_TEST_RUN_ID", f"{run_id}-owner-{ordinal}")
+            owner_patch.setenv("BACKYARD_TEST_RUN_ID", f"{run_id}-owner-{ordinal}")
             fixture = inprocess_model_replay.__wrapped__(request, owner_patch)
             try:
                 yield await anext(fixture)

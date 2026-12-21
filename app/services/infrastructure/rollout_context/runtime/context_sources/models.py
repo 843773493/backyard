@@ -211,7 +211,7 @@ def pending_skill_selections(
 class SkillLoadReceipt:
     """skill_load 的脱敏返回值，不包含 locator、credential 或正文。
 
-    ``display_uri`` 是模型可见的 boxteam:// 虚拟资源 URI，属于
+    ``display_uri`` 是模型可见的 backyard:// 虚拟资源 URI，属于
     ResourceProvenance 而非 Skill metadata；未绑定 descriptor 的恢复
     registration 返回 None，不得伪造 URI。``revision`` 在 snapshot/tracked
     模式下是冻结 activation facet 的 JCS revision；在 untrack 模式下是被定位

@@ -27,7 +27,7 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
         installed = await client.perform(target, "run", {"code": (
             "const { pathToFileURL } = await import('node:url');"
             "const { join } = await import('node:path');"
-            "const { BrowserStateStore } = await import(pathToFileURL(join(process.env.BOXTEAM_PROJECT_ROOT,"
+            "const { BrowserStateStore } = await import(pathToFileURL(join(process.env.BACKYARD_PROJECT_ROOT,"
             " 'plugins/developer-tools/src/browser/server/browserStateStore.js')));"
             "const arrived = Promise.withResolvers(), resume = Promise.withResolvers();"
             f"const state = globalThis[{key}] = {{ resume, saved: null }};"
@@ -43,7 +43,7 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
         assert isinstance(saved, dict)
         assert saved["filename"] == "report.txt" and saved["status"] == "completed"
         download_id = saved["download_id"]
-        native = root / ".boxteam/browser-manager/downloads" / target / f"{download_id}-report.txt"
+        native = root / ".bkyd/browser-manager/downloads" / target / f"{download_id}-report.txt"
         assert native.read_bytes() == b"actual-download-body"
         with pytest.raises(BrowserRequestError) as caught:
             await client.stop_resource(target)
@@ -52,7 +52,7 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
         assert unknown["status"] == "running" and unknown["reconciliation_status"] == "unknown"
         assert unknown["transport_owner_revision"] == 1 and unknown["pages"] == []
         assert unknown.get("downloads", []) == []
-        rows = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())["browsers"]
+        rows = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())["browsers"]
         pending, = [row for row in rows if row["browser_id"] == target]
         assert pending["status"] == "running" and pending["reconciliation_status"] == "unknown"
         assert not pending.get("downloads")
@@ -66,7 +66,7 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
         assert stopped["status"] == "closed" and stopped["reconciliation_status"] == "verified"
         assert stopped["downloads"] == [saved] and stopped["pages"] == []
         assert native.read_bytes() == b"actual-download-body"
-        rows = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())["browsers"]
+        rows = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())["browsers"]
         final, = [row for row in rows if row["browser_id"] == target]
         assert final["status"] == "closed" and final["reconciliation_status"] == "verified"
         assert final["downloads"] == [saved]

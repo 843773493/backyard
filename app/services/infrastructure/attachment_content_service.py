@@ -17,7 +17,7 @@ import time
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
 
-from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
+from backyard_process_runtime import process_supervisor_path, spawn_owned_process
 
 from app.core.execution_identity import get_current_gateway_id
 from app.core.filesystem import native_io_path
@@ -60,7 +60,7 @@ def _session_id_from_file_id(file_id: str) -> str | None:
 
 
 def _is_managed_attachment(file_id: str) -> bool:
-    if not file_id.startswith("boxteam://"):
+    if not file_id.startswith("backyard://"):
         return False
     parsed = parse_resource_uri(file_id)
     return parsed.kind == "attachments" or parsed.session_artifact_kind == "attachments"
@@ -229,7 +229,7 @@ def _extract_video_frame_data_urls(
     if ffmpeg_path is None:
         raise RuntimeError("处理视频附件需要系统安装 ffmpeg，并确保它位于 PATH 中")
 
-    with tempfile.TemporaryDirectory(prefix="boxteam-video-") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="backyard-video-") as temp_dir:
         temp_path = Path(temp_dir)
         input_path = temp_path / f"input{_file_suffix_for_content_type(content_type)}"
         if isinstance(video_source, Path):

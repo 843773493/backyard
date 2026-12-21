@@ -35,7 +35,7 @@ class _ArtifactImports(MetaPathFinder):
 
 def load_workspace_plugin(entrypoint: Path) -> ModuleType:
     digest = sha256_jcs(str(entrypoint)).rsplit(":", 1)[1]
-    namespace = f"_boxteam_workspace_{digest}"
+    namespace = f"_backyard_workspace_{digest}"
     with _load_lock:
         loaded = sys.modules.get(namespace)
         if loaded is not None:

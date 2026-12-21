@@ -58,7 +58,7 @@ test("外部绝对 cwd 经真实创建、落盘和恢复后仍传给同一 PTY �
   const externalCwd = path.join(testRunRoot, "outside");
   cpSync(path.join(import.meta.dirname, "../fixtures/terminal_cwd_workspace"), workspaceRoot, { recursive: true });
   mkdirSync(externalCwd, { recursive: true });
-  const { workspace_id: workspaceId } = JSON.parse(await readFile(path.join(workspaceRoot, ".boxteam", "workspace-identity.json"), "utf8"));
+  const { workspace_id: workspaceId } = JSON.parse(await readFile(path.join(workspaceRoot, ".bkyd", "workspace-identity.json"), "utf8"));
   const terminalId = "term_0123456789abcdef0123456789abcdef";
   const workerDirectories = [];
   t.mock.method(IsolatedPtyProcess.prototype, "start", async ({ options }) => {

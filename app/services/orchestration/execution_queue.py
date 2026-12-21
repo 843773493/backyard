@@ -276,7 +276,7 @@ class ExecutionQueueService:
             reorderable=record.reorderable, execution_id=record.cursor.admission.execution_id,
             task_trigger=record.task_trigger,
             message_created_at=message.created_at.isoformat(),
-            message_metadata={**message.metadata, "boxteam_model_plan_id": record.input.model_plan_id},
+            message_metadata={**message.metadata, "backyard_model_plan_id": record.input.model_plan_id},
         )
 
     async def project(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
@@ -310,7 +310,7 @@ class ExecutionQueueService:
             task_trigger="follow_up" if entry.background_result else None,
             attachments=[AttachmentRef.model_validate(ref) for ref in display.attachments],
             message_created_at=frozen.created_at,
-            message_metadata={"updated_at": frozen.created_at, "boxteam_model_plan_id": frozen.model_plan_id,
+            message_metadata={"updated_at": frozen.created_at, "backyard_model_plan_id": frozen.model_plan_id,
                               **({"message_skills": list(display.skills)} if display.skills else {})},
         )
 

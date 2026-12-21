@@ -39,7 +39,7 @@ class RemotePeer:
 @pytest.fixture
 def remote_peers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[RemotePeer, ...]:
     gateway_root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
     peers = tuple(RemotePeer(
         host=f"remote-{index}.test", connection_id=f"rgw_{index}",
         gateway_id="gateway_" + str(index) * 32,
@@ -59,7 +59,7 @@ def remote_peers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Remot
 
     def response(request: httpx.Request) -> httpx.Response:
         peer = next(peer for peer in peers if peer.host == request.url.host)
-        assert request.headers["X-BoxTeam-Federation-Token"] == store.get(peer.connection_id).token
+        assert request.headers["X-Backyard-Federation-Token"] == store.get(peer.connection_id).token
         assert request.headers["X-Request-ID"].startswith("req_")
         if request.url.path == "/api/gateway/federation/manifest":
             data = {"gateway_id": peer.gateway_id, "protocol_version": FEDERATION_PROTOCOL_VERSION, "config_event_cursor": peer.cursor}

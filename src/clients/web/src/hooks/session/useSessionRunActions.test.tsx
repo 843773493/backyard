@@ -39,8 +39,8 @@ function installGatewayFetch(...[handler, options]: Parameters<typeof installGat
     if (request.url.startsWith("data:")) return handler(request);
     expect(request.path.startsWith("/api/v1/")).toBe(true);
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER_A.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER_A.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER_A.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER_A.workspaceId);
     businessRequests.push(request.path);
     const response = await handler(request);
     if (response === undefined && request.path.startsWith(SUBMISSION_QUERY_PREFIX)) {
@@ -78,7 +78,7 @@ function session(): Session {
     thread_id: "thr_run_actions",
     workspace_id: OWNER_A.workspaceId,
     resource_identity: `fixture-${SESSION_ID}`,
-    uri: `boxteam://workspace/${OWNER_A.workspaceId}/resources/session/${SESSION_ID}`,
+    uri: `backyard://workspace/${OWNER_A.workspaceId}/resources/session/${SESSION_ID}`,
     scope: "workspace",
     title: "发送回归",
     title_source: "user",
@@ -237,7 +237,7 @@ describe("发送消息状态更新", () => {
       }
       if (transfer && request.path === `${transfers}/${transfer.operation_id}`) {
         expect(request.method).toBe("GET");
-        expect(new Headers(request.init?.headers).get("X-BoxTeam-Attachment-Result-Key")).toBe(transfer.result_key);
+        expect(new Headers(request.init?.headers).get("X-Backyard-Attachment-Result-Key")).toBe(transfer.result_key);
         return apiSuccessResponse({ result: uploaded });
       }
       if (request.path !== MESSAGES_PATH || request.method !== "POST") return undefined;
@@ -570,7 +570,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     return {
       ...current,
       workspace_id: workspaceId,
-      uri: `boxteam://workspace/${workspaceId}/resources/session/${current.session_id}`,
+      uri: `backyard://workspace/${workspaceId}/resources/session/${current.session_id}`,
     };
   }
 

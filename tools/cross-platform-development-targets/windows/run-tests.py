@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from boxteam_process_runtime import run_bounded_command
+from backyard_process_runtime import run_bounded_command
 
 TIMEOUT_SECONDS = 600
 MEMORY_BYTES = 4 * 1024**3

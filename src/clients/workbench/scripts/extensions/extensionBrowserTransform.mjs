@@ -81,7 +81,7 @@ export function transformExtensionBrowser(root, path, source, replaceOnce) {
     return contents;
   }
   if (path === join(root, 'upstream', extensionBrowserSourcePaths[2])) {
-    // workbench 是窗口设置／布局的容器，业务工作区由 boxteam-file 搜索 Provider 持有。
+    // workbench 是窗口设置／布局的容器，业务工作区由 backyard-file 搜索 Provider 持有。
     const entry = 'export function checkActivateWorkspaceContainsExtension(host: IExtensionActivationHost, desc: IExtensionDescription): Promise<IExtensionActivationResult | undefined> {';
     return replaceOnce(source, entry, `${entry}\n  host = { ...host, folders: host.folders.filter(folder => folder.scheme !== 'workbench') };\n  if (host.folders.length === 0) return Promise.resolve(undefined);`);
   }

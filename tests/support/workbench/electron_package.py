@@ -59,7 +59,7 @@ def packaged_electron(request: pytest.FixtureRequest) -> Path:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.run_root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
-    prepared = os.environ.get("BOXTEAM_TEST_PACKAGED_ELECTRON")
+    prepared = os.environ.get("BACKYARD_TEST_PACKAGED_ELECTRON")
     if prepared is not None:
         executable = Path(prepared)
         asar = executable.parent / "resources/app.asar"
@@ -108,7 +108,7 @@ def packaged_electron(request: pytest.FixtureRequest) -> Path:
     assert len(applications) == 1, f"桌面归档应只有一个应用目录：{applications}"
     application = applications[0]
     assert (application / "resources/app.asar").is_file()
-    executable = application / "boxteam"
+    executable = application / "backyard"
     assert os.access(executable, os.X_OK)
     receipt.update({"release": release, "sha256": digest, "executable": str(executable)})
     (artifacts / "package-verification.json").write_text(

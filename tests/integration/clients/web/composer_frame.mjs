@@ -6,7 +6,7 @@ import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 
 /** 在真实 Composer 上验证主题包声明的真实装饰、输入与发送，不注入测试样式。 */
 export async function previewComposerFrame({ page, artifacts, sessionId, modelUrl }) {
-  const threads = page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]`);
+  const threads = page.locator(`section.backyard-thread[data-session-id="${sessionId}"]`);
   const result = { layouts: [], devicePixelRatio: await page.evaluate(() => devicePixelRatio) };
   const errors = [];
   const pickers = thread => thread.locator('.composer-agent-button, .composer-model-pill');
@@ -19,7 +19,7 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     await expect(composer.locator('.composer-ornament-corner.right')).toBeVisible();
     assert.equal(await composer.locator('.composer-ornament-edging').count(), 2);
     for (const role of ['center', 'cap', 'body', 'corner', 'edging']) {
-      assert((await composer.evaluate((node, role) => getComputedStyle(node).getPropertyValue('--boxteam-theme-composer-ornament-' + role), role))
+      assert((await composer.evaluate((node, role) => getComputedStyle(node).getPropertyValue('--backyard-theme-composer-ornament-' + role), role))
         .includes('/ornament/' + role), '必须由主题包资源入口提供装饰 ' + role);
     }
     await thread.getByTestId('composer-input').click();

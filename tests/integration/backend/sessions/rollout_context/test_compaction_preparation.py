@@ -167,7 +167,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
     enabled = [False]
     monkeypatch.setattr(compactor, "policy", lambda: (policy, enabled[0]))
     producer = RegisteredToolSetProducer(
-        agent_id="default", selection_reader=ToolSelectionStore(boxteam_root=saver._storage.storage.sessions_dir.parent),
+        agent_id="default", selection_reader=ToolSelectionStore(backyard_root=saver._storage.storage.sessions_dir.parent),
         policy_resolver=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={}), tools=(), metadata={},
     )
     execution = ModelCallExecution(

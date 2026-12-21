@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
 
-import { BOXTEAM_VERSION } from "../../packaging/runtime/versions.mjs";
+import { BACKYARD_VERSION } from "../../packaging/runtime/versions.mjs";
 import {
   buildReleaseInstallCommand,
   parseInstallArguments,
@@ -15,8 +15,8 @@ const fixtureInstallPrefix = path.join(fixtureWorkspaceRoot, "隔离 安装");
 
 describe("发布版安装入口", () => {
   test("Linux x64 从当前源码路径构建本地 tarball 安装命令", () => {
-    const launcherTarball = path.join(fixtureProjectRoot, "out", "packaging", "linux-x64", "tarballs", `boxteam-${BOXTEAM_VERSION}.tgz`);
-    const runtimeTarball = path.join(fixtureProjectRoot, "out", "packaging", "linux-x64", "tarballs", `boxteam-runtime-linux-x64-${BOXTEAM_VERSION}.tgz`);
+    const launcherTarball = path.join(fixtureProjectRoot, "out", "packaging", "linux-x64", "tarballs", `backyard-ai-${BACKYARD_VERSION}.tgz`);
+    const runtimeTarball = path.join(fixtureProjectRoot, "out", "packaging", "linux-x64", "tarballs", `backyard-runtime-linux-x64-${BACKYARD_VERSION}.tgz`);
     const command = buildReleaseInstallCommand({
       platform: "linux",
       architecture: "x64",
@@ -35,7 +35,7 @@ describe("发布版安装入口", () => {
         runtimeTarball,
       ],
       targetPlatform: "linux-x64",
-      version: BOXTEAM_VERSION,
+      version: BACKYARD_VERSION,
       prefix: null,
       packageTarballs: [
         launcherTarball,
@@ -63,8 +63,8 @@ describe("发布版安装入口", () => {
       "--offline",
       "--prefix",
       fixtureInstallPrefix,
-      path.join(fixtureProjectRoot, "out", "packaging", "windows-x64", "tarballs", `boxteam-${BOXTEAM_VERSION}.tgz`),
-      path.join(fixtureProjectRoot, "out", "packaging", "windows-x64", "tarballs", `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}.tgz`),
+      path.join(fixtureProjectRoot, "out", "packaging", "windows-x64", "tarballs", `backyard-ai-${BACKYARD_VERSION}.tgz`),
+      path.join(fixtureProjectRoot, "out", "packaging", "windows-x64", "tarballs", `backyard-runtime-windows-x64-${BACKYARD_VERSION}.tgz`),
     ]);
   });
 

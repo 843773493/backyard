@@ -3,11 +3,11 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { launchElectron } from './launch.mjs';
 
-const output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
+const output = process.env.BACKYARD_BROWSER_RESULT_PATH;
 if (!output) throw new Error('Electron Quick Access 缺少结果路径');
-const owner = JSON.parse(process.env.BOXTEAM_NATIVE_SEARCH_OWNER ?? 'null');
+const owner = JSON.parse(process.env.BACKYARD_NATIVE_SEARCH_OWNER ?? 'null');
 if (!owner?.gateway_id || !owner?.workspace_id) throw new Error('Electron Quick Access 缺少工作区身份');
-const otherOwner = JSON.parse(process.env.BOXTEAM_NATIVE_SEARCH_OTHER_OWNER ?? 'null');
+const otherOwner = JSON.parse(process.env.BACKYARD_NATIVE_SEARCH_OTHER_OWNER ?? 'null');
 if (!otherOwner?.gateway_id || !otherOwner?.workspace_id) throw new Error('Electron Quick Access 缺少第二范围身份');
 const run = TestRunContext.fromTestFile('tests/integration/clients/electron/test_native_quick_access.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], searchRequests: [],
@@ -54,8 +54,8 @@ try {
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const active = (await api('/api/gateway/workspaces')).data.active_workspace;
   expect(active.workspace_id).toBe(owner.workspace_id);
-  const headers = { 'X-BoxTeam-Workspace-Id': owner.workspace_id,
-    'X-BoxTeam-Target-Gateway-Id': owner.gateway_id };
+  const headers = { 'X-Backyard-Workspace-Id': owner.workspace_id,
+    'X-Backyard-Target-Gateway-Id': owner.gateway_id };
   result.phase = 'native-shortcuts-and-scoped-search';
   await page.bringToFront();
   await page.keyboard.press('Control+P');
@@ -101,7 +101,7 @@ try {
   await command('search.action.openInEditor');
   let searchEditor = page.locator('.search-editor');
   await expect(searchEditor).toHaveCount(1);
-  await expect(searchEditor.locator('.boxteam-search-scope')).toContainText('原生范围 B');
+  await expect(searchEditor.locator('.backyard-search-scope')).toContainText('原生范围 B');
   await expect(searchEditor.locator('.view-lines')).toContainText('other native quick access scope token');
   // 范围与搜索结果均由原产品链生成；正常关窗承担持久化，不提前 flush 或写存储。
   const saved = command('workbench.action.files.saveAs');
@@ -114,7 +114,7 @@ try {
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   searchEditor = page.locator('.search-editor');
   await expect(searchEditor).toHaveCount(1);
-  await expect(searchEditor.locator('.boxteam-search-scope')).toContainText('原生范围 B');
+  await expect(searchEditor.locator('.backyard-search-scope')).toContainText('原生范围 B');
   const query = searchEditor.getByRole('textbox', { name: '搜索: 键入搜索词，然后按 Enter 进行搜索', exact: true });
   await expect(query).toHaveValue('native quick access scope token');
   await query.fill('scope token');

@@ -102,7 +102,7 @@ async function stageComponentNpmPackage({ projectRoot, directory, storage, signe
   await mkdir(root, { recursive: true });
   const packageJson = {
     name: npmRuntimePackage(manifest.target, manifest.edition),
-    description: `BoxTeam runtime for ${manifest.target}`,
+    description: `Backyard runtime for ${manifest.target}`,
     version: manifest.version, type: "module", license: "MIT",
     ...platform, dependencies,
     exports: { "./component-release.json": "./component-release.json" },

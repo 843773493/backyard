@@ -11,7 +11,7 @@ from threading import RLock
 from types import TracebackType
 from typing import Self
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.abstractions.communication import SessionCommunicationProtocol
 from app.abstractions.job_event_bus import JobEventBusProtocol
@@ -41,7 +41,7 @@ from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegist
 from app.core.path_utils import (
     SessionCatalogComponents,
     catalog_provider_scope,
-    get_boxteam_home,
+    get_backyard_home,
     get_session_catalog_components,
     get_user_config_root,
     workspace_context,
@@ -608,7 +608,7 @@ class WorkspaceContainerRegistry:
         with self._lock:
             self._require_open()
             mount = self._mounted_workspaces.resolve(workspace_id)
-            expected_root = mount.workspace_root / ".boxteam" / "sessions"
+            expected_root = mount.workspace_root / ".bkyd" / "sessions"
             if sessions_root != expected_root:
                 raise RuntimeError(
                     "Session catalog 根目录与已挂载工作区不一致: "
@@ -646,7 +646,7 @@ class WorkspaceContainerRegistry:
                             clock_ports=self._clock_ports,
                         )
                     components = self.get_catalog_components(
-                        mount.workspace_root / ".boxteam" / "sessions", mount.workspace_id
+                        mount.workspace_root / ".bkyd" / "sessions", mount.workspace_id
                     )
                     if (
                         container.workspace_id != mount.workspace_id
@@ -739,8 +739,8 @@ def _build_app_container(
     if workspace_root is None:
         raise ValueError("build_app_container 必须接收显式 workspace_root")
     resolved_workspace_root = Path(workspace_root).expanduser().resolve(strict=True)
-    resolved_boxteam_root = resolved_workspace_root / ".boxteam"
-    resolved_sessions_root = resolved_boxteam_root / "sessions"
+    resolved_backyard_root = resolved_workspace_root / ".bkyd"
+    resolved_sessions_root = resolved_backyard_root / "sessions"
     workspace_source_owner = WorkspaceSourceOwner(
         path=get_user_config_root() / "workspace-source.sqlite",
     )
@@ -781,14 +781,14 @@ def _build_app_container(
         owner_domain="external_resource_leases",
     )
     external_resource_leases = ExternalResourceLeaseLedger(
-        state_path=resolved_boxteam_root / "resources.sqlite",
+        state_path=resolved_backyard_root / "resources.sqlite",
         state_events=external_resource_state_events,
     )
     def native_directories() -> GatewayNativeDirectoryClient:
         return GatewayNativeDirectoryClient(
             workspace_id=workspace_id,
             connection=GatewayTransportConnection(
-                gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service,
+                gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service,
             ),
             local_token_supplier=get_gateway_local_token,
         )
@@ -844,7 +844,7 @@ def _build_app_container(
     )
     browser_plugin_client = BrowserPluginClient(workspace_id=workspace_id, config_service=config_service)
     workspace_session_context_transport = GatewaySessionContextClient(
-        gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"),
+        gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
         config_service=config_service,
         local_token_supplier=get_gateway_local_token,
     )
@@ -857,7 +857,7 @@ def _build_app_container(
     )
 
     artifact_outputs = ToolOutputStore(workspace_root=resolved_workspace_root)
-    memory_home = get_boxteam_home()
+    memory_home = get_backyard_home()
     memory_store = AgentMemoryStore(memory_home)
     construction.callback(memory_store.close)
     rollout_checkpoint_runtime = RolloutCheckpointRuntime(
@@ -949,7 +949,7 @@ def _build_app_container(
         if isinstance(session_path_resolver, SessionCatalogPathResolver)
         else None,
     )
-    tool_selection_store = ToolSelectionStore(boxteam_root=resolved_boxteam_root)
+    tool_selection_store = ToolSelectionStore(backyard_root=resolved_backyard_root)
     mcp_connection_wait_handler = McpConnectionWaitHandler(
         connections=mcp_connection_service, saver=checkpointer, events=job_event_bus,
         config=config_service, selection=tool_selection_store, sessions=session_service,
@@ -1034,7 +1034,7 @@ def _build_app_container(
         event_service=job_event_bus.event_channel_service,
         workspace_id=workspace_id,
         gateway_connection=GatewayTransportConnection(
-            gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service,
+            gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service,
         ),
         gateway_token_supplier=get_gateway_local_token,
         file_paths=workspace_service.file_paths,
@@ -1049,7 +1049,7 @@ def _build_app_container(
         raise RuntimeError("Workspace 资源导航未绑定显式身份")
     text_mutations = WorkspaceTextMutationOwner(paths=workspace_service.file_paths, gateway=GatewayTextMutation(
         workspace_id=workspace_id,
-        connection=GatewayTransportConnection(gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service),
+        connection=GatewayTransportConnection(gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service),
         local_token_supplier=get_gateway_local_token,
     ))
     terminal_resource_owner = TerminalResourceOwner(
@@ -1096,7 +1096,7 @@ def _build_app_container(
         text_mutations=text_mutations,
         file_sender=workspace_service.file_operations.server_sender,
         gateway_channel_client=GatewayChannelClient(workspace_id=workspace_id,
-            connection=GatewayTransportConnection(gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service)),
+            connection=GatewayTransportConnection(gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service)),
     )
     # ThreadResidency：30 分钟 idle 卸载判定器（OpenSpec 2.8/8.8-A）。debug 服务把
     # 已核实的 claim 相位单向推送为 thread 的 idle blocker；tracker 评估时再通过
@@ -1119,7 +1119,7 @@ def _build_app_container(
         file_paths=workspace_service.file_paths,
         config_service=config_service,
         session_store=NodeDebugSessionStore(
-            session_path_resolver, workspace_debug_directory=resolved_boxteam_root / "debug" / "node",
+            session_path_resolver, workspace_debug_directory=resolved_backyard_root / "debug" / "node",
         ),
         session_admission=NodeDebugSessionAdmission(
             session_service=session_service,
@@ -1594,7 +1594,7 @@ def _build_app_container(
     tool_test_service = ToolTestService(
         config_service=config_service,
         registry=ToolTestRegistry(),
-        store=ToolTestStore(root=resolved_boxteam_root / "tool_tests"),
+        store=ToolTestStore(root=resolved_backyard_root / "tool_tests"),
         workspace_root=resolved_workspace_root,
         asset_root=resolved_project_root
         / "tests"
@@ -1719,7 +1719,7 @@ def build_app_container(
 
     resolved_root = Path(workspace_root).expanduser().resolve(strict=True)
     with AttachmentMaintenanceLock(
-        resolved_root / ".boxteam" / ATTACHMENT_ROOT_DIRECTORY_NAME, exclusive=False,
+        resolved_root / ".bkyd" / ATTACHMENT_ROOT_DIRECTORY_NAME, exclusive=False,
     ), ExitStack() as construction:
         workspace_id = load_or_create_workspace_id(resolved_root)
         with workspace_context(workspace_id, resolved_root):

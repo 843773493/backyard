@@ -51,7 +51,7 @@ export async function handleRuntimeLoggingRequest(request: IncomingMessage, resp
 }): Promise<boolean> {
   if (pathname !== "/internal/runtime-logging") return false;
   verifyLocalRuntimeControlRequest(request);
-  verifyRuntimeControlToken(request.headers["x-local-token"], token ?? process.env.BOXTEAM_RUNTIME_CONTROL_TOKEN);
+  verifyRuntimeControlToken(request.headers["x-local-token"], token ?? process.env.BACKYARD_RUNTIME_CONTROL_TOKEN);
   let data;
   if (request.method === "GET") data = runtimeLoggingState(service);
   else if (request.method === "POST") data = applyRuntimeLogging(await readJson(request), service);
@@ -74,7 +74,7 @@ export async function handleRuntimeShutdownRequest(request: IncomingMessage, res
 }): Promise<boolean> {
   if (pathname !== "/internal/runtime/shutdown") return false;
   verifyLocalRuntimeControlRequest(request);
-  verifyRuntimeControlToken(request.headers["x-local-token"], process.env.BOXTEAM_RUNTIME_CONTROL_TOKEN);
+  verifyRuntimeControlToken(request.headers["x-local-token"], process.env.BACKYARD_RUNTIME_CONTROL_TOKEN);
   if (request.method !== "POST") {
     throw Object.assign(new Error("运行时关闭只接受 POST"), { statusCode: 405 });
   }

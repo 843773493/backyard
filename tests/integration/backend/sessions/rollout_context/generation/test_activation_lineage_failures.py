@@ -96,7 +96,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
     projected, = [row for row in baseline["items"] if row["kind"] == "assembly"]
     assert {row["facet"] for row in projected["resource_refs"] if row["resource_kind"] == "workspace_agents"} == {"chain", "raw-file"}
 
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     thread_node = resolver.resolve_thread_node(session, thread)
     database = thread_node / "rollout/index.sqlite"
     canonical = thread_node / "rollout/rollout.jsonl"

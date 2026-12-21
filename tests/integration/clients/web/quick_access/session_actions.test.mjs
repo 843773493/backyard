@@ -85,7 +85,7 @@ for (const mode of ['session-selection', 'session-rename', 'session-fork', 'sess
     expect(result.commands).toEqual([]); expect(result.candidates.every(item => item.buttons.length === 0)).toBe(true);
     expect(result.folder).toEqual({ hasAccept: false, pickable: false });
   } else {
-    expect(result.commands).toEqual([{ id: `boxteam.session.${mode === 'session-delete' ? 'delete' : mode === 'session-fork' ? 'fork' : 'rename'}`, target }]);
+    expect(result.commands).toEqual([{ id: `backyard.session.${mode === 'session-delete' ? 'delete' : mode === 'session-fork' ? 'fork' : 'rename'}`, target }]);
     expect(result.candidates[1].buttons).toEqual(['在侧边打开', '重命名会话', '创建上下文分支', '永久删除会话']);
     expect(result.folder.hasAccept).toBe(true);
   }
@@ -121,7 +121,7 @@ for (const mode of ['thread-fork', 'thread-recent-fork']) test(`${mode} 同名�
     parameters: { limit: '1', scope: 'active', recent: 'same-child-2' },
   }] : []);
   expect(result.candidates).toHaveLength(2);
-  expect(result.commands).toEqual([{ id: 'boxteam.session.fork', target: {
+  expect(result.commands).toEqual([{ id: 'backyard.session.fork', target: {
     owner: { gatewayId: `gateway_${'b'.repeat(32)}`, workspaceId: '019a0000-0000-7000-8000-000000000001' },
     sessionId: 'same-session', source: { threadId: 'same-child-2' },
   } }]);

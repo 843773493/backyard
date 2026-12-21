@@ -57,7 +57,7 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
     saver = case.runner.saver
     config = case.runner.container.config_service
     source_store = case.runner.container.workspace_activity_service.store
-    config_path = case.runner.workspace / ".boxteam" / "workspace.jsonc"
+    config_path = case.runner.workspace / ".bkyd" / "workspace.jsonc"
     retired_source_id = "instruction:team-coordination-policy"
     session_id = None
     thread_id = None

@@ -4,13 +4,13 @@ import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 
-const input = JSON.parse(process.env.BOXTEAM_COMPACTION_CATALOG_FIXTURE ?? "null");
+const input = JSON.parse(process.env.BACKYARD_COMPACTION_CATALOG_FIXTURE ?? "null");
 assert(input?.phase && input.baseUrl && input.gatewayId && input.workspaceId && input.resultPath,
   "必须显式提供压缩策略目录 Workbench 验收输入与正式产物路径");
 const owner = { gatewayId: input.gatewayId, workspaceId: input.workspaceId };
 const ownerHeaders = {
-  "X-BoxTeam-Target-Gateway-Id": owner.gatewayId,
-  "X-BoxTeam-Workspace-Id": owner.workspaceId,
+  "X-Backyard-Target-Gateway-Id": owner.gatewayId,
+  "X-Backyard-Workspace-Id": owner.workspaceId,
   "Content-Type": "application/json",
 };
 const result = { phase: "launch", scenario: input.phase, pageErrors: [], cleanupErrors: [] };
@@ -99,7 +99,7 @@ const statusField = (section, label) => section.locator(".compaction-policy-cata
 
 async function openCatalog(page, configured) {
   const started = performance.now();
-  await command(page, "boxteam.settings.openTarget",
+  await command(page, "backyard.settings.openTarget",
     { gateway_id: owner.gatewayId, name: "本地", connection_kind: "local" },
     { workspace_id: owner.workspaceId, source_key: "workspace_root_mutable_override", source_scope: "workspace" },
     { settingsCategory: "runtime", settingsSection: "context" });
@@ -205,7 +205,7 @@ try {
       await expect(section).toContainText("工作区显式最晚压缩位置优先于目录建议值。");
       await expect(statusField(section, "显式最晚压缩位置")).toContainText("93%");
       await section.getByRole("button", { name: "受信目录来源", exact: true }).click();
-      const popup = section.page().locator(".boxteam-search-dropdown:visible");
+      const popup = section.page().locator(".backyard-search-dropdown:visible");
       await expect(popup.getByRole("option")).toHaveText(input.sourceIds);
       await section.page().keyboard.press("Escape");
       await expect(popup).toBeHidden();

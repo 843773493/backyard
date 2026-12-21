@@ -43,7 +43,7 @@ async def creation_config(empty_workspace_scope: tuple[str, Path], tmp_path: Pat
     inline.write_bytes(Path("configs/workspace_inline.jsonc").read_bytes())
     (directory / "workspace_schema.jsonc").write_bytes(Path("configs/workspace_schema.jsonc").read_bytes())
     monkeypatch.setattr(source_layers, "get_user_workspace_schema_path", lambda: directory / "absent.jsonc")
-    path = root / ".boxteam/workspace.jsonc"
+    path = root / ".bkyd/workspace.jsonc"
     path.write_text(_workspace_source())
     calls: list[httpx.Request] = []
 

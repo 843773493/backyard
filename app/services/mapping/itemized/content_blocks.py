@@ -45,7 +45,7 @@ def semantic_content_payload(
             # 有保护字段的 carrier 使用 domain 允许的 extension envelope。
             payload_kind = "extension"
             payload = {
-                "extension_schema": "boxteam.checkpoint.reasoning-carrier",
+                "extension_schema": "backyard.checkpoint.reasoning-carrier",
                 "extension_version": "1",
                 "encoding": "json",
                 "wire_type": str(part["type"]),

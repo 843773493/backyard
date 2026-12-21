@@ -7,8 +7,8 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from boxteam_plugin_sdk.http import get_request_id, verify_runtime_control_token
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.http import get_request_id, verify_runtime_control_token
+from backyard_plugin_sdk.logging import (
     configure_application_logging,
     runtime_logging_router,
 )
@@ -62,11 +62,11 @@ from app.api.workspace_file_transfers import router as workspace_file_transfers_
 from app.backend_lifecycle import BackendLifespan
 from app.container import WorkspaceContainerRegistry
 from app.core.backend_identity import load_or_create_backend_id
-from app.core.env import load_boxteam_env
+from app.core.env import load_backyard_env
 from app.core.exceptions import WorkspaceError
 from app.core.http_cache import NoStoreErrorsMiddleware
 from app.core.mounted_workspaces import MountedWorkspaceRegistry
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import TraceMiddleware, http_failure_headers
 from app.protocol.codecs.http_validation import request_validation_error_response
@@ -75,7 +75,7 @@ from app.runtime.runtime_ports import DEFAULT_RUNTIME_CLOCK_PORTS
 from app.schemas.internal_v2.sse import install_sse_openapi_components
 
 configure_application_logging(service="backend")
-load_boxteam_env()
+load_backyard_env()
 
 # 导入期只冻结显式配置；SDK hook 在实际 Provider 请求前安装。
 _model_stream_controller = configure_model_stream_from_environment(
@@ -98,7 +98,7 @@ async def lifespan(application: FastAPI):
     try:
         # 业务初始化前取得全部共享锁，只有原writer全部排空后才归还。
         mounted = await asyncio.to_thread(MountedWorkspaceRegistry.from_environment)
-        application.state.backend_id = await asyncio.to_thread(load_or_create_backend_id, get_boxteam_home())
+        application.state.backend_id = await asyncio.to_thread(load_or_create_backend_id, get_backyard_home())
         registry = WorkspaceContainerRegistry(
             mounted_workspaces=mounted, project_root=Path.cwd(), clock_ports=application.state.clock_ports,
             backend_id=application.state.backend_id,
@@ -113,7 +113,7 @@ async def lifespan(application: FastAPI):
             mount_started = time.monotonic()
             logger.info("Workspace 挂载 begin: workspace_id=%s", workspace_id)
             await lifecycle.prepare_workspace(
-                mount, start_drained=os.environ.get("BOXTEAM_BACKEND_START_DRAINED") == "1",
+                mount, start_drained=os.environ.get("BACKYARD_BACKEND_START_DRAINED") == "1",
             )
             logger.info("Workspace 挂载 ready: workspace_id=%s elapsed=%.3fs",
                         workspace_id, time.monotonic() - mount_started)
@@ -137,7 +137,7 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(
-    title="BoxTeam Local Workspace API",
+    title="Backyard Local Workspace API",
     version="1.0.0",
     openapi_url="/api/v1/openapi.json",
     docs_url="/api/v1/docs",
@@ -229,7 +229,7 @@ async def health(request: Request):
         "process_id": os.getpid(),
         "workspace_id": container.workspace_id,
         "backend_id": request.app.state.backend_id,
-        "backend_generation": os.environ.get("BOXTEAM_BACKEND_GENERATION"),
+        "backend_generation": os.environ.get("BACKYARD_BACKEND_GENERATION"),
         "mount_manifest_digest": request.app.state.workspace_container_registry.mounted_workspaces.manifest_digest,
         "config_proof": container.config_service.get_loaded_config_proof(),
         "startup_reconciliation": {"errors": errors},

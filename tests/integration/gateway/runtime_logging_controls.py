@@ -11,7 +11,7 @@ from pathlib import Path
 
 import commentjson
 import httpx
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.workspace_identity import read_workspace_id
 from tests.support.workspaces import prepare_default_test_workspace
@@ -24,8 +24,8 @@ def join_runtime_logging_workspaces(gateway_url: str, token: str, workspace_root
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
         shared_skill_root=Path.cwd() / "resources/skills",
     )
-    (secondary_root / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
-    shutil.copy2(workspace_root / ".boxteam/workspace.jsonc", secondary_root / ".boxteam/workspace.jsonc")
+    (secondary_root / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
+    shutil.copy2(workspace_root / ".bkyd/workspace.jsonc", secondary_root / ".bkyd/workspace.jsonc")
     with httpx.Client(base_url=gateway_url, headers={"X-Local-Token": token}, timeout=120, trust_env=False) as client:
         listing = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]
         active = listing["active_workspace"]
@@ -62,7 +62,7 @@ def verify_runtime_logging_reload(gateway_url: str, token: str, home: Path, *, a
         assert active_workspace is not None
         target = next(item for item in targets
                       if {"gateway_id": item["gateway_id"], "workspace_id": item["workspace_id"]} == active_workspace)
-        headers = {"X-BoxTeam-Workspace-Id": target["workspace_id"]}
+        headers = {"X-Backyard-Workspace-Id": target["workspace_id"]}
         session = client.post(f"{gateway_url}/api/v1/sessions", headers=headers, json={"title": "日志热应用资源保持"}).raise_for_status().json()["data"]
         for kind in ("terminal", "browser"):
             created = client.post(f"{gateway_url}/api/v1/resources/{kind}s", headers=headers, timeout=45, json={
@@ -151,7 +151,7 @@ def verify_runtime_logging_reload(gateway_url: str, token: str, home: Path, *, a
                             assert sink | {"path": state["log_sink"]["path"]} == state["log_sink"] | {"log_id": sink["log_id"]}
                             assert sink["log_id"] in {log["log_id"] for log in diagnostic["logs"]}
                     for workspace_id, resource in resources:
-                        snapshot = client.get(f"{gateway_url}/api/v1/resources/{resource['resource_id']}", headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
+                        snapshot = client.get(f"{gateway_url}/api/v1/resources/{resource['resource_id']}", headers={"X-Backyard-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
                         assert resource_identity(snapshot) == resource_identities[resource["resource_id"]]
                     observed.append({"revision": last["revision"], "processes": actual, "diagnostics": diagnostic["processes"], "resources": resource_identities})
                     return
@@ -207,7 +207,7 @@ def verify_runtime_logging_diagnostics_ui(gateway_url: str, *, artifacts: Path) 
         raise RuntimeError("日志诊断 Web 验收需要 Chromium")
     result = subprocess.run(
         ["bun", "tests/integration/clients/web/runtime_logging_diagnostics.mjs"],
-        env=os.environ | {"BOXTEAM_BROWSER_BASE_URL": gateway_url, "BOXTEAM_BROWSER_ARTIFACTS": str(artifacts),
+        env=os.environ | {"BACKYARD_BROWSER_BASE_URL": gateway_url, "BACKYARD_BROWSER_ARTIFACTS": str(artifacts),
                           "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
         capture_output=True, text=True, timeout=90, check=False,
     )

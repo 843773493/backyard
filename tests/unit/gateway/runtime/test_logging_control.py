@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.logging import (
     RuntimeLoggingApply,
     RuntimeLoggingConflictError,
     RuntimeLoggingHttpService,
@@ -56,7 +56,7 @@ async def test_status_uses_private_process_channel(
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET" and request.url.path == path
         assert request.headers["X-Local-Token"] == "private-control-token"
-        assert "X-BoxTeam-Workspace-Id" not in request.headers
+        assert "X-Backyard-Workspace-Id" not in request.headers
         return httpx.Response(200, json={"data": logging_state, "request_id": "request-a"})
 
     async with control_client(respond) as client:

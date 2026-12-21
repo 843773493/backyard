@@ -42,7 +42,7 @@ class _SessionSubagentService:
         return SessionSubagentAccepted(
             owner_session_id="ses_parent",
             child_thread_id="thr_" + "a" * 32,
-            child_thread_uri="boxteam://workspace/workspace/resources/session/ses_parent/threads/thr_" + "a" * 32,
+            child_thread_uri="backyard://workspace/workspace/resources/session/ses_parent/threads/thr_" + "a" * 32,
             delegation_id="del_" + "b" * 32,
             admission_idempotency_key="del_" + "b" * 32,
             admission_state="pending",

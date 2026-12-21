@@ -65,7 +65,7 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
     } == {_PROVIDER_ID, _ALTERNATE_PROVIDER_ID}
 
     alternate_port, alternate_token = _plugin_control_identity(
-        case.boxteam_home,
+        case.backyard_home,
         package_id=_ALTERNATE_PACKAGE_ID,
         plugin_id=_ALTERNATE_PLUGIN_ID,
     )
@@ -251,8 +251,8 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
         )
         assert binding["target"] == target
         thread_path = f"/api/v1/sessions/{session['session_id']}/threads/{thread['thread_id']}"
-        assert _backend_log_contains(case.boxteam_home, f"HEAD {thread_path}")
-        assert not _backend_log_contains(case.boxteam_home, f"{thread_path}/history")
+        assert _backend_log_contains(case.backyard_home, f"HEAD {thread_path}")
+        assert not _backend_log_contains(case.backyard_home, f"{thread_path}/history")
 
         default_request = {
             **binding_request,
@@ -301,7 +301,7 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
         assert delivered_text.startswith("```ts\n") and delivered_text.endswith("\n```")
         assert [item["segment_index"] for item in matched_receipts] == list(range(len(matched_receipts)))
 
-        assert not _backend_log_contains(case.boxteam_home, "/items/inspect")
+        assert not _backend_log_contains(case.backyard_home, "/items/inspect")
         snapshot = await _channel_snapshot(case.client, case.gateway_id)
         delivery = next(
             item for item in cast(list[dict[str, object]], snapshot["deliveries"])

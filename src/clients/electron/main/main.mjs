@@ -14,7 +14,7 @@ import { verifyInstalledWorkspace } from '../../../../packages/launcher/src/gate
 import { reportWindowsDesktopQuit, stopInstalledWindowsLauncher } from '../../../../packaging/installers/windows-lifecycle.mjs';
 import { productEdition } from '../../../../packages/launcher/src/configuration/product-edition.mjs';
 
-const edition = productEdition(JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')).boxteamEdition);
+const edition = productEdition(JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')).backyardEdition);
 const runtimeRoot = resolve(dirname(process.execPath), '..');
 const installRoot = resolve(runtimeRoot, '..');
 const trialToken = app.commandLine.getSwitchValue('update-trial');
@@ -23,8 +23,8 @@ const quitToken = trayMode ? app.commandLine.getSwitchValue('update-quit') : '';
 const update = trayMode ? readWindowsTrial(installRoot, quitToken || trialToken) : null;
 const trial = quitToken ? null : update;
 const installedHome = trayMode ? readWindowsInstalledHome(installRoot) : null;
-const boxteamHome = resolve(update?.boxteamHome || installedHome || process.env.BOXTEAM_HOME?.trim() || join(homedir(), edition.homeDirectory));
-const profile = join(boxteamHome, 'clients/electron');
+const backyardHome = resolve(update?.backyardHome || installedHome || process.env.BACKYARD_HOME?.trim() || join(homedir(), edition.homeDirectory));
+const profile = join(backyardHome, 'clients/electron');
 const gatewayValue = app.commandLine.getSwitchValue('gateway');
 const trayOnly = trayMode && !gatewayValue;
 const showOnLaunch = !trayOnly || app.commandLine.hasSwitch('show-client') || trial !== null;
@@ -37,7 +37,7 @@ function publishTrialResult(outcome) {
   const { receipt, id } = trial;
   return trialResult ??= (async () => {
     const staged = receipt + '.tmp';
-    await writeFile(staged, JSON.stringify({ id, version: app.getVersion(), pid: process.pid, boxteamHome,
+    await writeFile(staged, JSON.stringify({ id, version: app.getVersion(), pid: process.pid, backyardHome,
       ...outcome }), { flag: 'wx', mode: 0o600 });
     await rename(staged, receipt);
   })();
@@ -51,7 +51,7 @@ async function failStartup(cause) {
       // 安装事务消费试启动结果。进程退出后，安装器才能回滚程序文件。
       await publishTrialResult({ error: cause instanceof Error ? cause.message : String(cause) });
     } else if (process.platform === 'win32') {
-      await dialog.showMessageBox({ type: 'error', title: 'BoxTeam 启动失败', message: 'BoxTeam 启动失败', detail: String(cause) });
+      await dialog.showMessageBox({ type: 'error', title: 'Backyard 启动失败', message: 'Backyard 启动失败', detail: String(cause) });
     }
   } catch (error) {
     console.error('交付 Electron 启动故障失败', error);
@@ -64,8 +64,8 @@ mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName(edition.name);
-if (process.platform === 'linux') app.setDesktopName(`${edition.npmPackage}-desktop.desktop`);
-const windowsAppId = `BoxTeam.${edition.id}`;
+if (process.platform === 'linux') app.setDesktopName(`${edition.artifactName}-desktop.desktop`);
+const windowsAppId = `Backyard.${edition.id}`;
 if (trayMode) {
   app.setAppUserModelId(windowsAppId);
   app.setToastActivatorCLSID(edition.windowsToastActivator);
@@ -86,10 +86,10 @@ if (primaryInstance && quitToken && update?.desktopQuitReceipt) {
 
 function connectInstalledGateway() {
   const child = spawn(join(runtimeRoot, 'node/node.exe'), [
-    join(installRoot, 'launcher/bin/boxteam.mjs'),
+    join(installRoot, 'launcher/bin/bkyd.mjs'),
     '--no-open', '--runtime-manifest', join(runtimeRoot, 'runtime-manifest.json'),
-  ], { cwd: installRoot, env: { ...process.env, BOXTEAM_HOME: boxteamHome,
-    ...(trial ? { BOXTEAM_WINDOWS_TRIAL_TOKEN: trial.id } : {}) },
+  ], { cwd: installRoot, env: { ...process.env, BACKYARD_HOME: backyardHome,
+    ...(trial ? { BACKYARD_WINDOWS_TRIAL_TOKEN: trial.id } : {}) },
     // 客户端独立于 Launcher，关闭客户端不终止后台。
     detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   return new Promise(/** @param {(url: string) => void} fulfill */ (fulfill, reject) => {
@@ -122,7 +122,7 @@ async function start() {
     if (trayMode && 'quitToken' in data && typeof data.quitToken === 'string' && data.quitToken) {
       try {
         const transaction = readWindowsTrial(installRoot, data.quitToken);
-        if (!transaction || relative(boxteamHome, transaction.boxteamHome) !== '' || installQuit) return;
+        if (!transaction || relative(backyardHome, transaction.backyardHome) !== '' || installQuit) return;
         installQuit = transaction;
         void reportWindowsDesktopQuit(transaction, 'accepted').catch(cause => {
           console.error('回报桌面已接收退出请求失败', cause);
@@ -133,7 +133,7 @@ async function start() {
       return;
     }
     if (!trayMode && 'trayOnly' in data && data.trayOnly === true) {
-      dialog.showErrorBox('BoxTeam', '请关闭当前便携客户端，再启动已安装的 BoxTeam 托盘。');
+      dialog.showErrorBox('Backyard', '请关闭当前便携客户端，再启动已安装的 Backyard 托盘。');
       return;
     }
     if ('showOnLaunch' in data && data.showOnLaunch === true) showClient();
@@ -145,7 +145,7 @@ async function start() {
   const tray = trayMode ? new Tray(join(rendererRoot, 'out/branding/icon.ico')) : null;
   if (tray && trialPending) {
     const label = '正在完成更新…';
-    tray.setToolTip(`BoxTeam · ${label}`);
+    tray.setToolTip(`Backyard · ${label}`);
     tray.setContextMenu(Menu.buildFromTemplate([{ label, enabled: false }]));
   }
   const gateway = new URL(trayOnly ? await connectInstalledGateway() : gatewayValue);
@@ -180,7 +180,7 @@ async function start() {
   if (!state) await writeFile(stateFile, JSON.stringify({ version: 1, port: address.port }), { flag: 'wx', mode: 0o600 });
   server.on('error', cause => { void failStartup(cause); });
 
-  const partition = session.fromPartition('persist:boxteam');
+  const partition = session.fromPartition('persist:backyard');
   partition.setPermissionRequestHandler((_contents, permission, callback, details) => {
     callback(details.requestingUrl.startsWith(origin + '/') && permission === 'clipboard-sanitized-write');
   });
@@ -190,17 +190,17 @@ async function start() {
   /** @type {BrowserWindow | null} */
   let mainWindow = null;
   const updates = tray && trayOnly ? installedUpdates({
-    installRoot, boxteamHome, userInstall: Boolean(installedHome), tray, dialog,
+    installRoot, backyardHome, userInstall: Boolean(installedHome), tray, dialog,
     getWindow: () => BrowserWindow.getFocusedWindow() ?? (mainWindow?.isVisible() ? mainWindow : null),
   }) : undefined;
   /** @type {(() => void) | undefined} */
   let stopUpdateChecks;
   function enableTray() {
     if (!tray) return;
-    tray.setToolTip('BoxTeam');
+    tray.setToolTip('Backyard');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开 Web 端', click: () => {
-        void shell.openExternal(gateway.href).catch(cause => dialog.showErrorBox('无法打开 BoxTeam Web 端', String(cause)));
+        void shell.openExternal(gateway.href).catch(cause => dialog.showErrorBox('无法打开 Backyard Web 端', String(cause)));
       } },
       { label: '打开客户端', click: () => showClient() },
       ...(updates ? [updates.menu] : []),
@@ -228,15 +228,15 @@ async function start() {
       // 所有窗口同意关闭后才停后台，保存过程中仍可访问 Gateway。
       void (async () => {
         if (installedHome && await updates?.installOnQuit()) return;
-        await stopInstalledWindowsLauncher({ installationRoot: installRoot, boxteamHome });
+        await stopInstalledWindowsLauncher({ installationRoot: installRoot, backyardHome });
       })().then(() => {
         stopOnQuit = false;
         app.quit();
       }, cause => {
         stopOnQuit = false;
         quitting = false;
-        console.error('停止 BoxTeam 后台失败', cause);
-        dialog.showErrorBox('BoxTeam 未完全退出', String(cause));
+        console.error('停止 Backyard 后台失败', cause);
+        dialog.showErrorBox('Backyard 未完全退出', String(cause));
       }).finally(() => { stopping = false; });
       return;
     }
@@ -248,7 +248,7 @@ async function start() {
     for (const socket of upgradedSockets) socket.destroy();
     if (trayMode) app.once('quit', () => {
       // 窗口保存和服务清理完成后，Chromium 仍可能在退出时等待 GPU。由外部进程等待实际退出。
-      const watcher = spawn(join(installRoot, 'BoxTeam.exe'), ['--watch-desktop-exit'], {
+      const watcher = spawn(join(installRoot, 'Backyard.exe'), ['--watch-desktop-exit'], {
         detached: true, windowsHide: true, stdio: 'ignore',
       });
       watcher.once('error', cause => console.error('启动桌面退出监护失败', cause));
@@ -259,7 +259,7 @@ async function start() {
     if (quitting || (!trayMode && process.platform !== 'darwin')) app.quit();
   });
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) showClient(); });
-  const webPreferences = { partition: 'persist:boxteam', nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false };
+  const webPreferences = { partition: 'persist:backyard', nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false };
   const taskbarBadge = process.platform === 'win32' || process.platform === 'linux';
   const replyNotifications = trayMode || process.platform === 'linux';
   /** @type {Electron.BrowserWindowConstructorOptions} */
@@ -268,8 +268,8 @@ async function start() {
     ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { height: 35 } } : {}),
     ...(taskbarBadge ? { webPreferences: { ...webPreferences, preload: join(app.getAppPath(), 'window-controls.cjs'),
       additionalArguments: [
-        ...(updates ? ['--boxteam-managed-updates'] : []),
-        ...(replyNotifications ? ['--boxteam-unread-notifications'] : []),
+        ...(updates ? ['--backyard-managed-updates'] : []),
+        ...(replyNotifications ? ['--backyard-unread-notifications'] : []),
       ] } } : {}),
   };
 
@@ -279,7 +279,7 @@ async function start() {
     if (workbench && updates) {
       const trusted = (/** @type {Electron.WebFrameMain | null} */ frame) => frame && frame === contents.mainFrame
         && frame.origin === origin && new URL(frame.url).pathname === '/';
-      contents.ipc.handle('boxteam:installed-update', async (event, action, value) => {
+      contents.ipc.handle('backyard:installed-update', async (event, action, value) => {
         if (!trusted(event.senderFrame)) throw new Error('当前页面无权管理本机安装更新');
         if (trialPending && action !== 'state' && action !== 'source') throw new Error('正在完成 Windows 更新');
         switch (action) {
@@ -295,7 +295,7 @@ async function start() {
       });
       const unobserve = updates.observe(state => {
         const frame = contents.mainFrame;
-        if (trusted(frame)) frame.send('boxteam:installed-update-state', state);
+        if (trusted(frame)) frame.send('backyard:installed-update-state', state);
       });
       contents.once('destroyed', unobserve);
     }
@@ -311,7 +311,7 @@ async function start() {
         }
       };
       const isColor = (/** @type {unknown} */ value) => typeof value === 'string' && /^#[\da-f]{8}$/i.test(value);
-      contents.ipc.on('boxteam:window-control-colors', (event, active, inactive) => {
+      contents.ipc.on('backyard:window-control-colors', (event, active, inactive) => {
         if (event.senderFrame !== contents.mainFrame || event.senderFrame?.origin !== origin) return;
         if (!isColor(active) || !isColor(inactive)) return;
         activeColor = active;
@@ -376,7 +376,7 @@ async function start() {
       closing = true;
       void (async () => {
         // 固定的 renderer 提交函数，不向页面暴露原生执行或文件系统入口。
-        await contents.executeJavaScript('globalThis.boxteamWorkbenchLifecycle?.prepareToClose()');
+        await contents.executeJavaScript('globalThis.backyardWorkbenchLifecycle?.prepareToClose()');
         partition.flushStorageData();
         // 继续原生关闭，让原版工作台处理 beforeunload、视图保存及未保存文件。
         allowClose = true;
@@ -410,7 +410,7 @@ async function start() {
     return notificationShortcutReady;
   }
   function createWorkbenchWindow() {
-    const window = new BrowserWindow({ webPreferences, ...workbenchChrome, width: 1440, height: 960, title: 'BoxTeam', icon,
+    const window = new BrowserWindow({ webPreferences, ...workbenchChrome, width: 1440, height: 960, title: 'Backyard', icon,
       show: !trialPending });
     mainWindow = window;
     window.on('closed', () => { mainWindow = null; });
@@ -439,11 +439,11 @@ async function start() {
     const ready = await verifyInstalledWorkspace(gateway.href);
     const deadline = performance.now() + 75_000;
     while (performance.now() < deadline &&
-           !await window.webContents.executeJavaScript('Boolean(globalThis.boxteamWorkbenchLifecycle?.waitUntilReady)')) {
+           !await window.webContents.executeJavaScript('Boolean(globalThis.backyardWorkbenchLifecycle?.waitUntilReady)')) {
       await sleep(150);
     }
     if (performance.now() >= deadline) throw new Error('试启动工作台未完成加载');
-    const workspaceId = await window.webContents.executeJavaScript('globalThis.boxteamWorkbenchLifecycle.waitUntilReady()');
+    const workspaceId = await window.webContents.executeJavaScript('globalThis.backyardWorkbenchLifecycle.waitUntilReady()');
     if (workspaceId !== ready.workspaceId) throw new Error('试启动桌面与 Gateway 的当前工作区不一致');
     await publishTrialResult({ workspaceId: ready.workspaceId, requestId: ready.requestId });
     const downloadCache = await waitForWindowsUpdateCommit(installRoot, trial);

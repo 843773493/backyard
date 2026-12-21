@@ -120,7 +120,7 @@ const backend = spawn(python, ["-u",
   "--port", String(backendPort), "--output-root", output, "--runtime-root", runtime], {
     cwd: root, env: {
       ...process.env,
-      BOXTEAM_HOME: path.join(runtime, "boxteam-home"),
+      BACKYARD_HOME: path.join(runtime, "backyard-home"),
       PYTHONPATH: [root, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
     }, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -158,7 +158,7 @@ const server = createServer(async (request, response) => {
       const upstream = proxyRequest(new URL(request.url, backendUrl), {
         method: request.method, agent: false,
         headers: { ...request.headers, host: new URL(backendUrl).host,
-          "x-boxteam-navigation-actor": "local", "x-boxteam-gateway-id": "gateway_01900000000070008000000000000001" },
+          "x-backyard-navigation-actor": "local", "x-backyard-gateway-id": "gateway_01900000000070008000000000000001" },
       }, (received) => {
         incoming = received;
         proxyResponses.add(incoming);
@@ -278,8 +278,8 @@ try {
   evidence.backend = { ready_ms: performance.now() - backendStarted, owners };
   for (const route of Object.keys(owners)) {
     const response = await fetch(backendUrl + "/api/v1/workspace/files?path=target&scope=workspace", {
-      headers: { "X-BoxTeam-Workspace-Id": owners[route].workspace_id,
-        "X-BoxTeam-Target-Gateway-Id": owners[route].gateway_id },
+      headers: { "X-Backyard-Workspace-Id": owners[route].workspace_id,
+        "X-Backyard-Target-Gateway-Id": owners[route].gateway_id },
     });
     const body = await response.json();
     assert(response.ok && body.request_id === response.headers.get("X-Request-ID")
@@ -296,8 +296,8 @@ try {
     const status = await page.evaluate(async (owner) => {
       const controller = new AbortController();
       const response = await fetch("/api/v1/workspace/files/events", {
-        method: "POST", headers: { "X-BoxTeam-Workspace-Id": owner.workspace_id,
-          "X-BoxTeam-Target-Gateway-Id": owner.gateway_id, "Content-Type": "application/json" },
+        method: "POST", headers: { "X-Backyard-Workspace-Id": owner.workspace_id,
+          "X-Backyard-Target-Gateway-Id": owner.gateway_id, "Content-Type": "application/json" },
         body: JSON.stringify({ paths: [] }), signal: controller.signal,
       });
       // 真正消费首个 keepalive，确保 Chromium 已持有流，再取消同一 response。
@@ -348,7 +348,7 @@ try {
       const stored = await page.evaluate(async () =>
         (await (await window.storage.openWorkspaceFileIntentStore()).loadForWorkspace(window.owners["gw-files-a"]))[0]);
       const sources = stored.command.kind === "copy" ? [stored.command.sourcePath] : stored.command.sourcePaths;
-      assert(sources.every((value) => value.startsWith("boxteam://")), "复制来源必须在真实IndexedDB中持久化为URI");
+      assert(sources.every((value) => value.startsWith("backyard://")), "复制来源必须在真实IndexedDB中持久化为URI");
       assert(!JSON.stringify(stored).includes(owners["gw-files-a"].root_path), "原生输入不得落入浏览器持久intent");
       await control("/control/gw-files-a/gate/release", "POST");
     }
@@ -599,8 +599,8 @@ try {
   }
   if (mode === "cleanup") {
     const response = await fetch(backendUrl + "/api/v1/workspace/files/events", { method: "POST",
-      headers: { "X-BoxTeam-Workspace-Id": owners["gw-files-a"].workspace_id,
-        "X-BoxTeam-Target-Gateway-Id": owners["gw-files-a"].gateway_id, "Content-Type": "application/json" },
+      headers: { "X-Backyard-Workspace-Id": owners["gw-files-a"].workspace_id,
+        "X-Backyard-Target-Gateway-Id": owners["gw-files-a"].gateway_id, "Content-Type": "application/json" },
       body: JSON.stringify({ paths: [] }) });
     assert(response.ok, "SSE回收样本必须进入生产文件watch入口");
     await response.body.cancel();

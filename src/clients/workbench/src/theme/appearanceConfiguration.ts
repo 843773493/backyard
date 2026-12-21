@@ -46,7 +46,7 @@ const themeIdentity = {
 } satisfies IJSONSchema;
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
-  id: 'boxteam.appearance', title: t('appearance.title'),
+  id: 'backyard.appearance', title: t('appearance.title'),
   properties: {
     [APPEARANCE_SETTING]: {
       type: 'object', scope: ConfigurationScope.MACHINE, default: DEFAULT_APPEARANCE,
@@ -117,7 +117,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.appearance.open', title: { value: t('appearance.title'), original: 'BoxTeam Appearance' }, f1: true,
+    super({ id: 'backyard.appearance.open', title: { value: t('appearance.title'), original: 'Backyard Appearance' }, f1: true,
       menu: [
         { id: MenuId.GlobalActivity, group: '2_configuration', order: 8 },
         { id: MenuId.MenubarPreferencesMenu, group: '2_configuration', order: 8 },
@@ -134,8 +134,8 @@ registerAction2(class extends Action2 {
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.appearance.upgradeSelection', title: {
-      value: t('appearance.upgradeSelection'), original: 'Upgrade BoxTeam Theme Selection',
+    super({ id: 'backyard.appearance.upgradeSelection', title: {
+      value: t('appearance.upgradeSelection'), original: 'Upgrade Backyard Theme Selection',
     }, f1: true });
   }
   async run(accessor: ServicesAccessor): Promise<void> {

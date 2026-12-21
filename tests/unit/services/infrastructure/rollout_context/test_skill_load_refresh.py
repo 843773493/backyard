@@ -21,7 +21,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 def _catalog(body: str, *, revision: str | None = None) -> SkillCatalogActivationSnapshot:
     binding = SkillCatalogBinding(
         name="demo", resource_id="demo:activation", entry_identity="demo",
-        display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
         activation_revision=revision or _revision(body), body=body,
     )
     return SkillCatalogActivationSnapshot("catalog:" + binding.activation_revision, {"demo": binding})

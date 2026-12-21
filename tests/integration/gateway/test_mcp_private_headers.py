@@ -110,7 +110,7 @@ async def private_header_case(request: pytest.FixtureRequest, http_schema_endpoi
         with model_stream_replay(context.artifacts_dir, runtime_root=runtime, business_assertion=request.node.nodeid) as replay:
             gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspaces["A1"], default_backend_url=None,
                 port=integration_ports_for_file(Path(request.node.path)).port(0),
-                boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
+                backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
                 asgi_app="tests.support.e2e_control.gateway_app:app", extra_env=replay.environment)
             case = None
             try:
@@ -128,7 +128,7 @@ async def private_header_case(request: pytest.FixtureRequest, http_schema_endpoi
                     (context.artifacts_dir / "remote-observations.json").write_text(json.dumps({
                         "http_requests": requests, "tool_calls": calls, "new_endpoint_requests": changed_requests,
                     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                    private_directories = [workspace / ".boxteam/credentials" / name
+                    private_directories = [workspace / ".bkyd/credentials" / name
                         for workspace in workspaces.values() for name in ("mcp-headers", "mcp-inputs")]
                     for root in (context.workspace_root, context.run_root, runtime, replay.artifacts):
                         for path in root.rglob("*"):
@@ -183,7 +183,7 @@ async def test_private_headers_survive_backend_restart_and_reject_cross_workspac
             ])]
         call_ids = case.replay.control.plan_model_calls(session, thread, interactions)
         async with httpx.AsyncClient(base_url=case.client.base_url, cookies=case.client.cookies,
-            headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Target-Gateway-Id": gateway_id},
+            headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Target-Gateway-Id": gateway_id},
             timeout=60, trust_env=False) as selected:
             accepted = await selected.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
                 "message": {"content": "发现并调用 MCP probe，参数 proof=" + proof + "，读取回执后结束。"},
@@ -221,7 +221,7 @@ async def test_private_headers_survive_backend_restart_and_reject_cross_workspac
         document = (await exchange("GET", base + "/config/sources/" + SOURCE))["data"]
         target = {"kind": "workspace", "gateway_id": document["gateway_id"], "workspace_id": workspace_id}
         targets[label] = target
-        selection = {"X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Target-Gateway-Id": target["gateway_id"]}
+        selection = {"X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Target-Gateway-Id": target["gateway_id"]}
         # 同一新入口的原生与显式工作区 mount 都必须到达精确 owner。
         private_path = "/api/v1/mcp/private-headers" if label == "A1" else base + "/mcp/private-headers"
         response = await exchange("POST", private_path, {"target": target, "server_id": "secure",

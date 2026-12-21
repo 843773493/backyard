@@ -90,7 +90,7 @@ async def context_source(integration_client, integration_workspace_root_path, in
     assert response.status_code == 200, response.text
     session = response.json()["data"]
     session_id = session["session_id"]
-    sessions = Path(integration_workspace_root_path) / ".boxteam/sessions"
+    sessions = Path(integration_workspace_root_path) / ".bkyd/sessions"
     with RolloutCheckpointSaver(sessions) as saver:
         turn_id = seed_dispatch_history(saver, session_id, registry=inspection_resource_registry)
         seed_dispatch_overlay(saver, session_id)
@@ -305,7 +305,7 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
     assert len(pages) > 1
     assert saver.read_canonical_items(session_id, saver._storage.storage.main_thread_id(session_id)) == canonical_before
     assert {ref["display_uri"] for ref in items[0]["resource_refs"]} == {
-        "boxteam://workspace/test/resources/skills/inspection/SKILL.md", None,
+        "backyard://workspace/test/resources/skills/inspection/SKILL.md", None,
     }
     assert len({ref["provenance_ref"]["token"] for ref in items[0]["resource_refs"]}) == 2
     assert "CURRENT_RESOURCE" not in json.dumps(items)
@@ -787,7 +787,7 @@ async def test_context_http_reads_selection_without_request_source_body(
     source = next(
         entry for entry in snapshot.selection if entry.base_delta_role == "base"
     )
-    sessions = Path(integration_workspace_root_path) / ".boxteam/sessions"
+    sessions = Path(integration_workspace_root_path) / ".bkyd/sessions"
     thread_root = get_session_path_resolver(sessions).resolve_thread_node(
         session_id, source.detail_ref.thread_id
     )

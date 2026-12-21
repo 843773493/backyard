@@ -105,7 +105,7 @@ def nonstream_upstream(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, nonstream_disconnected: Event, nonstream_workspace: str,
     nonstream_auth_headers: list[dict[str, str]], nonstream_response_gate: tuple[Event, Event],
 ) -> Iterator[tuple[str, list[dict[str, object]]]]:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     requests: list[dict[str, object]] = []
     tool = {"id": "call-files", "name": "read_file", "input": {"path": "README.md"}}
@@ -467,23 +467,23 @@ async def nonstream_job_backend(
     workspace_id = load_or_create_workspace_id(workspace)
     monkeypatch.setenv("NONSTREAM_JOB_KEY", "fixture-job-key")
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
-    home = context.boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    home = context.backyard_home_for_node(request.node.nodeid)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     install_user_configuration(config_root=home / "config", profile="default", workspace_root=workspace)
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
-    monkeypatch.delenv("BOXTEAM_GATEWAY_URL", raising=False)
-    monkeypatch.delenv("BOXTEAM_TEST_MODEL_STREAM_CONFIG", raising=False)
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
+    monkeypatch.delenv("BACKYARD_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("BACKYARD_TEST_MODEL_STREAM_CONFIG", raising=False)
     monkeypatch.setattr(main, "_model_stream_controller", None)
-    monkeypatch.setenv("BOXTEAM_MOUNTED_WORKSPACES", json.dumps([{
+    monkeypatch.setenv("BACKYARD_MOUNTED_WORKSPACES", json.dumps([{
         "workspace_id": workspace_id, "workspace_root": str(workspace),
         "config_candidate_ref": None, "config_generation": None, "config_fencing_token": None,
     }]))
     port, backend_port = unused_tcp_port_factory(), unused_tcp_port_factory()
     backend_url = f"http://127.0.0.1:{backend_port}"
     async with _managed_gateway_skill_source(workspace=workspace, workspace_id=workspace_id,
-        boxteam_home=home, port=port, artifacts_dir=context.artifacts_dir,
+        backyard_home=home, port=port, artifacts_dir=context.artifacts_dir,
         backend_url=backend_url) as (gateway_id, _owner):
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", f"http://127.0.0.1:{port}")
         async with main.lifespan(main.app) as lifespan:
             server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=backend_port,
                 log_level="error", access_log=False, log_config=None, lifespan="off"))
@@ -496,8 +496,8 @@ async def nonstream_job_backend(
                         await asyncio.sleep(0.01)
                 await lifespan["after_http_startup"]()
                 async with httpx.AsyncClient(base_url=backend_url,
-                    headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": workspace_id,
-                             "X-BoxTeam-Gateway-Id": gateway_id}, timeout=30) as client:
+                    headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": workspace_id,
+                             "X-Backyard-Gateway-Id": gateway_id}, timeout=30) as client:
                     yield client, workspace, requests, context, protocol, gateway_id
             finally:
                 server.should_exit = True
@@ -556,7 +556,7 @@ async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wir
     assert "先检查文件" in json.dumps(requests[3], ensure_ascii=False)
     assert "完整回复" in json.dumps(requests[3], ensure_ascii=False)
     thread = accepted["thread_id"]
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     rollout = resolver.resolve_thread_node(session, thread) / "rollout"
     items = [json.loads(line) for line in (rollout / "rollout.jsonl").read_text(encoding="utf-8").splitlines()]
     results = [item for item in items if item["semantic_kind"] == "tool_result"]
@@ -566,7 +566,7 @@ async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wir
     assert sources and {source["model_id"] for source in sources} == {"default", "alternate"}
     assert all(source["gateway_id"] == gateway_id and source["workspace_id"] == load_or_create_workspace_id(workspace)
                and source["authentication"] == "env:NONSTREAM_JOB_KEY" for source in sources)
-    with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         assemblies = read_retained_request_snapshots(cold._storage, session, thread)
         assert len(assemblies) == len(requests)
         for assembly, request in zip(assemblies, requests, strict=True):
@@ -619,7 +619,7 @@ async def test_product_jobs_freeze_credentials_and_rotate_only_new_execution(
                     return job
                 await asyncio.sleep(0.02)
 
-    async with httpx.AsyncClient(base_url=os.environ["BOXTEAM_GATEWAY_URL"], trust_env=False,
+    async with httpx.AsyncClient(base_url=os.environ["BACKYARD_GATEWAY_URL"], trust_env=False,
         headers={"X-Local-Token": get_gateway_local_token()}, timeout=15) as gateway:
         created = await gateway.post("/api/gateway/secrets", json={
             "id": secret_id, "name": "执行共享密钥", "value": before,
@@ -692,7 +692,7 @@ async def test_product_jobs_freeze_credentials_and_rotate_only_new_execution(
         assert definitions.status_code == 200, definitions.text
         assert resolved_ids == [[secret_id]] * 4
 
-    for path in (workspace / ".boxteam").rglob("*"):
+    for path in (workspace / ".bkyd").rglob("*"):
         if path.is_file():
             payload = path.read_bytes()
             assert before.encode() not in payload and after.encode() not in payload, path

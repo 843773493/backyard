@@ -37,7 +37,7 @@ from tests.integration.backend.sessions.test_attachment_offline_backup import (
 
 
 def source_rows(case: BackupCase) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    path = case.workspace / ".boxteam/attachments/catalog.sqlite"
+    path = case.workspace / ".bkyd/attachments/catalog.sqlite"
     with closing(sqlite3.connect(path)) as connection:
         connection.row_factory = sqlite3.Row
         return ([dict(row) for row in connection.execute("SELECT * FROM attachment_owner_refs ORDER BY attachment_id")],
@@ -85,7 +85,7 @@ async def test_cli_materializes_shared_blob_as_independent_directories_without_t
     with closing(sqlite3.connect(case.index_path)) as connection:
         assert tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
         assert connection.execute("SELECT phase FROM execution_queue").fetchone() == ("queued",)
-    with closing(sqlite3.connect(case.workspace / ".boxteam/attachments/catalog.sqlite")) as connection:
+    with closing(sqlite3.connect(case.workspace / ".bkyd/attachments/catalog.sqlite")) as connection:
         assert connection.execute("PRAGMA user_version").fetchone() == (3,)
     initial = {str(path.relative_to(case.output / "converted")): (file_digest(path), path.stat().st_mtime_ns)
                for path in (case.output / "converted").rglob("*") if path.is_file()}
@@ -118,7 +118,7 @@ async def test_released_owner_uses_recorded_release_time_and_preserves_explicit_
     case = backup_case
     released = datetime(2020, 1, 2, 23, 45, tzinfo=UTC)
     until = None if retention_days is None else released + timedelta(days=retention_days)
-    with closing(sqlite3.connect(case.workspace / ".boxteam/attachments/catalog.sqlite")) as connection:
+    with closing(sqlite3.connect(case.workspace / ".bkyd/attachments/catalog.sqlite")) as connection:
         connection.execute("UPDATE attachment_owner_refs SET state='released', updated_at=?, retention_until=?",
                            (released.isoformat(), None if until is None else until.isoformat()))
         connection.commit()
@@ -133,7 +133,7 @@ async def test_released_owner_uses_recorded_release_time_and_preserves_explicit_
 
 async def test_tombstone_does_not_create_an_empty_directory(backup_case: BackupCase) -> None:
     case = backup_case
-    with closing(sqlite3.connect(case.workspace / ".boxteam/attachments/catalog.sqlite")) as connection:
+    with closing(sqlite3.connect(case.workspace / ".bkyd/attachments/catalog.sqlite")) as connection:
         connection.execute("UPDATE attachment_owner_refs SET state='released'")
         connection.execute("UPDATE attachment_blobs SET availability='tombstoned'")
         connection.commit()
@@ -148,7 +148,7 @@ async def test_tombstone_does_not_create_an_empty_directory(backup_case: BackupC
 
 async def test_conversion_uses_owner_utc_date_instead_of_blob_or_migration_date(backup_case: BackupCase) -> None:
     case = backup_case
-    with closing(sqlite3.connect(case.workspace / ".boxteam/attachments/catalog.sqlite")) as connection:
+    with closing(sqlite3.connect(case.workspace / ".bkyd/attachments/catalog.sqlite")) as connection:
         connection.execute("UPDATE attachment_owner_refs SET created_at='2024-03-01T00:30:00+14:00'")
         connection.commit()
     backup.prepare_backup(case.workspace, case.output)
@@ -160,7 +160,7 @@ async def test_conversion_uses_owner_utc_date_instead_of_blob_or_migration_date(
 @pytest.mark.parametrize("damage", ["missing_thread", "missing_blob", "unknown_release_time"])
 async def test_conversion_rejects_ambiguous_old_ownership_or_time(backup_case: BackupCase, damage: str) -> None:
     case = backup_case
-    with closing(sqlite3.connect(case.workspace / ".boxteam/attachments/catalog.sqlite")) as connection:
+    with closing(sqlite3.connect(case.workspace / ".bkyd/attachments/catalog.sqlite")) as connection:
         statement = {
             "missing_thread": "UPDATE attachment_owner_refs SET owner_thread_id='unknown'",
             "missing_blob": "DELETE FROM attachment_blobs",
@@ -288,7 +288,7 @@ async def test_prepared_conversion_damage_is_not_overwritten_or_accepted(backup_
     elif damage == "manifest":
         (root / "manifest.json").write_bytes(b"{}")
     elif damage == "source":
-        (case.output / "data" / case.original.relative_to(case.workspace / ".boxteam")).write_bytes(b"corrupt source")
+        (case.output / "data" / case.original.relative_to(case.workspace / ".bkyd")).write_bytes(b"corrupt source")
     else:
         content.unlink()
         content.symlink_to(case.original)

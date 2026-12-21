@@ -6,7 +6,7 @@ import time
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
 
-from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
+from backyard_process_runtime import process_supervisor_path, spawn_owned_process
 
 from app.core.env import get_project_root
 
@@ -64,7 +64,7 @@ def build_ssh_command(
         )
         destination = f"{username}@{host}"
     command.extend(["-o", "BatchMode=yes"])
-    known_hosts_file = os.environ.get("BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE")
+    known_hosts_file = os.environ.get("BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE")
     if known_hosts_file:
         command.extend(
             [

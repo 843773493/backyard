@@ -40,7 +40,7 @@ if (commit !== pinnedUpstreamCommit) throw new Error(`上游版本不匹配：${
 const product = JSON.parse(await readFile(join(upstream, 'product.json'), 'utf8'));
 const upstreamPackage = JSON.parse(await readFile(join(upstream, 'package.json'), 'utf8'));
 const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
-const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
+const edition = productEdition(process.env.BACKYARD_PACKAGE_EDITION);
 const brandingRoot = brandingDirectory(repository, edition);
 const mode = desktopRenderer ? 'joint' : entry === workbenchEntry ? 'web' : entry === desktopEntry ? 'desktop' : null;
 const withDesktop = mode === 'joint' || mode === 'desktop';
@@ -176,7 +176,7 @@ async function buildAssets() {
     alias: { react: join(root, 'node_modules/react'), 'react-dom': join(root, 'node_modules/react-dom') },
     loader: { '.ttf': 'file', '.svg': 'file', '.png': 'file', '.sh': 'file', '.wasm': 'file' },
     assetNames: 'media/[name]-[hash]', plugins: [inject], logLevel: 'info',
-    define: { __BOXTEAM_NLS_MANIFEST__: JSON.stringify(nlsManifestPath), __BOXTEAM_PRODUCT__: JSON.stringify(branding) },
+    define: { __BACKYARD_NLS_MANIFEST__: JSON.stringify(nlsManifestPath), __BACKYARD_PRODUCT__: JSON.stringify(branding) },
   };
   async function recordAssets() {
     // esbuild 生成的内容地址资源仅落在这两个目录；NLS manifest 等固定名字资源不缓存为 immutable。
@@ -202,15 +202,15 @@ async function buildAssets() {
     await build({ ...options, entryPoints: [join(upstream, 'src', `${entry}.ts`)], outfile: join(dist, 'out', `${entry}.js`) });
   }
   await build({ ...options, entryPoints: [join(root, 'src/search/openModelSearchWorker.ts')],
-    outfile: join(dist, 'out/boxteam/openModelSearchWorker.js') });
+    outfile: join(dist, 'out/backyard/openModelSearchWorker.js') });
   await build({ ...options, entryPoints: [join(root, 'src/theme/sceneRenderer.ts')],
-    outfile: join(dist, 'out/boxteam/sceneRenderer.js') });
+    outfile: join(dist, 'out/backyard/sceneRenderer.js') });
   await writeFile(join(dist, 'index.html'), await injectStartupFailure(root, await readFile(join(root, 'index.html'), 'utf8')));
   await stop();
   await recordAssets();
   console.log(`[package:workbench-bundles] ms=${Math.round(performance.now() - assetsStarted)}`);
   const staticStarted = performance.now();
-  await cp(join(root, 'src/theme/sceneRenderer.html'), join(dist, 'out/boxteam/sceneRenderer.html'));
+  await cp(join(root, 'src/theme/sceneRenderer.html'), join(dist, 'out/backyard/sceneRenderer.html'));
   const translationFile = parseUniqueJson(translationPath, translationSource.toString('utf8'));
   const extensionTranslations = {};
   for (const id of extensionIds) {

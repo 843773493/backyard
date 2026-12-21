@@ -50,12 +50,12 @@ def _read(database: Path, query: str, params: tuple = ()) -> list[tuple]:
 
 
 def _sql(case: RestartRuntimeSourceCase, session: str, thread: str, query: str, params: tuple = ()) -> list[tuple]:
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     return _read(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite", query, params)
 
 
 def _record(case: RestartRuntimeSourceCase, session: str, key: str, child: bool) -> dict[str, object]:
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     if not child:
         return asdict(resolver.catalog_store.get_creation_record(key))
     database = resolver.resolve_session_node(session) / CONTROL_DATABASE_NAME
@@ -139,7 +139,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         assert json.loads(original["request_intent_json"])["source_point"] is None
         target_session = session if child else original["session_id"]
         target_thread = original["child_thread_id"] if child else original["main_thread_id"]
-        resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
         capture = resolver.catalog_store.get_fork_source_capture(creation_key=creation_key)
         expected_capture_state = "preparing" if child else "source_captured" if aborts_on_restart else "materialized"
         assert capture.state == expected_capture_state
@@ -172,7 +172,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
             assert resolver.catalog_store.get_creation_record(creation_key).state == "aborted"
             assert resolver.catalog_store.get_fork_source_capture(creation_key=creation_key).state == "aborted"
             assert not staging.exists() and not final_path.exists()
-            assert not (case.workspace / ".boxteam/orphaned/session-creation" / target_session).exists()
+            assert not (case.workspace / ".bkyd/orphaned/session-creation" / target_session).exists()
             refused = await deadline.wait(case.client.post(fork_path, json=request, headers=fork_headers), "检查原回执已中止")
             assert "已中止" in refused.text
             retry = await deadline.wait(case.client.post(

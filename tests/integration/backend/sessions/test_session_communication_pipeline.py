@@ -62,7 +62,7 @@ async def test_thread_activity_relay_reads_cold_target_without_materializing(com
     target_address = {**source_address, "session_id": target, "thread_id": target_main}
     body = {"source": source_address, "target": target_address}
     forged = await case.client.post(f"/api/v1/sessions/{target}/thread-activity",
-                                   headers={"X-BoxTeam-Communication-Origin": case.gateway_id},
+                                   headers={"X-Backyard-Communication-Origin": case.gateway_id},
                                    json={**body, "message_scopes": ["send", "reply"]})
     assert forged.status_code == 422, forged.text
     samples = []
@@ -368,7 +368,7 @@ async def test_real_gateway_steer_withdrawal_before_and_after_sealing(communicat
     seal_phase = "context.control.before_admission"
     armed = False
     next_call = None
-    control_address = json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"])
+    control_address = json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"])
     try:
         response = await case.client.post(f"/api/v1/sessions/{target_session}/messages", json=with_message_run_operation_id({
             "message": {"content": "先完成完整工具批次"}, "run": {"agent_id": "default"},
@@ -684,17 +684,17 @@ async def test_restart_after_original_interrupt_commit_before_inbox_binding(comm
             assert db.execute("SELECT job_id FROM runtime_execution_wakeups WHERE source_id=?", (communication_id,)).fetchall() == [(recovered.job_id,)]
         case.record("interrupt-commit-crash", {"before": asdict(pending), "after": receipt})
     finally:
-        control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": "committed-interrupt"})
+        control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": "committed-interrupt"})
         control.release(original_call, "model.response_ready")
 
 
 def _prepare_workspace_without_team(context, model_port: int, gateway_port: int) -> Path:
     workspace = prepare_communication_workspace(context, model_port, gateway_port)
-    path = workspace / ".boxteam/workspace.jsonc"
+    path = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
     settings.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{
-        "package_id": "boxteam.team", "package_version": "@bundled", "plugin_id": "team", "enabled": False,
+        "package_id": "backyard.team", "package_version": "@bundled", "plugin_id": "team", "enabled": False,
     }]
     settings.setdefault("context", {}).setdefault("resource_activation", {}).setdefault("overrides", {})["team_state"] = "model_call"
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -800,7 +800,7 @@ async def test_delegated_result_recovers_when_accepted_steer_cannot_bind(
     control.arm_match("hold-report-binding", "communication.inbox.claimed", {
         "session_id": session, "thread_id": parent,
     })
-    control_address = json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"])
+    control_address = json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"])
     try:
         start = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "创建子 Thread。"}, "run": {},
@@ -1352,10 +1352,10 @@ async def test_communication_crash_windows_keep_original_identity(communication_
                     ALTER TABLE communication_outbox DROP COLUMN collaboration_json;
                     PRAGMA user_version=25;
                 """)
-        boxteam_home = case.workspace.parent / "boxteam-home"
+        backyard_home = case.workspace.parent / "backyard-home"
         result = prepare_startup_migrations(
-            boxteam_home=boxteam_home, project_root=Path.cwd(),
-            gateway_root=boxteam_home / "state/gateway", workspaces=(case.workspace,),
+            backyard_home=backyard_home, project_root=Path.cwd(),
+            gateway_root=backyard_home / "state/gateway", workspaces=(case.workspace,),
         )["thread_collaboration"]
         assert result["state"] == "completed", result
         migration, = result["migrations"]
@@ -1455,7 +1455,7 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
             {"content": "c3-B-source-completed"}, {"content": "c3-B-reply-seen"},
         ])
     finally:
-        control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": "c3-target"})
+        control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": "c3-target"})
         control.release(question_call, "test.tool_result.committed")
     source_job = await _completed(source.client, accepted.json()["data"]["job_id"])
     results = {

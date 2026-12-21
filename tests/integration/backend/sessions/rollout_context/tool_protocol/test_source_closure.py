@@ -84,7 +84,7 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
 ) -> None:
     case, hold = source_case, held_skill_return
     name, body = "closure-skill", "闭合后才能出现的 Skill 正文 Ω"
-    skill = case.workspace / ".boxteam/skills" / name / "SKILL.md"
+    skill = case.workspace / ".bkyd/skills" / name / "SKILL.md"
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text(f"---\nname: {name}\ndescription: 工具因果闭包\n---\n{body}\n", encoding="utf-8")
     session, thread, _ = await _target(case)
@@ -286,7 +286,7 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
         "sdk_transport": sends, "provider_preparation": preparations, "graph_carrier_validation": graph_reads,
         "provider_materialization": materializations, "preflight_results": preflight_results,
     })
-    with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as cold:
         assert cold.load_context_source_control_states(owner) == saver.load_context_source_control_states(owner)
         for original in snapshots:
             snapshot = cold.get_context_assembly(session, thread, assembly_id=original.assembly_id)

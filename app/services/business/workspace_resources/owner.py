@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event
 from typing import Literal
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import (
     ResourceChanges,
@@ -121,7 +121,7 @@ class WorkspaceResourceOwner:
         self._recovery = ResourceRecovery(self)
         # 两个领域共用同一Session holder；只保护真实持有期，原lease仍是唯一持久事实。
         self.deletion_holder = OperationHolderGate(
-            workspace_root / ".boxteam" / "sessions", namespace="workspace_resources",
+            workspace_root / ".bkyd" / "sessions", namespace="workspace_resources",
         )
 
     def notify_changed(self, resource_ids: ResourceChanges = None) -> None:

@@ -38,10 +38,10 @@ export function verifyInstalledDeveloperTools(projectRoot, installed, nodeExecut
   const { archive_sha256, source_sha256, payload_sha256, sdk_sha256 } = JSON.parse(
     readFileSync(path.join(path.dirname(installed), `.${path.basename(installed)}.build-receipt.json`), "utf8"),
   );
-  const recorded = JSON.parse(readFileSync(path.join(installed, ".boxteam-plugin.json"), "utf8"));
+  const recorded = JSON.parse(readFileSync(path.join(installed, ".backyard-plugin.json"), "utf8"));
   if (source_sha256 !== developerToolsSourceDigest(projectRoot) ||
       archive_sha256 !== recorded.digest ||
-      payload_sha256 !== pluginDirectoryDigest(installed, [".boxteam-plugin.json"])) {
+      payload_sha256 !== pluginDirectoryDigest(installed, [".backyard-plugin.json"])) {
     throw new Error(`开发工具包的源码或安装制品与构建回执不符: ${installed}`);
   }
   const sdk = buildPluginSdk({ projectRoot, language: "node", nodeExecutable, bunExecutable });

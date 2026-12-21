@@ -20,10 +20,10 @@
     flex: none;
     width: 28px;
     height: 28px;
-    color: var(--bt-text-primary);
+    color: var(--bkyd-text-primary);
     background: transparent;
     border: 0;
     cursor: pointer;
   }
-  .browser-return-to-list:hover { background: var(--bt-toolbar-hover-background); }
+  .browser-return-to-list:hover { background: var(--bkyd-toolbar-hover-background); }
 }

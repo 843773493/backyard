@@ -755,7 +755,7 @@ class SessionCatalogPathResolver:
     def workspace_relative_path(self, node_id: str) -> str:
         """返回 session 目录相对 workspace 根的 POSIX 路径。
 
-        workspace 根按标准布局 ``<workspace>/.boxteam/sessions`` 从
+        workspace 根按标准布局 ``<workspace>/.bkyd/sessions`` 从
         sessions_root 上溯两级取得；布局不符 fail closed。
         """
         relative = self.relative_path(node_id)
@@ -764,7 +764,7 @@ class SessionCatalogPathResolver:
             prefix = self.sessions_root.relative_to(workspace_root).as_posix()
         except ValueError as error:
             raise RuntimeError(
-                "sessions_root 不在标准 .boxteam 布局下，无法计算 workspace "
+                "sessions_root 不在标准 .bkyd 布局下，无法计算 workspace "
                 f"相对路径: sessions_root={self.sessions_root}"
             ) from error
         return f"{prefix}/{relative}"

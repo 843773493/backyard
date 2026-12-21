@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.web_workbench import (
@@ -30,9 +30,9 @@ from tests.support.paths import chromium_temporary_environment
 
 @pytest.fixture(autouse=True)
 def managed_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_RUNTIME_MANAGEMENT_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_RUNTIME_MANAGEMENT_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.mark.asyncio
@@ -56,20 +56,20 @@ async def test_complete_backend_group_confirmation_and_runtime_actions(
     screenshot_path = case.context.artifacts_dir / "managed-backend-web.png"
     result_path.unlink(missing_ok=True)
     screenshot_path.unlink(missing_ok=True)
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     (case.context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
     environment = {
         **os.environ,
-        "BOXTEAM_BROWSER_BASE_URL": str(case.client.base_url).rstrip("/"),
-        "BOXTEAM_BROWSER_FIXTURE": json.dumps({
+        "BACKYARD_BROWSER_BASE_URL": str(case.client.base_url).rstrip("/"),
+        "BACKYARD_BROWSER_FIXTURE": json.dumps({
             "gatewayId": primary["gateway_id"],
             "primaryId": primary["workspace_id"], "primaryName": primary["name"],
             "secondaryId": secondary["workspace_id"], "secondaryName": secondary["name"],
         }, ensure_ascii=False),
-        "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-        "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+        "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+        "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     temporary = case.context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"

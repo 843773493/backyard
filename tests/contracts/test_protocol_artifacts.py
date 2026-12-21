@@ -12,8 +12,8 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="故障注入使用 POSI
 
 _GENERATOR = Path.cwd() / "scripts/generate_protocol.mjs"
 _BINDINGS = (
-    "sdk/python/src/boxteam/sample_pb2.py",
-    "sdk/python/src/boxteam/sample_pb2.pyi",
+    "sdk/python/src/backyard/sample_pb2.py",
+    "sdk/python/src/backyard/sample_pb2.pyi",
     "sdk/node/src/generated/sample.js",
     "sdk/node/src/generated-json/sample.ts",
     "src/clients/web/src/types/protocol_buf_generated/sample.d.ts",
@@ -58,7 +58,7 @@ def _run(workspace: Path, *arguments: str, failure: str | None = None) -> subpro
     return subprocess.run(
         ["bun", str(_GENERATOR), "--staging-root", str(workspace / "artifacts/staging"), *arguments],
         cwd=workspace,
-        env={**os.environ, "BOXTEAM_PROJECT_ROOT": str(workspace),
+        env={**os.environ, "BACKYARD_PROJECT_ROOT": str(workspace),
              **({f"PROTOCOL_TEST_FAIL_{failure}": "1"} if failure else {})},
         capture_output=True, text=True, timeout=15, check=False,
     )
@@ -82,7 +82,7 @@ def test_check_finds_changed_missing_and_extra_artifacts_without_repairing(gener
     for name in missing:
         (workspace / name).unlink()
     orphans = ("src/clients/web/src/types/protocol_generated/orphan.ts",
-               "sdk/python/src/boxteam/orphan_pb2.pyi")
+               "sdk/python/src/backyard/orphan_pb2.pyi")
     for name in orphans:
         (workspace / name).write_bytes(b"orphan\n")
     result = _run(workspace, "--check")

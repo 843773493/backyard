@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from itertools import chain
 from typing import Literal
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.schemas.internal_v2.node_debug import (
     ExtensionCatalogBindingAuditDTO,

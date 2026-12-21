@@ -33,12 +33,12 @@ if (values.help) {
 
 省略本机产物路径时执行原生打包，另一个目标须提供同一提交的产物。
 本机打包 Windows 需要 --insiders-update-source <镜像目录 URL>。
-Windows 打包使用 BOXTEAM_COMPONENT_PUBLIC_KEY 中的 Ed25519 公钥。
+Windows 打包使用 BACKYARD_COMPONENT_PUBLIC_KEY 中的 Ed25519 公钥。
 可重复指定 --from。省略时 Linux npm 仅支持显式安装此版本。
-私钥可通过 BOXTEAM_COMPONENT_SIGNING_KEY_FILE 指定。默认只准备本地签名产物。`);
+私钥可通过 BACKYARD_COMPONENT_SIGNING_KEY_FILE 指定。默认只准备本地签名产物。`);
   process.exit(0);
 }
-const signingKey = values["signing-key"] ?? process.env.BOXTEAM_COMPONENT_SIGNING_KEY_FILE?.trim();
+const signingKey = values["signing-key"] ?? process.env.BACKYARD_COMPONENT_SIGNING_KEY_FILE?.trim();
 const buildWindows = !values.windows;
 const buildLinux = !values.linux;
 const x64 = process.arch === "x64";
@@ -70,7 +70,7 @@ async function verifyCandidate({ target, source }) {
 }
 function run(script, args, capture = false) {
   const result = spawnSync(process.execPath, [script, ...args], {
-    cwd: root, env: { ...process.env, BOXTEAM_PROJECT_ROOT: root },
+    cwd: root, env: { ...process.env, BACKYARD_PROJECT_ROOT: root },
     encoding: "utf8", stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
   });
   if (result.error) throw result.error;
@@ -85,8 +85,8 @@ const staging = await mkdtemp(path.join(destination, ".insiders-"));
 try {
   if (buildLinux) run(path.join(root, "scripts/release/package-runtime.mjs"), ["--insiders", "--output-root", linux]);
   if (buildWindows) {
-    const publicKey = process.env.BOXTEAM_COMPONENT_PUBLIC_KEY?.trim();
-    if (!publicKey) throw new Error("Windows Insiders 打包需要在 .env 设置 BOXTEAM_COMPONENT_PUBLIC_KEY");
+    const publicKey = process.env.BACKYARD_COMPONENT_PUBLIC_KEY?.trim();
+    if (!publicKey) throw new Error("Windows Insiders 打包需要在 .env 设置 BACKYARD_COMPONENT_PUBLIC_KEY");
     const publicFile = path.join(staging, "public.pem");
     await writeFile(publicFile, publicKey);
     run(path.join(root, "scripts/release/package-desktop.mjs"), ["--insiders", "--with-standalone-runtime-packages",
@@ -96,7 +96,7 @@ try {
   }
   await Promise.all(targets.filter(({ build }) => build).map(verifyCandidate));
 
-  if (!signingKey) throw new Error("Insiders 签发需要 --signing-key 或 BOXTEAM_COMPONENT_SIGNING_KEY_FILE");
+  if (!signingKey) throw new Error("Insiders 签发需要 --signing-key 或 BACKYARD_COMPONENT_SIGNING_KEY_FILE");
   const publicKey = createPublicKey(await readFile(signingKey));
   if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("Insiders 签发需要 Ed25519 私钥");
   const publicPem = publicKey.export({ type: "spki", format: "pem" });

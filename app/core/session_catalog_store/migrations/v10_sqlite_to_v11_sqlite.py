@@ -33,8 +33,8 @@ def _freeze_old_point(request_json: str, preimage_hash: str, snapshot_hash: str 
     ).frozen_json(preimage_hash=preimage_hash, snapshot_sha256=snapshot_hash, marker_sha256=marker_hash)
 
 
-# boxteam.migrations:session.catalog.sqlite:10:11
-# boxteam.plan:catalog-v10-copy
+# backyard.migrations:session.catalog.sqlite:10:11
+# backyard.plan:catalog-v10-copy
 def convert_catalog_v10(source: Path, destination: Path) -> None:
     """只转换一份一致副本；无法恢复精确旧坐标时整次回滚并保留原库。"""
     if not source.is_absolute() or not destination.is_absolute():

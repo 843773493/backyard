@@ -8,12 +8,12 @@ import { productEdition } from '../../packages/launcher/src/configuration/produc
 
 const { values } = parseArgs({ options: { 'project-root': { type: 'string' }, 'output-root': { type: 'string' },
   'prepared-renderer': { type: 'boolean' } } });
-const projectRoot = resolve(values['project-root'] || process.env.BOXTEAM_PROJECT_ROOT || process.cwd());
+const projectRoot = resolve(values['project-root'] || process.env.BACKYARD_PROJECT_ROOT || process.cwd());
 const output = resolve(values['output-root'] ?? join(projectRoot, 'out/packaging/electron'));
 const appRoot = join(output, 'app');
 const renderer = join(appRoot, 'renderer');
 const project = JSON.parse(await readFile(join(projectRoot, 'package.json'), 'utf8'));
-const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
+const edition = productEdition(process.env.BACKYARD_PACKAGE_EDITION);
 if (values['prepared-renderer']) {
   for (const entry of await readdir(appRoot)) {
     if (entry !== 'renderer') await rm(join(appRoot, entry), { recursive: true, force: true });
@@ -38,8 +38,8 @@ await build({
   outfile: join(appRoot, 'window-controls.cjs'), platform: 'node', format: 'cjs', target: 'node22',
   bundle: true, external: ['electron'],
 });
-await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: `${edition.npmPackage}-desktop`, productName: edition.name,
-  boxteamEdition: edition.id,
+await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: `${edition.artifactName}-desktop`, productName: edition.name,
+  backyardEdition: edition.id,
   version: project.version, license: project.license, type: 'module', main: 'main.mjs', private: true }, null, 2) + '\n');
 await cp(join(projectRoot, 'LICENSE'), join(appRoot, 'LICENSE'));
 await cp(join(renderer, 'LICENSE.txt'), join(appRoot, 'LICENSE.txt'));

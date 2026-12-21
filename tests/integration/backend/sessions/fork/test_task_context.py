@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -136,7 +136,7 @@ async def test_deleted_fork_is_not_recovered_or_replayed(source_case: RuntimeSou
     selection = await sessions.thread_selection(session, child)
     deleted = await case.client.put(
         f"/api/v1/sessions/{session}/threads/{child}/deletion",
-        headers={"X-BoxTeam-Navigation-Actor": "user:fork-test"},
+        headers={"X-Backyard-Navigation-Actor": "user:fork-test"},
         json={
             "operation_id": create_prefixed_id("op"),
             "expected_session_node_revision": selection.session_node_revision,
@@ -231,7 +231,7 @@ async def test_model_task_first_request_uses_selected_history(
     try:
         child_call, = await case.plan(session_id, [{"content": "task-child-result-unique"}], thread_id=child_thread)
     finally:
-        control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": "task-child",
         })
     await _job(case, accepted["job_id"])
@@ -350,7 +350,7 @@ async def test_task_result_startup_recovers_frozen_delivery(
                 # 模拟结果队列已经提交，进程尚未来得及启动接续。
                 interruption.setattr(container.job_service, "dispatch_composer_input", AsyncMock())
         finally:
-            control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+            control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
                 "action": "release_match", "barrier_id": "task-result-child",
             })
         await _job(case, event["details"]["job_id"])
@@ -538,7 +538,7 @@ async def test_child_task_uses_exact_caller_history_and_reports_to_caller(
     try:
         child_call, = await case.plan(session_id, [{"content": "nested-task-result"}], thread_id=child)
     finally:
-        control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": "nested-task-child",
         })
     await _job(case, accepted["job_id"])

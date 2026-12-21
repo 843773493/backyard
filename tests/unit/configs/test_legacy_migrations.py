@@ -123,7 +123,7 @@ def test_legacy_provider_fields_migrate_to_structured_api_mode() -> None:
 def test_file_migration_persists_atomically_and_keeps_custom_options(
     tmp_path: Path,
 ) -> None:
-    path = tmp_path / "boxteam.jsonc"
+    path = tmp_path / "backyard.jsonc"
     path.write_text(
         json.dumps(
             {
@@ -164,7 +164,7 @@ def test_newer_config_version_fails_fast() -> None:
 
 
 def test_concurrent_identical_migration_commit_is_idempotent(tmp_path: Path) -> None:
-    path = tmp_path / "boxteam.jsonc"
+    path = tmp_path / "backyard.jsonc"
     path.write_text('{"agents": {}}', encoding="utf-8")
     first = read_and_migrate_config(path, persist=False)
     second = read_and_migrate_config(path, persist=False)
@@ -219,10 +219,10 @@ def test_v3_legacy_ssh_workspace_migrates_to_remote_gateway() -> None:
                         "host": "127.0.0.1",
                         "port": 22222,
                         "username": "root",
-                        "private_key_path": "~/.ssh/boxteam_gateway_e2e_ed25519",
+                        "private_key_path": "~/.ssh/backyard_gateway_e2e_ed25519",
                         "remote_backend_host": "127.0.0.1",
                         "remote_backend_port": 8010,
-                        "remote_workspace_path": "/root/.boxteams/boxteam_workspace",
+                        "remote_workspace_path": "/root/.backyard/backyard_workspace",
                         "activate": False,
                     }
                 ]
@@ -239,7 +239,7 @@ def test_v3_legacy_ssh_workspace_migrates_to_remote_gateway() -> None:
             "host": "127.0.0.1",
             "port": 22222,
             "username": "root",
-            "private_key_path": "~/.ssh/boxteam_gateway_e2e_ed25519",
+            "private_key_path": "~/.ssh/backyard_gateway_e2e_ed25519",
             "remote_gateway_port": 8014,
             "activate": False,
         }

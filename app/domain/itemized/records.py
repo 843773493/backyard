@@ -88,13 +88,13 @@ _DISPLAY_PROVENANCE_FIELDS = frozenset(
     }
 )
 GENERATED_RESULT_ANNOTATION_FIELDS = frozenset({
-    "structured_prompt_kind", "structured_prompt_schema_version", "boxteam_model_plan_id",
+    "structured_prompt_kind", "structured_prompt_schema_version", "backyard_model_plan_id",
 })
 
 def validate_generated_result_extensions(extensions: Mapping[str, object]) -> None:
     """生成结果的扩展只承载已知结构标记，来源由闭合 payload 独占。"""
     validate_extensions(extensions)
-    annotation_schema = "boxteam.checkpoint.annotations"
+    annotation_schema = "backyard.checkpoint.annotations"
     unknown = set(extensions) - {annotation_schema}
     envelope = extensions.get(annotation_schema)
     if envelope is not None:
@@ -362,7 +362,7 @@ def _validate_payload(
     if (semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT}
             and isinstance(notice_payload, Mapping) and set(notice_payload) & _RUNTIME_NOTICE_PAYLOAD_FIELDS):
         notice = RuntimeNoticePayload.from_dict(notice_payload)
-        annotation = extensions.get("boxteam.checkpoint.annotations", {})
+        annotation = extensions.get("backyard.checkpoint.annotations", {})
         annotations = annotation.get("value") if isinstance(annotation, Mapping) else None
         prompt_kind = annotations.get("structured_prompt_kind") if isinstance(annotations, Mapping) else None
         if prompt_kind in _INTERNAL_DISPLAY_KINDS and notice.display_part is None:
@@ -481,8 +481,8 @@ class ProducerRef:
 
 CANONICAL_ITEM_FORMAT_VERSION: Annotated[
     int,
-    "boxteam.version:rollout.canonical-jsonl",
-    "boxteam.contract-files:/app/services/infrastructure/rollout_context/storage/serialization.py",
+    "backyard.version:rollout.canonical-jsonl",
+    "backyard.contract-files:/app/services/infrastructure/rollout_context/storage/serialization.py",
 ] = 4
 
 

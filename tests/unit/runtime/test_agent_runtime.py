@@ -2,7 +2,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.runtime.agent_runtime import assemble_agent, prepare_agent_model

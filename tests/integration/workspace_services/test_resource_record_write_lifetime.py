@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources.records import ResourceRecordStore

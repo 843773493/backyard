@@ -60,7 +60,7 @@ Python SDK 与产品 SHALL 共享同一轻量 request_id 上下文及请求 stat
 
 ### Requirement: Python 生成协议只有一个真实包归属
 
-Python SDK SHALL 完整交付现有 Python 生成协议的真实顶层 `boxteam` 包；Backend、SDK 与插件 SHALL 使用同一标准导入及生成定义。生成工具 SHALL 直接输出到 SDK 所拥有的包，迁齐消费者后 MUST 删除旧产品生成目录和模块别名注入，不维护另一份同名协议、按导入顺序选实现或增加第三个协议安装包。SDK 包初始化 MUST 保持按需导入，不加载全部协议。
+Python SDK SHALL 完整交付现有 Python 生成协议的真实顶层 `backyard` 包；Backend、SDK 与插件 SHALL 使用同一标准导入及生成定义。生成工具 SHALL 直接输出到 SDK 所拥有的包，迁齐消费者后 MUST 删除旧产品生成目录和模块别名注入，不维护另一份同名协议、按导入顺序选实现或增加第三个协议安装包。SDK 包初始化 MUST 保持按需导入，不加载全部协议。
 
 协议生成及生成产物 check SHALL 独立于应用导入与 SDK 安装；check MUST NOT 安装依赖或回写源码／环境。需要 Backend 的原 HTTP／OpenAPI 合同检查 SHALL 在本次协议生成、当前 SDK 构建及正常依赖安装完成后执行，使用本次 descriptor 与实际安装的 SDK（开发可 editable，制品验收用 wheel）；原构建／CI 调用方 MUST 保留这道必需校验，不以纯生成通过替代。
 

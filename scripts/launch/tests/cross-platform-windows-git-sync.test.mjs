@@ -33,12 +33,12 @@ test.each([
   });
   try {
     pushSnapshot({ target, projectRoot: process.cwd(),
-      snapshot: { commit: "0123456789abcdef", ref: "refs/boxteam/snapshots/test" } });
+      snapshot: { commit: "0123456789abcdef", ref: "refs/backyard/snapshots/test" } });
   } finally { spawn.mockRestore(); }
   expect(invocation).toBeDefined();
   expect(invocation.command).toEqual(["git", "push", "--force",
     `fixture@${remoteHost}:C:/Users/fixture/中文 work tree/repository`,
-    "0123456789abcdef:refs/boxteam/snapshots/test"]);
+    "0123456789abcdef:refs/backyard/snapshots/test"]);
   expect(invocation.environment.GIT_SSH_VARIANT).toBe("simple");
   expect(invocation.environment.GIT_SSH_COMMAND).toContain("windows-git-ssh.mjs");
   expect(invocation.environment.GIT_SSH_COMMAND).toContain('"-p","2222"');
@@ -73,7 +73,7 @@ test("Git SSH真实入口原样继承二进制stdin、stdout和stderr", () => {
   const script = path.join(bin, "ssh-fixture.mjs");
   writeFileSync(script, program);
   if (process.platform === "win32") {
-    writeFileSync(path.join(bin, "ssh.cmd"), '@"%BOXTEAM_FIXTURE_JS%" "%BOXTEAM_FIXTURE_SSH%"\r\n');
+    writeFileSync(path.join(bin, "ssh.cmd"), '@"%BACKYARD_FIXTURE_JS%" "%BACKYARD_FIXTURE_SSH%"\r\n');
   } else {
     writeFileSync(path.join(bin, "ssh"), `#!${process.execPath}\n${program}`, { mode: 0o700 });
   }
@@ -85,7 +85,7 @@ test("Git SSH真实入口原样继承二进制stdin、stdout和stderr", () => {
   const result = spawnSync(process.execPath, args, {
     cwd: workspace, input: payload, timeout: 5000,
     env: { ...process.env, PATH: bin, PATHEXT: ".CMD;.EXE",
-      BOXTEAM_FIXTURE_JS: process.execPath, BOXTEAM_FIXTURE_SSH: script },
+      BACKYARD_FIXTURE_JS: process.execPath, BACKYARD_FIXTURE_SSH: script },
   });
   writeFileSync(path.join(artifacts, "stdin.raw"), payload);
   writeFileSync(path.join(artifacts, "stdout.raw"), result.stdout ?? "");

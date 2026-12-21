@@ -30,12 +30,12 @@ def tool_output_payload() -> dict[str, object]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["path", "read_path"])
 @pytest.mark.parametrize("invalid", [
-    "/private/workspace/.boxteam/sessions/tool.txt",
-    r"C:\Users\local\.boxteam\tool.txt",
+    "/private/workspace/.bkyd/sessions/tool.txt",
+    r"C:\Users\local\.bkyd\tool.txt",
     "tool-results/tool.txt",
-    "boxteam://session/ses_1/resources/artifacts/tool-results/tool.txt",
-    "boxteam://workspace/workspace_1/resources/files/root/tool.txt",
-    "boxteam://workspace/workspace_1/resources/session/ses_019bd0aa8bb2784aaadbe51563ee17f0/attachments/att_" + "a" * 32,
+    "backyard://session/ses_1/resources/artifacts/tool-results/tool.txt",
+    "backyard://workspace/workspace_1/resources/files/root/tool.txt",
+    "backyard://workspace/workspace_1/resources/session/ses_019bd0aa8bb2784aaadbe51563ee17f0/attachments/att_" + "a" * 32,
 ])
 async def test_tool_output_rejects_non_result_uri_before_delivery(
     tool_output_payload: dict[str, object], field: str, invalid: str,

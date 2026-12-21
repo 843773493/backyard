@@ -307,7 +307,7 @@ def test_root_and_alias_and_registered_uri_share_one_file_identity(write_config,
 
 
 def test_cross_domain_and_unauthorized_sources_rejected_before_read(write_config, graph_factory):
-    entry = write_config(".boxteam/entry.jsonc", {})
+    entry = write_config(".bkyd/entry.jsonc", {})
     reads = Counter()
     with pytest.raises(PermissionError):
         graph_factory(entry, domain="gateway", reads=reads).resolve_scope()

@@ -13,13 +13,13 @@ import { buildTransientDevelopmentUnit } from "../systemd.mjs";
 // 布局用例只计算；状态用例仅在测试输出目录使用本地服务与 systemctl 替身。
 const fixtureRoot = path.resolve(process.cwd(), "out/tests/scripts/launch/development/tests/systemd/workspace");
 const fixtureProjectRoot = path.join(fixtureRoot, "源码 工作区", "feature-a");
-const fixtureDefaultBoxteamHome = path.join(fixtureProjectRoot, "out", "development-runtime", "boxteam-home");
-const fixtureExplicitBoxteamHome = path.join(fixtureRoot, "显式 控制目录");
+const fixtureDefaultBackyardHome = path.join(fixtureProjectRoot, "out", "development-runtime", "backyard-home");
+const fixtureExplicitBackyardHome = path.join(fixtureRoot, "显式 控制目录");
 
 async function withStatusProbe(respond, exercise, { preloadSource } = {}) {
   mkdirSync(fixtureRoot, { recursive: true });
   const runtime = mkdtempSync(path.join(fixtureRoot, "status-"));
-  const home = path.join(runtime, "boxteam-home");
+  const home = path.join(runtime, "backyard-home");
   const stateDir = path.join(home, "state");
   const bin = path.join(runtime, "bin");
   mkdirSync(stateDir, { recursive: true });
@@ -77,10 +77,10 @@ async function withStatusProbe(respond, exercise, { preloadSource } = {}) {
         cwd: process.cwd(),
         env: {
           ...process.env,
-          BOXTEAM_PROJECT_ROOT: process.cwd(),
-          BOXTEAM_HOME: home,
-          BOXTEAM_DEV_PORT_OFFSET: String(portOffset),
-          BOXTEAM_DEV_LOCAL_ONLY: "1",
+          BACKYARD_PROJECT_ROOT: process.cwd(),
+          BACKYARD_HOME: home,
+          BACKYARD_DEV_PORT_OFFSET: String(portOffset),
+          BACKYARD_DEV_LOCAL_ONLY: "1",
           ...statusEnvironment,
           PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
         },
@@ -118,31 +118,31 @@ function waitForChild(childClosed, timeoutMs) {
 }
 
 describe("源码开发运行目录", () => {
-  test("默认把 BOXTEAM_HOME 放入当前 worktree 的 out", () => {
+  test("默认把 BACKYARD_HOME 放入当前 worktree 的 out", () => {
     const layout = resolveDevelopmentLayout({
       cwd: fixtureProjectRoot,
       environment: {},
     });
 
-    expect(layout.boxteamHome).toBe(
-      fixtureDefaultBoxteamHome,
+    expect(layout.backyardHome).toBe(
+      fixtureDefaultBackyardHome,
     );
     expect(layout.defaultWorkspaceRoot).toBe(
-      path.join(fixtureDefaultBoxteamHome, "boxteam_workspace"),
+      path.join(fixtureDefaultBackyardHome, "backyard_workspace"),
     );
     expect(layout.ports.frontend).toBe(8011);
   });
 
-  test("显式 BOXTEAM_HOME 和端口偏移保持优先", () => {
+  test("显式 BACKYARD_HOME 和端口偏移保持优先", () => {
     const layout = resolveDevelopmentLayout({
       cwd: fixtureProjectRoot,
       environment: {
-        BOXTEAM_HOME: fixtureExplicitBoxteamHome,
-        BOXTEAM_DEV_PORT_OFFSET: "16",
+        BACKYARD_HOME: fixtureExplicitBackyardHome,
+        BACKYARD_DEV_PORT_OFFSET: "16",
       },
     });
 
-    expect(layout.boxteamHome).toBe(fixtureExplicitBoxteamHome);
+    expect(layout.backyardHome).toBe(fixtureExplicitBackyardHome);
     expect(layout.ports.frontend).toBe(8027);
     expect(layout.ports.gateway).toBe(8030);
   });
@@ -164,17 +164,17 @@ describe("transient systemd 启动", () => {
       args: ["--backend-root", backend] });
     expect(unit.layout.projectRoot).toBe(backend);
     expect(unit.layout.frontendRoot).toBe(fixtureProjectRoot);
-    expect(unit.layout.boxteamHome).toBe(path.join(backend, "out/development-runtime/boxteam-home"));
-    expect(unit.systemdRunArguments).toContain(`--setenv=BOXTEAM_PROJECT_ROOT=${backend}`);
-    expect(unit.systemdRunArguments).toContain(`--setenv=BOXTEAM_FRONTEND_ROOT=${fixtureProjectRoot}`);
+    expect(unit.layout.backyardHome).toBe(path.join(backend, "out/development-runtime/backyard-home"));
+    expect(unit.systemdRunArguments).toContain(`--setenv=BACKYARD_PROJECT_ROOT=${backend}`);
+    expect(unit.systemdRunArguments).toContain(`--setenv=BACKYARD_FRONTEND_ROOT=${fixtureProjectRoot}`);
     expect(unit.systemdRunArguments).toContain(`--working-directory=${fixtureProjectRoot}`);
     expect(unit.systemdRunArguments.at(-1)).toBe(path.join(fixtureProjectRoot, "scripts/launch/development/services.mjs"));
     const fromBackend = buildTransientDevelopmentUnit({ cwd: backend,
-      environment: { BOXTEAM_PROJECT_ROOT: backend, BOXTEAM_FRONTEND_ROOT: fixtureProjectRoot } });
+      environment: { BACKYARD_PROJECT_ROOT: backend, BACKYARD_FRONTEND_ROOT: fixtureProjectRoot } });
     expect(fromBackend.unitName).toBe(unit.unitName);
   });
 
-  test("使用 collect、Restart=no 和仓库内 BOXTEAM_HOME", () => {
+  test("使用 collect、Restart=no 和仓库内 BACKYARD_HOME", () => {
     const unit = buildTransientDevelopmentUnit({
       cwd: fixtureProjectRoot,
       bunExecutable: path.join(fixtureRoot, "bin", "bun"),
@@ -191,16 +191,16 @@ describe("transient systemd 启动", () => {
     expect(unit.systemdRunArguments).toContain("--property=KillMode=mixed");
     expect(unit.systemdRunArguments).toContain("--property=TimeoutStopSec=180");
     expect(unit.systemdRunArguments).toContain(
-      `--setenv=BOXTEAM_HOME=${fixtureDefaultBoxteamHome}`,
+      `--setenv=BACKYARD_HOME=${fixtureDefaultBackyardHome}`,
     );
     expect(unit.systemdRunArguments).toContain(
-      "--setenv=BOXTEAM_DEV_LOCAL_ONLY=1",
+      "--setenv=BACKYARD_DEV_LOCAL_ONLY=1",
     );
     expect(unit.readyFile).toBe(
-      path.join(fixtureDefaultBoxteamHome, "state", "development-ready.json"),
+      path.join(fixtureDefaultBackyardHome, "state", "development-ready.json"),
     );
     expect(unit.systemdRunArguments).toContain(
-      `--setenv=BOXTEAM_DEV_READY_FILE=${unit.readyFile}`,
+      `--setenv=BACKYARD_DEV_READY_FILE=${unit.readyFile}`,
     );
     expect(unit.systemdRunArguments.join("\n")).not.toContain(
       "SECRET_SHOULD_NOT_LEAK",

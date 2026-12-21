@@ -12,8 +12,8 @@ from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 
 import psutil
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_process_runtime import (
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_process_runtime import (
     OwnedProcess,
     process_supervisor_path,
     spawn_owned_process,

@@ -46,7 +46,7 @@ def product_case(request: pytest.FixtureRequest):
 
         def prepare(node_context, model_port, gateway_port):
             workspace = prepare_communication_workspace(node_context, model_port, gateway_port)
-            path = workspace / ".boxteam/workspace.jsonc"
+            path = workspace / ".bkyd/workspace.jsonc"
             payload = read_jsonc_object(path)
             workspace_settings = payload["settings"]["workspace"]
             workspace_settings["llm"] = {"providers": {"control-replay": {
@@ -96,8 +96,8 @@ def product_case(request: pytest.FixtureRequest):
                 remote = owners[target.gateway_id, target.workspace_id]
                 assert remote["connection_kind"] == "remote_gateway"
                 owner = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id}
-                selected_headers = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-                                    "X-BoxTeam-Workspace-Id": target.workspace_id}
+                selected_headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id,
+                                    "X-Backyard-Workspace-Id": target.workspace_id}
                 activated = await hub.client.post(
                     f"/api/gateway/workspaces/{target.workspace_id}/activate", headers=selected_headers,
                 )
@@ -114,17 +114,17 @@ def product_case(request: pytest.FixtureRequest):
                 assert operation["status"] == "succeeded"
                 for name in ("a", "c"):
                     node = nodes[name]
-                    local_headers = {"X-BoxTeam-Target-Gateway-Id": node.gateway_id,
-                                     "X-BoxTeam-Workspace-Id": node.workspace_id}
+                    local_headers = {"X-Backyard-Target-Gateway-Id": node.gateway_id,
+                                     "X-Backyard-Workspace-Id": node.workspace_id}
                     absent = await nodes[name].client.get(
                         f"/api/v1/mcp/connection-operations/{operation['operation_id']}", headers=local_headers,
                     )
                     assert absent.status_code == 404, absent.text
-                    assert not list((nodes[name].workspace / ".boxteam/credentials/mcp-oauth").glob("*.json"))
-                assert len(list((target.workspace / ".boxteam/credentials/mcp-oauth").glob("*.json"))) == 1
+                    assert not list((nodes[name].workspace / ".bkyd/credentials/mcp-oauth").glob("*.json"))
+                assert len(list((target.workspace / ".bkyd/credentials/mcp-oauth").glob("*.json"))) == 1
                 secrets = [secure.authorizations[0]["code"], secure.authorizations[0]["state"], secure.access_token, secure.refresh_token]
                 for name, node in nodes.items():
-                    for log_root in (node.workspace / ".boxteam/logs", context.artifacts_dir / f"gateway-{name}"):
+                    for log_root in (node.workspace / ".bkyd/logs", context.artifacts_dir / f"gateway-{name}"):
                         for path in log_root.rglob("*.log"):
                             content = path.read_text(errors="replace")
                             assert all(secret not in content for secret in secrets), path.name

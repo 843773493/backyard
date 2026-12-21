@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
@@ -149,7 +149,7 @@ async def refresh_workspace(workspace_id: CanonicalWorkspaceId, candidate: Works
             }))
         if wait_for_handoff:
             state = await request.app.state.workspace_plugin_bindings.refresh_startup(
-                workspace_id, request.headers.get("X-BoxTeam-Backend-Generation", ""),
+                workspace_id, request.headers.get("X-Backyard-Backend-Generation", ""),
             )
         else:
             state = request.app.state.workspace_plugin_bindings.request_refresh(workspace_id)
@@ -704,7 +704,7 @@ async def debugger_contributions(
     verify_local_control_request(request)
     if auth.kind != "local":
         raise HTTPException(403, "调试器发现只接受本机 Workspace Backend")
-    if request.headers.get("X-BoxTeam-Workspace-Id") != workspace_id:
+    if request.headers.get("X-Backyard-Workspace-Id") != workspace_id:
         raise HTTPException(403, "调试器发现的 Workspace 身份不匹配")
     gateway_id = request.app.state.registry.gateway_id
     if parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER)) != gateway_id:

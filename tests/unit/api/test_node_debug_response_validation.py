@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from unittest.mock import Mock
 
 import pytest
-from boxteam_plugin_sdk.failures import failure_message
+from backyard_plugin_sdk.failures import failure_message
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
@@ -65,7 +65,7 @@ def boundary_client() -> Iterator[tuple[TestClient, Mock]]:
         application.add_exception_handler(error_type, workspace_app.exception_handlers[error_type])
     application.dependency_overrides[verify_local_token] = lambda: "local"
     application.dependency_overrides[get_node_debug_service] = lambda: service
-    with TestClient(application, raise_server_exceptions=False, headers={"X-Request-ID": REQUEST_ID, "X-BoxTeam-Gateway-Id": "gateway_" + "1" * 32}) as client:
+    with TestClient(application, raise_server_exceptions=False, headers={"X-Request-ID": REQUEST_ID, "X-Backyard-Gateway-Id": "gateway_" + "1" * 32}) as client:
         yield client, service
 
 

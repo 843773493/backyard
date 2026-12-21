@@ -31,13 +31,13 @@ async def test_web_denial_original_deadline_and_disconnect_keep_authoritative_st
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling,
-        product_case(secure, sibling, web=True, gateway_environment={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)}) as (client, _replay, case),
+        product_case(secure, sibling, web=True, gateway_environment={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)}) as (client, _replay, case),
     ):
         secure.deny_next_authorization = True
         title = "MCP 授权拒绝与真实期限"
         session = await create_session(client, title)
         thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
-        ledger_path = case.mount.workspace_root / ".boxteam/resources.sqlite"
+        ledger_path = case.mount.workspace_root / ".bkyd/resources.sqlite"
         before = {item["resource_id"]: item for item in read_lease_snapshot(ledger_path)["records"]}
         observed = await mcp_browser_runner(case, base_url=str(client.base_url), session_title=title, session_id=session, thread_id=thread, mode="errors")
         response = await client.get("/api/v1/mcp/connection-operations")

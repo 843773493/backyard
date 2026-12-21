@@ -11,8 +11,8 @@ from copy import copy
 from typing import TYPE_CHECKING
 
 import httpx
-from boxteam_plugin_sdk.failures import PUBLIC_ERROR_BYTES, bounded_failure_text
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.failures import PUBLIC_ERROR_BYTES, bounded_failure_text
+from backyard_plugin_sdk.request_context import require_current_request_id
 from pydantic import ValidationError
 
 from app.abstractions.session_context import SessionContextCursorError
@@ -121,10 +121,10 @@ class WorkspaceSessionMainPort:
         if url is None:
             raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, f"本地 workspace 不可达: {workspace_id}")
         headers = dict(route.headers) if route is not None else {
-            "X-Local-Token": LOCAL_TOKEN, "X-BoxTeam-Workspace-Id": workspace_id,
-            "X-BoxTeam-Gateway-Id": load_proxy_gateway_id(), "X-Request-ID": request_id,
+            "X-Local-Token": LOCAL_TOKEN, "X-Backyard-Workspace-Id": workspace_id,
+            "X-Backyard-Gateway-Id": load_proxy_gateway_id(), "X-Request-ID": request_id,
         }
-        headers["X-BoxTeam-Communication-Origin"] = origin
+        headers["X-Backyard-Communication-Origin"] = origin
         if navigation_deadline_at is not None:
             from app.services.infrastructure.resource_platform.navigation_contract import (
                 NAVIGATION_DEADLINE_HEADER,

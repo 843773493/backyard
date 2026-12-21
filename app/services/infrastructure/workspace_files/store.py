@@ -32,18 +32,18 @@ from app.schemas.internal_v2.workspace_file_operations import (
 )
 from app.schemas.internal_v2.workspace_file_transfers import AttachmentUploadReceipt
 
-# boxteam.migrations:workspace.files.sqlite:4:5
-# boxteam.plan:workspace-files-startup
+# backyard.migrations:workspace.files.sqlite:4:5
+# backyard.plan:workspace-files-startup
 from .migrations.v4_sqlite_to_v5_sqlite import migrate as migrate_v4_to_v5
 
 logger = logging.getLogger(__name__)
 
 WORKSPACE_FILES_SCHEMA_VERSION: Annotated[
-    int, "boxteam.version:workspace.files.sqlite", "boxteam.contract-files:migrations/*.sql",
+    int, "backyard.version:workspace.files.sqlite", "backyard.contract-files:migrations/*.sql",
 ] = 5
 def preview_schema_version(workspace: Path) -> int | None:
     """只读预检：库缺失返回 None；不创建、不迁移、不建表。"""
-    path = workspace.expanduser() / ".boxteam" / "navigation" / "workspace-files.sqlite"
+    path = workspace.expanduser() / ".bkyd" / "navigation" / "workspace-files.sqlite"
     if not path.is_file():
         return None
     with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
@@ -128,7 +128,7 @@ class WorkspaceFileStore:
     def __init__(self, workspace: Path, workspace_id: str) -> None:
         self.on_transfer_change: Callable[[str], None] | None = None
         self.on_operation_change: Callable[[tuple[str, str]], None] | None = None
-        self.path = workspace / ".boxteam/navigation/workspace-files.sqlite"
+        self.path = workspace / ".bkyd/navigation/workspace-files.sqlite"
         self.workspace_id = workspace_id
         self._lock = RLock()
         identity = f"workspace_id={workspace_id}, artifact=workspace_files, stage=initialize"

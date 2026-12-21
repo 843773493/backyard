@@ -5,7 +5,7 @@ import MessageAttachments from "./MessageAttachments";
 import type { AttachmentRef, TurnAttachment } from "../../../types/backend";
 
 const image: AttachmentRef = {
-  file_id: "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_fea5c0c71d0f76cc8844c3a8f90afede/attachments/att_4ee84a82b5e4c9e6651b13fd27dcf615",
+  file_id: "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_fea5c0c71d0f76cc8844c3a8f90afede/attachments/att_4ee84a82b5e4c9e6651b13fd27dcf615",
   name: "image.png",
   content_type: "image/png",
   data_url: "data:image/png;base64,preview",
@@ -51,8 +51,8 @@ describe("MessageAttachments", () => {
 
   test("PDF 显示文件类型图标，并保留右侧打开入口", () => {
     const file: AttachmentRef = {
-      file_id: "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_6466e450a16b77b865c5829d6b6c56d9/original/content",
-      directory_uri: "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_6466e450a16b77b865c5829d6b6c56d9",
+      file_id: "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_6466e450a16b77b865c5829d6b6c56d9/original/content",
+      directory_uri: "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_6466e450a16b77b865c5829d6b6c56d9",
       name: "report.pdf",
       content_type: "application/pdf",
     };

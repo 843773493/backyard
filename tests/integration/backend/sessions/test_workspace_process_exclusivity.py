@@ -32,7 +32,7 @@ def process_replay(
 ) -> Iterator[ModelStreamReplay]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
-    config_path = Path(integration_workspace_root_path) / ".boxteam/workspace.jsonc"
+    config_path = Path(integration_workspace_root_path) / ".bkyd/workspace.jsonc"
     config = read_jsonc_object(config_path)
     workspace_settings = config["settings"]["workspace"]
     providers = workspace_settings["llm"]["providers"]
@@ -67,7 +67,7 @@ def backend_lifecycle(
     def start(name: str, offset: int) -> Iterator[BackendProcess]:
         backend = start_backend_process(
             workspace_root=integration_workspace_root_path, port=ports.port(offset),
-            log_name=name, boxteam_home=context.output_root / f"home-{name}",
+            log_name=name, backyard_home=context.output_root / f"home-{name}",
             artifacts_dir=context.artifacts_dir,
             asgi_app="tests.support.e2e_control.backend_app:app",
             env_overrides={**process_replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
@@ -124,7 +124,7 @@ def test_another_home_cannot_bypass_workspace_lock_and_can_take_over_after_exit(
     context = TestRunContext.from_test_file(Path(request.node.path))
     model_url = f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(48)}/v1/chat/completions"
     with backend_lifecycle("original", 0) as original:
-        headers = {**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": original.workspace_id}
+        headers = {**LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": original.workspace_id}
         with httpx.Client(base_url=f"http://127.0.0.1:{original.port}", headers=headers, timeout=20) as client:
             created = client.post("/api/v1/sessions", json={"title": "跨 home 保留的会话"})
             assert created.status_code == 200, created.text
@@ -140,7 +140,7 @@ def test_another_home_cannot_bypass_workspace_lock_and_can_take_over_after_exit(
             session = _data(client.get(f"/api/v1/sessions/{session_id}"))
             history = _data(client.post(f"/api/v1/sessions/{session_id}/history", json={"direction": "tail"}))
             assert history["items"][-1]["final_response"] == "原工作区历史已记录"
-            identity_path = Path(original.workspace_root) / ".boxteam/workspace-identity.json"
+            identity_path = Path(original.workspace_root) / ".bkyd/workspace-identity.json"
             identity_bytes = identity_path.read_bytes()
             assert json.loads(identity_bytes)["workspace_id"] == original.workspace_id
 

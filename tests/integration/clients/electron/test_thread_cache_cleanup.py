@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
@@ -58,11 +58,11 @@ async def test_packaged_electron_cleanup_preserves_history_backups_and_split_vie
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
         exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "driver.log", timeout=195, environment={**os.environ, **temporary,
-                "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-                "BOXTEAM_ELECTRON_GATEWAY": case.gateway_url,
-                "BOXTEAM_ELECTRON_RUNTIME": str(runtime), "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_CACHE_THREADS": json.dumps(case.threads),
-                "BOXTEAM_CACHE_FILE_ROOT_URI": case.root_uri})
+                "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+                "BACKYARD_ELECTRON_GATEWAY": case.gateway_url,
+                "BACKYARD_ELECTRON_RUNTIME": str(runtime), "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_CACHE_THREADS": json.dumps(case.threads),
+                "BACKYARD_CACHE_FILE_ROOT_URI": case.root_uri})
     assert exit_code == 0, f"Electron 清理及受保护恢复验收失败：{artifacts}"
     result = assert_cache_cleanup_result(result_path, case)
     native = result["native"]

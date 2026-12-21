@@ -16,8 +16,8 @@ const registry = "gateway_registry", remote = "gateway_remote", alias = "gw_remo
 const material: WorkspaceIdentityRecovery = { format_version: 1, migration_id: "30000000-0000-0000-0000-000000000003",
   registry_gateway_id: registry, mappings: [{ legacy_workspace_id: alias, gateway_id: remote, workspace_id: UUID }] };
 const ownerKey = JSON.stringify([remote, UUID]);
-const root = `boxteam://${remote}/workspace/${UUID}/resources/files/root`;
-const names = ["boxteam-browser-views", "boxteam-workspace-file-intents", "boxteam-session-catalog-outbox"];
+const root = `backyard://${remote}/workspace/${UUID}/resources/files/root`;
+const names = ["backyard-browser-views", "backyard-workspace-file-intents", "backyard-session-catalog-outbox"];
 
 async function deleteDatabases(): Promise<void> {
   for (const name of names) await new Promise<void>((resolve, reject) => {
@@ -49,7 +49,7 @@ async function all(database: IDBDatabase, name: string): Promise<unknown[]> {
 }
 
 async function seedFiles(source: WorkspaceIdentityRecovery = material): Promise<{ scopeKey: string; original: Record<string, unknown> }> {
-  const mapping = source.mappings[0]!, resourceRoot = `boxteam://${mapping.gateway_id}/workspace/${mapping.workspace_id}/resources/files/root`;
+  const mapping = source.mappings[0]!, resourceRoot = `backyard://${mapping.gateway_id}/workspace/${mapping.workspace_id}/resources/files/root`;
   const scope = { gatewayId: source.registry_gateway_id, gatewayWorkspaceId: mapping.legacy_workspace_id, backendWorkspaceId: mapping.workspace_id, workspaceRoot: resourceRoot, actor: "local" };
   const scopeKey = [source.registry_gateway_id, mapping.legacy_workspace_id, mapping.workspace_id, resourceRoot, "local"].join("\u0000");
   const original = { scope, scopeKey, directoryPath: resourceRoot,

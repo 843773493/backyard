@@ -11,7 +11,7 @@ from typing import cast
 from uuid import uuid4
 
 import httpx
-from boxteam.gateway.v2 import channels_pb2
+from backyard.gateway.v2 import channels_pb2
 from google.protobuf import json_format
 from google.protobuf.message import Message
 from pydantic import JsonValue

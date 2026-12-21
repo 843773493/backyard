@@ -16,7 +16,7 @@ def prepare_rollout_workspace(request: pytest.FixtureRequest) -> Path:
 
     context = TestRunContext.from_test_file(Path(request.node.path))
     template_root = Path.cwd() / "tests/fixtures/workspaces/default_test_workspace"
-    # 下方会重新创建 .boxteam/sessions，因此不复制随后会被整体替换的 .boxteam。
+    # 下方会重新创建 .bkyd/sessions，因此不复制随后会被整体替换的 .bkyd。
     workspace_root = prepare_test_workspace(
         workspace_root=context.workspace_root,
         template_root=template_root,
@@ -24,9 +24,9 @@ def prepare_rollout_workspace(request: pytest.FixtureRequest) -> Path:
             sorted(
                 entry.name
                 for entry in template_root.iterdir()
-                if entry.name != ".boxteam"
+                if entry.name != ".bkyd"
             )
         ),
     )
-    get_session_path_resolver(workspace_root / ".boxteam" / "sessions")
+    get_session_path_resolver(workspace_root / ".bkyd" / "sessions")
     return workspace_root

@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -30,7 +30,7 @@ BROWSER_TIMEOUT_SECONDS = 130
 
 @pytest.fixture
 def realtime_recovery_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     main = assets / "out/main.js"
     assert (assets / "version.json").is_file() and main.is_file(), assets
@@ -82,10 +82,10 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
         workspace_root=Path(integration_workspace_root_path),
         default_backend_url=None,
         port=realtime_recovery_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(realtime_recovery_assets),
+            "BACKYARD_WEB_ASSETS": str(realtime_recovery_assets),
             "LITELLM_LOCAL_MODEL_COST_MAP": "true",
         },
     )
@@ -116,7 +116,7 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
                 env={
                     **os.environ,
                     **temporary,
-                    "BOXTEAM_REALTIME_RECOVERY_INPUT": json.dumps(fixture, ensure_ascii=False),
+                    "BACKYARD_REALTIME_RECOVERY_INPUT": json.dumps(fixture, ensure_ascii=False),
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                 },
                 capture_output=True,

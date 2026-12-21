@@ -5,7 +5,7 @@ export function recoverFileScope(value: unknown, materials: readonly WorkspaceId
   const scope = record(value, "文件操作 scope");
   const gatewayId = text(scope.gatewayId, "文件操作 Gateway");
   const workspaceRoot = text(scope.workspaceRoot, "文件操作资源根");
-  if (scope.actor !== "local" || !workspaceRoot.startsWith("boxteam://")) throw new Error("文件操作原 actor／URI 无效");
+  if (scope.actor !== "local" || !workspaceRoot.startsWith("backyard://")) throw new Error("文件操作原 actor／URI 无效");
   if (scope.workspaceId !== undefined) return { gatewayId, workspaceId: workspaceUuid(scope.workspaceId), workspaceRoot, actor: "local" };
   const material = recoveryForGateway(materials, gatewayId);
   const owner = recoverWorkspaceOwner(material, text(scope.gatewayWorkspaceId, "文件操作旧别名"));

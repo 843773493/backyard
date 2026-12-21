@@ -280,7 +280,7 @@ active 请求 SHALL 携页面所见 active revision／digest；draft SHALL 携�
 
 ### Requirement: ChatGPT OAuth 可以选择 Codex 凭据来源
 
-ChatGPT OAuth 的 `settings.model_options.auth.codex_home` SHALL 接受 Workspace 后端所在机器的绝对目录或 `~/` 路径，遵循模型选项的单父继承。后端 SHALL 从所选目录的 `auth.json` 导入凭据，并在 BoxTeam Home 下按规范来源隔离凭据副本。配置预检、模型测试、正式请求及其凭据续期 SHALL 使用各自候选所选的来源和对应副本。省略该字段时 SHALL 沿用 `CODEX_HOME`／`~/.codex` 及 `CHATGPT_TOKEN_DIR`／`CHATGPT_AUTH_FILE` 的既有默认行为。
+ChatGPT OAuth 的 `settings.model_options.auth.codex_home` SHALL 接受 Workspace 后端所在机器的绝对目录或 `~/` 路径，遵循模型选项的单父继承。后端 SHALL 从所选目录的 `auth.json` 导入凭据，并在 Backyard Home 下按规范来源隔离凭据副本。配置预检、模型测试、正式请求及其凭据续期 SHALL 使用各自候选所选的来源和对应副本。省略该字段时 SHALL 沿用 `CODEX_HOME`／`~/.codex` 及 `CHATGPT_TOKEN_DIR`／`CHATGPT_AUTH_FILE` 的既有默认行为。
 
 #### Scenario: 两个模型使用不同的 Codex Home
 - **WHEN** 两个 OAuth 模型各自解析到一个 Codex Home，且两处登录了不同账号

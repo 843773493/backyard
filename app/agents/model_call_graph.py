@@ -12,7 +12,7 @@ from inspect import getclosurevars
 from typing import Annotated, Any
 from uuid import UUID
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents import create_agent
 from langchain.agents.factory import _build_commands
 from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest

@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_process_runtime import process_supervisor_path, spawn_owned_process
 
 from app.core.exceptions import ForbiddenError
 from app.core.filesystem import native_io_path
@@ -161,14 +161,14 @@ class WorkspaceServerFileSender:
         return tree
 
     def client(self, gateway: str, workspace: str, request_id: str) -> httpx.AsyncClient:
-        token = os.environ.get("BOXTEAM_RUNTIME_CONTROL_TOKEN")
+        token = os.environ.get("BACKYARD_RUNTIME_CONTROL_TOKEN")
         url = httpx.URL(self.owner.gateway_url())
         if not token or (url.scheme not in {"http", "https"} or url.host not in {"127.0.0.1", "::1", "localhost"}
                          or url.path != "/" or url.userinfo or url.query or url.fragment):
             raise WorkspaceFileOperationConflictError("服务器文件传输需要本机 Gateway 管理通道")
         return httpx.AsyncClient(base_url=url, headers={
             "X-Local-Token": token, "X-Request-ID": request_id,
-            "X-BoxTeam-Workspace-Id": workspace, "X-BoxTeam-Target-Gateway-Id": gateway,
+            "X-Backyard-Workspace-Id": workspace, "X-Backyard-Target-Gateway-Id": gateway,
         }, trust_env=False, timeout=60)
 
     @staticmethod
@@ -241,7 +241,7 @@ class WorkspaceServerFileSender:
 
     async def send(self, gateway: str, workspace: str, request_id: str, operation: str, sender: str,
                    tree: SourceTree) -> None:
-        headers = {"X-BoxTeam-Upload-Sender": sender}
+        headers = {"X-Backyard-Upload-Sender": sender}
         try:
             async with self.client(gateway, workspace, request_id) as client:
                 try:
@@ -256,7 +256,7 @@ class WorkspaceServerFileSender:
                                 await run_sync_shielded(stream.seek, offset)
                                 async with aclosing(self.read_part(stream, length)) as body:
                                     reply = await self.request(client, part + "chunk", headers={
-                                        **headers, "X-BoxTeam-Upload-Hash": value, "Content-Type": "application/octet-stream",
+                                        **headers, "X-Backyard-Upload-Hash": value, "Content-Type": "application/octet-stream",
                                         "Content-Length": str(length),
                                     }, content=body, timeout=UPLOAD_LONG_REQUEST_SECONDS + 30)
                                 if reply.get("confirmed") != value:

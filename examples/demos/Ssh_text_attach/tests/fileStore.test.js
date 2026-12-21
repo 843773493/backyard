@@ -40,12 +40,12 @@ describe("TextFileStore", () => {
   test("创建、读取并保存 txt 文件", async () => {
     const workspacePath = await createFileStoreWorkspace("create-read-save");
     const store = new TextFileStore({
-      filePath: path.join(workspacePath, ".boxteam", "note.txt"),
+      filePath: path.join(workspacePath, ".bkyd", "note.txt"),
       label: "测试后端",
     });
 
     const initialFile = await store.snapshot();
-    expect(initialFile.path.endsWith(path.join(".boxteam", "note.txt"))).toBe(true);
+    expect(initialFile.path.endsWith(path.join(".bkyd", "note.txt"))).toBe(true);
     expect(initialFile.content).toContain("测试后端");
 
     const requestedContent = "hello from test 🙂\n\uD800";
@@ -58,7 +58,7 @@ describe("TextFileStore", () => {
   test("并发保存按调用顺序串行，每次响应返回本次完整快照", async () => {
     const workspacePath = await createFileStoreWorkspace("ordered-concurrent-saves");
     const store = new TextFileStore({
-      filePath: path.join(workspacePath, ".boxteam", "note.txt"),
+      filePath: path.join(workspacePath, ".bkyd", "note.txt"),
       label: "并发测试后端",
     });
     const initialFile = await store.snapshot();

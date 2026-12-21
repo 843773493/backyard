@@ -12,12 +12,12 @@ import { verifyDefaultScope } from './default_scope.mjs';
 import { fileSearchRequests, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
 import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
-const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshotPath = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
-const otherWorkspace = process.env.BOXTEAM_SEARCH_OTHER_WORKSPACE;
-const replacementWorkspace = process.env.BOXTEAM_SEARCH_REPLACEMENT_WORKSPACE;
-const workspacePath = process.env.BOXTEAM_SEARCH_WORKSPACE;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
+const resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshotPath = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
+const otherWorkspace = process.env.BACKYARD_SEARCH_OTHER_WORKSPACE;
+const replacementWorkspace = process.env.BACKYARD_SEARCH_REPLACEMENT_WORKSPACE;
+const workspacePath = process.env.BACKYARD_SEARCH_WORKSPACE;
 if (!baseUrl || !resultPath || !screenshotPath || !otherWorkspace || !replacementWorkspace || !workspacePath) throw new Error('文件快速搜索缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_text_search.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], searches: [], initialization: [],
@@ -60,7 +60,7 @@ try {
   result.nativeProjectsRejected = true;
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const active = workspaces.data.active_workspace;
-  const headers = { 'X-BoxTeam-Workspace-Id': active.workspace_id, 'X-BoxTeam-Target-Gateway-Id': active.gateway_id };
+  const headers = { 'X-Backyard-Workspace-Id': active.workspace_id, 'X-Backyard-Target-Gateway-Id': active.gateway_id };
   const workspace = await api('/api/v1/workspace', { headers }), roots = await api('/api/v1/workspace/files/roots', { headers });
   result.initialization = [health, workspaces, workspace, roots].map(body => ({ requestId: body.request_id }));
   expect(workspace.data.workspace_id).toBe(active.workspace_id);
@@ -106,7 +106,7 @@ try {
   const other = registered.data.items.find(item => item.name === '搜索隔离 B');
   if (!other) throw new Error('注册回执缺少 B');
   expect(other.status).toBe('ready');
-  const otherHeaders = { 'X-BoxTeam-Workspace-Id': other.workspace_id, 'X-BoxTeam-Target-Gateway-Id': other.gateway_id };
+  const otherHeaders = { 'X-Backyard-Workspace-Id': other.workspace_id, 'X-Backyard-Target-Gateway-Id': other.gateway_id };
   const otherIdentity = await api('/api/v1/workspace', { headers: otherHeaders });
   const otherRoots = await api('/api/v1/workspace/files/roots', { headers: otherHeaders });
   expect(otherIdentity.data.workspace_id).toBe(other.workspace_id);
@@ -114,7 +114,7 @@ try {
     root: otherRoots.data.workspace_uri };
   if (otherOwner.workspaceId === result.owner.workspaceId) throw new Error('隔离工作区身份重复');
   result.otherOwner = otherOwner;
-  const fileUri = (owner, filename = 'quick-scope.txt') => page.evaluate(({ owner, filename }) => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
+  const fileUri = (owner, filename = 'quick-scope.txt') => page.evaluate(({ owner, filename }) => globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: owner.gatewayId,
     path: `/${owner.workspaceId}/${encodeURIComponent(owner.root)}/${filename}` }).toString(), { owner, filename });
   result.phase = 'native-open-file-in-new-empty-window';
   const openFile = (resource, withFolder) => page.evaluate(({ resource, withFolder }) => {
@@ -138,7 +138,7 @@ try {
     const session = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '空窗口分屏验收' }) });
     const sessionId = session.data.session_id;
     const thread = await api(`/api/v1/sessions/${sessionId}/main-thread`, { headers });
-    const threadUri = `boxteam://${active.gateway_id}/workspace/${active.workspace_id}/resources/session/${sessionId}/threads/${thread.data.thread_id}`;
+    const threadUri = `backyard://${active.gateway_id}/workspace/${active.workspace_id}/resources/session/${sessionId}/threads/${thread.data.thread_id}`;
     await fileWindow.evaluate(async uri => {
       const commands = globalThis.workbench.commands;
       await commands.executeCommand('workbench.action.splitEditorRight');
@@ -157,8 +157,8 @@ try {
     const response = await saving;
     const saved = await response.json();
     expect(response.ok()).toBe(true);
-    expect(response.request().headers()['x-boxteam-workspace-id']).toBe(other.workspace_id);
-    expect(response.request().headers()['x-boxteam-target-gateway-id']).toBe(other.gateway_id);
+    expect(response.request().headers()['x-backyard-workspace-id']).toBe(other.workspace_id);
+    expect(response.request().headers()['x-backyard-target-gateway-id']).toBe(other.gateway_id);
     expect(saved.data.content).toBe('source B after save\n');
     expect(response.headers()['x-request-id']).toBe(saved.request_id);
     result.splitNativeSave = { requestId: saved.request_id, elapsedMs: performance.now() - started };
@@ -191,7 +191,7 @@ try {
     const activating = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === `/api/gateway/workspaces/${owner.workspaceId}/activate`);
     const started = performance.now();
-    await command('boxteam.workspace.activate', { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId });
+    await command('backyard.workspace.activate', { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId });
     await expect(navigation).toHaveAttribute('aria-current', 'location');
     // 没有活跃编辑器，快速访问捕获刚切换的工作区，由用户选中该范围内的同名文件。
     await command('workbench.action.quickOpen', 'quickdiscover-file.txt');
@@ -231,7 +231,7 @@ try {
 
   result.phase = 'cross-workspace-and-native-isolation';
   const otherNavigation = page.getByTestId(`workspace-node-${JSON.stringify([other.gateway_id, other.workspace_id])}`);
-  await command('boxteam.workspace.activate', { gatewayId: other.gateway_id, workspaceId: other.workspace_id });
+  await command('backyard.workspace.activate', { gatewayId: other.gateway_id, workspaceId: other.workspace_id });
   await expect(otherNavigation).toHaveAttribute('aria-current', 'location');
   const switched = await api('/api/gateway/workspaces');
   expect(switched.data.active_workspace).toEqual({ gateway_id: other.gateway_id, workspace_id: other.workspace_id });

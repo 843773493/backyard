@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
-const input = JSON.parse(process.env.BOXTEAM_COMMAND_UI_INPUT);
+const input = JSON.parse(process.env.BACKYARD_COMMAND_UI_INPUT);
 const commandEventsPath = '/api/gateway/service-plugins/commands/events';
 const receipt = { phase: 'initialization', pageErrors: [], requests: [], commandSubscriptions: [], exitedPids: [], uninstalledVersions: [] };
 const warmSampleCount = 20;
@@ -50,7 +50,7 @@ try {
   for (const path of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) receipt.initialization.push(await api(path));
   const gatewayId = receipt.initialization[0].gateway_id;
   const install = async version => {
-    const installing = command('boxteam.plugins.installPackage');
+    const installing = command('backyard.plugins.installPackage');
     const installPicker = page.locator('.quick-input-widget').filter({ visible: true });
     await expect(installPicker).toBeVisible();
     await installPicker.getByRole('option').filter({ hasText: 'ZIP 文件' }).click();
@@ -101,7 +101,7 @@ try {
   const countExecutions = async () => { try { return (await readFile(input.output, 'utf8')).trim().split('\n').length; } catch (error) { if (error.code === 'ENOENT') return 0; throw error; } };
   await expect.poll(countExecutions).toBe(1);
   receipt.enabledToFirstResultMs = performance.now() - enabledAt;
-  const id = 'boxteam.plugin:proof.command-ui/commands/execute';
+  const id = 'backyard.plugin:proof.command-ui/commands/execute';
   receipt.warmCommands = [];
   const beforeWarm = receipt.requests.length;
   for (let index = 0; index < warmSampleCount; index++) {

@@ -36,7 +36,7 @@ class StoredOutput:
 @pytest.fixture
 def stored_output(tmp_path: Path, session_bundle_factory: Callable[[Path, str], Path]) -> StoredOutput:
     session_id = "ses_019bd0aa8bb2784aaadbe51563ee17f0"
-    directory = session_bundle_factory(tmp_path / ".boxteam/sessions", session_id)
+    directory = session_bundle_factory(tmp_path / ".bkyd/sessions", session_id)
     store = ToolOutputStore(workspace_root=tmp_path, max_lines=8, max_bytes=1024)
     content = "原始输出\r\n" * 1000
     result = store.limit_message(

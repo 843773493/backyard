@@ -6,7 +6,7 @@ import { getGatewayHealth, restartDevelopmentRuntime } from '../../../web/src/ga
 import { t } from '../../../shared/core/i18n/index.js';
 
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.gateway.restartDevelopment', title: { value: t('gateway.control.restartLocal'), original: 'Restart Local Development Environment' }, f1: true }); }
+  constructor() { super({ id: 'backyard.gateway.restartDevelopment', title: { value: t('gateway.control.restartLocal'), original: 'Restart Local Development Environment' }, f1: true }); }
   async run(accessor: ServicesAccessor): Promise<void> {
     const dialogs = accessor.get(IDialogService), progress = accessor.get(IProgressService);
     const accepted = await dialogs.confirm({ type: 'warning', message: t('gateway.control.restartTitle'), detail: t('gateway.control.restartDetail'), primaryButton: t('gateway.control.restartConfirm') });

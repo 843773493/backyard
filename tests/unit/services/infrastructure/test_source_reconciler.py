@@ -36,7 +36,7 @@ def _file_handle(
         descriptor=ObservedSourceDescriptor(
             source_id=source_id,
             source_kind="file",
-            display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
             entry_identity="entry-demo",
         ),
         file_path=str(path),
@@ -63,7 +63,7 @@ def test_handle_rejects_path_outside_allowed_root(tmp_path: Path) -> None:
     with pytest.raises(StableSourceReadError) as info:
         _file_handle(outside, tmp_path / "skills")
     assert info.value.reason_code == "outside_allowed_root"
-    assert "boxteam://workspace/test/resources/skills/demo/SKILL.md" in str(info.value)
+    assert "backyard://workspace/test/resources/skills/demo/SKILL.md" in str(info.value)
     assert str(tmp_path) not in str(info.value)
 
 
@@ -214,7 +214,7 @@ def test_unstable_read_exhausts_attempts_and_reconciler_retains_previous(
     assert unavailable.available is False
     assert unavailable.error_code == "unstable_read"
     assert (
-        "boxteam://workspace/test/resources/skills/demo/SKILL.md" in unavailable.error
+        "backyard://workspace/test/resources/skills/demo/SKILL.md" in unavailable.error
     )
     assert str(tmp_path) not in unavailable.error
     # 失败保旧:revision/content 保持上一份 valid 事实,并显式保留引用。
@@ -240,7 +240,7 @@ def test_reclaimed_kinds_and_reason_codes_are_rejected() -> None:
         ObservedSourceDescriptor(
             source_id="gw-agents",
             source_kind="gateway_snapshot",
-            display_uri="boxteam://gateway/gateway_test/resources/agent-spec/root/AGENTS.md",
+            display_uri="backyard://gateway/gateway_test/resources/agent-spec/root/AGENTS.md",
             entry_identity="entry-gw-agents",
         )
     with pytest.raises(ValueError, match="未知 ObservedSourceRevision.revision_kind"):

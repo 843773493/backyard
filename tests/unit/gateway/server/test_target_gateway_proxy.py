@@ -82,7 +82,7 @@ class Proxy:
 @pytest.fixture
 async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Proxy]:
     root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     gateway_id = load_or_create_gateway_id(root / "identity.json")
     registry = GatewayWorkspaceRegistry(storage_path=root / "workspaces.json", gateway_id=gateway_id)
     registry.upsert(WorkspaceTarget(
@@ -160,8 +160,8 @@ async def test_workspace_file_browse_respects_federated_read_revocation(target_p
     state.policy.publish({"rules": [{"capability": "read", "effect": "deny"}]})
     credential = state.credentials.get("rgw_0")
     response = await state.client.request(method, f"/api/v1/workspace/files{suffix}",
-        params={"path": ".boxteam"}, headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token,
-            "X-BoxTeam-Gateway-Id": state.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID})
+        params={"path": ".bkyd"}, headers={"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token,
+            "X-Backyard-Gateway-Id": state.gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID})
     assert response.status_code == 403, response.text
     assert state.requests == []
 
@@ -170,10 +170,10 @@ async def test_workspace_file_save_respects_federated_write_revocation(target_pr
     state = target_proxy
     state.policy.publish({"rules": [{"capability": "file_write", "effect": "deny"}]})
     credential = state.credentials.get("rgw_0")
-    response = await state.client.put("/api/v1/workspace/files/content", params={"path": ".boxteam/note.txt"},
+    response = await state.client.put("/api/v1/workspace/files/content", params={"path": ".bkyd/note.txt"},
         json={"content": "blocked", "expected_revision": "0" * 64},
-        headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token,
-                 "X-BoxTeam-Gateway-Id": state.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID})
+        headers={"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token,
+                 "X-Backyard-Gateway-Id": state.gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID})
     assert response.status_code == 403, response.text
     assert state.requests == []
 
@@ -183,22 +183,22 @@ async def test_canonical_workspace_route_uses_target_gateway_without_merging_equ
     state = target_proxy
     owner = state.gateway_id if index is None else REMOTE_GATEWAY_IDS[index]
     response = await state.client.get(f"/api/v1/workspaces/{WORKSPACE_ID}/workspace", headers={
-        TARGET_GATEWAY_ID_HEADER: owner, "X-BoxTeam-Gateway-Id": "gateway_" + "f" * 32,
+        TARGET_GATEWAY_ID_HEADER: owner, "X-Backyard-Gateway-Id": "gateway_" + "f" * 32,
         "X-Request-ID": "req_target_owner",
     })
     assert response.status_code == 200, response.text
     outgoing, = state.requests
     assert outgoing.url.host == ("local.test" if index is None else f"remote-{index}.test")
-    assert outgoing.headers["X-BoxTeam-Gateway-Id"] == state.gateway_id
+    assert outgoing.headers["X-Backyard-Gateway-Id"] == state.gateway_id
     assert outgoing.headers["X-Request-ID"] == response.headers["X-Request-ID"] == response.json()["request_id"] == "req_target_owner"
     assert outgoing.url.path == f"/api/v1/workspaces/{WORKSPACE_ID}/workspace"
-    assert outgoing.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert outgoing.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
     assert outgoing.headers.get(TARGET_GATEWAY_ID_HEADER) == (None if index is None else owner)
     if index is None:
         assert outgoing.headers["X-Local-Token"] == LOCAL_TOKEN
-        assert "X-BoxTeam-Federation-Token" not in outgoing.headers
+        assert "X-Backyard-Federation-Token" not in outgoing.headers
     else:
-        assert outgoing.headers["X-BoxTeam-Federation-Token"] == state.credentials.get(f"rgw_{index}").token
+        assert outgoing.headers["X-Backyard-Federation-Token"] == state.credentials.get(f"rgw_{index}").token
         assert "X-Local-Token" not in outgoing.headers
     assert state.registry.active_workspace == (state.gateway_id, WORKSPACE_ID)
     assert all(state.registry.route_reference_counts(target.key) == (0, 0) for target in state.registry.targets())
@@ -213,7 +213,7 @@ async def test_catalog_mirror_keeps_owner_request_and_105_minimum_on_authoritati
     })
     state.catalog._snapshots[owner] = snapshot
     state.catalog._confirmed_at[owner] = datetime.now(UTC)
-    headers = {TARGET_GATEWAY_ID_HEADER: state.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID, "X-Request-ID": "req_catalog_scope"}
+    headers = {TARGET_GATEWAY_ID_HEADER: state.gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID, "X-Request-ID": "req_catalog_scope"}
     response = await state.client.get(f"/api/v1/session-catalog/{path}", params=scope, headers=headers)
     assert response.status_code == 200, response.text
     assert response.json()["data"]["catalog_revision"] == 103
@@ -224,8 +224,8 @@ async def test_catalog_mirror_keeps_owner_request_and_105_minimum_on_authoritati
     assert response.status_code == 200, response.text
     foreground, = [request for request in state.requests if not request.url.path.endswith("/version")]
     assert foreground.url.host == "local.test" and foreground.url.params["minimum_catalog_revision"] == "105"
-    assert foreground.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
-    assert foreground.headers["X-BoxTeam-Gateway-Id"] == state.gateway_id
+    assert foreground.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
+    assert foreground.headers["X-Backyard-Gateway-Id"] == state.gateway_id
     assert foreground.headers["X-Request-ID"] == "req_catalog_scope"
     assert state.catalog._snapshots[owner] is snapshot
     assert state.registry.route_reference_counts((state.gateway_id, WORKSPACE_ID)) == (0, 0)
@@ -240,13 +240,13 @@ async def test_same_catalog_number_with_changed_projection_uses_authoritative_ra
         "folder": SessionCatalogNodeDTO(node_id="folder", kind="folder", name="旧投影", node_revision=1, folder_id="folder"),
     })
     state.catalog._confirmed_at[owner] = datetime.now(UTC)
-    headers = {TARGET_GATEWAY_ID_HEADER: owner.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID,
-        "X-BoxTeam-Catalog-Revision": "new-config", "X-Request-ID": "req_config_projection"}
+    headers = {TARGET_GATEWAY_ID_HEADER: owner.gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID,
+        "X-Backyard-Catalog-Revision": "new-config", "X-Request-ID": "req_config_projection"}
     response = await state.client.get(f"/api/v1/session-catalog/{path}", params={**scope, "minimum_catalog_revision": 105}, headers=headers)
     assert response.status_code == 200, response.text
     foreground, = [request for request in state.requests if not request.url.path.endswith("/version")]
     assert foreground.url.params["minimum_catalog_revision"] == "105"
-    assert foreground.headers["X-BoxTeam-Catalog-Revision"] == "new-config"
+    assert foreground.headers["X-Backyard-Catalog-Revision"] == "new-config"
     assert foreground.url.host == ("remote-0.test" if target_gateway else "local.test")
     assert foreground.headers["X-Request-ID"] == response.json()["request_id"] == "req_config_projection"
     assert state.registry.route_reference_counts((owner.gateway_id, WORKSPACE_ID)) == (0, 0)
@@ -260,8 +260,8 @@ async def test_catalog_read_permission_revocation_blocks_cached_and_authoritativ
     state.catalog._confirmed_at[owner] = datetime.now(UTC)
     state.policy.publish({"rules": [{"capability": "read", "effect": "deny"}]})
     credential = state.credentials.get("rgw_0")
-    headers = {"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token,
-        "X-BoxTeam-Gateway-Id": state.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID, "X-Request-ID": "req_catalog_revoked"}
+    headers = {"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token,
+        "X-Backyard-Gateway-Id": state.gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID, "X-Request-ID": "req_catalog_revoked"}
     response = await state.client.get(f"/api/v1/session-catalog/{path}", headers=headers)
     assert response.status_code == 403, response.text
     assert "read" in response.json()["detail"]
@@ -277,7 +277,7 @@ async def test_raw_head_preserves_method_owner_and_original_headers(target_proxy
     uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="attachments",
                                tail_segments=("att_019b781159d47374805bc4427d081a14", "original", "content"))
     response = await state.client.head("/api/v1/workspace/files/raw", params={"path": uri}, headers={
-        TARGET_GATEWAY_ID_HEADER: owner, "X-BoxTeam-Workspace-Id": WORKSPACE_ID, "X-Request-ID": "req_raw_head",
+        TARGET_GATEWAY_ID_HEADER: owner, "X-Backyard-Workspace-Id": WORKSPACE_ID, "X-Request-ID": "req_raw_head",
     })
     assert response.status_code == 200
     assert response.content == b""
@@ -289,8 +289,8 @@ async def test_raw_head_preserves_method_owner_and_original_headers(target_proxy
     assert outgoing.method == "HEAD" and outgoing.content == b""
     assert outgoing.url.path == "/api/v1/workspace/files/raw" and outgoing.url.params["path"] == uri
     assert outgoing.url.host == ("local.test" if index is None else f"remote-{index}.test")
-    assert outgoing.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
-    assert outgoing.headers["X-BoxTeam-Gateway-Id"] == state.gateway_id
+    assert outgoing.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
+    assert outgoing.headers["X-Backyard-Gateway-Id"] == state.gateway_id
     assert outgoing.headers.get(TARGET_GATEWAY_ID_HEADER) == (None if index is None else owner)
     assert outgoing.headers["X-Request-ID"] == response.headers["X-Request-ID"] == "req_raw_head"
     assert state.registry.active_workspace == (state.gateway_id, WORKSPACE_ID)
@@ -317,16 +317,16 @@ async def test_text_mutation_keeps_canonical_owner_and_command(
     assert outgoing.url.host == ("local.test" if index is None else f"remote-{index}.test")
     assert outgoing.url.path == f"/api/v1/workspaces/{WORKSPACE_ID}/resources/text-mutations"
     assert json.loads(outgoing.content)["create"] == command
-    assert outgoing.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
-    assert outgoing.headers["X-BoxTeam-Gateway-Id"] == state.gateway_id
+    assert outgoing.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
+    assert outgoing.headers["X-Backyard-Gateway-Id"] == state.gateway_id
     assert outgoing.headers.get(TARGET_GATEWAY_ID_HEADER) == (None if index is None else owner)
     assert outgoing.headers["X-Request-ID"] == response.headers["X-Request-ID"] == response.json()["request_id"] == "req_text_owner"
-    assert "X-BoxTeam-Backend-Workspace-Id" not in outgoing.headers
+    assert "X-Backyard-Backend-Workspace-Id" not in outgoing.headers
     if index is None:
         assert outgoing.headers["X-Local-Token"] == LOCAL_TOKEN
-        assert "X-BoxTeam-Federation-Token" not in outgoing.headers
+        assert "X-Backyard-Federation-Token" not in outgoing.headers
     else:
-        assert outgoing.headers["X-BoxTeam-Federation-Token"] == state.credentials.get(f"rgw_{index}").token
+        assert outgoing.headers["X-Backyard-Federation-Token"] == state.credentials.get(f"rgw_{index}").token
         assert "X-Local-Token" not in outgoing.headers
     assert state.registry._capture_registry_state() == before
     assert all(state.registry.route_reference_counts(target.key) == (0, 0) for target in state.registry.targets())
@@ -338,7 +338,7 @@ async def test_text_mutation_rejects_path_header_conflict_before_write_admission
     response = await state.client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/text-mutations", json={"create": {
         "target": resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="files", tail_segments=("root", "result.txt")),
         "content": "不能写入",
-    }}, headers={"X-BoxTeam-Workspace-Id": "00000000-0000-4000-8000-000000000002", "X-Request-ID": "req_text_conflict"})
+    }}, headers={"X-Backyard-Workspace-Id": "00000000-0000-4000-8000-000000000002", "X-Request-ID": "req_text_conflict"})
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "路径与请求头的工作区 UUID 不一致"
     assert response.headers["X-Request-ID"] == response.json()["request_id"] == "req_text_conflict"
@@ -358,19 +358,19 @@ async def test_uuid_without_target_gateway_uses_native_owner_instead_of_remote_a
         registry.remove((target_proxy.gateway_id, WORKSPACE_ID))
     before = registry._capture_registry_state()
     response = await target_proxy.client.get(f"/api/v1/workspaces/{WORKSPACE_ID}/workspace",
-        headers={"X-Request-ID": "req_native_owner", "X-BoxTeam-Gateway-Id": REMOTE_GATEWAY_IDS[1]})
+        headers={"X-Request-ID": "req_native_owner", "X-Backyard-Gateway-Id": REMOTE_GATEWAY_IDS[1]})
     assert response.status_code == (200 if native_registered else 404), response.text
     assert response.json()["request_id"] == response.headers["X-Request-ID"] == "req_native_owner"
     if native_registered:
         outgoing, = target_proxy.requests
         assert outgoing.url.host == "local.test"
         assert outgoing.url.path == f"/api/v1/workspaces/{WORKSPACE_ID}/workspace"
-        assert outgoing.headers["X-BoxTeam-Gateway-Id"] == target_proxy.gateway_id
+        assert outgoing.headers["X-Backyard-Gateway-Id"] == target_proxy.gateway_id
         assert outgoing.headers["X-Request-ID"] == "req_native_owner"
-        assert outgoing.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+        assert outgoing.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
         assert outgoing.headers["X-Local-Token"] == LOCAL_TOKEN
         assert TARGET_GATEWAY_ID_HEADER not in outgoing.headers
-        assert "X-BoxTeam-Federation-Token" not in outgoing.headers
+        assert "X-Backyard-Federation-Token" not in outgoing.headers
     else:
         assert target_proxy.requests == []
     assert target_proxy.relay.calls == []
@@ -409,7 +409,7 @@ async def test_selected_workspace_and_gateway_conflict_is_rejected_before_proxy_
 
 @pytest.mark.parametrize("index", [0, 1])
 async def test_workspace_navigation_disambiguates_equal_uuid_before_rpc(target_proxy: Proxy, index: int) -> None:
-    uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root/main.py"
+    uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root/main.py"
     response = await target_proxy.client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation",
         headers={TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[index]}, json={"uri": uri, "operation": "read"})
     assert response.status_code == 200, response.text
@@ -423,9 +423,9 @@ async def test_workspace_navigation_disambiguates_equal_uuid_before_rpc(target_p
 
 @pytest.mark.parametrize("explicit_uri", [False, True])
 async def test_navigation_uri_cannot_be_retargeted_by_gateway_header(target_proxy: Proxy, explicit_uri: bool) -> None:
-    uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root/main.py"
+    uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root/main.py"
     if explicit_uri:
-        uri = uri.replace("boxteam://", f"boxteam://{target_proxy.gateway_id}/")
+        uri = uri.replace("backyard://", f"backyard://{target_proxy.gateway_id}/")
     response = await target_proxy.client.post("/api/v1/resources/navigation",
         headers={TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[0]}, json={"uri": uri, "operation": "read"})
     assert response.status_code == 400, response.text
@@ -458,7 +458,7 @@ async def test_context_target_gateway_keeps_uri_owner_and_request_identity(
     else:
         outgoing, = target_proxy.requests
         assert outgoing.url.host == "local.test"
-        assert outgoing.headers["X-BoxTeam-Gateway-Id"] == owner
+        assert outgoing.headers["X-Backyard-Gateway-Id"] == owner
         assert TARGET_GATEWAY_ID_HEADER not in outgoing.headers
         assert json.loads(outgoing.content)["uri"] == workspace_session_inventory_uri(WORKSPACE_ID)
         assert target_proxy.relay.calls == []

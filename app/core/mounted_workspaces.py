@@ -54,7 +54,7 @@ def mounted_workspace_manifest_digest(mounts: tuple[MountedWorkspace, ...]) -> s
 class MountedWorkspaceRegistry:
     """按 UUID 寻址；变更由原 Backend 生命周期串行提交。"""
 
-    ENVIRONMENT_VARIABLE: ClassVar[str] = "BOXTEAM_MOUNTED_WORKSPACES"
+    ENVIRONMENT_VARIABLE: ClassVar[str] = "BACKYARD_MOUNTED_WORKSPACES"
 
     def __init__(self, mounts: list[MountedWorkspace]) -> None:
         if not isinstance(mounts, list) or not mounts:

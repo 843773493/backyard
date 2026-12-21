@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
-import { createRuntimeObservation } from "@boxteam/plugin-sdk/observation";
+import { createRuntimeObservation } from "@backyard/plugin-sdk/observation";
 
 const instanceId = "plugin-observation-test";
 

@@ -20,8 +20,8 @@ describe("Gateway 与 UUID 的唯一工作区身份", () => {
       expect(requireGatewayWorkspaceRequestTarget([localWorkspace, remoteWorkspace], key)).toBe(target);
       expect(workspaceOwnerFromKey(key)).toEqual(gatewayWorkspaceOwner(target));
       expect(gatewayWorkspaceRequestHeaders(target)).toEqual({
-        "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-        "X-BoxTeam-Workspace-Id": workspaceId,
+        "X-Backyard-Target-Gateway-Id": target.gateway_id,
+        "X-Backyard-Workspace-Id": workspaceId,
       });
       expect(workspaceHeader(key)).toEqual(gatewayWorkspaceRequestHeaders(target));
     }
@@ -37,8 +37,8 @@ describe("Gateway 与 UUID 的唯一工作区身份", () => {
   test('显式Gateway连接只作为本跳请求头，不改变Gateway与工作区业务身份', () => {
     const route = { ...remoteWorkspace, gateway_connection_id: 'original-connection' };
     expect(gatewayWorkspaceRequestHeaders(route)).toEqual({
-      'X-BoxTeam-Target-Gateway-Id': remoteWorkspace.gateway_id, 'X-BoxTeam-Workspace-Id': workspaceId,
-      'X-BoxTeam-Gateway-Connection-Id': route.gateway_connection_id,
+      'X-Backyard-Target-Gateway-Id': remoteWorkspace.gateway_id, 'X-Backyard-Workspace-Id': workspaceId,
+      'X-Backyard-Gateway-Connection-Id': route.gateway_connection_id,
     });
     expect(gatewayWorkspaceKey(route)).toBe(gatewayWorkspaceKey(remoteWorkspace));
     const explicit = { ...route, gateway_connection_id: "alternate-connection" };
@@ -46,7 +46,7 @@ describe("Gateway 与 UUID 的唯一工作区身份", () => {
     expect(workspaceHeader(key)).toEqual(gatewayWorkspaceRequestHeaders(explicit));
     expect(workspaceOwnerFromKey(key)).toEqual(gatewayWorkspaceOwner(remoteWorkspace));
     expect(requireGatewayWorkspaceRequestTarget([localWorkspace, remoteWorkspace], key)).toEqual(explicit);
-    expect(workspaceHeader(gatewayWorkspaceKey(remoteWorkspace))["X-BoxTeam-Gateway-Connection-Id"]).toBeUndefined();
+    expect(workspaceHeader(gatewayWorkspaceKey(remoteWorkspace))["X-Backyard-Gateway-Connection-Id"]).toBeUndefined();
   });
 
   test("未知 Gateway 不借用同 UUID 的其他登记", () => {

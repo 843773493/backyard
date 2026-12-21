@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
 from app.core.failures import report_failure

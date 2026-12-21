@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { t } from '../../../../../shared/core/i18n/index.js';
 import { listGatewaySshConnections, resolveGatewaySshAlias, testRemoteGatewayConnection } from '../../../gatewayApi';
 import type { AddRemoteGatewayConnectionRequest, SshConnectionOption } from '../../../types/backend';
-import type { GatewayManagementTargetDTO, RemoteGatewayTestResultDTO } from '../../../types/protocol_generated/boxteam/gateway/v2/public';
+import type { GatewayManagementTargetDTO, RemoteGatewayTestResultDTO } from '../../../types/protocol_generated/backyard/gateway/v2/public';
 import { errorSummary } from '../../../utils/errorMessage';
 import { parsePortLiteral } from '../portLiteral';
 import AnchoredOverlay from '../../overlays/AnchoredOverlay';
@@ -25,7 +25,7 @@ export function buildManualSshConnectionRequest(form: ManualSshForm): AddRemoteG
 
 export function buildSelectedSshConnectionRequest(connection: SshConnectionOption, remoteGatewayPort = '8014'): AddRemoteGatewayConnectionRequest {
   const remote_gateway_port = parsePortLiteral(remoteGatewayPort, t('gateway.connection.remoteGatewayPort'));
-  if (connection.source === 'boxteam') return { connection_id: connection.connection_id, remote_gateway_port };
+  if (connection.source === 'backyard') return { connection_id: connection.connection_id, remote_gateway_port };
   if (connection.ssh_config_host) return { ssh_config_host: connection.ssh_config_host, remote_gateway_port };
   throw new Error(t('gateway.connection.missingSshConfiguration', connection.label));
 }

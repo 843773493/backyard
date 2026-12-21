@@ -15,12 +15,12 @@ from typing import Literal, cast
 from uuid import uuid4
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.logging import (
     configure_application_logging,
     runtime_logging_state,
 )
-from boxteam_plugin_sdk.observation import (
+from backyard_plugin_sdk.observation import (
     RuntimeObservation,
     RuntimeObservationSettings,
 )
@@ -29,12 +29,12 @@ from fastapi import FastAPI
 from app.core.distribution_identity import load_bundled_plugin_versions
 from app.core.env import (
     get_project_root,
-    load_boxteam_env,
+    load_backyard_env,
 )
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.logging_layout import get_runtime_log_root
 from app.core.path_utils import (
-    get_boxteam_home,
+    get_backyard_home,
     get_user_gateway_config_path,
     get_user_gateway_local_config_path,
 )
@@ -190,10 +190,10 @@ async def _lifespan_owned(
     lifetime_scope: LifetimeScope,
 ) -> AsyncIterator[dict[str, Callable[[], Awaitable[None]] | None]]:
     configure_application_logging(service="gateway")
-    load_boxteam_env()
+    load_backyard_env()
     get_gateway_local_token()
     logger.info("Gateway 日志已初始化: gateway_root=%s", _gateway_root())
-    startup_candidate_ref = os.environ.get("BOXTEAM_CONFIG_CANDIDATE_REF")
+    startup_candidate_ref = os.environ.get("BACKYARD_CONFIG_CANDIDATE_REF")
     startup_handoff = bool(startup_candidate_ref)
     gateway_state = GatewayStateStore(
         path=_gateway_root() / "gateway.sqlite",
@@ -208,9 +208,9 @@ async def _lifespan_owned(
     app.state.update_registry = build_gateway_update_registry(gateway_state=gateway_state)
     app.state.secret_vault = SecretVault(_gateway_root() / "credentials" / "secrets")
     startup_generation = (
-        os.environ.get("BOXTEAM_CONFIG_GENERATION") or f"gateway_runtime_{uuid4().hex}"
+        os.environ.get("BACKYARD_CONFIG_GENERATION") or f"gateway_runtime_{uuid4().hex}"
     )
-    startup_fencing_token = os.environ.get("BOXTEAM_CONFIG_FENCING_TOKEN")
+    startup_fencing_token = os.environ.get("BACKYARD_CONFIG_FENCING_TOKEN")
     try:
         gateway_config = load_gateway_config(
             state_store=gateway_state,
@@ -400,13 +400,13 @@ async def _lifespan_owned(
         httpx.AsyncClient(timeout=60, trust_env=False,
                           transport=external_http) as external_http_client,
         GatewaySkillSourceOwner(
-            gateway_id=gateway_id, skills_root=get_boxteam_home() / "skills",
+            gateway_id=gateway_id, skills_root=get_backyard_home() / "skills",
             update_policy=gateway_config.local_skill_updates,
             sources=gateway_config.skill_sources,
             external_http_client=external_http_client,
         ).lifespan() as skill_source_owner,
         plugin_runtime_lifespan(
-            home=get_boxteam_home(), gateway_id=gateway_id,
+            home=get_backyard_home(), gateway_id=gateway_id,
             skill_sources=skill_source_owner,
             workspace_root=registry.local_workspace_root,
             payload=lambda: gateway_config_reload.config.payload,

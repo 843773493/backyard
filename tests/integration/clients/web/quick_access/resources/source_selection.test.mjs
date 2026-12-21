@@ -39,9 +39,9 @@ test('来源多选保留发起child，跨Gateway来源与Gateway配置仅解析�
   expect(result.beforeWrites).toEqual([[], []]); expect(result.drafts[1]).toEqual([]);
   expect(result.drafts[0]).toHaveLength(1);
   expect(result.drafts[0][0].split('\n')).toEqual([
-    `boxteam://${result.owners[1].gatewayId}/workspace/${result.owners[1].workspaceId}/resources/agent-spec/root/AGENTS.md`,
-    `boxteam://${result.owners[1].gatewayId}/inline/probe/resources/config/gateway_inline`,
-    `boxteam://${result.owners[0].gatewayId}/workspace/${result.owners[0].workspaceId}/resources/attachments/att_${'c'.repeat(32)}/original/content`,
+    `backyard://${result.owners[1].gatewayId}/workspace/${result.owners[1].workspaceId}/resources/agent-spec/root/AGENTS.md`,
+    `backyard://${result.owners[1].gatewayId}/inline/probe/resources/config/gateway_inline`,
+    `backyard://${result.owners[0].gatewayId}/workspace/${result.owners[0].workspaceId}/resources/attachments/att_${'c'.repeat(32)}/original/content`,
   ]);
   expect(parses(result)).toHaveLength(3);
   expect(parses(result).map(item => item.body.resource_gateway_id)).toEqual([result.owners[1].gatewayId, result.owners[1].gatewayId, result.owners[0].gatewayId]);

@@ -194,7 +194,7 @@ def test_non_object_json_is_rejected(tmp_path: Path, payload: str) -> None:
 def test_missing_env_raises_and_never_falls_back_to_local(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """未设置 BOXTEAM_RUNTIME_MANIFEST 且未显式传参 → RuntimeError，不回退 local。"""
+    """未设置 BACKYARD_RUNTIME_MANIFEST 且未显式传参 → RuntimeError，不回退 local。"""
     monkeypatch.delenv(MANIFEST_ENV, raising=False)
     with pytest.raises(RuntimeError, match=MANIFEST_ENV):
         load_distribution_id()

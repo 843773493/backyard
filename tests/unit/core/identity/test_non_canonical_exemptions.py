@@ -4,7 +4,7 @@
 session/thread 身份」约束为 UUIDv7 位 profile。§7.1 已声明两类**非 canonical
 身份**显式豁免、允许继续使用 UUIDv4：
 
-1. Node 服务进程（`BOXTEAM_NODE_BIN`，无 `crypto.randomUUIDv7`）生成的
+1. Node 服务进程（`BACKYARD_NODE_BIN`，无 `crypto.randomUUIDv7`）生成的
    `screenshot_`/`download_`/`page_`/`preset_`、以及浏览器
    （无 `Bun.randomUUIDv7`）生成的 `inline:` 附件 file id；
 2. **运行时非工厂前缀** `runtime_lease_<uuid4>` 与 `target_generation_<uuid4>`

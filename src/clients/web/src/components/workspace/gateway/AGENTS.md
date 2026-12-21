@@ -4,7 +4,7 @@
 
 `channels/` 中的 GatewayChannelsPanel 展示同一目标 Gateway 的通道声明、注册、账号、发现和绑定；ChannelBindingDialog 固定会话树节点目标。useChannelSnapshot 仅维护实时快照镜像，修改交原 Gateway API，绑定 CAS 固定用户选择时的修订，冲突不覆盖输入。
 
-日志查看与原记录定位统一交给 `boxteam.output.openLog`，设置页只展示日志与遥测配置，进程概览和诊断入口归底部面板，不读取或保存日志正文。
+日志查看与原记录定位统一交给 `backyard.output.openLog`，设置页只展示日志与遥测配置，进程概览和诊断入口归底部面板，不读取或保存日志正文。
 
 本目录与相邻子包的边界：
 
@@ -22,7 +22,7 @@
 # 不可修改内容
 
 - 不定义 Gateway 协议类型权威（来自 `types/backend` 与 `gatewayApi`）。
-- 不在本目录实现 Gateway 转发、生命周期编排或 `.boxteam/` 业务数据读写。
+- 不在本目录实现 Gateway 转发、生命周期编排或 `.bkyd/` 业务数据读写。
 - 不吞掉请求错误；错误必须显式呈现。
 
 # 规范

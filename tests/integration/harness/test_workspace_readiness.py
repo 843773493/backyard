@@ -74,7 +74,7 @@ def health_server() -> Iterator[tuple[int, _HealthResponse]]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             response.observed_requests.append(
-                (self.path, self.headers.get("X-BoxTeam-Workspace-Id"))
+                (self.path, self.headers.get("X-Backyard-Workspace-Id"))
             )
             body = json.dumps(response.payload).encode()
             self.send_response(response.status)

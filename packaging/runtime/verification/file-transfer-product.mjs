@@ -3,12 +3,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 export async function verifyFileTransferProduct(requestJson, { gatewayId, workspaceId }) {
-  const headers = { "X-BoxTeam-Workspace-Id": workspaceId, "X-BoxTeam-Target-Gateway-Id": gatewayId };
+  const headers = { "X-Backyard-Workspace-Id": workspaceId, "X-Backyard-Target-Gateway-Id": gatewayId };
   const route = "/api/v1/workspace/files/transfers";
   const operationId = "op_" + randomUUID().replaceAll("-", "");
   const operation = route + "/" + operationId;
   const filename = operationId + ".txt";
-  const body = Buffer.from("BoxTeam 安装版文件传输");
+  const body = Buffer.from("Backyard 安装版文件传输");
   const hash = createHash("sha512").update(body).digest().subarray(0, 33).toString("base64url");
   const directory = (await requestJson("/api/v1/workspace/files?limit=1", { headers })).data;
   const manifest = {
@@ -29,12 +29,12 @@ export async function verifyFileTransferProduct(requestJson, { gatewayId, worksp
   }));
   assert.equal(accepted.state, "receiving");
   const { sender } = await post(operation + "/claim", JSON.stringify(manifest));
-  const senderHeaders = { "X-BoxTeam-Upload-Sender": sender };
+  const senderHeaders = { "X-Backyard-Upload-Sender": sender };
   assert.deepEqual((await post(operation + "/parts/0/handshake", undefined, senderHeaders)).missing, [hash]);
   await post(operation + "/parts/0/chunk", body, {
     ...senderHeaders,
     "Content-Type": "application/octet-stream",
-    "X-BoxTeam-Upload-Hash": hash,
+    "X-Backyard-Upload-Hash": hash,
   });
   await post(operation + "/complete", undefined, senderHeaders);
   let receipt;

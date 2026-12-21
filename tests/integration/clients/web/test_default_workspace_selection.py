@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -37,13 +37,13 @@ from tests.support.session_navigation.http_operations import (
 
 @pytest.fixture
 def selection_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_TEST_WEB_ASSETS"))
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_TEST_WEB_ASSETS"))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.fixture
 def hold_catalog_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BOXTEAM_E2E_CATALOG_MIRROR_PHASE", "1")
+    monkeypatch.setenv("BACKYARD_E2E_CATALOG_MIRROR_PHASE", "1")
 
 
 async def _run_workbench(case: SharedBackendCase, request: pytest.FixtureRequest, **fixture):
@@ -56,10 +56,10 @@ async def _run_workbench(case: SharedBackendCase, request: pytest.FixtureRequest
     with chromium_temporary_environment(case.context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         run = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root, capture_output=True,
             text=True, timeout=135, check=False, env={**os.environ, **temporary,
-                "BOXTEAM_BROWSER_BASE_URL": str(case.client.base_url),
-                "BOXTEAM_BROWSER_FIXTURE": json.dumps(fixture),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(receipt_path),
-                "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(root / "workbench-failure.png"),
+                "BACKYARD_BROWSER_BASE_URL": str(case.client.base_url),
+                "BACKYARD_BROWSER_FIXTURE": json.dumps(fixture),
+                "BACKYARD_BROWSER_RESULT_PATH": str(receipt_path),
+                "BACKYARD_BROWSER_SCREENSHOT_PATH": str(root / "workbench-failure.png"),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
             })
     (root / "workbench-process.json").write_text(json.dumps({
@@ -92,7 +92,7 @@ async def _wait_for_copy_target(case: SharedBackendCase, target_headers: dict[st
             response = await case.client.get("/api/v1/workspace", headers=target_headers)
             if response.status_code != 503:
                 assert response.status_code == 200, response.text
-                assert response.json()["data"]["workspace_id"] == target_headers["X-BoxTeam-Workspace-Id"]
+                assert response.json()["data"]["workspace_id"] == target_headers["X-Backyard-Workspace-Id"]
                 return
             await asyncio.sleep(0.1)
 
@@ -110,7 +110,7 @@ async def test_default_selection_is_shared_and_independent_of_runtime(
     })
     target = next(item for item in added["items"] if item["name"] == "目标工作区")
     original_id, target_id = original["workspace_id"], target["workspace_id"]
-    headers = {"X-BoxTeam-Workspace-Id": original_id}
+    headers = {"X-Backyard-Workspace-Id": original_id}
     session = await case.data("POST", "/api/v1/sessions", headers=headers, json={"title": "保留原来源会话"})
     session_id = session["session_id"]
     call = await case.plan(original_id, session_id, "改选不打断当前任务")
@@ -160,7 +160,7 @@ async def test_default_selection_is_shared_and_independent_of_runtime(
     assert next(item for item in recovered["items"] if item["system_default"])["status"] == "ready"
     after_removal = await case.data("DELETE", f"/api/gateway/workspaces/{original_id}")
     assert [item["workspace_id"] for item in after_removal["items"]] == [target_id]
-    assert next((case.roots[0] / ".boxteam/sessions").glob(f"*/*/*/{session_id}/session.json")).is_file()
+    assert next((case.roots[0] / ".bkyd/sessions").glob(f"*/*/*/{session_id}/session.json")).is_file()
 
 
 @pytest.mark.asyncio
@@ -223,7 +223,7 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
         await _change_archive(case.client, session["session_id"], "archive_session")
 
     version = "/api/v1/session-catalog/version"
-    target_headers = {"X-BoxTeam-Workspace-Id": target["workspace_id"]}
+    target_headers = {"X-Backyard-Workspace-Id": target["workspace_id"]}
     before_source = await case.data("GET", version)
     before_target = await case.data("GET", version, headers=target_headers)
     preview = f"/api/gateway/workspaces/{original['workspace_id']}/migration-preview"
@@ -271,7 +271,7 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
         else:
             assert len(plan["threads"]) == 1
             assert entry["rollout"] is None
-            thread_path, = list((case.roots[0] / ".boxteam/sessions").glob(f"*/*/*/{node['node_id']}/threads/{entry['thread_id']}"))
+            thread_path, = list((case.roots[0] / ".bkyd/sessions").glob(f"*/*/*/{node['node_id']}/threads/{entry['thread_id']}"))
             assert not (thread_path / "rollout").exists()
         rejected = await case.data("GET", capture_plan, params={"expected_node_revision": node["revision"] + 1})
         assert rejected["result"]["source_node_id"] == node["node_id"] and rejected["result"]["retryable"] is False
@@ -391,7 +391,7 @@ async def test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_par
     await case.complete_turn(source["workspace_id"], first_source["session_id"], "已经提交的历史", "重启后仍可读")
     await case.data("POST", "/api/v1/sessions", json={"title": "后发布"})
     params = {"target_workspace_id": target["workspace_id"]}
-    target_headers = {"X-BoxTeam-Workspace-Id": target["workspace_id"]}
+    target_headers = {"X-Backyard-Workspace-Id": target["workspace_id"]}
     base = f"/api/gateway/workspaces/{source['workspace_id']}"
     initial = await case.data("GET", base + "/migration-preview", params=params)
     confirmation = {key: initial[key] for key in (
@@ -406,7 +406,7 @@ async def test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_par
                                           headers={"X-Local-Token": "invalid"})
     assert rejected_read.status_code == 401, rejected_read.text
     wrong_connection = await case.client.put(
-        url, params=params, json=confirmation, headers={"X-BoxTeam-Gateway-Connection-Id": "remote"},
+        url, params=params, json=confirmation, headers={"X-Backyard-Gateway-Connection-Id": "remote"},
     )
     assert wrong_connection.status_code == 400, wrong_connection.text
     target_command_url = f"{target['backend_url']}/api/internal/workspaces/{target['workspace_id']}/session-catalog/copies/{key}"

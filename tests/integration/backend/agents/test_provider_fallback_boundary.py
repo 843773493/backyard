@@ -61,7 +61,7 @@ async def fallback_backend(
     port = httpx.URL(endpoint).port
     assert port is not None
     workspace = prepare_source_workspace(context, port)
-    config_path = workspace / ".boxteam/workspace.jsonc"
+    config_path = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
     proxy_requests: tuple[list[str], ...] = ([], [])
     with ExitStack() as proxy_servers:
@@ -113,26 +113,26 @@ async def fallback_backend(
         workspace_id = load_or_create_workspace_id(workspace)
         monkeypatch.setenv("FALLBACK_MODEL_KEY", state.api_key)
         monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
-        home = context.boxteam_home_for_node(request.node.nodeid)
-        monkeypatch.setenv("BOXTEAM_HOME", str(home))
-        monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
-        monkeypatch.delenv("BOXTEAM_GATEWAY_URL", raising=False)
-        monkeypatch.delenv("BOXTEAM_TEST_MODEL_STREAM_CONFIG", raising=False)
+        home = context.backyard_home_for_node(request.node.nodeid)
+        monkeypatch.setenv("BACKYARD_HOME", str(home))
+        monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
+        monkeypatch.delenv("BACKYARD_GATEWAY_URL", raising=False)
+        monkeypatch.delenv("BACKYARD_TEST_MODEL_STREAM_CONFIG", raising=False)
         monkeypatch.setattr(main, "_model_stream_controller", None)
-        monkeypatch.setenv("BOXTEAM_MOUNTED_WORKSPACES", json.dumps([{
+        monkeypatch.setenv("BACKYARD_MOUNTED_WORKSPACES", json.dumps([{
             "workspace_id": workspace_id, "workspace_root": str(workspace),
             "config_candidate_ref": None, "config_generation": None, "config_fencing_token": None,
         }]))
         async with _managed_gateway_skill_source(
-            workspace=workspace, workspace_id=workspace_id, boxteam_home=home,
+            workspace=workspace, workspace_id=workspace_id, backyard_home=home,
             port=unused_tcp_port, artifacts_dir=context.artifacts_dir,
             backend_url=f"http://127.0.0.1:{unused_tcp_port}",
         ) as (gateway_id, _owner):
-            monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{unused_tcp_port}")
+            monkeypatch.setenv("BACKYARD_GATEWAY_URL", f"http://127.0.0.1:{unused_tcp_port}")
             async with main.lifespan(main.app) as _main_lifespan_state, httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=main.app), base_url="http://workspace.test",
-                headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": workspace_id,
-                         "X-BoxTeam-Gateway-Id": gateway_id}, timeout=30,
+                headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": workspace_id,
+                         "X-Backyard-Gateway-Id": gateway_id}, timeout=30,
             ) as client:
                 await _main_lifespan_state["after_http_startup"]()
                 yield client, workspace, context, state, proxy_requests
@@ -180,7 +180,7 @@ async def test_product_fallback_keeps_failed_attempt_and_rejects_unclosed_tool_g
     assert failed["payload"]["error_code"] != "ToolProtocolBoundaryConflict"
     assert all(event["session_id"] == session and event["thread_id"] == thread for event in events)
     assert not any(event["type"] in {"tool.started", "tool.completed"} for event in events)
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     rollout = resolver.resolve_thread_node(session, thread) / "rollout"
     original = (rollout / "rollout.jsonl").read_bytes()
     items = [json.loads(line) for line in original.splitlines()]
@@ -198,7 +198,7 @@ async def test_product_fallback_keeps_failed_attempt_and_rejects_unclosed_tool_g
     assert state.requests[0]["body"]["max_output_tokens"] == 47
     if failure != "partial_tool":
         assert state.requests[1]["body"]["max_tokens"] == 89
-    with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         assemblies = read_retained_request_snapshots(cold._storage, session, thread)
         assert len(assemblies) == (1 if failure == "partial_tool" else 2)
         assert assemblies[0].model_call_id == primary_call

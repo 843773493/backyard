@@ -224,15 +224,15 @@ def validate_policy_manifest(
 ) -> None:
     """校验 schema 中声明的策略事实源没有脱离运行时策略表。"""
 
-    manifest = schema.get("x-boxteam-policy-manifest")
+    manifest = schema.get("x-backyard-policy-manifest")
     if manifest is None:
         return
     if not isinstance(manifest, list):
-        raise TypeError("schema 的 x-boxteam-policy-manifest 必须是数组")
+        raise TypeError("schema 的 x-backyard-policy-manifest 必须是数组")
     expected = list(registry.policy_manifest())
     if manifest != expected:
         raise ValueError(
-            "schema 的 x-boxteam-policy-manifest 与运行时策略表不一致: "
+            "schema 的 x-backyard-policy-manifest 与运行时策略表不一致: "
             f"expected={expected!r}, actual={manifest!r}"
         )
 

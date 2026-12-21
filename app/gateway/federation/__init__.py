@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.identifier import create_prefixed_id, validate_gateway_id
 from app.core.shielded_cleanup import run_sync_shielded
@@ -37,12 +37,12 @@ logger = logging.getLogger(__name__)
 FEDERATION_PROTOCOL_VERSION = 2
 #: SSH 配对的两次尝试共享同一有限期限。
 PAIRING_SSH_TIMEOUT_SECONDS = 30.0
-DEFAULT_REMOTE_PAIR_COMMAND = "boxteam gateway issue-federation-token"
+DEFAULT_REMOTE_PAIR_COMMAND = "backyard gateway issue-federation-token"
 WINDOWS_SOURCE_PAIR_COMMAND = (
     "powershell -NoProfile -Command "
-    "\"Set-Location (Join-Path $env:LOCALAPPDATA 'boxteam-windows\\source'); "
+    "\"Set-Location (Join-Path $env:LOCALAPPDATA 'backyard-windows\\source'); "
     "& (Join-Path $env:LOCALAPPDATA "
-    "'boxteam-windows\\venv\\Scripts\\python.exe') "
+    "'backyard-windows\\venv\\Scripts\\python.exe') "
     '-m app.gateway.federation_pairing {pairing_args}"'
 )
 
@@ -221,13 +221,13 @@ def obtain_pairing_credential_over_ssh(
             and result.returncode == 127
             and not result.stdout.strip()
             and re.search(
-                r"(?:^|: )(?:boxteam: (?:command )?not found|command not found: boxteam)$",
+                r"(?:^|: )(?:backyard: (?:command )?not found|command not found: backyard)$",
                 result.stderr.strip(),
                 re.MULTILINE,
             )
         ):
             # 默认发行安装可能不在非交互 PATH 中。仅在远端 shell 未启动 CLI 时尝试安装位置。
-            installed_command = remote_command.replace("boxteam ", '"$HOME/.local/bin/boxteam" ', 1)
+            installed_command = remote_command.replace("backyard ", '"$HOME/.local/bin/backyard" ', 1)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, PAIRING_SSH_TIMEOUT_SECONDS)
@@ -321,7 +321,7 @@ async def discover_remote_gateway(
     verify_identity: bool = False,
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
     headers = {
-        "X-BoxTeam-Federation-Token": credential.token,
+        "X-Backyard-Federation-Token": credential.token,
     }
     async with httpx.AsyncClient(timeout=10, trust_env=False, verify=httpx.create_ssl_context(trust_env=True)) as client:
         manifest_response, workspaces_response = await asyncio.gather(
@@ -421,13 +421,13 @@ async def send_remote_gateway_management(
     if content is not None and payload is not None:
         raise ValueError("Gateway 管理请求不能同时提供 JSON 对象与原始正文")
     headers = {
-        "X-BoxTeam-Federation-Token": credential.token,
+        "X-Backyard-Federation-Token": credential.token,
         "X-Request-ID": request_id,
     }
     if target_gateway_id is not None:
-        headers["X-BoxTeam-Target-Gateway-Id"] = target_gateway_id
+        headers["X-Backyard-Target-Gateway-Id"] = target_gateway_id
     if sender_gateway_id is not None:
-        headers["X-BoxTeam-Gateway-Id"] = sender_gateway_id
+        headers["X-Backyard-Gateway-Id"] = sender_gateway_id
     if content_type is not None:
         headers["Content-Type"] = content_type
     if last_event_id is not None:

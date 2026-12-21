@@ -5,8 +5,8 @@ import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { openWorkbench, selectThread, sessionTasks, persistentTasksPanel } from "./workbench.mjs";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, "必须指定浏览器产物目录");
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
 let context;
@@ -33,8 +33,8 @@ try {
       if (url === "/api/gateway/workspaces") {
         owner = body.data.items.find((item) => item.gateway_id === expectedOwner.gatewayId && item.workspace_id === expectedOwner.workspaceId);
         if (!owner) throw new Error("Gateway未登记测试目标");
-        headers["X-BoxTeam-Workspace-Id"] = owner.workspace_id;
-        headers["X-BoxTeam-Target-Gateway-Id"] = owner.gateway_id;
+        headers["X-Backyard-Workspace-Id"] = owner.workspace_id;
+        headers["X-Backyard-Target-Gateway-Id"] = owner.gateway_id;
       }
       results.push({ url, requestId: response.headers.get("x-request-id"), bodyRequestId: body.request_id });
     }
@@ -172,7 +172,7 @@ try {
   await page.getByRole("dialog").getByRole("button", { name: "终止任务", exact: true }).click();
   await panel.getByRole("button", { name: "终止任务", exact: true }).waitFor({ state: "visible" });
   await expect(panel.getByRole("button", { name: "终止任务", exact: true })).toBeDisabled();
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
   // 不重新执行打开面板命令，验证原版存储恢复当前工作区的持久任务入口。
   panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区任务", exact: true });

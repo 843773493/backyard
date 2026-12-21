@@ -32,7 +32,7 @@ from tests.integration.backend.sessions.test_navigation_worker_lifespan import (
 
 
 def _assert_body_unchanged(container: AppContainer, files: dict[str, bytes]) -> None:
-    root = container.workspace_root / ".boxteam"
+    root = container.workspace_root / ".bkyd"
     assert {str(p.relative_to(root)): p.read_bytes() for directory in ("sessions", "orphaned")
             for p in (root / directory).rglob("*") if p.is_file()} == files
 

@@ -25,7 +25,7 @@ async def deadline_triad(request):
     artifacts.mkdir(parents=True, exist_ok=True)
     async with open_communication_triad(context, prepare_communication_workspace,
         backend_asgi_app="tests.integration.backend.agents.resource_navigation_deadline_backend:app",
-        backend_environment={"BOXTEAM_TEST_NAVIGATION_ARTIFACTS": str(artifacts)}) as nodes:
+        backend_environment={"BACKYARD_TEST_NAVIGATION_ARTIFACTS": str(artifacts)}) as nodes:
         yield nodes, artifacts
 
 

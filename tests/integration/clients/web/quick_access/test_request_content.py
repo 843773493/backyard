@@ -31,7 +31,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
@@ -49,7 +49,7 @@ def seed_log_load(workspace: Path, session_id: str, thread_id: str) -> dict[str,
     windows: Sequence[str] = ("agent", "compaction", "session_naming", "memory_extraction", "generic_derived")
     samples = []
     with fixture_catalog_scope(), workspace_context(read_workspace_id(workspace), workspace):
-        logs = LLMRequestLogReader(workspace / ".boxteam" / "sessions", limits=lambda _: (128, 64 * 1024**2))
+        logs = LLMRequestLogReader(workspace / ".bkyd" / "sessions", limits=lambda _: (128, 64 * 1024**2))
         size = 0
         for index in range(520):
             text = "最后一条性能样本" if index == 519 else "诊断容量样本"
@@ -67,9 +67,9 @@ def seed_log_load(workspace: Path, session_id: str, thread_id: str) -> dict[str,
 
 async def test_request_content_search_opens_only_the_exact_record(
     request: pytest.FixtureRequest, chat_backend: tuple[str, Path, ModelStreamReplay],
-    chat_backend_boxteam_home: Path,
+    chat_backend_backyard_home: Path,
 ) -> None:
-    web_workbench_assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    web_workbench_assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "请求日志验收需要 Chromium"
     backend_url, workspace, replay = chat_backend
@@ -77,8 +77,8 @@ async def test_request_content_search_opens_only_the_exact_record(
     port_block = integration_ports_for_file(Path(request.node.path))
     gateway = await asyncio.to_thread(start_gateway_process,
         workspace_root=workspace, default_backend_url=backend_url, port=port_block.port(20),
-        boxteam_home=chat_backend_boxteam_home,
-        artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
+        backyard_home=chat_backend_backyard_home,
+        artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)})
     model = "browser-chat-tool-loop-stub"
     interaction = cast(list[object], build_cassette(asset_id="request-content", model=model,
         url=f"http://127.0.0.1:{port_block.port(10)}/v1/chat/completions",
@@ -91,11 +91,11 @@ async def test_request_content_search_opens_only_the_exact_record(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment,
-                     "BOXTEAM_REQUEST_SEARCH_INTERACTION": json.dumps(interaction),
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                     "BOXTEAM_BROWSER_PYTHON": sys.executable, "BOXTEAM_BROWSER_WORKSPACE": str(workspace),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "request-content-failure.png"),
+                     "BACKYARD_REQUEST_SEARCH_INTERACTION": json.dumps(interaction),
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_PYTHON": sys.executable, "BACKYARD_BROWSER_WORKSPACE": str(workspace),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "request-content-failure.png"),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=150, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)
@@ -146,8 +146,8 @@ async def test_request_content_search_opens_only_the_exact_record(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-load") as temporary:
             completed = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root, capture_output=True, text=True, timeout=150, check=False,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir), "BOXTEAM_BROWSER_CDP_PORT": str(port_block.port(21)),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir), "BACKYARD_BROWSER_CDP_PORT": str(port_block.port(21)),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             )
         (context.artifacts_dir / "request-log-load.stdout").write_text(completed.stdout)

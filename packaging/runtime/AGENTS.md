@@ -153,7 +153,7 @@ out/tests/packaging/runtime/windows-python-dependencies/
 # 规范
 
 - JavaScript 始终使用 ESM。
-- Python、Chromium 和 Node 依赖必须从显式版本清单构建；BoxTeam 发布版本必须从根 `package.json` 读取。
+- Python、Chromium 和 Node 依赖必须从显式版本清单构建；Backyard 发布版本必须从根 `package.json` 读取。
 - staging 不得引用构建机仓库绝对路径。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 

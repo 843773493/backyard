@@ -82,7 +82,7 @@ async def test_tool_test_resolves_omitted_agent_but_preserves_explicit_id(
     service = ToolTestService(
         config_service=config_service,  # type: ignore[arg-type]
         registry=ToolTestRegistry(),
-        store=ToolTestStore(root=tmp_path / ".boxteam" / "tool_tests"),
+        store=ToolTestStore(root=tmp_path / ".bkyd" / "tool_tests"),
         workspace_root=tmp_path,
         asset_root=tmp_path / "assets",
     )
@@ -173,7 +173,7 @@ async def test_tool_test_uses_public_schema_and_injects_runtime_only_at_executio
 ) -> None:
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir()
-    store = ToolTestStore(root=workspace_root / ".boxteam" / "tool_tests")
+    store = ToolTestStore(root=workspace_root / ".bkyd" / "tool_tests")
     model = RuntimeInjectedArgumentModel()
     case = RuntimeInjectedArgumentCase()
     prepared = case.prepare(
@@ -234,7 +234,7 @@ async def test_cold_model_construction_does_not_block_workspace_event_loop(
     service = ToolTestService(
         config_service=SingleProviderRuntimeConfig(),  # type: ignore[arg-type]
         registry=ToolTestRegistry(cases=[case]),
-        store=ToolTestStore(root=tmp_path / ".boxteam" / "tool_tests"),
+        store=ToolTestStore(root=tmp_path / ".bkyd" / "tool_tests"),
         workspace_root=tmp_path,
         asset_root=tmp_path / "assets",
         model_builder=build_model,
@@ -284,7 +284,7 @@ async def test_shutdown_keeps_provider_lock_until_model_construction_finishes(
     service = ToolTestService(
         config_service=SingleProviderRuntimeConfig(),  # type: ignore[arg-type]
         registry=ToolTestRegistry(cases=[case]),
-        store=ToolTestStore(root=tmp_path / ".boxteam" / "tool_tests"),
+        store=ToolTestStore(root=tmp_path / ".bkyd" / "tool_tests"),
         workspace_root=tmp_path,
         asset_root=tmp_path / "assets",
         model_builder=build_model,
@@ -366,7 +366,7 @@ async def test_tool_tests_run_models_concurrently_and_each_model_serially(
         model_builds[provider_id] += 1
         return _ConcurrentApplyPatchModel(provider_id, concurrency)
 
-    store = ToolTestStore(root=workspace_root / ".boxteam" / "tool_tests")
+    store = ToolTestStore(root=workspace_root / ".bkyd" / "tool_tests")
     read_run_calls = 0
     read_run = store.read_run
 
@@ -443,7 +443,7 @@ async def test_active_run_cache_serves_copies_and_recovers_after_write_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace_root, asset_root = apply_patch_test_roots
-    store = ToolTestStore(root=workspace_root / ".boxteam" / "tool_tests")
+    store = ToolTestStore(root=workspace_root / ".bkyd" / "tool_tests")
     store.reset_tool("apply_patch")
     now = datetime.now(UTC)
     run = ToolTestRunDTO(
@@ -532,7 +532,7 @@ async def test_failed_model_construction_is_retried_on_next_attempt(
             raise RuntimeError("模型客户端暂时不可用")
         return _ConcurrentApplyPatchModel(str(provider["model_id"]), concurrency)
 
-    store = ToolTestStore(root=workspace_root / ".boxteam" / "tool_tests")
+    store = ToolTestStore(root=workspace_root / ".bkyd" / "tool_tests")
     service = ToolTestService(
         config_service=_TwoModelConfigService(),  # type: ignore[arg-type]
         registry=ToolTestRegistry(cases=[create_apply_patch_cases()[0]]),

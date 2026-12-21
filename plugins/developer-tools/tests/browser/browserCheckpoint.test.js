@@ -66,7 +66,7 @@ describe("浏览器检查点恢复地址", () => {
   });
 
   test("被拒的内部预览重定向不能作为冷恢复的导航目标", () => {
-    const preview = "https://old.boxteam-preview.invalid/workspace-document/other-document.html";
+    const preview = "https://old.backyard-preview.invalid/workspace-document/other-document.html";
     expect(checkpointRestoreUrl({
       url: "chrome-error://chromewebdata/", requested_url: preview, navigation_error: { message: "拒绝" },
     })).toBe("about:blank");
@@ -76,7 +76,7 @@ describe("浏览器检查点恢复地址", () => {
   });
 
   test("保存被拒的内部导航时只记录原网页，不记录临时地址", async () => {
-    const preview = "https://old.boxteam-preview.invalid/workspace-document/other-document.html";
+    const preview = "https://old.backyard-preview.invalid/workspace-document/other-document.html";
     const original = "https://example.test/";
     const browser = new BrowserSession({ manager: {}, record: {
       browser_id: "browser_preview_checkpoint", status: "running", reconciliation_status: "verified",
@@ -91,7 +91,7 @@ describe("浏览器检查点恢复地址", () => {
     browser.record.navigation_error = { requested_url: preview };
     const checkpoint = await captureBrowserCheckpoint(browser);
     expect(checkpointRestoreUrl(checkpoint.pages[0])).toBe(original);
-    expect(JSON.stringify(checkpoint)).not.toContain("boxteam-preview.invalid");
+    expect(JSON.stringify(checkpoint)).not.toContain("backyard-preview.invalid");
     expect(browser.toRecord().navigation_error).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 {
-  // 复制到 ~/.boxteams-dev/config/cross-platform-development-targets.jsonc 后按需修改。
+  // 复制到 ~/.backyard-dev/config/cross-platform-development-targets.jsonc 后按需修改。
   "version": 1,
   "targets": [
     {
@@ -10,20 +10,20 @@
       "ssh": {
         "host": "127.0.0.1",
         "port": 22222,
-        "user": "boxteam",
-        "identityFile": "${PROJECT_ROOT}/asset/gateway_ssh/boxteam_gateway_e2e_ed25519",
+        "user": "backyard",
+        "identityFile": "${PROJECT_ROOT}/asset/gateway_ssh/backyard_gateway_e2e_ed25519",
         "knownHostsFile": "${PROJECT_ROOT}/out/cross-platform-dev-targets/docker-debian/ssh/known_hosts"
       },
       "paths": {
-        "home": "/home/boxteam",
-        "repository": "/opt/boxteam-dev/repository",
-        "artifacts": "/opt/boxteam-dev/artifacts"
+        "home": "/home/backyard",
+        "repository": "/opt/backyard-dev/repository",
+        "artifacts": "/opt/backyard-dev/artifacts"
       },
       "docker": {
         "persistentRoot": "${PROJECT_ROOT}/out/cross-platform-dev-targets/docker-debian",
-        "composeProject": "boxteam-development-target-docker-debian",
-        "serviceName": "boxteam-development-target",
-        "image": "boxteam-development-target:debian13-v1",
+        "composeProject": "backyard-development-target-docker-debian",
+        "serviceName": "backyard-development-target",
+        "image": "backyard-development-target:debian13-v1",
         "playwrightCacheSource": "${HOME}/.cache/ms-playwright"
       }
     },
@@ -34,14 +34,14 @@
       "ssh": {
         "host": "windows-vm.example.internal",
         "port": 22,
-        "user": "boxteam",
-        "identityFile": "${HOME}/.ssh/boxteam_windows_ed25519",
+        "user": "backyard",
+        "identityFile": "${HOME}/.ssh/backyard_windows_ed25519",
         "knownHostsFile": "${HOME}/.ssh/known_hosts"
       },
       "paths": {
-        "home": "C:\\Users\\boxteam",
-        "repository": "C:\\BoxTeam\\repository",
-        "artifacts": "C:\\BoxTeam\\artifacts"
+        "home": "C:\\Users\\backyard",
+        "repository": "C:\\Backyard\\repository",
+        "artifacts": "C:\\Backyard\\artifacts"
       }
     }
   ]

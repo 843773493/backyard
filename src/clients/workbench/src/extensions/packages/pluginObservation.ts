@@ -1,6 +1,6 @@
 import { consumeRealtimeSubscription } from '../../../../web/src/api/stream/realtime.js';
 import { defineRealtimeEvent } from '../../../../../shared/realtime.js';
-import type { PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 
 interface Source {
   target: PluginTarget;
@@ -39,9 +39,9 @@ export function observePluginService(source: Source, listener: Listener): () => 
     const state: Observation = { snapshot: { state: 'waiting' }, listeners: new Set(), stop: new AbortController() };
     observations.set(key, state);
     observation = state;
-    const headers: Record<string, string> = { 'X-BoxTeam-Target-Gateway-Id': source.target.gateway_id };
-    if (source.target.gateway_connection_id) headers['X-BoxTeam-Gateway-Connection-Id'] = source.target.gateway_connection_id;
-    if (source.workspaceId) headers['X-BoxTeam-Workspace-Id'] = source.workspaceId;
+    const headers: Record<string, string> = { 'X-Backyard-Target-Gateway-Id': source.target.gateway_id };
+    if (source.target.gateway_connection_id) headers['X-Backyard-Gateway-Connection-Id'] = source.target.gateway_connection_id;
+    if (source.workspaceId) headers['X-Backyard-Workspace-Id'] = source.workspaceId;
     const publish = (snapshot: Snapshot) => {
       if (state.stop.signal.aborted) return;
       state.snapshot = snapshot;

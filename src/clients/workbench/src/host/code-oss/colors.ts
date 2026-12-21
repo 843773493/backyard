@@ -11,8 +11,8 @@ import { errorBackground, errorForeground, formPlaceholderForeground, panelTextC
 const panelTextColors = [
   ['foreground', 'text-body'],
   ['descriptionForeground', 'text-muted'],
-  ['boxteam.surface.foreground', 'text-primary'],
-  ['boxteam.linkForeground', 'link-foreground'],
+  ['backyard.surface.foreground', 'text-primary'],
+  ['backyard.linkForeground', 'link-foreground'],
   ['errorForeground', 'status-danger'],
   ['editorWarning.foreground', 'status-warning'],
   ['editorInfo.foreground', 'status-info'],
@@ -23,29 +23,29 @@ const panelTextColors = [
 ] as const;
 
 registerThemingParticipant((theme, collector) => {
-  collector.addRule(`.monaco-workbench { --bt-color-scheme: ${isDark(theme.type) ? 'dark' : 'light'}; }`);
+  collector.addRule(`.monaco-workbench { --bkyd-color-scheme: ${isDark(theme.type) ? 'dark' : 'light'}; }`);
   const errorFill = theme.getColor(errorBackground, false);
   const errorText = theme.getColor(errorForeground, false);
   if (!isHighContrast(theme.type) && errorFill?.isOpaque() && errorText?.isOpaque() && errorFill.getContrastRatio(errorText) >= 4.5) {
-    collector.addRule(`.monaco-workbench { --bt-error-palette-background: ${errorFill}; --bt-error-palette-foreground: ${errorText}; }`);
+    collector.addRule(`.monaco-workbench { --bkyd-error-palette-background: ${errorFill}; --bkyd-error-palette-foreground: ${errorText}; }`);
   }
   const contrast = translucentPanelContrast(theme);
   if (!contrast) return;
   const { background, lightText, text, tint, readable } = contrast;
-  const panel = '.monaco-workbench.boxteam-theme-background .part.panel';
+  const panel = '.monaco-workbench.backyard-theme-background .part.panel';
   if (tint) collector.addRule(`${panel} { background-image: linear-gradient(${tint}, ${tint}); }`);
 
   const declarations = panelTextColors.flatMap(([id, role]) => {
     const source = theme.getColor(id);
     if (!source) return [];
     const color = readable(source);
-    return [`${asCssVariableName(id)}: ${color}`, ...(role ? [`--bt-${role}: ${color}`] : [])];
+    return [`${asCssVariableName(id)}: ${color}`, ...(role ? [`--bkyd-${role}: ${color}`] : [])];
   });
   // 状态图标按图形对比度校正，避免采用正文的黑白回退。
   const green = theme.getColor(chartsGreen);
-  if (green) declarations.push(`--bt-chart-success: ${background.ensureConstrast(green.makeOpaque(background), 3.1)}`);
+  if (green) declarations.push(`--bkyd-chart-success: ${background.ensureConstrast(green.makeOpaque(background), 3.1)}`);
   // 原生列表和产品视图共享同一个链接色；局部变量不会改动面板外的菜单和编辑器。
-  declarations.push('--vscode-textLink-foreground: var(--bt-link-foreground)', 'color: var(--vscode-foreground)');
+  declarations.push('--vscode-textLink-foreground: var(--bkyd-link-foreground)', 'color: var(--vscode-foreground)');
   for (const state of ['activeSelection', 'inactiveSelection', 'focus'] as const) {
     const id = `list.${state}Background`;
     const fill = theme.getColor(id);
@@ -59,7 +59,7 @@ registerThemingParticipant((theme, collector) => {
     declarations.push(`${asCssVariableName(id)}: ${ratio < panelTextContrast ? adjusted.transparent(fill.rgba.a) : fill}`,
       `${asCssVariableName(`list.${state}Foreground`)}: ${foreground}`);
     if (state !== 'focus') {
-      const prefix = state === 'activeSelection' ? '--bt-active-selection' : '--bt-inactive-selection';
+      const prefix = state === 'activeSelection' ? '--bkyd-active-selection' : '--bkyd-inactive-selection';
       declarations.push(`${prefix}-background: var(${asCssVariableName(id)})`,
         `${prefix}-foreground: var(${asCssVariableName(`list.${state}Foreground`)})`);
     }
@@ -96,9 +96,9 @@ export function resolveColorOverlay(base: IColorTheme, colors: IColorMap): IColo
     ['editorHoverWidget.background', 'editorWidget.background'],
     ['editorHoverWidget.foreground', 'editorWidget.foreground'],
     ['quickInputTitle.background', 'quickInput.background'],
-    ['textLink.foreground', 'boxteam.linkForeground'],
+    ['textLink.foreground', 'backyard.linkForeground'],
     ['textLink.activeForeground', 'textLink.foreground'],
-    ['textPreformat.background', 'boxteam.codeBackground'],
+    ['textPreformat.background', 'backyard.codeBackground'],
     ['textPreformat.foreground', 'editorWidget.foreground'],
     ['checkbox.background', 'dropdown.background'],
     ['settings.dropdownBackground', 'dropdown.background'],

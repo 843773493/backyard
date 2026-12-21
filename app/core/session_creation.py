@@ -24,7 +24,7 @@
   残留互不扫描、互不吸收；幂等 key 只用于 journal 查询与进程内 key lock。
 - **CAS 失败定点回收**：publish CAS 失败后保留 preparing record 与物理目录；
   fork 调用方先释放真实 retention，再调用 ``abort_prepared`` 将唯一 stage/target
-  隔离到 ``.boxteam/orphaned/session-creation/<session_id>/``。普通创建也显式
+  隔离到 ``.bkyd/orphaned/session-creation/<session_id>/``。普通创建也显式
   调用同一 abort 入口，不静默改绑或遗失审计现场。
 - **并发边界**：进程内同 key 并发由 per-key ``asyncio.Lock`` 串行收敛
   到同一结果；gate 为进程内原语，跨进程互斥归 8.1-C（构造时可注入共享
@@ -102,7 +102,7 @@ _SESSION_MANIFEST_NAME = "session.json"
 _STAGING_DIR_NAME = ".staging"
 
 # CAS 失败定点回收隔离区：sessions_root.parent("orphaned") / "session-creation"
-# / <session_id>（sessions_root.parent 即 workspace .boxteam/ 根）。
+# / <session_id>（sessions_root.parent 即 workspace .bkyd/ 根）。
 _ORPHANED_DIR_NAME = "orphaned"
 _ORPHANED_CREATION_DIR_NAME = "session-creation"
 _SESSION_ID_PATH_PLACEHOLDER = "ses_00000000000070008000000000000000"

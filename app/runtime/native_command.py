@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_process_runtime import bounded_command_args
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_process_runtime import bounded_command_args
 
 from app.core.env import get_project_root
 
@@ -37,7 +37,7 @@ async def run_native_command(
 ) -> NativeCommandResult:
     wait_seconds = timeout_seconds + _GUARD_DRAIN_SECONDS
     registration = observe_wait(wait_seconds) if observe_wait is not None else nullcontext()
-    directory = TemporaryDirectory(prefix="boxteam-command-") if cancel_file is None or capture_timeout else nullcontext()
+    directory = TemporaryDirectory(prefix="backyard-command-") if cancel_file is None or capture_timeout else nullcontext()
     with directory as temporary, registration:
         stop_path = Path(temporary) / "stop" if cancel_file is None else cancel_file
         timeout_marker = Path(temporary) / "timed-out" if capture_timeout else None

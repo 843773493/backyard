@@ -42,7 +42,7 @@ export function auxiliaryWindowSettings(source: SourceSettings, check: () => voi
     return <AuxiliaryWindowSettings key={source.resource.toString()} source={source} windows={windows} inherited={!local && Boolean(inherited)}
       check={check} notifications={notifications} actions={actions} />;
   } catch (error) {
-    return <div className="settings-auxiliary-window-content"><p className="bt-error-notice" role="alert">{errorSummary(error)}</p></div>;
+    return <div className="settings-auxiliary-window-content"><p className="bkyd-error-notice" role="alert">{errorSummary(error)}</p></div>;
   }
 }
 

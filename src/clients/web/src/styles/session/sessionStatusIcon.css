@@ -18,7 +18,7 @@
   flex: 0 0 20px;
   width: 20px;
   height: 20px;
-  color: var(--bt-icon-foreground);
+  color: var(--bkyd-icon-foreground);
 }
 
 :is(.session-status-icon.session-status-unread, .monaco-icon-label.session-status-unread .monaco-icon-name-container)::before,
@@ -29,7 +29,7 @@
   translate: -50% -50%;
   z-index: 1;
   pointer-events: none;
-  color: var(--bt-progress-background, var(--vscode-progressBar-background));
+  color: var(--bkyd-progress-background, var(--vscode-progressBar-background));
 }
 
 :is(.session-status-icon.session-status-unread, .monaco-icon-label.session-status-unread .monaco-icon-name-container)::before {

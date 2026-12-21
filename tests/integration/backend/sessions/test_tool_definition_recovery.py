@@ -108,7 +108,7 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
             "WHERE binding.facet='definition'",
         ).fetchone()
         assert definition_counts[0] > definition_counts[1] == definition_counts[2] > 0
-    with RolloutCheckpointSaver(case.runner.workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(case.runner.workspace / ".bkyd/sessions") as cold:
         assert cold.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id).to_dict() == snapshot.to_dict()
         now = datetime.now(UTC)
         cold.retire_settled_request_replays(session, thread, now=now)

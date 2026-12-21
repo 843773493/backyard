@@ -119,7 +119,7 @@ def test_grammar_and_scope_reject_before_catalog_access() -> None:
     resolver = ResourceUriResolver(_catalog(bindings))
     with pytest.raises(ResourceUriGrammarError):
         resolver.resolve(
-            "boxteam://workspace/ws-1/resources/skills/../evil/SKILL.md",
+            "backyard://workspace/ws-1/resources/skills/../evil/SKILL.md",
             operation=OPERATION_ACTIVATE,
             context=_workspace_context(),
         )
@@ -220,14 +220,14 @@ def test_config_and_session_kinds_reach_catalog_lookup() -> None:
     resolver = ResourceUriResolver(_catalog({}))
     with pytest.raises(ResourceUriResolveError) as excinfo:
         resolver.resolve(
-            "boxteam://workspace/ws-1/resources/session/sess-1",
+            "backyard://workspace/ws-1/resources/session/sess-1",
             operation=OPERATION_READ_CONTENT,
             context=_workspace_context(),
         )
     assert excinfo.value.reason_code == "unknown_resource"
     with pytest.raises(ResourceUriResolveError) as excinfo:
         resolver.resolve(
-            "boxteam://inline/source-development-0_0_2/resources/config/workspace_inline",
+            "backyard://inline/source-development-0_0_2/resources/config/workspace_inline",
             operation=OPERATION_READ_CONTENT,
             context=ResolutionContext(
                 workspace_id="ws-1", distribution_id="source-development-0_0_2"
@@ -240,7 +240,7 @@ def test_config_and_session_still_fail_scope_binding() -> None:
     resolver = ResourceUriResolver(_catalog({}))
     with pytest.raises(ResourceUriResolveError) as excinfo:
         resolver.resolve(
-            "boxteam://workspace/ws-OTHER/resources/session/sess-1",
+            "backyard://workspace/ws-OTHER/resources/session/sess-1",
             operation=OPERATION_READ_CONTENT,
             context=_workspace_context(),
         )
@@ -296,16 +296,16 @@ def test_user_scope_resolves_through_catalog() -> None:
 @pytest.mark.parametrize(
     ("uri", "shape", "operations", "child_path"),
     [
-        ("boxteam://workspace/ws-1/resources/files/root", "directory", ("describe", "list", "search"), "file_segments"),
-        ("boxteam://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000", "directory", ("describe", "list", "search"), "file_segments"),
-        ("boxteam://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000/derived", "directory", ("describe", "list", "search"), "file_segments"),
-        ("boxteam://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000/original/content", "file", ("describe", "read", "search"), None),
-        ("boxteam://inline/dist-1/resources/skills/review", "directory", ("describe", "list", "search"), "file_segments"),
-        ("boxteam://workspace/ws-1/resources/skills/review/references", "directory", ("describe", "list", "search"), "file_segments"),
-        ("boxteam://workspace/ws-1/resources/skills/review/SKILL.md", "file", ("describe", "read", "search"), None),
-        ("boxteam://workspace/ws-1/resources/agent-spec/root/AGENTS.md", "file", ("describe", "read"), None),
-        ("boxteam://inline/dist-1/resources/config/workspace_inline", "file", ("describe", "read"), None),
-        ("boxteam://workspace/ws-1/resources/session/sess-1", "domain_object", ("describe",), None),
+        ("backyard://workspace/ws-1/resources/files/root", "directory", ("describe", "list", "search"), "file_segments"),
+        ("backyard://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000", "directory", ("describe", "list", "search"), "file_segments"),
+        ("backyard://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000/derived", "directory", ("describe", "list", "search"), "file_segments"),
+        ("backyard://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000/original/content", "file", ("describe", "read", "search"), None),
+        ("backyard://inline/dist-1/resources/skills/review", "directory", ("describe", "list", "search"), "file_segments"),
+        ("backyard://workspace/ws-1/resources/skills/review/references", "directory", ("describe", "list", "search"), "file_segments"),
+        ("backyard://workspace/ws-1/resources/skills/review/SKILL.md", "file", ("describe", "read", "search"), None),
+        ("backyard://workspace/ws-1/resources/agent-spec/root/AGENTS.md", "file", ("describe", "read"), None),
+        ("backyard://inline/dist-1/resources/config/workspace_inline", "file", ("describe", "read"), None),
+        ("backyard://workspace/ws-1/resources/session/sess-1", "domain_object", ("describe",), None),
     ],
 )
 def test_fixed_navigation_templates_publish_shape_and_capabilities(uri, shape, operations, child_path) -> None:
@@ -319,12 +319,12 @@ def test_fixed_navigation_templates_publish_shape_and_capabilities(uri, shape, o
 @pytest.mark.parametrize(
     ("uri", "shape"),
     [
-        ("boxteam://workspace/ws-1/resources/files/root", "file"),
-        ("boxteam://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000", "file"),
-        ("boxteam://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000/derived", "domain_object"),
-        ("boxteam://workspace/ws-1/resources/skills/review", "file"),
-        ("boxteam://inline/dist-1/resources/config/workspace_inline/guess", "file"),
-        ("boxteam://workspace/ws-1/resources/session/sess-1/checkpoints", "directory"),
+        ("backyard://workspace/ws-1/resources/files/root", "file"),
+        ("backyard://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000", "file"),
+        ("backyard://workspace/ws-1/resources/attachments/att_00000000000000000000000000000000/derived", "domain_object"),
+        ("backyard://workspace/ws-1/resources/skills/review", "file"),
+        ("backyard://inline/dist-1/resources/config/workspace_inline/guess", "file"),
+        ("backyard://workspace/ws-1/resources/session/sess-1/checkpoints", "directory"),
     ],
 )
 def test_navigation_cannot_turn_files_or_domain_objects_into_directories(uri, shape) -> None:

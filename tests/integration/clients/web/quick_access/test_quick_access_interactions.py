@@ -31,7 +31,7 @@ async def test_default_quick_access_interactions(
     if not chromium:
         pytest.fail("Quick Access 交互验收需要 Chromium")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    prepared_assets = os.getenv("BOXTEAM_QUICK_ACCESS_WEB_ASSETS")
+    prepared_assets = os.getenv("BACKYARD_QUICK_ACCESS_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared_assets)
     with (assets / "out/main.js").open("rb") as main:
         main_sha256 = hashlib.file_digest(main, "sha256").hexdigest()
@@ -45,7 +45,7 @@ async def test_default_quick_access_interactions(
     install_test_workspace_config(
         workspace_root=workspace,
         config_path=Path(integration_workspace_config_path),
-        schema_path=root / ".boxteam/workspace_schema.jsonc",
+        schema_path=root / ".bkyd/workspace_schema.jsonc",
     )
     for index in range(24):
         (workspace / f"qa-interaction-target-{index:02}.txt").write_text(
@@ -57,9 +57,9 @@ async def test_default_quick_access_interactions(
     (workspace / "qa-interaction-origin.txt").write_text("origin first\norigin second\norigin third\n", encoding="utf-8")
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=search_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(assets)},
     )
     result_path = context.artifacts_dir / "quick-access-interactions.json"
     screenshot_path = context.artifacts_dir / "quick-access-interactions-failure.png"
@@ -69,9 +69,9 @@ async def test_default_quick_access_interactions(
             completed = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary,
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=420, check=False,
             )

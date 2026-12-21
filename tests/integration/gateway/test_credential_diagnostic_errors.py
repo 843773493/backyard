@@ -27,9 +27,9 @@ def create_credential_diagnostic_failure_app() -> FastAPI:
     """只注入可开关的日志 I/O 故障，路由、认证和业务 owner 使用原应用。"""
     from app.gateway.main import app
 
-    control = Path(os.environ["BOXTEAM_TEST_CREDENTIAL_SINK_CONTROL"])
-    destination = Path(os.environ["BOXTEAM_TEST_CREDENTIAL_SINK_DESTINATION"])
-    audit = Path(os.environ["BOXTEAM_TEST_CREDENTIAL_SINK_AUDIT"])
+    control = Path(os.environ["BACKYARD_TEST_CREDENTIAL_SINK_CONTROL"])
+    destination = Path(os.environ["BACKYARD_TEST_CREDENTIAL_SINK_DESTINATION"])
+    audit = Path(os.environ["BACKYARD_TEST_CREDENTIAL_SINK_AUDIT"])
 
     install_failing_diagnostic_sink(
         logger_names=("app.gateway.credentials",), control=control, destination=destination, audit=audit,
@@ -57,19 +57,19 @@ async def test_federation_credential_and_log_failures_keep_http_classification_a
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(0),
             artifacts_dir=context.artifacts_dir, asgi_app=f"{__name__}:create_credential_diagnostic_failure_app",
-            extra_env={"BOXTEAM_TEST_CREDENTIAL_SINK_CONTROL": str(control),
-                       "BOXTEAM_TEST_CREDENTIAL_SINK_DESTINATION": str(blocked / "service.log"),
-                       "BOXTEAM_TEST_CREDENTIAL_SINK_AUDIT": str(audit)},
+            extra_env={"BACKYARD_TEST_CREDENTIAL_SINK_CONTROL": str(control),
+                       "BACKYARD_TEST_CREDENTIAL_SINK_DESTINATION": str(blocked / "service.log"),
+                       "BACKYARD_TEST_CREDENTIAL_SINK_AUDIT": str(audit)},
         )
         processes.callback(close_gateway_process, gateway)
-        path = context.boxteam_home / "state/gateway/credentials/federation.json"
+        path = context.backyard_home / "state/gateway/credentials/federation.json"
         # 使用原签发入口生成授权；磁盘改动仅制造外部损坏，不代产品执行认证。
         store = FederationCredentialStore(storage_path=path)
         credential = store.issue(connection_id="rgw_diagnostic", peer_gateway_id="gateway_peer")
         original = path.read_bytes()
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{gateway.port}",
-            headers={"X-BoxTeam-Federation-Token": credential.token}, timeout=20,
+            headers={"X-Backyard-Federation-Token": credential.token}, timeout=20,
         ) as client:
             endpoint = "/api/gateway/federation/workspaces"
             healthy = await client.get(endpoint)
@@ -138,12 +138,12 @@ async def test_local_token_corruption_and_log_failures_keep_http_errors_and_orig
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(0),
             artifacts_dir=context.artifacts_dir, asgi_app=f"{__name__}:create_credential_diagnostic_failure_app",
-            extra_env={"BOXTEAM_TEST_CREDENTIAL_SINK_CONTROL": str(control),
-                       "BOXTEAM_TEST_CREDENTIAL_SINK_DESTINATION": str(blocker / "service.log"),
-                       "BOXTEAM_TEST_CREDENTIAL_SINK_AUDIT": str(audit)},
+            extra_env={"BACKYARD_TEST_CREDENTIAL_SINK_CONTROL": str(control),
+                       "BACKYARD_TEST_CREDENTIAL_SINK_DESTINATION": str(blocker / "service.log"),
+                       "BACKYARD_TEST_CREDENTIAL_SINK_AUDIT": str(audit)},
         )
         processes.callback(close_gateway_process, gateway)
-        path = context.boxteam_home / "state/gateway/credentials/local-token"
+        path = context.backyard_home / "state/gateway/credentials/local-token"
         # 移除启动装具的固定 token，关键凭据由正式产品入口创建。
         path.unlink()
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", timeout=20) as client:

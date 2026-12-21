@@ -39,7 +39,7 @@ def bootstrap_checkout(request: pytest.FixtureRequest) -> tuple[Path, Path]:
 def test_old_sdk_new_wire_generation_install_and_application_gate(bootstrap_checkout) -> None:
     root, artifacts = bootstrap_checkout
     records = []
-    environment = {**os.environ, "BOXTEAM_PROJECT_ROOT": str(root)}
+    environment = {**os.environ, "BACKYARD_PROJECT_ROOT": str(root)}
     environment.pop("PYTHONPATH", None)
     environment.pop("UV_PROJECT_ENVIRONMENT", None)
     environment.pop("VIRTUAL_ENV", None)
@@ -56,10 +56,10 @@ def test_old_sdk_new_wire_generation_install_and_application_gate(bootstrap_chec
 
     run("install-old", ["uv", "sync", "--frozen", "--offline", "--no-dev", "--no-editable", "--python", sys.executable])
     python = str(root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
-    proto = root / "proto/boxteam/common/v1/service_lifecycle.proto"
+    proto = root / "proto/backyard/common/v1/service_lifecycle.proto"
     proto.write_text(proto.read_text() + "\nmessage SdkBootstrapProbe {\n  string value = 1;\n}\n")
     consumer = root / "app/protocol/sdk_upgrade_probe.py"
-    consumer.write_text("from boxteam.common.v1.service_lifecycle_pb2 import SdkBootstrapProbe\n"
+    consumer.write_text("from backyard.common.v1.service_lifecycle_pb2 import SdkBootstrapProbe\n"
         "assert SdkBootstrapProbe.FromString(SdkBootstrapProbe(value='current-wire').SerializeToString()).value == 'current-wire'\n")
     exporter = root / "scripts/export_openapi_snapshot.py"
     exporter.write_text(exporter.read_text().replace("import argparse", "import app.protocol.sdk_upgrade_probe\nimport argparse"))
@@ -70,12 +70,12 @@ def test_old_sdk_new_wire_generation_install_and_application_gate(bootstrap_chec
     run("old-remains-old", [python, "-c", "import app.protocol.sdk_upgrade_probe"], expected=1)
     run("prepare-current", ["bun", "scripts/plugins/prepare-product-sdk.mjs", "python"])
     run("install-current", ["uv", "sync", "--offline", "--no-dev", "--no-editable",
-        "--reinstall-package", "boxteam-plugin-sdk"])
+        "--reinstall-package", "backyard-plugin-sdk"])
     loaded = run("new-wire-loaded", [python, "-c", ("import app.protocol.sdk_upgrade_probe; "
-        "import boxteam.common.v1.service_lifecycle_pb2 as wire; print(wire.__file__)")])
+        "import backyard.common.v1.service_lifecycle_pb2 as wire; print(wire.__file__)")])
     assert Path(loaded.stdout.strip()).is_relative_to(root / ".venv")
     run("application-gate", ["bun", "scripts/check_protocol_application.mjs"])
-    generated = root / "sdk/python/src/boxteam/common/v1/service_lifecycle_pb2.py"
+    generated = root / "sdk/python/src/backyard/common/v1/service_lifecycle_pb2.py"
     generated.write_text(generated.read_text() + "\n# 过期产物探针\n")
     watched = [generated, root / "uv.lock", root / "pyproject.toml", Path(loaded.stdout.strip())]
     before = {str(file): hashlib.sha256(file.read_bytes()).hexdigest() for file in watched}

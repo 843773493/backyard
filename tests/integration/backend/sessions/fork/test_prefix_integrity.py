@@ -566,7 +566,7 @@ async def test_running_tool_forks_continue_before_source_settles(
         copies.append((mode, copy["session"]["session_id"], copy["thread_id"]))
 
     source_node = case.container.session_service.path_resolver.resolve_session_node(session)
-    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:fork-test"
+    case.client.headers["X-Backyard-Navigation-Actor"] = "user:fork-test"
     deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=session,
                                                  wait_for_settlement=True)
     assert deletion["state"] == "committed" and deletion["settlement"] == "settled", deletion
@@ -634,7 +634,7 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
                for mode in ("full_rollout_copy", "last_completed_turn_fork")]
 
     source_node = case.container.session_service.path_resolver.resolve_session_node(session)
-    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:fork-test"
+    case.client.headers["X-Backyard-Navigation-Actor"] = "user:fork-test"
     deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=session,
                                                  wait_for_settlement=True)
     assert deletion["state"] == "committed" and deletion["settlement"] == "settled", deletion

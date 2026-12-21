@@ -137,15 +137,15 @@ test("外部附加沿原草稿writer保存最新输入，旧Thread句柄在切�
   await act(async () => { renderer = create(<Draft thread="a" />); await flush(); });
   renderers.push(renderer);
   const first = controllers.get("a")!;
-  await act(async () => { setters.get("a")!("刚输入的正文"); await first.append("boxteam://明确来源"); });
-  expect(values.get("a")).toBe("刚输入的正文\nboxteam://明确来源");
+  await act(async () => { setters.get("a")!("刚输入的正文"); await first.append("backyard://明确来源"); });
+  expect(values.get("a")).toBe("刚输入的正文\nbackyard://明确来源");
   expect((await readComposerDraft(composerDraftScopeKey(workspaceKey("external-draft"), "session", "gateway", "a"))).content).toBe(values.get("a")!);
   await act(async () => { renderer.update(<Draft thread="b" />); await flush(); });
   await expect(first.append("不得改投B")).rejects.toThrow("接收草稿已关闭或改变");
   expect(values.get("b")).toBe("");
   await act(async () => { renderer.update(<Draft thread="a" />); await flush(); });
   await expect(first.append("旧句柄不得复活")).rejects.toThrow("接收草稿已关闭或改变");
-  expect(values.get("a")).toBe("刚输入的正文\nboxteam://明确来源");
+  expect(values.get("a")).toBe("刚输入的正文\nbackyard://明确来源");
 });
 
 test("草稿恢复前不发布外部writer，附加写入失败保留输入并明确拒绝", async () => {

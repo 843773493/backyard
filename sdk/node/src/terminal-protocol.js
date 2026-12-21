@@ -1,10 +1,10 @@
 import { create, toJson } from "@bufbuild/protobuf";
 import {
   TerminalClientMessageSchema,
-} from "@boxteam/plugin-sdk/generated/boxteam/terminal/v1/terminal_input_pb.js";
+} from "@backyard/plugin-sdk/generated/backyard/terminal/v1/terminal_input_pb.js";
 import {
   TerminalServerMessageSchema,
-} from "@boxteam/plugin-sdk/generated/boxteam/terminal/v1/terminal_output_pb.js";
+} from "@backyard/plugin-sdk/generated/backyard/terminal/v1/terminal_output_pb.js";
 
 function assertPlainObject(value, label) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {

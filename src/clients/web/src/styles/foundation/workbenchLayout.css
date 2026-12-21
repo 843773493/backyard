@@ -6,9 +6,9 @@
   min-height: 0;
   margin: 0;
   overflow: hidden;
-  border: 1px solid var(--bt-panel-border);
-  border-radius: var(--bt-radius-large);
-  background: var(--bt-panel-background);
+  border: 1px solid var(--bkyd-panel-border);
+  border-radius: var(--bkyd-radius-large);
+  background: var(--bkyd-panel-background);
 }
 
 .layout-sash {
@@ -36,7 +36,7 @@
 .layout-sash:hover::after,
 .layout-sash:focus-visible::after,
 body.is-layout-resizing .layout-sash::after {
-  background: color-mix(in srgb, var(--bt-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--bkyd-accent) 55%, transparent);
 }
 
 body.is-gateway-panel-resizing {
@@ -58,10 +58,10 @@ body.is-layout-resizing {
   min-width: 0;
   min-height: 34px;
   padding: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--bt-text-muted) 16%, transparent);
-  background: var(--bt-workspace-header-background);
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  border-bottom: 1px solid color-mix(in srgb, var(--bkyd-text-muted) 16%, transparent);
+  background: var(--bkyd-workspace-header-background);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .workspace-component-tabs {
@@ -97,24 +97,24 @@ body.is-layout-resizing {
   margin: 0;
   padding: 0 10px;
   border: 0;
-  border-right: 1px solid color-mix(in srgb, var(--bt-panel-border) 72%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--bkyd-panel-border) 72%, transparent);
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font: inherit;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   cursor: pointer;
 }
 
 .workspace-component-tab:hover,
 .workspace-component-tab.active {
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
 }
 
 .workspace-component-tab.active {
-  background: color-mix(in srgb, var(--bt-panel-background) 92%, transparent);
-  border-bottom-color: var(--bt-accent);
+  background: color-mix(in srgb, var(--bkyd-panel-background) 92%, transparent);
+  border-bottom-color: var(--bkyd-accent);
 }
 
 .workspace-component-tab[draggable="true"] {
@@ -126,7 +126,7 @@ body.is-layout-resizing {
 }
 
 .workspace-component-tab.drop-target {
-  box-shadow: inset 2px 0 0 var(--bt-accent);
+  box-shadow: inset 2px 0 0 var(--bkyd-accent);
 }
 
 .workspace-component-tab:focus-visible { outline-offset: -2px; }
@@ -145,7 +145,7 @@ body.is-layout-resizing {
 .workspace-editor-body > .workspace-preview-panel {
   border: 0;
   border-radius: 0;
-  background: var(--bt-surface-background);
+  background: var(--bkyd-surface-background);
 }
 
 .workspace-editor-body > .thread-resource-panel {
@@ -243,8 +243,8 @@ body.is-layout-resizing {
   flex-direction: column;
   min-height: 180px;
   overflow: hidden;
-  border-bottom: 1px solid color-mix(in srgb, var(--bt-text-muted) 18%, transparent);
-  background: var(--bt-surface-background);
+  border-bottom: 1px solid color-mix(in srgb, var(--bkyd-text-muted) 18%, transparent);
+  background: var(--bkyd-surface-background);
 }
 
 .workspace-attachment-preview-header {
@@ -254,7 +254,7 @@ body.is-layout-resizing {
   justify-content: space-between;
   gap: 12px;
   padding: 9px 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bt-text-muted) 12%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--bkyd-text-muted) 12%, transparent);
 }
 
 .workspace-attachment-preview-header > div {
@@ -268,32 +268,32 @@ body.is-layout-resizing {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .workspace-attachment-preview-header span {
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .workspace-attachment-download,
 .workspace-attachment-generic-preview a {
   flex: 0 0 auto;
-  color: var(--bt-accent);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-accent);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .workspace-attachment-preview-status,
 .workspace-attachment-preview-error,
 .workspace-attachment-generic-preview {
   padding: 16px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   line-height: 1.5;
 }
 
 .workspace-attachment-preview-error {
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
 }
 
 .workspace-attachment-media-preview {
@@ -326,14 +326,14 @@ body.is-layout-resizing {
   margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  color: var(--bt-text-primary);
-  font: var(--bt-font-size)/1.5 var(--bt-font-family-mono);
+  color: var(--bkyd-text-primary);
+  font: var(--bkyd-font-size)/1.5 var(--bkyd-font-family-mono);
 }
 
 .workspace-attachment-text-preview > div {
   margin-top: 8px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .workspace-attachment-generic-preview {
@@ -360,7 +360,7 @@ body.is-layout-resizing {
     flex: 0 0 clamp(190px, 42vw, 320px) !important;
     width: auto;
     max-width: none;
-    background: var(--bt-page-background);
+    background: var(--bkyd-page-background);
     box-shadow: none;
   }
 
@@ -397,7 +397,7 @@ body.is-layout-resizing {
 }
 
 .event-card-content th {
-  background: color-mix(in srgb, var(--bt-surface-background) 74%, transparent);
+  background: color-mix(in srgb, var(--bkyd-surface-background) 74%, transparent);
   font-weight: 700;
 }
 
@@ -416,9 +416,9 @@ body.is-layout-resizing {
   max-width: min(320px, 100%);
   min-height: 52px;
   padding: 6px 8px 6px 6px;
-  border: 1px solid var(--bt-border);
+  border: 1px solid var(--bkyd-border);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--bt-surface-background), var(--bt-surface-raised) 14%);
+  background: color-mix(in srgb, var(--bkyd-surface-background), var(--bkyd-surface-raised) 14%);
 }
 
 .message-attachment-thumb,
@@ -427,7 +427,7 @@ body.is-layout-resizing {
   height: 42px;
   flex: 0 0 42px;
   border-radius: 6px;
-  border: 1px solid var(--bt-border);
+  border: 1px solid var(--bkyd-border);
 }
 
 .message-attachment-preview-button {
@@ -459,12 +459,12 @@ body.is-layout-resizing {
 
 .message-attachment-open-button:focus-visible,
 .message-attachment-name-button:focus-visible {
-  outline: 2px solid var(--bt-focus-border);
+  outline: 2px solid var(--bkyd-focus-border);
   outline-offset: 2px;
 }
 
 .message-attachment-preview-button:focus-visible {
-  outline: 2px solid var(--bt-focus-border);
+  outline: 2px solid var(--bkyd-focus-border);
   outline-offset: 2px;
 }
 
@@ -482,8 +482,8 @@ body.is-layout-resizing {
   height: 18px;
   place-items: center;
   border-radius: 4px;
-  background: var(--bt-badge-background);
-  color: var(--bt-badge-foreground);
+  background: var(--bkyd-badge-background);
+  color: var(--bkyd-badge-foreground);
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -497,7 +497,7 @@ body.is-layout-resizing {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--bt-input-background);
+  background: var(--bkyd-input-background);
 }
 
 .message-attachment-icon .attachment-file-icon.codicon {
@@ -509,8 +509,8 @@ body.is-layout-resizing {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--bt-font-size-small);
-  color: var(--bt-text-primary);
+  font-size: var(--bkyd-font-size-small);
+  color: var(--bkyd-text-primary);
 }
 
 .message-attachment-name-button {
@@ -523,9 +523,9 @@ body.is-layout-resizing {
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
   cursor: pointer;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
   text-decoration: underline;
 }
 
@@ -535,13 +535,13 @@ body.is-layout-resizing {
   width: min(960px, calc(100vw - 40px));
   height: min(720px, calc(100dvh - 40px));
   margin: auto;
-  border: 1px solid var(--bt-border);
+  border: 1px solid var(--bkyd-border);
   border-radius: 8px;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   padding: 16px;
   background: var(--vscode-editor-background, Canvas);
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
 }
 
 .message-media-viewer.media-audio {
@@ -572,8 +572,8 @@ body.is-layout-resizing {
 
 .message-media-viewer-title span {
   flex: 0 0 auto;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .message-media-viewer-actions {
@@ -586,9 +586,9 @@ body.is-layout-resizing {
   justify-content: center;
   padding: 0 6px;
   border: 0;
-  border-radius: var(--bt-radius-small);
+  border-radius: var(--bkyd-radius-small);
   background-color: transparent;
-  color: var(--bt-icon-foreground);
+  color: var(--bkyd-icon-foreground);
   cursor: pointer;
 }
 
@@ -624,8 +624,8 @@ body.is-layout-resizing {
   height: 56px;
   display: grid;
   place-items: center;
-  background-color: var(--bt-tooltip-background);
-  color: var(--bt-tooltip-foreground);
+  background-color: var(--bkyd-tooltip-background);
+  color: var(--bkyd-tooltip-foreground);
   font-size: 0;
   transform: translateY(-50%);
 }

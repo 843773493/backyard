@@ -297,7 +297,7 @@ class ResourceNavigation:
                     try:
                         return await asyncio.shield(worker)
                     except asyncio.CancelledError:
-                        from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+                        from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
                         cancelled.set()
                         await run_cleanup_shielded(lambda: worker)
                         raise
@@ -735,7 +735,7 @@ class ResourceNavigation:
 
     def _skill_collection(self, scope: str, *, codex: bool = False) -> Path:
         if scope == "workspace" and self._workspace_root is not None:
-            collection = self._workspace_root / (CODEX_WORKSPACE_SKILL_ROOT if codex else ".boxteam/skills")
+            collection = self._workspace_root / (CODEX_WORKSPACE_SKILL_ROOT if codex else ".bkyd/skills")
         elif scope == "inline" and self._workspace_root is not None:
             collection = self._project_root / "resources" / "skills"
         elif scope == "gateway" and self._gateway_skills_root is not None:

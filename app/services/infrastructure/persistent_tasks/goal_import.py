@@ -117,7 +117,7 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true")
     args = parser.parse_args()
     workspace = args.workspace.resolve(strict=True)
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     state_path = root / "state/workspace.sqlite"
     if not (root / "navigation/session-catalog.sqlite").is_file() or not state_path.is_file():
         raise ValueError("Goal 导入需要已存在的会话目录和 Workspace 状态库")

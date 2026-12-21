@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -24,7 +24,7 @@ from tests.support.workspaces import prepare_test_workspace
 
 @pytest.fixture
 def latency_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv('BOXTEAM_LOCALIZATION_WEB_ASSETS')
+    prepared = os.getenv('BACKYARD_LOCALIZATION_WEB_ASSETS')
     assets = source_workbench_assets(request, prepared)
     assert (assets / 'out/main.js').is_file() and (assets / 'version.json').is_file(), assets
     return assets
@@ -41,7 +41,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest, display_locale: str)
     workspace = prepare_test_workspace(
         workspace_root=scope.output_root / 'workspace' / display_locale,
         template_root=scope.project_root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
     for index in range(128):
         (workspace / f"latency-{index:03d}.txt").write_text(
@@ -94,9 +94,9 @@ async def test_navigation_session_and_file_have_total_latency_budgets(
         start_gateway_process,
         workspace_root=Path(e2e_workspace_root_path), default_backend_url=None,
         port=latency_gateway_port,
-        boxteam_home=scope.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=scope.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=scope.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(latency_assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(latency_assets)},
     )
     command = [*bounded_command_args(scope.project_root),
         '--memory-limit-kb', '4194304', '--timeout-seconds', '120', '--',
@@ -106,9 +106,9 @@ async def test_navigation_session_and_file_have_total_latency_budgets(
             process = await asyncio.to_thread(
                 subprocess.run, command, cwd=scope.project_root,
                 env={**os.environ, **temporary,
-                     'BOXTEAM_TEST_DISPLAY_LOCALE': display_locale,
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
+                     'BACKYARD_TEST_DISPLAY_LOCALE': display_locale,
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=135, check=False,
             )

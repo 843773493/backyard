@@ -6,11 +6,11 @@ import { testControl, planChatCalls } from '../../../support/e2e_control/browser
 import { Perf } from '../../../harness/js/performance.mjs';
 import { observePage } from '../../../harness/js/browser-performance.mjs';
 
-const artifacts = process.env.BOXTEAM_MEMORY_ARTIFACTS;
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
+const artifacts = process.env.BACKYARD_MEMORY_ARTIFACTS;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
 if (!artifacts || !baseUrl) throw new Error('必须显式提供本次产物目录和 Gateway 入口');
-const run = process.env.BOXTEAM_MEMORY_RUN_LABEL ?? 'integration';
-const baseline = process.env.BOXTEAM_MEMORY_BASELINE === '1';
+const run = process.env.BACKYARD_MEMORY_RUN_LABEL ?? 'integration';
+const baseline = process.env.BACKYARD_MEMORY_BASELINE === '1';
 await mkdir(artifacts, { recursive: true });
 const cleanups = [];
 const perf = new Perf({ performanceDir: artifacts, projectRoot: process.cwd(), runRoot: artifacts,
@@ -42,8 +42,8 @@ async function command(id, ...args) {
 async function sample(label, samples = result.samples) {
   await cdp.send('HeapProfiler.collectGarbage');
   const metrics = Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(item => [item.name, item.value]));
-  const dom = await page.locator('section.boxteam-thread').evaluateAll(elements => elements.map(element => {
-    const shadow = element.querySelector('.boxteam-react-surface')?.shadowRoot;
+  const dom = await page.locator('section.backyard-thread').evaluateAll(elements => elements.map(element => {
+    const shadow = element.querySelector('.backyard-react-surface')?.shadowRoot;
     const shell = shadow?.querySelector('.chat-stream-virtual-shell');
     const scroller = shadow?.querySelector('[data-virtuoso-scroller]');
     const mount = shadow?.querySelector('.react-session-content');
@@ -121,7 +121,7 @@ async function sample(label, samples = result.samples) {
 }
 
 async function heapSnapshot(label) {
-  if (process.env.BOXTEAM_MEMORY_HEAP_SNAPSHOTS !== '1') return;
+  if (process.env.BACKYARD_MEMORY_HEAP_SNAPSHOTS !== '1') return;
   const descriptor = openSync(`${artifacts}/${label}.heapsnapshot`, 'wx');
   const writeChunk = ({ chunk }) => writeSync(descriptor, chunk);
   cdp.on('HeapProfiler.addHeapSnapshotChunk', writeChunk);
@@ -138,7 +138,7 @@ try {
   await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 60000 });
   const health = await api('/api/gateway/health');
   const active = (await api('/api/gateway/workspaces')).active_workspace;
-  const headers = { 'X-BoxTeam-Workspace-Id': active.workspace_id, 'X-BoxTeam-Target-Gateway-Id': active.gateway_id };
+  const headers = { 'X-Backyard-Workspace-Id': active.workspace_id, 'X-Backyard-Target-Gateway-Id': active.gateway_id };
   const workspace = await api('/api/v1/workspace', { headers });
   if (workspace.workspace_id !== active.workspace_id || health.gateway_id !== active.gateway_id) throw new Error('初始化 owner 不一致');
   result.owners = [];
@@ -150,8 +150,8 @@ try {
     const owner = { gatewayId: active.gateway_id, workspaceId: active.workspace_id, sessionId: session.session_id, threadId: main.thread_id };
     result.owners.push(owner);
     await planChatCalls(owner.sessionId, owner.threadId, [{ label: `${run}-history-${index}`, text: '这是可控 SSE 的完整回复。\n'.repeat(60) }]);
-    await command('_workbench.open', `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`, [index, { pinned: true }]);
-    const pane = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"]`);
+    await command('_workbench.open', `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`, [index, { pinned: true }]);
+    const pane = page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"]`);
     await expect(pane.getByTestId('composer-input')).toBeVisible({ timeout: 60000 });
     await pane.getByTestId('composer-input').fill('生成一些历史内容，用于持续输出时向上阅读。');
     await pane.getByTestId('composer-send').click();
@@ -166,7 +166,7 @@ try {
     for (const index of [0, 251, 501, 751, 1001, 1251, 1501]) {
       await testControl({action: 'arm', ...barrier(callId, index)});
     }
-    const pane = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"]`);
+    const pane = page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"]`);
     await pane.getByTestId('composer-input').fill('持续输出，保持运行直到手动结束。');
     await pane.getByTestId('composer-send').click();
   }
@@ -175,19 +175,19 @@ try {
   for (let round = 0; round < 6; round++) {
     await Promise.all(result.owners.map(owner => testControl({action:'release', ...barrier(owner.callId, round === 0 ? 0 : round * 250 + 1)})));
     const typingStarted = Date.now();
-    const composer = page.locator(`section.boxteam-thread[data-session-id="${result.owners[0].sessionId}"]`).getByTestId('composer-input');
+    const composer = page.locator(`section.backyard-thread[data-session-id="${result.owners[0].sessionId}"]`).getByTestId('composer-input');
     await composer.fill(`持续生成期间输入草稿 ${round}`);
     await expect(composer).toHaveValue(`持续生成期间输入草稿 ${round}`, {timeout:3000});
     result.inputLatencies ??= [];
     result.inputLatencies.push(Date.now() - typingStarted);
     await Promise.all(result.owners.map(owner => acknowledged(barrier(owner.callId, (round+1) * 250 + 1))));
     await expect.poll(async () => {
-      const text = await page.locator('section.boxteam-thread .chat-markdown-lightweight').allTextContents();
+      const text = await page.locator('section.backyard-thread .chat-markdown-lightweight').allTextContents();
       return text.filter(value => value.includes(`${round}:249 `)).length;
     }, {timeout:60000}).toBe(round === 0 ? 6 : 4);
     if (round === 0) {
       for (const owner of result.owners.slice(0, 2)) {
-        const scroll = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"] [data-virtuoso-scroller]`);
+        const scroll = page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"] [data-virtuoso-scroller]`);
         await scroll.hover();
         await page.mouse.wheel(0, -100000);
       }
@@ -205,7 +205,7 @@ try {
   expect(completed.dom.slice(0, 2).every(item => item.scrollTop <= 2)).toBe(true);
   if (!baseline) expect(completed.dom.slice(2).every(item => item.tailVisible)).toBe(true);
   for (const owner of result.owners.slice(0, 2)) {
-    const pane = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"]`);
+    const pane = page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"]`);
     await pane.getByRole('button', {name:'跳到最新消息',exact:true}).click();
     const scroller = pane.locator('[data-virtuoso-scroller]');
     await expect.poll(() => scroller.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(2);
@@ -215,28 +215,28 @@ try {
     const returned = await sample('returned-to-latest', result.returnedToLatest);
     expect(returned.dom.every(item => item.tailVisible)).toBe(true);
   }
-  const repeatRounds = Number(process.env.BOXTEAM_MEMORY_REPEAT_ROUNDS ?? 0);
+  const repeatRounds = Number(process.env.BACKYARD_MEMORY_REPEAT_ROUNDS ?? 0);
   result.lifecycle = [];
   for (let round = 1; round <= repeatRounds; round++) {
     for (const owner of result.owners) {
       await planChatCalls(owner.sessionId, owner.threadId, [{ label: `${run}-repeat-${round}-${owner.sessionId}`,
         text: `后续第 ${round} 轮：` + '持续对话，验证已完成消息的缓存与释放。'.repeat(3000) + `\n第 ${round} 轮完成` }]);
-      const pane = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"]`);
+      const pane = page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"]`);
       await pane.getByTestId('composer-input').fill(`继续第 ${round} 轮。`);
       await pane.getByTestId('composer-send').click();
     }
     await Promise.all(result.owners.map(async owner => {
-      const pane = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"]`);
+      const pane = page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"]`);
       // 合成长上下文的生成等待不作为输入响应预算；逐轮仍验证真实正文和终态。
       await expect(pane.getByText(`第 ${round} 轮完成`, { exact: false }).last()).toBeVisible({ timeout: 120000 });
       await expect(pane.getByRole('button', { name: '停止', exact: true })).toHaveCount(0, { timeout: 30000 });
     }));
     await sample(`repeat-${round}`, result.lifecycle);
   }
-  if (repeatRounds || process.env.BOXTEAM_MEMORY_HEAP_SNAPSHOTS === '1') {
+  if (repeatRounds || process.env.BACKYARD_MEMORY_HEAP_SNAPSHOTS === '1') {
     if (repeatRounds) {
       const owner = result.owners[0];
-      const pane = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"]`);
+      const pane = page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"]`);
       await pane.locator('[data-virtuoso-scroller]').hover();
       await page.mouse.wheel(0, -100000);
       await expect(pane.getByText('这是可控 SSE 的完整回复。', { exact: false }).first()).toBeVisible({ timeout: 60000 });
@@ -246,18 +246,18 @@ try {
     }
     if (repeatRounds) await heapSnapshot('repeated');
     await command('workbench.action.closeAllEditors');
-    await expect(page.locator('section.boxteam-thread')).toHaveCount(0);
+    await expect(page.locator('section.backyard-thread')).toHaveCount(0);
     result.closed = await sample('closed', []);
     await heapSnapshot('closed');
     if (repeatRounds) {
       const owner = result.owners[0];
-      await command('_workbench.open', `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`, [0, { pinned: true }]);
-      const pane = page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"]`);
+      await command('_workbench.open', `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`, [0, { pinned: true }]);
+      const pane = page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"]`);
       await expect(pane.getByTestId('composer-input')).toBeVisible({ timeout: 60000 });
       await expect(pane.getByText(`第 ${repeatRounds} 轮完成`, { exact: false }).last()).toBeVisible({ timeout: 60000 });
       await sample('reopened', result.lifecycle);
       await command('workbench.action.closeAllEditors');
-      await expect(page.locator('section.boxteam-thread')).toHaveCount(0);
+      await expect(page.locator('section.backyard-thread')).toHaveCount(0);
       result.reclosed = await sample('reclosed', []);
     }
   }
@@ -270,7 +270,7 @@ try {
     ['state', () => sample('failed', result.lifecycle ??= [])],
     ['close', async () => {
       await command('workbench.action.closeAllEditors');
-      await expect(page.locator('section.boxteam-thread')).toHaveCount(0);
+      await expect(page.locator('section.backyard-thread')).toHaveCount(0);
       result.closedAfterFailure = await sample('closed-after-failure', []);
     }],
   ]) {

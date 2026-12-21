@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { TerminalOutputMultiplexer } from "../../src/terminal/server/output/terminalOutputMultiplexer.js";
-import { encodeTerminalServerMessage } from "@boxteam/plugin-sdk/terminal-protocol";
+import { encodeTerminalServerMessage } from "@backyard/plugin-sdk/terminal-protocol";
 
 function createEncodedClient() {
   return {

@@ -41,7 +41,7 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
     }).raise_for_status().json()["data"]
     projected, = [item for item in registration["items"] if item["gateway_id"] == gateway_b]
     connection_id = projected["remote_gateways"][0]["gateway_connection_id"]
-    headers = {TARGET_GATEWAY_ID_HEADER: gateway_b, "X-BoxTeam-Gateway-Connection-Id": connection_id}
+    headers = {TARGET_GATEWAY_ID_HEADER: gateway_b, "X-Backyard-Gateway-Connection-Id": connection_id}
     base = f"/api/gateway/service-plugins/stream.probe/streams/instances/{instance_id}/services"
     path = base + "/events/compressed?package_version=1.0.0"
     payload = '联邦压缩正文🙂'.encode()
@@ -51,8 +51,8 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
             headers={**target_headers, "Content-Encoding": "gzip", "X-Request-ID": request_id}).raise_for_status()
         assert response.content == payload
         assert response.headers["X-Request-ID"] == request_id
-        assert not {"x-local-token", "x-boxteam-federation-token", "x-boxteam-target-gateway-id",
-            "x-boxteam-gateway-connection-id", "set-cookie", "content-encoding"} & set(response.headers)
+        assert not {"x-local-token", "x-backyard-federation-token", "x-backyard-target-gateway-id",
+            "x-backyard-gateway-connection-id", "set-cookie", "content-encoding"} & set(response.headers)
     # 普通业务只核 send/read；安装和运行管理权限未授权，不能借服务访问获得管理权。
     for operation in ("inventory", "status"):
         denied = local.post("/api/gateway/service-plugins/" + operation, json={"gateway_id": gateway_b})
@@ -61,7 +61,7 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
     # 复用原配对产生的凭据模拟联邦入站；它不能把 B 再当成到 A 的中继。
     credential = FederationCredentialStore(storage_path=network.gateway_homes[0] /
         "state/gateway/credentials/federation.json").get(connection_id)
-    nested_headers = {"X-BoxTeam-Federation-Token": credential.token, TARGET_GATEWAY_ID_HEADER: gateway_a}
+    nested_headers = {"X-Backyard-Federation-Token": credential.token, TARGET_GATEWAY_ID_HEADER: gateway_a}
     with httpx.Client(base_url=native.base_url, timeout=10, trust_env=False) as inbound:
         nested = inbound.post(path, headers=nested_headers, content=b"nested-relay")
         assert nested.status_code == 403 and "Relay" in nested.text
@@ -109,7 +109,7 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
     assert ambiguous.value.response.status_code == 409
     socket_url += f"&gateway_connection_id={second_connection}"
     with pytest.raises(InvalidStatus) as conflicting:
-        connect(socket_url, additional_headers={**socket_headers, "X-BoxTeam-Gateway-Connection-Id": connection_id}, open_timeout=5)
+        connect(socket_url, additional_headers={**socket_headers, "X-Backyard-Gateway-Connection-Id": connection_id}, open_timeout=5)
     assert conflicting.value.response.status_code == 409
     assert "头部与查询冲突" in json.loads(conflicting.value.response.body)["detail"]
     with (plugin_realtime_socket(local) as observation,

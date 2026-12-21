@@ -47,7 +47,7 @@ const owner = { gatewayId: 'gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workspace
 const otherGateway = 'gateway_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', otherWorkspace = '019a0000-0000-7000-8000-000000000002';
 const ownerKey = `${owner.gatewayId}/${owner.workspaceId}`;
 const filePath = 'nested/中文 %.txt';
-const rootUri = `boxteam://workspace/${owner.workspaceId}/resources/files/root/`;
+const rootUri = `backyard://workspace/${owner.workspaceId}/resources/files/root/`;
 const fileUri = rootUri + filePath.split('/').map(encodeURIComponent).join('/');
 const gitSpec = { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, repositoryId: 'a'.repeat(64), repositoryRoot: rootUri.slice(0, -1), path: fileUri, group: 'unstaged' };
 const uri = (spec = gitSpec, side = 'modified') => m.gitComparisonUri(spec, side);
@@ -88,7 +88,7 @@ async function fixture(callback) {
     return { gateway_id: target.gatewayId, workspace_id: target.workspaceId, connection_kind: 'local', status: 'ready' };
   });
   m.installSessionApiFetchMock(async ({ path, url, init }) => {
-    const headers = new Headers(init.headers), gatewayId = headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId = headers.get('X-BoxTeam-Workspace-Id');
+    const headers = new Headers(init.headers), gatewayId = headers.get('X-Backyard-Target-Gateway-Id'), workspaceId = headers.get('X-Backyard-Workspace-Id');
     const target = `${gatewayId}/${workspaceId}`;
     calls.push({ path, gatewayId, workspaceId });
     if (state.paused) await state.paused.promise;
@@ -137,7 +137,7 @@ test('损坏引用保留原件且重复恢复不嵌套，不调用文件／路�
     ['{"version":1,', 'JSON 损坏'], ['null', '必须是对象'], ['[]', '必须是对象'],
     [JSON.stringify({ version: 9, name: '未来版本' }), '不支持的只读文档恢复版本'],
     [JSON.stringify({ version: 1 }), '缺少资源身份'],
-    [JSON.stringify({ version: 1, resource: { scheme: 'boxteam-source', path: '/missing-owner' } }), '缺少完整归属'],
+    [JSON.stringify({ version: 1, resource: { scheme: 'backyard-source', path: '/missing-owner' } }), '缺少完整归属'],
     [JSON.stringify({ version: 1, resource: uri().with({ path: '/bad-change' }).toJSON() }), 'Git 比较引用无效'],
     [JSON.stringify({ version: 1, resource: uri().with({ path: '/%FF' }).toJSON() }), 'Git 比较引用无效'],
   ];
@@ -318,7 +318,7 @@ test('Thread 启动时首次Gateway发布及同身份登记更新仍沿原路由
 
 test('有效来源恢复只交原工厂，工厂本身失败保留原错误而不转为坏记录', () => {
   const serializer = new m.ReadonlyDocumentSerializer();
-  const resource = m.URI.from({ scheme: 'boxteam-source', authority: owner.gatewayId,
+  const resource = m.URI.from({ scheme: 'backyard-source', authority: owner.gatewayId,
     path: `/${owner.workspaceId}/${encodeURIComponent(fileUri)}/说明.md` });
   const calls = [], restored = {};
   const instantiation = { invokeFunction: callback => callback({ get: service => {
@@ -334,7 +334,7 @@ test('有效来源恢复只交原工厂，工厂本身失败保留原错误而�
 });
 
 test('只读来源与更改向原历史交付稳定引用而无模型正文，其他文本输入保持原行为', () => {
-  const resources = [uri(), m.URI.from({ scheme: 'boxteam-source', authority: owner.gatewayId,
+  const resources = [uri(), m.URI.from({ scheme: 'backyard-source', authority: owner.gatewayId,
     path: `/${owner.workspaceId}/${encodeURIComponent(fileUri)}/说明.md` }), m.URI.parse('unrelated:/original')];
   for (const resource of resources) {
     const input = new m.TextResourceEditorInput(resource, '历史标签', '原来源', undefined, '不应进入历史的正文', {}, {}, {},
@@ -376,7 +376,7 @@ for (const kind of ['change', 'source']) for (const phase of ['route', 'read']) 
       const barrier = Promise.withResolvers();
       f.state[phase === 'route' ? 'routePaused' : 'paused'] = barrier;
       const resource = kind === 'change' ? uri() : m.sourceDocumentUri(owner,
-        `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/skills/skill-a/source.md`);
+        `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/skills/skill-a/source.md`);
       const pending = f.read(resource).then(() => ({ resolved: true }), error => ({ error: String(error) }));
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(f.routes.mock.calls).toHaveLength(1); expect(f.calls).toHaveLength(phase === 'read' ? 1 : 0);
@@ -405,7 +405,7 @@ for (const kind of ['change', 'source']) test(`只读恢复${kind}允许首次Ga
   try { await fixture(async f => {
     f.state.routePaused = Promise.withResolvers();
     const resource = kind === 'change' ? uri() : m.sourceDocumentUri(owner,
-      `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/skills/skill-a/source.md`);
+      `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/skills/skill-a/source.md`);
     const pending = f.read(resource);
     await new Promise(resolve => setTimeout(resolve, 0));
     m.workspaceContext.publish({ ...previous, gatewayId: owner.gatewayId });

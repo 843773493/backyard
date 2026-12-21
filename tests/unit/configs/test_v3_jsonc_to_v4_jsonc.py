@@ -49,7 +49,7 @@ def legacy_workspace_config(tmp_path: Path) -> dict[str, object]:
 def migration_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     home, workspace = tmp_path / 'home', tmp_path / 'workspace'
     workspace.mkdir()
-    monkeypatch.setenv('BOXTEAM_HOME', str(home))
+    monkeypatch.setenv('BACKYARD_HOME', str(home))
     load_or_create_workspace_id(workspace)
     return home, workspace
 
@@ -75,7 +75,7 @@ def test_current_maintenance_preserves_unsupported_v3_sources_and_active_snapsho
 ) -> None:
     home, workspace = migration_paths
     user = home / 'config/workspace.jsonc'
-    root = workspace / '.boxteam/workspace.jsonc'
+    root = workspace / '.bkyd/workspace.jsonc'
     digest = _write(user, legacy_workspace_config)
     root_payload = {'config_version': 3, 'plugins': {'runtime': {'entries': []}}}
     root_digest = _write(root, root_payload)
@@ -90,7 +90,7 @@ def test_current_maintenance_preserves_unsupported_v3_sources_and_active_snapsho
             layer_revisions={}, layer_digests={}, effective_digest=config_revision(legacy_workspace_config), secret_bindings={}, schema_version=3,
         )
     with pytest.raises(ValueError, match='Workspace v3 .*缺少已验收升级基线'):
-        commit_runtime_logging_migration(boxteam_home=home, workspaces=(workspace,), project_root=Path.cwd())
+        commit_runtime_logging_migration(backyard_home=home, workspaces=(workspace,), project_root=Path.cwd())
     with WorkspaceStateStore(workspace_root=workspace) as store:
         assert store.get_active_config_snapshot('workspace') == original_active
     assert {path: path.read_bytes() for path in original} == original
@@ -122,7 +122,7 @@ def test_gateway_active_and_pending_keep_distinct_frozen_configuration(migration
         )
         store.update_pending_config_candidate_state(config_domain='gateway', candidate_id='pending-config',
                                                     expected_state='candidate_validated', state='pending_restart')
-    assert commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd())['state'] == 'completed'
+    assert commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd())['state'] == 'completed'
     with GatewayStateStore(path=home / 'state/gateway/gateway.sqlite') as store:
         loaded = load_gateway_config(config_path=source, local_config_path=source.with_name('gateway_local.jsonc'),
                                      entry_path=source.with_name('gateway_local.jsonc'), schema_path=home / 'config/gateway_schema.jsonc',
@@ -130,5 +130,5 @@ def test_gateway_active_and_pending_keep_distinct_frozen_configuration(migration
         assert loaded.payload['logging']['runtime']['pretty'] is True
         pending = store.get_pending_config_candidate(config_domain='gateway')
         assert pending.payload['logging']['runtime']['pretty'] is False
-        assert pending.source_baseline['gateway_local_mutable_override']['uri'].startswith(f'boxteam://gateway/{gateway_id}/')
+        assert pending.source_baseline['gateway_local_mutable_override']['uri'].startswith(f'backyard://gateway/{gateway_id}/')
         assert pending.source_baseline['gateway_local_mutable_override']['document']['settings']['gateway']['logging']['runtime']['pretty'] is False

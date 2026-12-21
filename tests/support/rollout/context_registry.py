@@ -694,7 +694,7 @@ def restore_rollout_v42(connection: sqlite3.Connection) -> None:
 def registry_db(request, session_bundle_factory):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace = context.runtime_root_for_node(request.node.nodeid) / "workspace"
-    sessions = workspace / ".boxteam" / "sessions"
+    sessions = workspace / ".bkyd" / "sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     saver = RolloutCheckpointSaver(

@@ -16,7 +16,7 @@ const gatewayId = parameters.get("gatewayId");
 const workspaceId = parameters.get("workspaceId");
 if (!gatewayId || !workspaceId) throw new Error("布局装具缺少完整工作区 owner");
 const workspaceKey = gatewayWorkspaceKey({ gatewayId, workspaceId });
-const WORKSPACE_ROOT = `boxteam://workspace/${workspaceId}/resources/files/root`;
+const WORKSPACE_ROOT = `backyard://workspace/${workspaceId}/resources/files/root`;
 const ignoreExpandedPathsChange = (_paths: string[]) => {};
 const ignoreSearchClose = () => {};
 const ignoreFileOpen = (_node: WorkspaceFileNode) => {};

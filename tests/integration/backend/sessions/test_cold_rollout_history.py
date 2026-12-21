@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 import portalocker
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 
 from app.api import jobs, messages, search, session_turns, sessions

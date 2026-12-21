@@ -16,10 +16,10 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_E2E_BASE_URL");
-const fixture = JSON.parse(requiredEnvironment("BOXTEAM_E2E_FIXTURE"));
-const resultPath = requiredEnvironment("BOXTEAM_E2E_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_E2E_SCREENSHOT_PATH");
+const baseUrl = requiredEnvironment("BACKYARD_E2E_BASE_URL");
+const fixture = JSON.parse(requiredEnvironment("BACKYARD_E2E_FIXTURE"));
+const resultPath = requiredEnvironment("BACKYARD_E2E_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_E2E_SCREENSHOT_PATH");
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 
 const scope = TestRunContext.fromTestFile("tests/e2e/clients/web/test_session_physical_tree.py");
@@ -66,7 +66,7 @@ async function loadForkThreadHistory(sessionId, threadId) {
         headers: {
           "Content-Type": "application/json",
           "X-Local-Token": localTokenValue,
-          "X-BoxTeam-Workspace-Id": workspaceId,
+          "X-Backyard-Workspace-Id": workspaceId,
         },
         body: JSON.stringify({ direction: "tail", turns: 256 }),
         signal: AbortSignal.timeout(timeoutMs),
@@ -110,7 +110,7 @@ async function dragInside(source, target) {
 function matchingCatalogIntent(request, expected) {
   if (request.method() !== "POST"
     || !request.url().endsWith("/session-catalog/operations:enqueue")
-    || request.headers()["x-boxteam-workspace-id"] !== fixture.parentWorkspaceId) {
+    || request.headers()["x-backyard-workspace-id"] !== fixture.parentWorkspaceId) {
     return undefined;
   }
   return request.postDataJSON().intents.find(
@@ -140,7 +140,7 @@ async function requireCatalogCommit(response, expected) {
   statusUrl.pathname = statusUrl.pathname.replace(/operations:enqueue$/, "operations");
   statusUrl.search = new URLSearchParams({ operation_id: operationId }).toString();
   const headers = Object.fromEntries(Object.entries(request.headers()).filter(
-    ([name]) => ["x-local-token", "x-boxteam-workspace-id", "x-boxteam-backend-workspace-id"].includes(name),
+    ([name]) => ["x-local-token", "x-backyard-workspace-id", "x-backyard-backend-workspace-id"].includes(name),
   ));
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
@@ -308,7 +308,7 @@ try {
   const folderBreadcrumb = await context.request.get(
     new URL(`/api/v1/session-catalog/breadcrumb/${workspaceSessionFolderReceipt.created_node_id}`, baseUrl).href,
     { headers: Object.fromEntries(Object.entries(workspaceSessionFolderResponse.request().headers()).filter(
-      ([name]) => ["x-local-token", "x-boxteam-workspace-id", "x-boxteam-backend-workspace-id"].includes(name),
+      ([name]) => ["x-local-token", "x-backyard-workspace-id", "x-backyard-backend-workspace-id"].includes(name),
     )) },
   );
   assert.equal(folderBreadcrumb.status(), 200, await folderBreadcrumb.text());
@@ -576,7 +576,7 @@ try {
   ["new_child_thread", point.child_container_uri, "目录入口的上下文分支", "detached", [], null]);
   const fork = forkPayload.data;
   assert.equal(fork.session.session_id, fixture.parentSessionId);
-  const canonicalSessionUri = `boxteam://${fixture.gatewayId}/workspace/${fixture.parentOwner.workspace_id}/resources/session/${fixture.parentSessionId}`;
+  const canonicalSessionUri = `backyard://${fixture.gatewayId}/workspace/${fixture.parentOwner.workspace_id}/resources/session/${fixture.parentSessionId}`;
   // Gateway 的 fork 回执使用完整 URI；请求仍可使用来源点返回的本地 URI。
   assert.deepEqual([fork.creation_kind, fork.source_uri, fork.source_view_id, fork.source_view_revision,
     fork.anchor_item_id, fork.mode],
@@ -602,7 +602,7 @@ try {
     sourceViewRevision: durableHistory.data.source_view_revision,
     turnCount: durableHistory.data.items.length,
   };
-  const forkEditor = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.parentOwner.workspace_id}"][data-session-id="${fixture.parentSessionId}"][data-thread-id="${forkThreadId}"]`);
+  const forkEditor = page.locator(`section.backyard-thread[data-workspace-id="${fixture.parentOwner.workspace_id}"][data-session-id="${fixture.parentSessionId}"][data-thread-id="${forkThreadId}"]`);
   await expect(forkEditor).toBeVisible({ timeout: FORK_POST_RESPONSE_VALIDATION_TIMEOUT_MS });
   await expect(forkEditor.locator("#input")).toBeVisible();
   await parentRow.waitFor({ state: "visible", timeout: 15_000 });
@@ -616,7 +616,7 @@ try {
   await deleteSessionDialog.getByRole("button", { name: "删除", exact: true }).click();
   const deleteResponse = await deleteResponsePromise;
   await requireCatalogCommit(deleteResponse, deleteIntent);
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${fixture.parentSessionId}"]`)).toHaveCount(0);
+  await expect(page.locator(`section.backyard-thread[data-session-id="${fixture.parentSessionId}"]`)).toHaveCount(0);
   await expect(childRow).toBeVisible();
   assert.deepEqual(pageErrors, [], "目录和分支操作出现页面异常");
 

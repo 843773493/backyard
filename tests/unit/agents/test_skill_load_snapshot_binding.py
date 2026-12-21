@@ -115,7 +115,7 @@ def _manager_with_binding(
     *,
     name: str = "shared",
     body: str = "gateway body\n",
-    display_uri: str = "boxteam://gateway/local/resources/skills/shared/SKILL.md",
+    display_uri: str = "backyard://gateway/local/resources/skills/shared/SKILL.md",
 ) -> tuple[ContextSourceManager, SkillCatalogBinding]:
     manager = source_seal_case.manager() if source_seal_case is not None else ContextSourceManager()
     manager.register(
@@ -124,7 +124,7 @@ def _manager_with_binding(
             source_kind="skill",
             name=name,
             description="共享 Skill",
-            internal_locator="/.boxteam/skills/shared/SKILL.md",
+            internal_locator="/.bkyd/skills/shared/SKILL.md",
             resource_uri=display_uri,
         )
     )
@@ -161,7 +161,7 @@ async def test_snapshot_mode_appends_frozen_revision_and_safe_receipt(skill_cont
     # 正文/物理路径/locator 不得出现在任何字段。
     serialized = json.dumps(first)
     assert "gateway body" not in serialized
-    assert "/.boxteam" not in serialized
+    assert "/.bkyd" not in serialized
 
 
 @pytest.mark.asyncio
@@ -195,8 +195,8 @@ async def test_binding_mismatch_with_registration_fails_closed(skill_control_adm
             source_kind="skill",
             name="shared",
             description="共享 Skill",
-            internal_locator="/.boxteam/skills/shared/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/shared/SKILL.md",
+            internal_locator="/.bkyd/skills/shared/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/shared/SKILL.md",
         )
     )
     manager.install_skill_activation_snapshot(
@@ -207,7 +207,7 @@ async def test_binding_mismatch_with_registration_fails_closed(skill_control_adm
                     name="shared",
                     resource_id="skill-entry:gateway:shared:activation",
                     entry_identity="skill-entry:gateway:shared",
-                    display_uri="boxteam://gateway/local/resources/skills/shared/SKILL.md",
+                    display_uri="backyard://gateway/local/resources/skills/shared/SKILL.md",
                     activation_revision=_revision("body\n"),
                     body="body\n",
                 )
@@ -231,7 +231,7 @@ async def test_missing_snapshot_fails_closed_without_catalog_fallback(skill_cont
             source_kind="skill",
             name="shared",
             description="共享 Skill",
-            internal_locator="/.boxteam/skills/shared/SKILL.md",
+            internal_locator="/.bkyd/skills/shared/SKILL.md",
         )
     )
     skill_load = create_skill_load_tool(manager, control_admission=skill_control_admission)
@@ -269,7 +269,7 @@ async def test_untrack_freezes_original_registration_not_current_catalog(source_
         name="shared",
         resource_id="skill-entry:workspace:shared:activation",
         entry_identity="skill-entry:workspace:shared",
-        display_uri="boxteam://workspace/ws-id/resources/skills/shared/SKILL.md",
+        display_uri="backyard://workspace/ws-id/resources/skills/shared/SKILL.md",
         activation_revision=_revision("workspace body\n"),
         body="workspace body\n",
     )

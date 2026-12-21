@@ -4,12 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 // 只在真实 PTY 输出管道、原生停止回执与原诊断 writer 注入故障。
-const control = process.env.BOXTEAM_TEST_TERMINAL_EXIT_CONTROL;
+const control = process.env.BACKYARD_TEST_TERMINAL_EXIT_CONTROL;
 if (path.basename(process.argv[1] || "") === "entry.js") {
   process.on("unhandledRejection", reason => {
     // 只观察原致命处理器开始前的产品文件，不处理或改变拒绝。
     const db = new DatabaseSync(path.join(process.env.WORKSPACE_ROOT,
-      ".boxteam/terminal-manager/terminals.sqlite"), { readOnly: true });
+      ".bkyd/terminal-manager/terminals.sqlite"), { readOnly: true });
     const state = { terminals: db.prepare("SELECT payload FROM terminal_records ORDER BY position").all().map(row => JSON.parse(row.payload)) };
     db.close();
     writeFileSync(path.join(control, "before-fatal.json"), JSON.stringify({ message: reason.message, state }));

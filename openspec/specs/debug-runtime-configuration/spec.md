@@ -5,7 +5,7 @@
 ## Requirements
 ### Requirement: Workspace configuration provides a debug namespace
 
-Workspace 有效配置 SHALL 支持可选的 `runtime.debug` 命名空间，并保持现有配置合并顺序：内置默认配置、用户级配置、用户本地覆盖和工作区 `.boxteam/workspace.jsonc` 覆盖。新增字段 SHALL 使用当前配置 schema 校验；未知的 debug 字段不得静默忽略。
+Workspace 有效配置 SHALL 支持可选的 `runtime.debug` 命名空间，并保持现有配置合并顺序：内置默认配置、用户级配置、用户本地覆盖和工作区 `.bkyd/workspace.jsonc` 覆盖。新增字段 SHALL 使用当前配置 schema 校验；未知的 debug 字段不得静默忽略。
 
 `runtime.debug` SHALL 支持以下配置结构：
 
@@ -49,7 +49,7 @@ Workspace 有效配置 SHALL 支持可选的 `runtime.debug` 命名空间，并�
 
 #### Scenario: Workspace override selects a debug profile
 
-- **WHEN** 工作区 `.boxteam/workspace.jsonc` 覆盖 `runtime.debug.launch_profiles`
+- **WHEN** 工作区 `.bkyd/workspace.jsonc` 覆盖 `runtime.debug.launch_profiles`
 - **THEN** 后续该工作区各thread的新调试启动按合并后的profile解析；已有进程和各thread已保存的活动方案不被静默改写，也不修改其他工作区配置
 
 #### Scenario: 同Workspace方案复制与Workspace模板分离
@@ -120,7 +120,7 @@ Node Inspector 配置 SHALL 默认绑定 `127.0.0.1` 且默认端口为 `0`。�
 
 ### Requirement: Multiple portable debug configurations are stored at session scope
 
-Workspace `runtime.debug` SHALL 只定义 adapter 能力、默认值和可选 launch profile。一个会话 SHALL 保存零到多套独立源码调试方案，并记录至多一个活动方案。每套方案 SHALL 包含稳定 ID、显示名、schema 版本、入口脚本、工作目录、参数、profile、断点、源码锚点和配置修订，不得回写工作区 `.boxteam/workspace.jsonc` 或 Gateway 全局配置。
+Workspace `runtime.debug` SHALL 只定义 adapter 能力、默认值和可选 launch profile。一个会话 SHALL 保存零到多套独立源码调试方案，并记录至多一个活动方案。每套方案 SHALL 包含稳定 ID、显示名、schema 版本、入口脚本、工作目录、参数、profile、断点、源码锚点和配置修订，不得回写工作区 `.bkyd/workspace.jsonc` 或 Gateway 全局配置。
 
 方案文件 SHALL 不包含 session ID、进程 ID、Inspector 地址、Inspector 断点 ID、运行时验证状态、调用栈、变量对象或动作历史。入口脚本、工作目录和断点路径 SHALL 使用工作区相对路径，使单个方案 JSON 文件可以复制到另一会话的方案目录后直接被发现和校验。会话 manifest 与动作审计 SHALL 和可移植方案文件分开保存。
 

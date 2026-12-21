@@ -63,7 +63,7 @@ export function transformSettingsTreeScope(root, path, contents, replaceOnce) {
   if (path === join(upstream, settingsTreeScopeSourcePaths[2])) {
     contents = `import { settingsCategory } from ${JSON.stringify(resolve(root, 'src/settings/categories.js'))};\n` + contents;
     contents = replaceOnce(contents, '\tfilter(element: SettingsTreeElement, parentVisibility: TreeVisibility): TreeFilterResult<void> {',
-      '\tfilter(element: SettingsTreeElement, parentVisibility: TreeVisibility): TreeFilterResult<void> {\n\t\tif (settingsCategory(element.id) || element.id.startsWith("boxteam.settings.navigation.")) return true;\n\t\tif (this.viewState.settingsKey && element instanceof SettingsTreeSettingElement && element.setting.key !== this.viewState.settingsKey) return false;');
+      '\tfilter(element: SettingsTreeElement, parentVisibility: TreeVisibility): TreeFilterResult<void> {\n\t\tif (settingsCategory(element.id) || element.id.startsWith("backyard.settings.navigation.")) return true;\n\t\tif (this.viewState.settingsKey && element instanceof SettingsTreeSettingElement && element.setting.key !== this.viewState.settingsKey) return false;');
     contents = replaceOnce(contents, '\tprivate groupIsRelatedToCategory(group: SettingsTreeGroupElement, category: SettingsTreeGroupElement): boolean {',
       '\tprivate groupIsRelatedToCategory(group: SettingsTreeGroupElement, category: SettingsTreeGroupElement): boolean {\n\t\tif (settingsCategory(category.id)) return category.children.some(child => child instanceof SettingsTreeGroupElement && this.groupIsRelatedToCategory(group, child));');
     // 被显示过滤器排除或有意出现在多组中的设置，不是缺少布局的设置。

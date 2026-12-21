@@ -14,7 +14,7 @@ from app.workspace_team_lifecycle import WorkspaceTeamLifecycle
 
 @pytest.fixture
 def failed_team_start(monkeypatch):
-    binding = PluginBinding(package_id="boxteam.team", package_version="1.0.0", plugin_id="team", enabled=True)
+    binding = PluginBinding(package_id="backyard.team", package_version="1.0.0", plugin_id="team", enabled=True)
     owner = WorkspaceTeamLifecycle(binding, RLock())
     release_entered = asyncio.Event()
     release_allowed = asyncio.Event()
@@ -67,7 +67,7 @@ async def test_close_waits_for_previous_instance_when_new_transition_never_runs(
 
 @pytest.fixture
 def invalid_team_artifact(monkeypatch):
-    binding = PluginBinding(package_id="boxteam.team", package_version="1.0.0", plugin_id="team", enabled=True)
+    binding = PluginBinding(package_id="backyard.team", package_version="1.0.0", plugin_id="team", enabled=True)
     owner = WorkspaceTeamLifecycle(binding, RLock())
 
     def verify(_binding):

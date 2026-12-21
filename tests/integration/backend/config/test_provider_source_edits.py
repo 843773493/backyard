@@ -104,7 +104,7 @@ async def provider_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Asyn
         try:
             service.validate_workspace_config()
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
-                                   headers={"X-BoxTeam-Gateway-Id": GATEWAY, "X-Request-ID": "provider-edit"}) as client:
+                                   headers={"X-Backyard-Gateway-Id": GATEWAY, "X-Request-ID": "provider-edit"}) as client:
                 yield ProviderCase(client, service, source, workspace, app)
         finally:
             await service.close()
@@ -417,7 +417,7 @@ async def test_selected_model_preflight_reports_values_and_both_origins_without_
         "temperature": 0.25, "top_p": None, "max_tokens": 64,
         "extra_body": {"switch": False, "nullable": None},
     }
-    header_placeholder = "boxteam-redacted:/settings/model_options/request_options/default_headers/x-route"
+    header_placeholder = "backyard-redacted:/settings/model_options/request_options/default_headers/x-route"
     assert inspected["options"]["request_options"]["default_headers"] == {"x-route": header_placeholder}
     assert inspected["options"]["api_mode"]["supports_reasoning"] == {}
     origins = {origin["path"]: origin for origin in inspected["origins"]}

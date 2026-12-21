@@ -24,14 +24,14 @@ from tests.support.service_plugin_probe import (
     receive_terminal_output,
 )
 
-PACKAGE = "boxteam.developer-tools"
+PACKAGE = "backyard.developer-tools"
 
 
 async def test_developer_plugins_isolate_resources_and_release_package_references(
     workspace_plugin_case, request: pytest.FixtureRequest, prepared_developer_tools_package: Path,
 ) -> None:
     sync_client, context, workspaces = workspace_plugin_case
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     package_root = seed_developer_tools_package(prepared_developer_tools_package, home)
     package_version = package_root.name
     async with httpx.AsyncClient(base_url=str(sync_client.base_url), headers=LOCAL_TOKEN_HEADERS,
@@ -52,7 +52,7 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
             targets.append(target)
             slots.append(await enable_developer_tools_plugins(client, gateway_id=gateway,
                 workspace_id=target, package_version=package_version, plugin_ids=("terminal", "browser")))
-            headers = {"X-BoxTeam-Workspace-Id": target}
+            headers = {"X-Backyard-Workspace-Id": target}
             session = (await client.post("/api/v1/sessions", headers=headers,
                 json={"title": "同名资源隔离"})).raise_for_status().json()["data"]
             sessions.append(session)
@@ -95,17 +95,17 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
             assert resources[0][kind]["resource_id"] != resources[1][kind]["resource_id"]
             for index in (0, 1):
                 foreign = resources[1 - index][kind]["resource_id"]
-                denied = await client.get(f"/api/v1/resources/{foreign}", headers={"X-BoxTeam-Workspace-Id": targets[index]})
+                denied = await client.get(f"/api/v1/resources/{foreign}", headers={"X-Backyard-Workspace-Id": targets[index]})
                 assert denied.status_code == 404, denied.text
                 instance = slots[index][kind]["instance"]["instance_id"]
                 wrong_route = await client.get(f"/api/gateway/service-plugins/{PACKAGE}/{kind}/instances/{instance}/services/http/api/{kind}s",
                     params={"workspace_id": targets[1 - index], "package_version": package_version},
-                    headers={"X-BoxTeam-Resource-Owner": f"workspace-{kind}"})
+                    headers={"X-Backyard-Resource-Owner": f"workspace-{kind}"})
                 assert wrong_route.status_code == 409, wrong_route.text
 
         async def save_entries(target: str, plugin_ids: tuple[str, ...], key: str) -> None:
             path = f"/api/v1/workspaces/{target}/config/sources/workspace_root_mutable_override"
-            headers = {"X-BoxTeam-Workspace-Id": target}
+            headers = {"X-Backyard-Workspace-Id": target}
             document = (await client.get(path, headers=headers)).raise_for_status().json()["data"]
             config = commentjson.loads(document["jsonc"])
             config["settings"]["workspace"]["plugins"]["runtime"]["entries"] = [{"package_id": PACKAGE, "package_version": package_version,
@@ -126,7 +126,7 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
                     and slot["binding"]["plugin_id"] == kind]
                 assert current["state"] == "ready" and current["instance"] == slots[index][kind]["instance"]
                 resource = (await client.get(f"/api/v1/resources/{resources[index][kind]['resource_id']}",
-                    headers={"X-BoxTeam-Workspace-Id": targets[index]})).raise_for_status().json()["data"]
+                    headers={"X-Backyard-Workspace-Id": targets[index]})).raise_for_status().json()["data"]
                 assert resource["status"] == "running"
         uninstall = {"gateway_id": gateway, "package_id": PACKAGE, "package_version": package_version}
         blocked = await client.post("/api/gateway/service-plugins/uninstall", json=uninstall)
@@ -139,7 +139,7 @@ async def test_developer_plugins_isolate_resources_and_release_package_reference
         removed = (await client.post("/api/gateway/service-plugins/uninstall", json=uninstall)).raise_for_status().json()
         assert removed["data"]["uninstalled"] and not package_root.exists()
         for workspace, session in zip(workspaces, sessions, strict=True):
-            assert list((workspace / ".boxteam/sessions").rglob(session["session_id"])), "卸载包不能删除原业务会话"
+            assert list((workspace / ".bkyd/sessions").rglob(session["session_id"])), "卸载包不能删除原业务会话"
         (context.artifacts_dir / "resource-isolation.json").write_text(json.dumps({
             "gateway_id": gateway, "workspaces": targets, "resources": evidence,
             "after_close_a": status, "uninstall_blocked": blocked.json(), "uninstall": removed,

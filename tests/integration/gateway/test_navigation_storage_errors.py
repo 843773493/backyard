@@ -40,7 +40,7 @@ async def test_navigation_corruption_rejects_without_input_echo_and_recovers(
             created = await client.post("/api/gateway/workspace-navigation/folders", json={"name": "原始目录"})
             assert created.status_code == 200, created.text
             folder = next(node for node in created.json()["data"]["nodes"] if node["name"] == "原始目录")
-            path = context.boxteam_home / "state/gateway/navigation/workspace-tree.json"
+            path = context.backyard_home / "state/gateway/navigation/workspace-tree.json"
             original = path.read_bytes()
             original_tree = created.json()["data"]
             unsafe = "/private/navigation-secret"

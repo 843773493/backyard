@@ -61,7 +61,7 @@ def message_stream_store(
     empty_workspace_scope: tuple[str, Path],
 ) -> MessageStreamStoreCase:
     _, workspace_root = empty_workspace_scope
-    sessions_root = workspace_root / ".boxteam" / "sessions"
+    sessions_root = workspace_root / ".bkyd" / "sessions"
 
     resolver = get_session_path_resolver(sessions_root)
     resolver.initialize()

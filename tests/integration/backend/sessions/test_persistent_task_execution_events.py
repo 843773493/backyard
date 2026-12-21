@@ -86,8 +86,8 @@ async def test_deleting_trigger_child_preserves_worker_and_other_tasks(source_ca
     operation = create_prefixed_id("op")
     base = f"/api/v1/sessions/{session}"
     route = f"{base}/threads/{child}/deletion"
-    headers = {"X-BoxTeam-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
-               "X-BoxTeam-Navigation-Actor": "user:test-user"}
+    headers = {"X-Backyard-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
+               "X-Backyard-Navigation-Actor": "user:test-user"}
     accepted = await case.client.put(route, headers=headers, json={
         "operation_id": operation, "expected_session_node_revision": selection.session_node_revision,
         "expected_thread_catalog_revision": selection.thread_catalog_revision,

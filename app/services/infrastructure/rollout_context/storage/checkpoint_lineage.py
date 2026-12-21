@@ -63,8 +63,8 @@ INSERT_CHECKPOINT_RUNTIME = (
 )
 
 _RUNTIME_METADATA = frozenset({
-    "boxteam_graph_execution", "boxteam_graph_recovery_shape", "boxteam_graph_recovery_extensions",
-    "boxteam_job_id", "boxteam_session_id", "ls_integration", "lc_agent_name", "ls_provider",
+    "backyard_graph_execution", "backyard_graph_recovery_shape", "backyard_graph_recovery_extensions",
+    "backyard_job_id", "backyard_session_id", "ls_integration", "lc_agent_name", "ls_provider",
 })
 
 

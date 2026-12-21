@@ -1,7 +1,7 @@
 :host {
-  --bt-canvas-background: var(--vscode-sideBar-background);
-  --bt-text-body: var(--vscode-sideBar-foreground, var(--vscode-foreground));
-  background: var(--bt-canvas-background);
+  --bkyd-canvas-background: var(--vscode-sideBar-background);
+  --bkyd-text-body: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+  background: var(--bkyd-canvas-background);
 }
 .browse-workspace-files { display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .browse-workspace-files .workspace-file-tree { flex: 1; min-height: 0; }
@@ -10,7 +10,7 @@
 .browse-workspace-files .files-tree-search-status[aria-hidden="true"] { display: none; }
 .files-workspace-controls { display: flex; align-items: center; margin: 3px 8px 5px; gap: 4px; min-height: 22px; }
 .files-workspace-select {
-  --bt-button-hover-background: var(--bt-hover-background);
+  --bkyd-button-hover-background: var(--bkyd-hover-background);
   background-color: transparent;
   border: 1px solid transparent;
   display: flex;
@@ -22,4 +22,4 @@
 }
 .files-workspace-select > span:nth-child(2) { min-width: 0; flex: 1; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-workspace-select > .codicon { flex: none; }
-.files-workspace-status { padding: 4px 8px; color: var(--bt-text-muted); overflow-wrap: anywhere; }
+.files-workspace-status { padding: 4px 8px; color: var(--bkyd-text-muted); overflow-wrap: anywhere; }

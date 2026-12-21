@@ -22,7 +22,7 @@ from .models import RESOURCE_LEASES, RESOURCE_RECORD, ResourceLease, ResourceRec
 
 def retire_empty_legacy_ledger(workspace_root: Path, *, preview: bool = False) -> bool:
     """仅退休用户批准的空开发账本；非空或未知形状没有自动迁移合同。"""
-    root = workspace_root / ".boxteam"
+    root = workspace_root / ".bkyd"
     path = native_io_path(root / "resources.json")
     if not path.exists():
         return False
@@ -51,7 +51,7 @@ RESOURCE_LEDGER_SCHEMA_VERSION = 1
 
 def preview_schema_version(workspace_root: Path) -> int | str | None:
     """只读预检：返回账本版本、`legacy`（旧 JSON 待显式处理）或 None（库缺失）。"""
-    root = workspace_root.expanduser().resolve() / ".boxteam"
+    root = workspace_root.expanduser().resolve() / ".bkyd"
     if (root / "resources.json").exists():
         return "legacy"
     return SQLiteStateDatabase.preview_upgrade(

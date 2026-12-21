@@ -32,7 +32,7 @@ async def test_federated_retained_resources_survive_disconnect(
             target.client, gateway_id=target.gateway_id, workspace_id=target.workspace_id,
             package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",),
         )
-        headers = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id}
+        headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
         requests: list[dict[str, str]] = []
 
         async def call(path: str, payload: dict[str, object] | None = None) -> dict[str, object]:
@@ -56,7 +56,7 @@ async def test_federated_retained_resources_survive_disconnect(
         async def residency(action: str) -> dict[str, object]:
             response = await target.client.post(
                 "/api/v1/__tests/resource-residency/" + action, params=thread,
-                headers={"X-BoxTeam-Workspace-Id": target.workspace_id},
+                headers={"X-Backyard-Workspace-Id": target.workspace_id},
             )
             assert response.status_code == 200, response.text
             return response.json()
@@ -102,7 +102,7 @@ async def test_federated_retained_resources_survive_disconnect(
         assert browser["metadata"]["resource_policy"] == "keep_alive"
         other = nodes["c"]
         wrong_target = await entry.client.post(resource_path(browser) + "/browser-operation", headers={
-            "X-BoxTeam-Target-Gateway-Id": other.gateway_id, "X-BoxTeam-Workspace-Id": other.workspace_id,
+            "X-Backyard-Target-Gateway-Id": other.gateway_id, "X-Backyard-Workspace-Id": other.workspace_id,
         }, json={
             "action": "resource-policy", "expected_revision": browser["owner_revision"],
             "payload": {"policy": "automatic"},
@@ -169,7 +169,7 @@ async def test_federated_retained_resources_survive_disconnect(
                             return int(match[1])
 
         first = await terminal_pid(
-            """BT_CONTINUITY=ssh-proof; printf 'BEFORE=%s:%s\\n' "$$" "$BT_CONTINUITY"; """
+            """BKYD_CONTINUITY=ssh-proof; printf 'BEFORE=%s:%s\\n' "$$" "$BKYD_CONTINUITY"; """
             "while [ ! -f ssh-continue ]; do sleep 0.1; done", "BEFORE",
         )
         assert (await residency("before-expiry"))["unloaded"] == 0
@@ -189,7 +189,7 @@ async def test_federated_retained_resources_survive_disconnect(
         assert terminal_after_unload["metadata"]["os_pid"] == terminal["metadata"]["os_pid"]
         terminal = terminal_after_unload
         (target.workspace / "ssh-continue").touch()
-        second = await terminal_pid("""printf 'AFTER=%s:%s\\n' "$$" "$BT_CONTINUITY" """, "AFTER")
+        second = await terminal_pid("""printf 'AFTER=%s:%s\\n' "$$" "$BKYD_CONTINUITY" """, "AFTER")
         assert first > 0 and first == second
         observed = await call(resource_path(terminal))
         assert observed["thread_associations"] == [] and observed["status"] == "running"

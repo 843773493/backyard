@@ -6,7 +6,7 @@ scope_id 由 manifest 的 distribution 与 version 定稿推导」：只依赖�
 runtime manifest 的 ``distribution`` 与 ``version`` 两个字段，因此同一发行包
 在任意机器、任意安装路径下都算出同一个值（跨 gateway 寻址的前提）。
 
-manifest 的定位方式与 Launcher 一致：显式 ``BOXTEAM_RUNTIME_MANIFEST`` 环境变量
+manifest 的定位方式与 Launcher 一致：显式 ``BACKYARD_RUNTIME_MANIFEST`` 环境变量
 指向 manifest 文件本身（Launcher 与 Gateway 在启动工作区后端时注入）。
 """
 
@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-MANIFEST_ENV = "BOXTEAM_RUNTIME_MANIFEST"
+MANIFEST_ENV = "BACKYARD_RUNTIME_MANIFEST"
 
 # URI 动段的闭合 charset 是 ``[A-Za-z0-9_-]``（grammar 的 _NAME_CHARSET 单点
 # 定义）；点号不在内，故 version 必须编码。distribution 只接受 Launcher schema 的

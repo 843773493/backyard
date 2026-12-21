@@ -139,7 +139,7 @@ def _configure_model(path: Path, gateway_url: str) -> None:
 
 
 async def _session(client: httpx.AsyncClient, workspace_id: str) -> tuple[str, str]:
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id}
     session = await _data(await client.post("/api/v1/sessions", headers=headers, json={"title": "Plugin Skill source"}))
     session_id = session["session_id"]
     thread = await _data(await client.get(f"/api/v1/sessions/{session_id}/main-thread", headers=headers))
@@ -148,7 +148,7 @@ async def _session(client: httpx.AsyncClient, workspace_id: str) -> tuple[str, s
 
 async def _send(client: httpx.AsyncClient, workspace_id: str, session_id: str) -> str:
     accepted = await _data(await client.post(f"/api/v1/sessions/{session_id}/messages",
-        headers={"X-BoxTeam-Workspace-Id": workspace_id}, json=with_message_run_operation_id({
+        headers={"X-Backyard-Workspace-Id": workspace_id}, json=with_message_run_operation_id({
             "message": {"content": "加载插件说明"}, "run": {"mode": "single_agent", "agent_id": "default"},
         })))
     return accepted["job_id"]
@@ -158,7 +158,7 @@ async def _completed(client: httpx.AsyncClient, workspace_id: str, job_id: str,
                      *, failed: bool = False) -> dict:
     async with asyncio.timeout(40):
         while True:
-            job = await _data(await client.get(f"/api/v1/jobs/{job_id}", headers={"X-BoxTeam-Workspace-Id": workspace_id}))
+            job = await _data(await client.get(f"/api/v1/jobs/{job_id}", headers={"X-Backyard-Workspace-Id": workspace_id}))
             if job["status"] in {"completed", "succeeded", "failed", "cancelled", "timed_out"}:
                 assert job["status"] in ({"failed"} if failed else {"completed", "succeeded"}), job
                 return job
@@ -178,15 +178,15 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
     install_test_workspace_config(workspace_root=second, config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
         schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
-    _configure_model(second / ".boxteam/workspace.jsonc", base_url)
+    _configure_model(second / ".bkyd/workspace.jsonc", base_url)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=artifacts / "gateway",
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=artifacts / "gateway",
         asgi_app="tests.support.e2e_control.gateway_app:app", extra_env=plugin_model.environment)
     try:
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=75, trust_env=False) as client:
             gateway_id = (await _data(await client.get("/api/gateway/health")))["gateway_id"]
             await _data(await client.get("/api/v1/workspace"))
-            workspace_id = json.loads((workspace / ".boxteam/workspace-identity.json").read_text())["workspace_id"]
+            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             managed = await _data(await client.post("/api/gateway/managed-workspaces", json={
                 "root_path": str(second), "name": "Plugin Skill second", "create_directory": False,
             }))
@@ -206,7 +206,7 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
             entry, = [entry for entry in first["entries"] if entry.get("plugin")]
             assert entry["content"] == documents["1.0.0"]
             assert entry["plugin"]["workspace_id"] == workspace_id
-            assert str(context.boxteam_home_for_node(request.node.nodeid)) not in json.dumps(first)
+            assert str(context.backyard_home_for_node(request.node.nodeid)) not in json.dumps(first)
             await _published(client, gateway_id, second_id, None)
             source_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}/navigation"
             sibling_path = source_path.replace(workspace_id, second_id)
@@ -244,7 +244,7 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
             assert BODIES["1.0.0"].strip() in plugin_model.request_text(calls[1])
             assert BODIES["2.0.0"].strip() not in plugin_model.request_text(calls[1])
             traces = await _data(await client.get(f"/api/v1/sessions/{session_id}/traces",
-                headers={"X-BoxTeam-Workspace-Id": workspace_id}))
+                headers={"X-Backyard-Workspace-Id": workspace_id}))
             tool_events = [item for item in traces["items"] if item["type"] in {"tool_call_start", "tool_call_end"}
                 and get_trace_payload(item).get("tool_name") == "test_tool_2"]
             assert [item["type"] for item in tool_events] == ["tool_call_start", "tool_call_end"]
@@ -255,7 +255,7 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
             plugin_model.plan(unknown_session, unknown_thread, load=False, tool_id="unknown_plugin_tool")
             await _completed(client, workspace_id, await _send(client, workspace_id, unknown_session))
             unknown_traces = await _data(await client.get(f"/api/v1/sessions/{unknown_session}/traces",
-                headers={"X-BoxTeam-Workspace-Id": workspace_id}))
+                headers={"X-Backyard-Workspace-Id": workspace_id}))
             unknown_end, = [get_trace_payload(item) for item in unknown_traces["items"]
                 if item["type"] == "tool_call_end" and get_trace_payload(item).get("tool_name") == "unknown_plugin_tool"]
             assert unknown_end["status"] == "error"
@@ -282,7 +282,7 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
             await _completed(client, workspace_id, await _send(client, workspace_id, new_session))
             assert BODIES["2.0.0"].strip() in plugin_model.request_text(retained_calls[0])
             # 通过产品生成的原调用冷读封存来源；不依赖已卸载包或当前目录。
-            cold = RolloutCheckpointSaver(workspace / ".boxteam/sessions")
+            cold = RolloutCheckpointSaver(workspace / ".bkyd/sessions")
             restored = cold.load_tool_call_skill_catalog(new_session, thread_id=new_thread,
                 tool_call_id="call_plugin_skill", model_call_id=new_calls[0], skill_name=NAME)
             tool_catalog = cold.load_tool_call_extension_catalog(session_id, thread_id=thread_id,
@@ -319,11 +319,11 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
     port = integration_ports_for_file(Path(request.node.path)).port(15)
     base_url = f"http://127.0.0.1:{port}"
     _configure_model(configuration, base_url)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
 
     def start(label: str):
         return start_gateway_process(
-            workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
+            workspace_root=workspace, default_backend_url=None, port=port, backyard_home=home,
             artifacts_dir=artifacts / label, asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=plugin_model.environment,
         )
@@ -377,7 +377,7 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
             assert set(plugin_model.artifacts.glob("*.json")) == before_dispatch
             untrack = await _data(await client.post(
                 f"/api/v1/sessions/{session_id}/threads/{thread_id}/skills/untrack",
-                headers={"X-BoxTeam-Workspace-Id": workspace_id}, json={"name": NAME},
+                headers={"X-Backyard-Workspace-Id": workspace_id}, json={"name": NAME},
             ))
             assert untrack["status"] == "loaded" and untrack["tracked"] is False and untrack["error"] is None
             assert untrack["revision"] == old_receipt["revision"]
@@ -397,7 +397,7 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
             assert BODIES["2.0.0"].strip() in plugin_model.request_text(untrack_calls[1])
 
             async def read_context_markers() -> tuple[list[dict], list[list[dict]]]:
-                headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+                headers = {"X-Backyard-Workspace-Id": workspace_id}
                 path = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
                 history = await _data(await client.post(f"{path}/history", headers=headers,
                     json={"direction": "tail", "turns": 20, "include": ["metadata"]}))
@@ -429,7 +429,7 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
             retained = plugin_model.plan(session_id, thread_id, load=False)
             await _completed(client, workspace_id, await _send(client, workspace_id, session_id))
             assert BODIES["2.0.0"].strip() in plugin_model.request_text(retained[0])
-            cold = RolloutCheckpointSaver(workspace / ".boxteam/sessions")
+            cold = RolloutCheckpointSaver(workspace / ".bkyd/sessions")
             for version, calls, tool_call_id in (("1.0.0", old_calls, "call_plugin_skill"),
                                                 ("2.0.0", new_calls, "call_plugin_skill_v2")):
                 frozen = cold.load_tool_call_skill_catalog(

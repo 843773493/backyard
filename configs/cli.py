@@ -10,11 +10,11 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import cast
 
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 from dotenv import load_dotenv
 
-from app.core.path_utils import resolve_boxteam_home, resolve_default_workspace_root
-from app.core.user_storage_migration import migrate_user_storage_layout
+from app.core.path_utils import resolve_backyard_home, resolve_default_workspace_root
+from app.core.user_storage_migration import migrate_gateway_storage_layout
 from configs.diagnostics import diagnose_configuration, diagnostic_error
 from configs.gateway_development_assets import install_gateway_development_assets
 from configs.installer import (
@@ -24,8 +24,8 @@ from configs.installer import (
     resolve_config_resource_source,
 )
 
-GATEWAY_DEVELOPMENT_ASSETS_ENV = "BOXTEAM_INSTALL_DEVELOPMENT_ASSETS"
-DEV_LOCAL_ONLY_ENV = "BOXTEAM_DEV_LOCAL_ONLY"
+GATEWAY_DEVELOPMENT_ASSETS_ENV = "BACKYARD_INSTALL_DEVELOPMENT_ASSETS"
+DEV_LOCAL_ONLY_ENV = "BACKYARD_DEV_LOCAL_ONLY"
 
 
 def _environment_flag(name: str) -> bool:
@@ -50,19 +50,10 @@ def _layout_schema_sources(
     )
 
 
-def _prepare_storage(*, home: Path, boxteam_home: Path, default_workspace_root: Path, preview: bool = False) -> None:
-    migrate_user_storage_layout(
-        home=home,
-        boxteam_home=boxteam_home,
-        default_workspace_root=default_workspace_root,
-        preview=preview,
-    )
-
-
 def _prepare_startup_configuration(
     *,
     home: Path,
-    boxteam_home: Path,
+    backyard_home: Path,
     config_root: Path,
     gateway_root: Path,
     workspace: Path | None,
@@ -80,34 +71,31 @@ def _prepare_startup_configuration(
     from configs.maintenance.startup import _registry, prepare_startup_migrations
 
     gateway_schema, workspace_schema = _layout_schema_sources(project_root)
-    default_home = boxteam_home == (home / ".boxteams").resolve()
+    default_home = backyard_home == (home / ".backyard").resolve()
     registered = _registry(gateway_root)
     bootstrap_item = next((
         item for item in cast(list[dict[str, object]], registered["targets"])
         if item.get("owner") == "system" and item.get("connection_kind") == "local"
     ), None) if registered is not None else None
     default_root = (Path(cast(str, bootstrap_item["root_path"]))
-                    if bootstrap_item is not None else resolve_default_workspace_root(boxteam_home))
-    legacy_gateway_root = default_root.expanduser().resolve() / ".boxteam/gateway"
-    old_sources = [home / ".boxteam" / name for name in ("boxteam.jsonc", "config.schema.jsonc", "web_ui_settings.json")]
-    old_sources.append(legacy_gateway_root)
+                    if bootstrap_item is not None else resolve_default_workspace_root(backyard_home))
+    legacy_gateway_root = default_root.expanduser().resolve() / ".bkyd/gateway"
+    gateway_layout_target = backyard_home / "state/gateway"
     journals = (config_root / ".runtime-logging-migration.json", gateway_root / ".workspace-identity-migration.json")
     if any(path.exists() and json.loads(path.read_text(encoding="utf-8"))["state"] != "completed" for path in journals):
         return {"migrated_user_layout": False, "migrated_workspace_layout": False,
                 "upgrades": prepare_startup_migrations(
-                    boxteam_home=boxteam_home, project_root=project_root or Path.cwd(),
+                    backyard_home=backyard_home, project_root=project_root or Path.cwd(),
                     gateway_root=gateway_root, workspaces=(workspace,) if workspace is not None else (),
                     preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
                 )}
     user_plan = plan_legacy_user_configuration(
         config_root=config_root, gateway_schema_path=gateway_schema,
         workspace_schema_path=workspace_schema,
-        legacy_path=(home / ".boxteam/boxteam.jsonc" if default_home
-                     and (home / ".boxteam/boxteam.jsonc").exists() else None),
     )
     # 预检读取尚未搬动的原 owner；真正启动仍使用同一个目标 Gateway 根。
     source_gateway_root = (legacy_gateway_root if default_home and legacy_gateway_root.exists()
-                           and gateway_root == boxteam_home / "state/gateway" else gateway_root)
+                           and gateway_root == gateway_layout_target else gateway_root)
     gateway_sources = [source_gateway_root]
     if default_home and legacy_gateway_root.exists() and legacy_gateway_root not in gateway_sources:
         gateway_sources.append(legacy_gateway_root)
@@ -121,21 +109,21 @@ def _prepare_startup_configuration(
         workspace_root=root, workspace_schema_path=workspace_schema,
     )) is not None]
     if default_home:
-        _prepare_storage(home=home, boxteam_home=boxteam_home, default_workspace_root=default_root, preview=True)
-    layout_required = user_plan is not None or bool(workspace_plans) or default_home and any(path.exists() for path in old_sources)
+        migrate_gateway_storage_layout(source=legacy_gateway_root, target=gateway_layout_target, preview=True)
+    layout_required = user_plan is not None or bool(workspace_plans) or (default_home and legacy_gateway_root.exists())
     migrated_user = migrated_workspace = False
     if layout_required:
         # 全来源版本、日志取舍和目标候选先在内存中确认；首个搬动或拆分之前不提交其他资产。
         plans = ([user_plan] if user_plan is not None else []) + workspace_plans
         planned_files = {path: content for plan in plans for path, content in plan.targets}
         upgrades = prepare_startup_migrations(
-            boxteam_home=boxteam_home, project_root=project_root or Path.cwd(),
+            backyard_home=backyard_home, project_root=project_root or Path.cwd(),
             gateway_root=source_gateway_root, workspaces=tuple(roots), preview=True,
             planned_files=planned_files,
         )
         for source_root in gateway_sources[1:]:
             prepare_startup_migrations(
-                boxteam_home=boxteam_home, project_root=project_root or Path.cwd(),
+                backyard_home=backyard_home, project_root=project_root or Path.cwd(),
                 gateway_root=source_root, workspaces=tuple(roots), preview=True,
                 planned_files=planned_files,
             )
@@ -145,7 +133,7 @@ def _prepare_startup_configuration(
                     "upgrades": upgrades}
         with ExitStack() as stack:
             # 布局写入也必须先取得原数据库 owner；不能拆分完才发现服务仍在写。
-            _lock_databases([root / ".boxteam/state/workspace.sqlite" for root in roots], stack)
+            _lock_databases([root / ".bkyd/state/workspace.sqlite" for root in roots], stack)
             if source_gateway_root != legacy_gateway_root:
                 _lock_databases([gateway_root / "gateway.sqlite"], stack)
             if default_home:
@@ -156,7 +144,7 @@ def _prepare_startup_configuration(
                             _lock_databases([legacy_gateway_root / "gateway.sqlite"], source_access)
                     else:
                         _lock_databases([legacy_gateway_root / "gateway.sqlite"], stack)
-                _prepare_storage(home=home, boxteam_home=boxteam_home, default_workspace_root=default_root)
+                migrate_gateway_storage_layout(source=legacy_gateway_root, target=gateway_layout_target)
             migrated_user = migrate_legacy_user_configuration(
                 config_root=config_root, gateway_schema_path=gateway_schema,
                 workspace_schema_path=workspace_schema,
@@ -166,7 +154,7 @@ def _prepare_startup_configuration(
                     workspace_root=root, workspace_schema_path=workspace_schema,
                 ) or migrated_workspace
     upgrades = prepare_startup_migrations(
-        boxteam_home=boxteam_home, project_root=project_root or Path.cwd(),
+        backyard_home=backyard_home, project_root=project_root or Path.cwd(),
         gateway_root=gateway_root, workspaces=tuple(roots),
         preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
     )
@@ -227,8 +215,8 @@ def _print_configuration_diagnostic(
     handler.setFormatter(_DiagnosticLogFormatter())
     root_logger.handlers = [handler]
     try:
-        boxteam_home = resolve_boxteam_home(home.expanduser().resolve())
-        config_root = boxteam_home / "config"
+        backyard_home = resolve_backyard_home(home.expanduser().resolve())
+        config_root = backyard_home / "config"
         project_root = (
             project_root.expanduser().resolve() if project_root is not None else None
         )
@@ -256,9 +244,9 @@ def _print_configuration_diagnostic(
                         else workspace_schema_source
                     ),
                     gateway_sqlite_path=(
-                        Path(os.environ["BOXTEAM_GATEWAY_ROOT"])
-                        if os.environ.get("BOXTEAM_GATEWAY_ROOT")
-                        else boxteam_home / "state" / "gateway"
+                        Path(os.environ["BACKYARD_GATEWAY_ROOT"])
+                        if os.environ.get("BACKYARD_GATEWAY_ROOT")
+                        else backyard_home / "state" / "gateway"
                     )
                     / "gateway.sqlite",
                     workspace_root=(
@@ -288,7 +276,7 @@ def _print_configuration_diagnostic(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="管理 BoxTeam 双域 JSONC 配置")
+    parser = argparse.ArgumentParser(description="管理 Backyard 双域 JSONC 配置")
     parser.add_argument(
         "action",
         nargs="?",
@@ -339,8 +327,8 @@ def main() -> None:
     ):
         parser.error("--preview 用于 initialize/migrate/migrate-runtime-config；--restore 用于原迁移；其它选择参数只用于 migrate-runtime-config")
     home = args.home.expanduser().resolve()
-    boxteam_home = resolve_boxteam_home(home)
-    config_root = boxteam_home / "config"
+    backyard_home = resolve_backyard_home(home)
+    config_root = backyard_home / "config"
     project_root = (
         args.project_root.expanduser().resolve()
         if args.project_root is not None
@@ -362,10 +350,10 @@ def main() -> None:
         return
     startup = {}
     if args.action in {"initialize", "install-source-development", "migrate"}:
-        gateway_root = Path(os.environ.get("BOXTEAM_GATEWAY_ROOT") or boxteam_home / "state/gateway").expanduser().resolve()
+        gateway_root = Path(os.environ.get("BACKYARD_GATEWAY_ROOT") or backyard_home / "state/gateway").expanduser().resolve()
         startup = _prepare_startup_configuration(
             home=home,
-            boxteam_home=boxteam_home,
+            backyard_home=backyard_home,
             config_root=config_root,
             gateway_root=gateway_root,
             workspace=args.workspace,
@@ -383,8 +371,8 @@ def main() -> None:
             verify_remote_workspace_identities,
         )
 
-        gateway_root = (Path(os.environ["BOXTEAM_GATEWAY_ROOT"]) if os.environ.get("BOXTEAM_GATEWAY_ROOT")
-                        else boxteam_home / "state/gateway").expanduser().resolve()
+        gateway_root = (Path(os.environ["BACKYARD_GATEWAY_ROOT"]) if os.environ.get("BACKYARD_GATEWAY_ROOT")
+                        else backyard_home / "state/gateway").expanduser().resolve()
         try:
             if args.action == "migrate-workspace-identity":
                 from configs.maintenance.workspace_identity_commit import (
@@ -397,7 +385,7 @@ def main() -> None:
                 if args.verify_remote and not args.restore and (not journal.exists() or json.loads(journal.read_text())["state"] == "restored"):
                     verified = asyncio.run(verify_remote_workspace_identities(
                         preview_workspace_identity_migration(gateway_root=gateway_root, project_root=project_root or Path.cwd()),
-                        gateway_root=gateway_root, log_dir=load_runtime_log_contract().root_for(boxteam_home),
+                        gateway_root=gateway_root, log_dir=load_runtime_log_contract().root_for(backyard_home),
                     ))
                 report = commit_workspace_identity_migration(
                     gateway_root=gateway_root, project_root=project_root or Path.cwd(), restore=args.restore,
@@ -409,7 +397,7 @@ def main() -> None:
                 gateway_root=gateway_root, project_root=project_root or Path.cwd(),
             )
             if args.verify_remote:
-                log_dir = load_runtime_log_contract().root_for(boxteam_home)
+                log_dir = load_runtime_log_contract().root_for(backyard_home)
                 preview = asyncio.run(verify_remote_workspace_identities(
                     preview, gateway_root=gateway_root, log_dir=log_dir,
                 ))
@@ -438,12 +426,12 @@ def main() -> None:
         if args.preview and args.restore:
             parser.error("--preview 与 --restore 不能同时使用")
         options = {
-            "boxteam_home": boxteam_home, "workspaces": workspaces,
+            "backyard_home": backyard_home, "workspaces": workspaces,
             "level": args.level, "pretty": None if args.pretty is None else args.pretty == "true",
             "project_root": project_root,
             "gateway_sqlite_path": (
-                Path(os.environ["BOXTEAM_GATEWAY_ROOT"]) / "gateway.sqlite"
-                if os.environ.get("BOXTEAM_GATEWAY_ROOT") else None
+                Path(os.environ["BACKYARD_GATEWAY_ROOT"]) / "gateway.sqlite"
+                if os.environ.get("BACKYARD_GATEWAY_ROOT") else None
             ),
         }
         if args.preview:
@@ -492,7 +480,7 @@ def main() -> None:
         return
 
     if args.action == "initialize":
-        bundled_plugins = install_bundled_plugins(boxteam_home=boxteam_home, packages=args.bundled_plugins)
+        bundled_plugins = install_bundled_plugins(backyard_home=backyard_home, packages=args.bundled_plugins)
         installation = install_user_configuration(
             config_root=config_root,
             profile="default",

@@ -53,7 +53,7 @@ def validation_client(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
                                  (workspace_container_scope, bind_workspace)):
         monkeypatch.setitem(application.dependency_overrides, dependency, override)
     client = TestClient(application, raise_server_exceptions=False, headers={
-        "X-BoxTeam-Workspace-Id": workspace_id, "X-Request-ID": _REQUEST_ID,
+        "X-Backyard-Workspace-Id": workspace_id, "X-Request-ID": _REQUEST_ID,
     })
     try:
         yield client, owner, request.param

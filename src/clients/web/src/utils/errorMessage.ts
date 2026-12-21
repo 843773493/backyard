@@ -1,4 +1,4 @@
-import { boundedFailureText, failureMessage, formatFailureDiagnostic } from "@boxteam/plugin-sdk/failures";
+import { boundedFailureText, failureMessage, formatFailureDiagnostic } from "@backyard/plugin-sdk/failures";
 import { HttpRequestError } from "../api/http";
 import { failureSummary } from "../../../shared/core/failurePresentation";
 import { RealtimeTransportError } from "../../../../shared/realtime.js";

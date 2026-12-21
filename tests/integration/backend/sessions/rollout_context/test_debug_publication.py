@@ -43,7 +43,7 @@ async def test_public_fork_preserves_shared_debug_configuration(
     app.include_router(sessions.router, prefix="/api/v1")
     app.dependency_overrides[sessions.verify_local_token] = lambda: "test-local-token"
     app.dependency_overrides[sessions.get_session_context_fork_service] = lambda: container.session_context_fork_service
-    headers = {"X-BoxTeam-Gateway-Id": get_current_gateway_id()}
+    headers = {"X-Backyard-Gateway-Id": get_current_gateway_id()}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://workspace", headers=headers) as client:
         response = await client.post(f"/api/v1/sessions/{source.session_id}/fork-context", json=request.model_dump(mode="json"))
     assert response.status_code == 200, response.text

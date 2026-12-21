@@ -6,7 +6,7 @@ import asyncio
 from collections import deque
 from threading import RLock
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 
 from app.core.failures import report_failure
 from app.core.shielded_cleanup import run_sync_shielded

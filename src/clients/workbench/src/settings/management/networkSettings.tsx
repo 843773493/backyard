@@ -20,6 +20,6 @@ export function networkSettings(source: SourceSettings, check: () => void, notif
         }} />
     </div>;
   } catch (error) {
-    return <div className="settings-form-content settings-network-content"><p className="bt-error-notice" role="alert">{errorSummary(error)}</p></div>;
+    return <div className="settings-form-content settings-network-content"><p className="bkyd-error-notice" role="alert">{errorSummary(error)}</p></div>;
   }
 }

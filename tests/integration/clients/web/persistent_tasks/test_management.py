@@ -58,7 +58,7 @@ def browser_runner():
         result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
             timeout=130, check=False, capture_output=True, text=True,
             env={**os.environ, **(environment or {}), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                 "BOXTEAM_BROWSER_ARTIFACTS": str(artifacts), "BOXTEAM_BROWSER_FIXTURE": json.dumps({
+                 "BACKYARD_BROWSER_ARTIFACTS": str(artifacts), "BACKYARD_BROWSER_FIXTURE": json.dumps({
                      "baseUrl": str(client.base_url), "workspaceId": case.mount.workspace_id,
                      "targetUri": target_uri, "sessionTitle": title, "owner": owners[0], "otherOwner": owners[1],
                  })})
@@ -74,7 +74,7 @@ async def test_workspace_task_form_controls_trial_delivery_and_conflict_readback
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling,
-        product_case(secure, sibling, web=True, gateway_environment={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)}) as (client, replay, case),
+        product_case(secure, sibling, web=True, gateway_environment={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)}) as (client, replay, case),
     ):
         title = "持久任务Web目标"
         session = await create_session(client, title)

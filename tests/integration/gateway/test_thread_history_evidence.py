@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 
 import commentjson
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -107,9 +107,9 @@ async def test_history_evidence_uses_the_selected_route_and_checks_read_permissi
     history_path = f"/api/v1/workspaces/{target.workspace_id}/sessions/{session}/threads/{thread}/history"
     endpoint = f"{history_path}/evidence"
     headers = {
-        "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-        "X-BoxTeam-Workspace-Id": target.workspace_id,
-        "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c",
+        "X-Backyard-Target-Gateway-Id": target.gateway_id,
+        "X-Backyard-Workspace-Id": target.workspace_id,
+        "X-Backyard-Gateway-Connection-Id": "rgw_c3_c",
     }
     payload = {"mode": "time_range", "start": "2000-01-01T00:00:00Z", "end": "2100-01-01T00:00:00Z", "limit": 1}
     validate = endpoint + "/validate"
@@ -198,7 +198,7 @@ async def test_history_evidence_uses_the_selected_route_and_checks_read_permissi
     tool_arguments = {
         "query": payload,
         "target_thread_uri": thread_uri,
-        "connection_id": headers["X-BoxTeam-Gateway-Connection-Id"],
+        "connection_id": headers["X-Backyard-Gateway-Connection-Id"],
     }
 
     async def use_evidence(call_id: str, *, discover: bool = False) -> dict[str, object]:
@@ -315,8 +315,8 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
     [connection] = [route["gateway_connection_id"] for route in remote["remote_gateways"]
                     if route["gateway_connection_id"] != "rgw_c3_c"]
     owner = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id, "connection_id": connection}
-    headers = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id,
-               "X-BoxTeam-Gateway-Connection-Id": connection}
+    headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id,
+               "X-Backyard-Gateway-Connection-Id": connection}
     body = {"action": "create", "audience": "home", "text": "目标 Home 中的工作约定"}
     created = await entrance.client.post("/api/v1/sessions", json={"title": "跨端记忆审批", "agent_id": "memory"})
     assert created.is_success, created.text
@@ -362,11 +362,11 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
     assert [response.raise_for_status().json()["data"] for response in responses] == [committed, committed]
     conflict = await entrance.client.post(original, headers=headers, json={**body, "text": "冲突正文"})
     assert conflict.status_code == 409, conflict.text
-    bad_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_b"}
+    bad_headers = {**headers, "X-Backyard-Gateway-Connection-Id": "rgw_c3_b"}
     rejected = await entrance.client.post(original, headers=bad_headers, json=body)
     assert rejected.status_code == 404, rejected.text
-    local_headers = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id}
-    forged = await target.client.get(original, headers={**local_headers, "X-BoxTeam-Memory-Actor": entrance.gateway_id})
+    local_headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
+    forged = await target.client.get(original, headers={**local_headers, "X-Backyard-Memory-Actor": entrance.gateway_id})
     assert forged.raise_for_status().json()["data"] == {"status": "unknown"}
     assert (await entrance.client.get(original, headers=headers)).raise_for_status().json()["data"] == committed
     await asyncio.to_thread(target.restart_backend)
@@ -408,7 +408,7 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
     approved.raise_for_status()
     stopped = await asyncio.to_thread(control.acknowledged_match, interruption)
     await asyncio.to_thread(target.restart_backend, "kill")
-    control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+    control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
         "action": "release_match", "barrier_id": interruption,
     })
     await _completed(entrance.client, fault_job)
@@ -432,7 +432,7 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
 
     removed = await entrance.client.delete(f"/api/gateway/remote-gateways/{connection}")
     removed.raise_for_status()
-    alternate_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c"}
+    alternate_headers = {**headers, "X-Backyard-Gateway-Connection-Id": "rgw_c3_c"}
     assert (await entrance.client.get(original, headers=headers)).status_code == 404
     assert (await entrance.client.get(original, headers=alternate_headers)).raise_for_status().json()["data"] == committed
     lookup, _ = await case.plan(entrance, session, [
@@ -532,7 +532,7 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
             remote.gateway_id, remote.workspace_id, remote_session, remote_thread,
         )).revision == 0
     await asyncio.to_thread(entrance.restart_backend, "kill")
-    control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+    control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
         "action": "release_match", "barrier_id": memory_barrier,
     })
     await asyncio.to_thread(entrance.restart_backend, "start")
@@ -581,7 +581,7 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     await asyncio.to_thread(remote.restart_backend, "start")
     await asyncio.to_thread(control.acknowledged_match, barrier)
     await asyncio.to_thread(entrance.restart_backend, "kill")
-    control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": barrier})
+    control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": barrier})
 
     assert remote.gateway_home is not None
     path = remote.gateway_home / "config/gateway.jsonc"
@@ -590,8 +590,8 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
         "federation", {},
     )["rules"] = [{"capability": "read", "effect": "deny"}]
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    headers = {"X-BoxTeam-Target-Gateway-Id": remote.gateway_id, "X-BoxTeam-Workspace-Id": remote.workspace_id,
-               "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c"}
+    headers = {"X-Backyard-Target-Gateway-Id": remote.gateway_id, "X-Backyard-Workspace-Id": remote.workspace_id,
+               "X-Backyard-Gateway-Connection-Id": "rgw_c3_c"}
     async with asyncio.timeout(20):
         while (await entrance.client.post("/api/v1/sessions/history/evidence/sources", headers=headers, json={})).status_code != 403:
             await asyncio.sleep(0.05)
@@ -605,7 +605,7 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     accepted = await asyncio.to_thread(control.acknowledged_match, delivery_barrier)
     assert accepted["details"]["delivery_state"] == "saved"
     await asyncio.to_thread(entrance.restart_backend, "kill")
-    control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+    control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
         "action": "release_match", "barrier_id": delivery_barrier,
     })
     await asyncio.to_thread(entrance.restart_backend, "start")
@@ -680,7 +680,7 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
         )
         assert deleted["state"] == "committed" and deleted["settlement"] == "settled"
     finally:
-        control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": before_publication,
         })
     after_delete = await _run(entrance, delete_task, delete_run)
@@ -747,8 +747,8 @@ async def test_published_history_follows_connection_retirement(communication_tri
                   if (item["gateway_id"], item["workspace_id"]) == (remote.gateway_id, remote.workspace_id)]
     connection_id, = [route["gateway_connection_id"] for route in projected["remote_gateways"]
                       if route["gateway_connection_id"] != "rgw_c3_c"]
-    route_headers = {"X-BoxTeam-Target-Gateway-Id": remote.gateway_id, "X-BoxTeam-Workspace-Id": remote.workspace_id,
-                     "X-BoxTeam-Gateway-Connection-Id": connection_id}
+    route_headers = {"X-Backyard-Target-Gateway-Id": remote.gateway_id, "X-Backyard-Workspace-Id": remote.workspace_id,
+                     "X-Backyard-Gateway-Connection-Id": connection_id}
     window = {"start": "2000-01-01T00:00:00Z", "end": "2100-01-01T00:00:00Z"}
 
     source_paths = []
@@ -799,7 +799,7 @@ async def test_published_history_follows_connection_retirement(communication_tri
         source_path = source_paths[-1][1]
         body = {"mode": "time_range", **window}
         assert (await entrance.client.post(source_path, headers=route_headers, json=body)).status_code == 404
-        retained_route = {**route_headers, "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c"}
+        retained_route = {**route_headers, "X-Backyard-Gateway-Connection-Id": "rgw_c3_c"}
         assert (await entrance.client.post(source_path, headers=retained_route, json=body)).status_code == 200
         async with asyncio.timeout(20):
             while memories.read_view(entrance.workspace_id).entries:
@@ -881,7 +881,7 @@ async def test_cross_home_history_withdrawal_survives_target_outage_and_source_r
     settled = await _run(entrance, task, started)
     revision = settled["delivery"]["source_revision"]
     assert all(case.request(call) for call in checks)
-    local = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id}
+    local = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
     with closing(AgentMemoryStore(entrance.gateway_home)) as origin, closing(AgentMemoryStore(target.gateway_home)) as store:
         assert not origin.read_view(entrance.workspace_id).entries
         assert {entry.text for entry in store.read_view(target.workspace_id).entries} == set(titles)

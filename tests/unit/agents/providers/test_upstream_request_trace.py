@@ -17,9 +17,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from litellm.types.llms.openai import ResponsesAPIResponse
 from openai.types.responses.response import IncompleteDetails
 
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.agents.providers.openai_responses import (
-    BoxteamOpenAIResponsesModel,
+    BackyardOpenAIResponsesModel,
     ResponsesStreamOpenTimeoutError,
 )
 from app.agents.upstream_request_trace import (
@@ -86,7 +86,7 @@ async def test_chat_attempts_do_not_accumulate_across_calls() -> None:
     if controller is None:
         raise RuntimeError("model stream replay controller 未安装")
     try:
-        model = BoxteamLiteLLMChatModel(
+        model = BackyardLiteLLMChatModel(
             model="openai/big-pickle",
             api_key="test-key",
             api_base="https://opencode.ai/zen/v1",
@@ -119,7 +119,7 @@ async def test_responses_attempts_do_not_accumulate_across_calls() -> None:
         request = controller.scenario.cassette.interactions[0].request
         model_name = request.match["model"]
         assert isinstance(model_name, str)
-        model = BoxteamOpenAIResponsesModel(
+        model = BackyardOpenAIResponsesModel(
             model=model_name,
             api_key="test-key",
             api_base=request.url.removesuffix("/responses"),
@@ -150,7 +150,7 @@ async def test_model_calls_leave_litellm_callback_tables_untouched() -> None:
     if controller is None:
         raise RuntimeError("model stream replay controller 未安装")
     try:
-        model = BoxteamLiteLLMChatModel(
+        model = BackyardLiteLLMChatModel(
             model="openai/big-pickle",
             api_key="test-key",
             api_base="https://opencode.ai/zen/v1",
@@ -174,7 +174,7 @@ async def test_model_calls_leave_litellm_callback_tables_untouched() -> None:
 @pytest.fixture
 def failed_provider(
     monkeypatch: pytest.MonkeyPatch, protocol: str, failure_stage: str,
-) -> tuple[BoxteamLiteLLMChatModel | BoxteamOpenAIResponsesModel, RuntimeError]:
+) -> tuple[BackyardLiteLLMChatModel | BackyardOpenAIResponsesModel, RuntimeError]:
     error = RuntimeError(f"original {protocol} {failure_stage} overloaded")
 
     class FailedStream:
@@ -213,11 +213,11 @@ def failed_provider(
     async def open_async_stream(**kwargs: object) -> FailedStream:
         return open_stream(**kwargs)
 
-    model: BoxteamLiteLLMChatModel | BoxteamOpenAIResponsesModel
+    model: BackyardLiteLLMChatModel | BackyardOpenAIResponsesModel
     if protocol == "responses":
         monkeypatch.setattr("app.agents.providers.openai_responses.litellm.responses", open_stream)
         monkeypatch.setattr("app.agents.providers.openai_responses.litellm.aresponses", open_async_stream)
-        model = BoxteamOpenAIResponsesModel(
+        model = BackyardOpenAIResponsesModel(
             model="test-model", api_key="test-key", api_base="https://example.com/v1",
             custom_llm_provider="openai", invocation_purpose="tool_test",
             proxy_routes=ProxyRoutes(()),
@@ -231,7 +231,7 @@ def failed_provider(
 
         monkeypatch.setattr("app.runtime.litellm_runtime.litellm.completion", chat_open)
         monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", chat_async_open)
-        model = BoxteamLiteLLMChatModel(
+        model = BackyardLiteLLMChatModel(
             model="test-model", api_key="test-key", api_base="https://example.com/v1",
             custom_llm_provider="openai", invocation_purpose="tool_test", max_retries=0,
             proxy_routes=ProxyRoutes(()),
@@ -244,7 +244,7 @@ def failed_provider(
 @pytest.mark.parametrize("failure_stage", ["open", "iterator", "next"])
 @pytest.mark.parametrize("is_async", [False, True])
 async def test_upstream_attempt_keeps_original_error_after_outer_failure(
-    failed_provider: tuple[BoxteamLiteLLMChatModel | BoxteamOpenAIResponsesModel, RuntimeError],
+    failed_provider: tuple[BackyardLiteLLMChatModel | BackyardOpenAIResponsesModel, RuntimeError],
     protocol: str, failure_stage: str, is_async: bool,
     assert_provider_failure_facts: Callable[[str, BaseException], None],
 ) -> None:
@@ -282,7 +282,7 @@ async def test_upstream_attempt_keeps_original_error_after_outer_failure(
 @pytest.mark.parametrize("failure_stage", ["response.failed", "error"])
 @pytest.mark.parametrize("is_async", [False, True])
 async def test_responses_failure_event_settles_attempt_before_outer_failure(
-    failed_provider: tuple[BoxteamLiteLLMChatModel | BoxteamOpenAIResponsesModel, RuntimeError],
+    failed_provider: tuple[BackyardLiteLLMChatModel | BackyardOpenAIResponsesModel, RuntimeError],
     is_async: bool, failure_stage: str,
     assert_provider_failure_facts: Callable[[str, BaseException], None],
 ) -> None:
@@ -327,7 +327,7 @@ async def test_nonstream_chat_generation_records_request_and_response_in_existin
 
     monkeypatch.setattr("app.runtime.litellm_runtime.litellm.completion", complete)
     monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", acomplete)
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model", api_key="test-key", custom_llm_provider="openai",
         invocation_purpose="tool_test", streaming=False,
         proxy_routes=ProxyRoutes(()),
@@ -354,7 +354,7 @@ async def test_responses_attempt_keeps_detailed_open_timeout(
 
     monkeypatch.setattr("app.agents.providers.openai_responses.litellm.aresponses", never_open)
     monkeypatch.setattr("app.agents.providers.openai_responses.DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS", 0.01)
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="test-model", api_key="test-key", custom_llm_provider="openai",
         invocation_purpose="tool_test",
         proxy_routes=ProxyRoutes(()),
@@ -406,7 +406,7 @@ async def test_empty_chat_retry_settles_each_attempt_before_next_request(
 
     monkeypatch.setattr("app.runtime.litellm_runtime.litellm.completion", open_stream)
     monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", open_async_stream)
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model", api_key="test-key", custom_llm_provider="openai",
         invocation_purpose="tool_test", max_retries=1,
         proxy_routes=ProxyRoutes(()),
@@ -471,7 +471,7 @@ def event_stream_model_factory(monkeypatch: pytest.MonkeyPatch, protocol: str):
         async def open_async_stream(**kwargs: object) -> EventStream:
             return open_stream(**kwargs)
 
-        model_class = BoxteamOpenAIResponsesModel if protocol == "responses" else BoxteamLiteLLMChatModel
+        model_class = BackyardOpenAIResponsesModel if protocol == "responses" else BackyardLiteLLMChatModel
         if protocol == "responses":
             monkeypatch.setattr("app.agents.providers.openai_responses.litellm.responses", open_stream)
             monkeypatch.setattr("app.agents.providers.openai_responses.litellm.aresponses", open_async_stream)
@@ -617,7 +617,7 @@ async def test_local_preflight_rejection_does_not_create_provider_attempt(
     if preflight == "dispatch":
         monkeypatch.setattr(f"{module}.read_sealed_provider_request", reject)
     elif preflight == "client":
-        monkeypatch.setattr(BoxteamLiteLLMChatModel, "_provider_http_client", reject)
+        monkeypatch.setattr(BackyardLiteLLMChatModel, "_provider_http_client", reject)
     else:
         monkeypatch.setattr(f"{module}.prepare_model_request", reject)
     token = begin_upstream_capture()
@@ -669,7 +669,7 @@ async def test_chat_partial_output_without_real_finish_does_not_retry(
 @pytest.mark.parametrize("failure_stage", ["open", "iterator", "next"])
 @pytest.mark.parametrize("is_async", [False, True])
 async def test_provider_source_redacts_current_bare_key_before_all_error_consumers(
-    failed_provider: tuple[BoxteamLiteLLMChatModel | BoxteamOpenAIResponsesModel, RuntimeError],
+    failed_provider: tuple[BackyardLiteLLMChatModel | BackyardOpenAIResponsesModel, RuntimeError],
     protocol: str, failure_stage: str, is_async: bool, caplog: pytest.LogCaptureFixture,
 ) -> None:
     import json
@@ -731,7 +731,7 @@ async def test_provider_source_redacts_current_bare_key_before_all_error_consume
 @pytest.mark.parametrize("failure_stage", ["open"])
 @pytest.mark.parametrize("is_async", [False, True])
 async def test_nonstream_provider_source_redacts_current_bare_key(
-    failed_provider: tuple[BoxteamLiteLLMChatModel | BoxteamOpenAIResponsesModel, RuntimeError],
+    failed_provider: tuple[BackyardLiteLLMChatModel | BackyardOpenAIResponsesModel, RuntimeError],
     protocol: str, failure_stage: str, is_async: bool, caplog: pytest.LogCaptureFixture,
 ) -> None:
     import json

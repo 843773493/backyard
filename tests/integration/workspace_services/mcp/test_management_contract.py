@@ -38,7 +38,7 @@ async def test_gateway_mcp_receipts_keep_exact_owner_and_independent_generations
         assert health.status_code == 200, health.text
         gateway_id = health.json()["data"]["gateway_id"]
         expected = {"kind": "workspace", "gateway_id": gateway_id, "workspace_id": case.mount.workspace_id}
-        client.headers.update({"X-BoxTeam-Target-Gateway-Id": gateway_id, "X-BoxTeam-Workspace-Id": case.mount.workspace_id})
+        client.headers.update({"X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": case.mount.workspace_id})
         registered = await client.get("/api/gateway/workspaces")
         assert registered.status_code == 200, registered.text
         assert any(item["gateway_id"] == gateway_id and item["workspace_id"] == case.mount.workspace_id
@@ -87,8 +87,8 @@ async def test_gateway_mcp_receipts_keep_exact_owner_and_independent_generations
                 assert json.loads(await socket.recv())["type"] == "ready"
                 await socket.send(json.dumps({"type": "subscribe", "subscription_id": 1,
                     "path": "/api/v1/mcp/events", "headers": {
-                        "X-BoxTeam-Target-Gateway-Id": gateway_id,
-                        "X-BoxTeam-Workspace-Id": case.mount.workspace_id,
+                        "X-Backyard-Target-Gateway-Id": gateway_id,
+                        "X-Backyard-Workspace-Id": case.mount.workspace_id,
                     },
                 }))
                 assert json.loads(await socket.recv())["status"] == 200

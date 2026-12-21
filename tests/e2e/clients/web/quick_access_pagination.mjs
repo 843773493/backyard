@@ -100,7 +100,7 @@ export async function verifyQuickAccessPagination({ page, command, api, result, 
     const tabs = await page.locator('.tabs-container .tab').count();
     await pageButton('文件');
     await expect(status('文件')).toContainText('查询失败');
-    await expect(quick.locator('[data-quick-input-id^="boxteam-file:"]')).toHaveCount(0);
+    await expect(quick.locator('[data-quick-input-id^="backyard-file:"]')).toHaveCount(0);
     const failed = fileRequests().at(-1);
     expect(failed.cursor).toBeTruthy();
     await expect.poll(() => responses.filter(item => item.category === 'file').length).toBe(4);

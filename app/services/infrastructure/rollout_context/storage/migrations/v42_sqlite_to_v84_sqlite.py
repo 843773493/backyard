@@ -140,17 +140,17 @@ _ROLLOUT_STORAGE_V43_SOURCE = "730cf86886a9650ab0ab281a244dc0fb2d036fd8"
 _ROLLOUT_STORAGE_V82_SOURCE = "507c371a5d23640a00614d070fbc587c62909bbc"
 
 
-# boxteam.migrations:rollout.schema:42:84
-# boxteam.plan:rollout-storage
-# boxteam.source:_ROLLOUT_STORAGE_V42_SOURCE
+# backyard.migrations:rollout.schema:42:84
+# backyard.plan:rollout-storage
+# backyard.source:_ROLLOUT_STORAGE_V42_SOURCE
 def upgrade_rollout_v42_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     upgrade_rollout_v42(connection, jsonl=jsonl)
     upgrade_rollout_v43_to_v84(connection, jsonl=jsonl)
 
 
-# boxteam.migrations:rollout.schema:43:84
-# boxteam.plan:rollout-storage
-# boxteam.source:_ROLLOUT_STORAGE_V43_SOURCE
+# backyard.migrations:rollout.schema:43:84
+# backyard.plan:rollout-storage
+# backyard.source:_ROLLOUT_STORAGE_V43_SOURCE
 def upgrade_rollout_v43_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     for upgrade in (
         upgrade_rollout_v43,
@@ -197,9 +197,9 @@ def upgrade_rollout_v43_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -
     upgrade_rollout_v82_to_v84(connection, jsonl=jsonl)
 
 
-# boxteam.migrations:rollout.schema:82:84
-# boxteam.plan:rollout-storage
-# boxteam.source:_ROLLOUT_STORAGE_V82_SOURCE
+# backyard.migrations:rollout.schema:82:84
+# backyard.plan:rollout-storage
+# backyard.source:_ROLLOUT_STORAGE_V82_SOURCE
 def upgrade_rollout_v82_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     upgrade_rollout_v82(connection, jsonl=jsonl)
     upgrade_rollout_v83(connection, jsonl=jsonl)

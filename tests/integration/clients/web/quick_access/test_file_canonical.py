@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -35,8 +35,8 @@ async def test_file_identity_and_dirty_backup_recovery_through_real_gateway(
     result_path = context.artifacts_dir / "file-canonical.json"
     gateway = await asyncio.to_thread(start_gateway_process,
         workspace_root=workspaces[0], default_backend_url=None, port=search_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(file_search_web_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(file_search_web_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     # Playwright 使用 Node 执行，正式构建仍由 Bun 执行。
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
                "node", "tests/integration/clients/web/quick_access/file_canonical.mjs"]
@@ -46,10 +46,10 @@ async def test_file_identity_and_dirty_backup_recovery_through_real_gateway(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary, **browser_environment,
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "file-canonical-failure.png"),
-                     "BOXTEAM_CANONICAL_WORKSPACE": str(workspaces[0]), "BOXTEAM_CANONICAL_OTHER": str(workspaces[1])},
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "file-canonical-failure.png"),
+                     "BACKYARD_CANONICAL_WORKSPACE": str(workspaces[0]), "BACKYARD_CANONICAL_OTHER": str(workspaces[1])},
                 capture_output=True, timeout=195, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_bytes(completed.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_bytes(completed.stderr)

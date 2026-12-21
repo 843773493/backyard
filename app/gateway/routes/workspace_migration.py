@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, TypeVar
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import ValidationError
 
@@ -71,7 +71,7 @@ class WorkspaceMigrationTransport:
         self.client = _http_client(request)
         self.request_id = request_id
         self.headers = {
-            "X-Request-ID": request_id, "X-BoxTeam-Gateway-Id": registry.gateway_id,
+            "X-Request-ID": request_id, "X-Backyard-Gateway-Id": registry.gateway_id,
             "X-Local-Token": request.headers["X-Local-Token"],
         }
 
@@ -81,8 +81,8 @@ class WorkspaceMigrationTransport:
         # 已提交的回执允许来源下线或移除后查询；显式的远程路由仍一律拒绝。
         gateway = self.request.headers.get(TARGET_GATEWAY_ID_HEADER)
         if (gateway is not None and gateway != self.registry.gateway_id
-                or "X-BoxTeam-Gateway-Connection-Id" in self.request.headers
-                or self.request.headers.get("X-BoxTeam-Workspace-Id", workspace_id) != workspace_id):
+                or "X-Backyard-Gateway-Connection-Id" in self.request.headers
+                or self.request.headers.get("X-Backyard-Workspace-Id", workspace_id) != workspace_id):
             raise HTTPException(400, "迁移只接受本机 Gateway 的明确工作区身份")
         return workspace_id
 

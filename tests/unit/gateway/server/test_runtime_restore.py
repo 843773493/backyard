@@ -82,11 +82,11 @@ def startup_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StartupCase
     case = StartupCase(tmp_path / "gateway", tmp_path / "default")
     case.default_root.mkdir()
     case.identities[case.default_root] = "00000000-0000-4000-8000-000000000001"
-    for name in ("BOXTEAM_DEFAULT_BACKEND_URL", "BOXTEAM_DEFAULT_BACKEND_PORT", "BOXTEAM_DEFAULT_BACKEND_DEBUG_PORT"):
+    for name in ("BACKYARD_DEFAULT_BACKEND_URL", "BACKYARD_DEFAULT_BACKEND_PORT", "BACKYARD_DEFAULT_BACKEND_DEBUG_PORT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(bootstrap, "get_gateway_root", lambda: case.gateway_root)
     monkeypatch.setattr(bootstrap, "get_project_root", lambda: tmp_path)
-    monkeypatch.setenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", str(case.default_root))
+    monkeypatch.setenv("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT", str(case.default_root))
     monkeypatch.setattr(bootstrap, "load_gateway_config", lambda: GatewayConfig())
     def identity(_project, root, **_):
         if not root.is_dir():
@@ -112,7 +112,7 @@ def restore_state_store(request: pytest.FixtureRequest, startup_case: StartupCas
 
 @pytest.mark.asyncio
 async def test_default_workspace_freezes_template_once_and_preserves_completed_creation(startup_case):
-    binding = {"package_id": "boxteam.developer-tools", "package_version": "0.1.0", "plugin_id": "terminal", "enabled": True}
+    binding = {"package_id": "backyard.developer-tools", "package_version": "0.1.0", "plugin_id": "terminal", "enabled": True}
     config = GatewayConfig(revision="builtin-v1", payload={"plugins": {"workspace_defaults": {"entries": [binding]}}})
     registry = await bootstrap.create_registry(gateway_config=config)
     target = next(target for target in registry.targets() if target.system_default)
@@ -134,8 +134,8 @@ async def test_default_workspace_freezes_template_once_and_preserves_completed_c
 
 @pytest.mark.asyncio
 async def test_external_default_does_not_publish_managed_creation_template(startup_case, monkeypatch):
-    monkeypatch.setenv("BOXTEAM_DEFAULT_BACKEND_URL", "http://127.0.0.1:41000")
-    binding = {"package_id": "boxteam.developer-tools", "package_version": "0.1.0", "plugin_id": "terminal", "enabled": True}
+    monkeypatch.setenv("BACKYARD_DEFAULT_BACKEND_URL", "http://127.0.0.1:41000")
+    binding = {"package_id": "backyard.developer-tools", "package_version": "0.1.0", "plugin_id": "terminal", "enabled": True}
     config = GatewayConfig(revision="builtin-v1", payload={"plugins": {"workspace_defaults": {"entries": [binding]}}})
     for _ in range(2):
         registry = await bootstrap.create_registry(gateway_config=config)
@@ -232,7 +232,7 @@ def configured_remote_restore_case(request: pytest.FixtureRequest, startup_case:
         item = ConfiguredRemoteGateway(
             connection_id=f"rgw_{name}", name=name, host=f"{name}.example.com",
             username="developer", private_key_path=str(startup_case.gateway_root / "keys" / name),
-            ssh_config_host=name, remote_pair_command="boxteam gateway pair", activate=index == 1,
+            ssh_config_host=name, remote_pair_command="backyard gateway pair", activate=index == 1,
         )
         connection = RemoteGatewayConnection(
             connection_id=item.connection_id, name=name, host=item.host, port=item.port,
@@ -260,12 +260,12 @@ def configured_remote_restore_case(request: pytest.FixtureRequest, startup_case:
 
 
 def test_default_backend_port_is_optional_and_validated(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("BOXTEAM_DEFAULT_BACKEND_PORT", raising=False)
+    monkeypatch.delenv("BACKYARD_DEFAULT_BACKEND_PORT", raising=False)
     assert bootstrap._default_backend_port() is None
-    monkeypatch.setenv("BOXTEAM_DEFAULT_BACKEND_PORT", "8010")
+    monkeypatch.setenv("BACKYARD_DEFAULT_BACKEND_PORT", "8010")
     assert bootstrap._default_backend_port() == 8010
-    monkeypatch.setenv("BOXTEAM_DEFAULT_BACKEND_PORT", "70000")
-    with pytest.raises(ValueError, match="BOXTEAM_DEFAULT_BACKEND_PORT"):
+    monkeypatch.setenv("BACKYARD_DEFAULT_BACKEND_PORT", "70000")
+    with pytest.raises(ValueError, match="BACKYARD_DEFAULT_BACKEND_PORT"):
         bootstrap._default_backend_port()
 
 
@@ -643,7 +643,7 @@ async def test_cold_restore_rejects_invalid_binding_before_any_write_or_process(
     assert not startup_case.started and not startup_case.handles and not default_calls
     assert registry.active_workspace == (registry.gateway_id, target.workspace_id)
     assert registry.resolve(target.workspace_id).desired_running is desired_running
-    assert not (Path(target.root_path) / ".boxteam").exists()
+    assert not (Path(target.root_path) / ".bkyd").exists()
 
 
 @pytest.mark.asyncio
@@ -688,7 +688,7 @@ async def test_cold_restore_real_identity_cli_preserves_registry_on_invalid_bind
     identity_before = identity_path.read_bytes() if identity_path.exists() else None
     default_root = tmp_path / "default-must-not-exist"
     monkeypatch.setattr(bootstrap, "get_gateway_root", lambda: gateway_root)
-    monkeypatch.setenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", str(default_root))
+    monkeypatch.setenv("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT", str(default_root))
     try:
         with pytest.raises((RuntimeError, FileNotFoundError), match="UUID|完整成员集合|No such file"):
             await bootstrap.create_registry(gateway_config=GatewayConfig(), state_store=state)
@@ -699,7 +699,7 @@ async def test_cold_restore_real_identity_cli_preserves_registry_on_invalid_bind
         assert (identity_path.read_bytes() if identity_path.exists() else None) == identity_before
         assert not default_root.exists()
         if failure in {"root-missing", "identity-missing"}:
-            assert not (root / ".boxteam").exists()
+            assert not (root / ".bkyd").exists()
         else:
             assert identity_path.exists()
         assert not (gateway_root / "logs").exists()
@@ -826,7 +826,7 @@ async def test_candidate_default_publication_observer_detaches_adopted_processes
 async def test_default_external_backend_discards_only_stopped_singleton_owner(startup_case, persisted_targets, monkeypatch) -> None:
     _, add = persisted_targets
     defaults, _ = add(("Default",), default=True)
-    monkeypatch.setenv("BOXTEAM_DEFAULT_BACKEND_URL", "http://127.0.0.1:41000")
+    monkeypatch.setenv("BACKYARD_DEFAULT_BACKEND_URL", "http://127.0.0.1:41000")
     async def healthy(*_, **__):
         return {"workspace_id": startup_case.identities[startup_case.default_root], "backend_id": "00000000-0000-4000-8000-000000000099"}
     monkeypatch.setattr(bootstrap, "wait_for_workspace_health", healthy)
@@ -849,7 +849,7 @@ async def test_default_external_backend_cannot_replace_shared_owner(startup_case
     from tests.support.gateway_managed_backends import backend_graph
     graph = backend_graph(tuple(defaults + siblings), backend_url="http://127.0.0.1:41000")
     registry.register_backend_owner(graph.owner)
-    monkeypatch.setenv("BOXTEAM_DEFAULT_BACKEND_URL", "http://127.0.0.1:41000")
+    monkeypatch.setenv("BACKYARD_DEFAULT_BACKEND_URL", "http://127.0.0.1:41000")
     with pytest.raises(ValueError, match="不能替换共享"):
         await bootstrap.create_registry()
     assert not startup_case.started
@@ -953,7 +953,7 @@ async def test_default_change_preserves_launch_binding_and_offline_registration(
     startup_case, monkeypatch,
 ) -> None:
     config = GatewayConfig()
-    monkeypatch.setenv("BOXTEAM_DEFAULT_BACKEND_PORT", "41000")
+    monkeypatch.setenv("BACKYARD_DEFAULT_BACKEND_PORT", "41000")
     with GatewayStateStore(path=startup_case.gateway_root / "gateway.sqlite") as store:
         registry = await bootstrap.create_registry(config, store)
         original = registry.local_default_workspace()

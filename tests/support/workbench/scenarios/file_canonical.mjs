@@ -10,8 +10,8 @@ import { writeUserSettings } from '../settings.mjs';
 const required = name => { if (!process.env[name]) throw new Error(`文件身份验收缺少 ${name}`); return process.env[name]; };
 /** 两个真实运行面共用业务断言；宿主仅提供页面及正常离开／恢复入口。 */
 export async function runFileCanonical({ run, launch }) {
-  const output = required('BOXTEAM_BROWSER_RESULT_PATH'), screenshot = required('BOXTEAM_BROWSER_SCREENSHOT_PATH');
-  const nativeRoot = required('BOXTEAM_CANONICAL_WORKSPACE'), windows = process.platform === 'win32';
+  const output = required('BACKYARD_BROWSER_RESULT_PATH'), screenshot = required('BACKYARD_BROWSER_SCREENSHOT_PATH');
+  const nativeRoot = required('BACKYARD_CANONICAL_WORKSPACE'), windows = process.platform === 'win32';
   const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], rawReads: [], references: [], receipts: [],
     boundary: '真实Gateway／后端／正式Workbench／原编辑器与JSON语言服务；原生文件仅由测试预备和修改，不预写浏览器存储、备份、模型或HTTP回执' };
   let page, failure;
@@ -40,7 +40,7 @@ export async function runFileCanonical({ run, launch }) {
     page.on('pageerror', error => { result.pageErrors.push(String(error)); record('pageerror', 'observed', { error: String(error) }); });
     page.on('request', request => {
       const url = new URL(request.url());
-      const owner = { gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] };
+      const owner = { gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] };
       if (url.pathname.startsWith('/api/')) {
         const details = { path: url.pathname, method: request.method(), owner };
         pendingRequests.set(request, details);
@@ -74,13 +74,13 @@ export async function runFileCanonical({ run, launch }) {
       }
       return body.data;
     }, { path, init }), { path, method: init.method ?? 'GET' });
-    const headers = target => ({ 'X-BoxTeam-Target-Gateway-Id': target.gateway_id, 'X-BoxTeam-Workspace-Id': target.workspace_id });
+    const headers = target => ({ 'X-Backyard-Target-Gateway-Id': target.gateway_id, 'X-Backyard-Workspace-Id': target.workspace_id });
     await observe('gateway.health.navigation', () => page.goto(new URL('/api/gateway/health', baseUrl).href));
     const health = await api('/api/gateway/health'), listing = await api('/api/gateway/workspaces');
     const active = listing.active_workspace;
     expect(active.gateway_id).toBe(health.gateway_id);
     const managed = await api('/api/gateway/managed-workspaces', { method: 'POST', body: JSON.stringify({
-      root_path: required('BOXTEAM_CANONICAL_OTHER'), name: 'Canonical B',
+      root_path: required('BACKYARD_CANONICAL_OTHER'), name: 'Canonical B',
     }) });
     const other = managed.items.find(item => item.name === 'Canonical B');
     expect(other).toBeTruthy();
@@ -103,7 +103,7 @@ export async function runFileCanonical({ run, launch }) {
     const editor = () => page.locator('.editor-instance .monaco-editor').filter({ visible: true }).last();
     const docTabs = () => groups().getByRole('tab', { name: /(?:Doc|DOC)\.json/ });
     const uri = (target, path, root = target.rootUri) => page.evaluate(({ target, path, root }) => globalThis.workbench.URI.from({
-      scheme: 'boxteam-file', authority: target.gatewayId, path: `/${target.workspaceId}/${encodeURIComponent(root)}/${path}`,
+      scheme: 'backyard-file', authority: target.gatewayId, path: `/${target.workspaceId}/${encodeURIComponent(root)}/${path}`,
     }).toString(), { target, path, root });
     const symbols = resource => observe('document.symbols', () => page.evaluate(async resource => {
       const items = await globalThis.workbench.commands.executeCommand('_executeDocumentSymbolProvider', globalThis.workbench.URI.parse(resource));
@@ -118,8 +118,8 @@ export async function runFileCanonical({ run, launch }) {
         page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/resource-addresses/parse'
           && response.request().postDataJSON()?.uri === publicUri),
         page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/workspace/files/references')
-          && response.request().headers()['x-boxteam-target-gateway-id'] === targets[0].gatewayId
-          && response.request().headers()['x-boxteam-workspace-id'] === targets[0].workspaceId),
+          && response.request().headers()['x-backyard-target-gateway-id'] === targets[0].gatewayId
+          && response.request().headers()['x-backyard-workspace-id'] === targets[0].workspaceId),
         quick.locator(`[data-quick-input-id="link:${publicUri}"]`).click(),
       ]);
       const body = await response.json();
@@ -164,7 +164,7 @@ export async function runFileCanonical({ run, launch }) {
     await command('workbench.action.closeAllEditors');
     phase('tree-context-menu-real-editor');
     await observe('tree.openThread', () => page.locator(`button[data-session-id="${session.session_id}"]`).dblclick());
-    const thread = page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"]`);
+    const thread = page.locator(`section.backyard-thread[data-session-id="${session.session_id}"]`);
     await observe('tree.thread.visible', () => expect(thread).toBeVisible());
     const toggle = thread.getByRole('button', { name: '切换会话资源', exact: true });
     if (await toggle.getAttribute('aria-expanded') !== 'true') await observe('tree.expandResources', () => toggle.click());
@@ -186,7 +186,7 @@ export async function runFileCanonical({ run, launch }) {
     const backToFiles = thread.getByRole('button', { name: '返回文件树', exact: true });
     if (await backToFiles.isVisible()) await observe('tree.file.returnFromPreview', () => backToFiles.click());
     await observe('tree.file.contextMenu', () => fileRow.click({ button: 'right' }));
-    const fileMenu = page.locator('.boxteam-file-tree-menu').getByRole('menu');
+    const fileMenu = page.locator('.backyard-file-tree-menu').getByRole('menu');
     await expect(fileMenu.getByRole('menuitem', { name: '新建文件', exact: true })).toBeVisible();
     await expect(fileMenu.getByRole('menuitem', { name: '打开方式…', exact: true })).toBeVisible();
     await expect(fileMenu.getByRole('menuitem', { name: 'VS Code', exact: true })).toHaveCount(0);
@@ -202,7 +202,7 @@ export async function runFileCanonical({ run, launch }) {
     await expect(docTabs()).toHaveCount(1); await expect(docTabs()).toHaveClass(/dirty/);
     const beforeReopen = result.rawReads.length;
     phase('public-link-same-dirty-model');
-    const qualifiedRoot = targets[0].rootUri.replace('boxteam://', `boxteam://${targets[0].gatewayId}/`);
+    const qualifiedRoot = targets[0].rootUri.replace('backyard://', `backyard://${targets[0].gatewayId}/`);
     await openLink(qualifiedRoot + (windows ? '/mIXED/dOC.json' : '/Mixed/Doc.json'));
     await expect(editor().locator('.view-lines')).toContainText('savedBase'); await expect(docTabs()).toHaveCount(1);
     phase('federated-candidate-same-dirty-model');
@@ -245,7 +245,7 @@ export async function runFileCanonical({ run, launch }) {
     await command('workbench.action.quickOpen', ':1:4'); await page.keyboard.press('Enter');
     await expect.poll(async () => (await backups()).find(backup => backup.resource === canonical)?.content).toBe('{"savedBase":1}\n');
     const originalBackup = (await backups()).find(backup => backup.resource === canonical);
-    expect(originalBackup.meta.boxteamFileRevision).toBe(createHash('sha256').update('{"diskOwner":1}\n').digest('hex'));
+    expect(originalBackup.meta.backyardFileRevision).toBe(createHash('sha256').update('{"diskOwner":1}\n').digest('hex'));
     const beforeReloadReads = result.rawReads.length;
     await observe('workbench.normalReload', () => host.reload());
     await expect(editor().locator('.view-lines')).toContainText('savedBase'); await expect(docTabs()).toHaveCount(1); await expect(docTabs()).toHaveClass(/dirty/);
@@ -255,7 +255,7 @@ export async function runFileCanonical({ run, launch }) {
     await command('workbench.action.files.save');
     const savedResponse = await saved;
     expect(savedResponse.status()).toBe(200);
-    expect(savedResponse.request().postDataJSON().expected_revision).toBe(originalBackup.meta.boxteamFileRevision);
+    expect(savedResponse.request().postDataJSON().expected_revision).toBe(originalBackup.meta.backyardFileRevision);
     expect(await readFile(join(nativeRoot, 'Mixed/Doc.json'), 'utf8')).toBe('{"savedBase":1}\n');
     await expect(docTabs()).not.toHaveClass(/dirty/); result.normalReloadSaved = true;
     phase('dirty-reload-with-external-change');
@@ -263,7 +263,7 @@ export async function runFileCanonical({ run, launch }) {
     await setText(draft); await command('workbench.action.quickOpen', ':2:4'); await page.keyboard.press('Enter');
     await expect.poll(async () => (await backups()).find(backup => backup.resource === canonical)?.content).toBe(draft);
     const pendingBackup = (await backups()).find(backup => backup.resource === canonical);
-    expect(pendingBackup.meta.boxteamFileRevision).toBe(createHash('sha256').update('{"savedBase":1}\n').digest('hex'));
+    expect(pendingBackup.meta.backyardFileRevision).toBe(createHash('sha256').update('{"savedBase":1}\n').digest('hex'));
     const currentName = windows ? 'mIXED/DOC.json' : 'Mixed/Doc.json', current = await uri(targets[0], currentName);
     await observe('workbench.leaveBeforeExternalChange', () => host.leave());
     if (windows) {
@@ -284,13 +284,13 @@ export async function runFileCanonical({ run, launch }) {
     expect(await symbols(aliasIdentity)).toEqual(['renameDirty']);
     expect(result.rawReads.length).toBe(beforeConflictReloadReads);
     const restoredBackup = (await backups()).find(backup => backup.resource === current);
-    expect(restoredBackup.content).toBe(draft); expect(restoredBackup.meta.boxteamFileRevision).toBe(pendingBackup.meta.boxteamFileRevision);
+    expect(restoredBackup.content).toBe(draft); expect(restoredBackup.meta.backyardFileRevision).toBe(pendingBackup.meta.backyardFileRevision);
     if (windows) expect((await backups()).some(backup => backup.resource === canonical)).toBe(false);
     const conflict = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/workspace/files/content'));
     await command('workbench.action.files.save');
     const rejected = await conflict;
     expect(rejected.status()).toBe(409);
-    expect(rejected.request().postDataJSON().expected_revision).toBe(pendingBackup.meta.boxteamFileRevision);
+    expect(rejected.request().postDataJSON().expected_revision).toBe(pendingBackup.meta.backyardFileRevision);
     const rejection = await rejected.json(); expect(rejection.request_id).toBe(rejected.headers()['x-request-id']);
     await expect(editor().locator('.view-lines')).toContainText('renameDirty'); await expect(docTabs()).toHaveClass(/dirty/);
     const notification = page.locator('.notifications-toasts');

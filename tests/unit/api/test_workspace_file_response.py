@@ -25,7 +25,7 @@ from app.services.infrastructure.workspace_files.filesystem import (
 def download(tmp_path):
     target = tmp_path / "archive.zip"
     target.write_bytes(b"archive-content")
-    return PreparedFileDownload(target, "boxteam://workspace/ws-test/resources/files/root/bundle",
+    return PreparedFileDownload(target, "backyard://workspace/ws-test/resources/files/root/bundle",
                                 "bundle.zip", "application/zip", target.stat(), temporary=True)
 
 
@@ -146,8 +146,8 @@ async def test_preview_revalidation_checks_read_access_without_reading_body(prev
     assert status == 200 and body == b"archive-content"
     assert headers["cache-control"] == "private, no-cache"
     vary = {
-        "x-boxteam-workspace-id", "x-boxteam-target-gateway-id", "x-boxteam-gateway-id",
-        "x-local-token", "x-boxteam-federation-token", "cookie",
+        "x-backyard-workspace-id", "x-backyard-target-gateway-id", "x-backyard-gateway-id",
+        "x-local-token", "x-backyard-federation-token", "cookie",
     }
     assert {part.strip().lower() for part in headers["vary"].split(",")} == vary
     etag = headers["etag"]

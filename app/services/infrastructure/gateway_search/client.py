@@ -173,7 +173,7 @@ class GatewayResourceSearchClient:
             raise TimeoutError("Gateway 搜索期限已到，不发起请求")
         headers = {**self._headers(request_id), "Accept": "text/event-stream"}
         if connection_id is not None:
-            headers["X-BoxTeam-Gateway-Connection-Id"] = connection_id
+            headers["X-Backyard-Gateway-Connection-Id"] = connection_id
         lifecycle = GatewaySearchEventValidator(request, request_id=request_id)
         async with asyncio.timeout(max(0, deadline - time.time())):
             async with self._http.stream(

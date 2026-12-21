@@ -21,7 +21,7 @@ def summary_item(request):
         producer_ref={"producer_kind": "runtime", "producer_id": "checkpoint-summary"},
         payload={"summary_id": "summary-projection", "view_revision": "checkpoint-summary",
                  "summary": message.content if request.param else text},
-        extensions={"boxteam.checkpoint.annotations": {
+        extensions={"backyard.checkpoint.annotations": {
             "extension_version": "1", "protection": "public", "value": metadata,
         }} if request.param else {}, created_at="2026-11-20T00:00:00Z",
     )
@@ -44,7 +44,7 @@ def test_summary_projection_preserves_frozen_text_and_registered_identity(summar
 
 def test_summary_rejects_unknown_annotation_version_instead_of_downgrading(summary_item):
     item, _ = summary_item
-    item = replace(item, extensions={"boxteam.checkpoint.annotations": {
+    item = replace(item, extensions={"backyard.checkpoint.annotations": {
         "extension_version": "2", "protection": "public", "value": {},
     }})
     with pytest.raises(ValueError, match="annotation version: 2"):

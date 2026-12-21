@@ -7,14 +7,14 @@
   height: 100%;
 }
 .thread-resource-panel > .thread-resource-tasks-body { padding: 0; overflow: hidden; }
-.persistent-tasks { container: tasks / inline-size; color: var(--bt-text-primary); }
+.persistent-tasks { container: tasks / inline-size; color: var(--bkyd-text-primary); }
 .persistent-task-heading {
   display: flex;
   align-items: center;
   flex: none;
   gap: 6px;
   padding: 5px 10px;
-  border-bottom: 1px solid var(--bt-panel-border);
+  border-bottom: 1px solid var(--bkyd-panel-border);
 }
 .persistent-task-heading h2 {
   margin: 0 auto 0 0;
@@ -22,12 +22,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   font-weight: 600;
 }
 .persistent-task-count, .persistent-task-hint {
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   line-height: 1.5;
 }
 .persistent-task-count { white-space: nowrap; }
@@ -51,37 +51,37 @@
 }
 .persistent-tasks.has-detail:not(.has-rows) .persistent-task-list,
 .persistent-tasks-session.has-detail .persistent-task-list { display: none; }
-.persistent-task-list-label { font-size: var(--bt-font-size); margin: 12px 0 4px; }
+.persistent-task-list-label { font-size: var(--bkyd-font-size); margin: 12px 0 4px; }
 .persistent-task-detail { padding: 10px 12px; container: task-detail / inline-size; }
 .persistent-tasks.has-detail.has-rows:not(.persistent-tasks-session) .persistent-task-detail {
-  border-inline-start: 1px solid var(--bt-panel-border);
+  border-inline-start: 1px solid var(--bkyd-panel-border);
 }
-.persistent-task-detail h3, .persistent-task-detail h4 { margin: 4px 0 8px; overflow-wrap: anywhere; font-size: var(--bt-font-size); }
-.persistent-task-detail dt { color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
+.persistent-task-detail h3, .persistent-task-detail h4 { margin: 4px 0 8px; overflow-wrap: anywhere; font-size: var(--bkyd-font-size); }
+.persistent-task-detail dt { color: var(--bkyd-text-muted); font-size: var(--bkyd-font-size-small); }
 .persistent-task-detail dd { margin: 4px 0 10px; }
 .persistent-task-detail dl { margin-block: 12px; }
 .persistent-task-detail :is(code, pre), .persistent-task-reason { overflow-wrap: anywhere; white-space: pre-wrap; }
 .persistent-task-detail details { margin-block: 10px; }
 
 .persistent-tasks :is(button, input, textarea, select) {
-  border: 1px solid var(--bt-button-border, transparent);
+  border: 1px solid var(--bkyd-button-border, transparent);
   border-radius: 4px;
   padding: 4px 8px;
   font: inherit;
 }
 .persistent-tasks :is(input, textarea, select) {
-  color: var(--bt-input-foreground);
-  background: var(--bt-input-background);
-  border-color: var(--bt-input-border, var(--bt-panel-border));
+  color: var(--bkyd-input-foreground);
+  background: var(--bkyd-input-background);
+  border-color: var(--bkyd-input-border, var(--bkyd-panel-border));
 }
 .persistent-tasks button {
-  color: var(--bt-button-secondary-foreground);
-  background: var(--bt-button-secondary-background);
+  color: var(--bkyd-button-secondary-foreground);
+  background: var(--bkyd-button-secondary-background);
   cursor: pointer;
 }
-.persistent-tasks button:hover:not(:disabled) { background: var(--bt-button-secondary-hover-background); }
+.persistent-tasks button:hover:not(:disabled) { background: var(--bkyd-button-secondary-hover-background); }
 .persistent-tasks :is(button, input, select, textarea):focus-visible {
-  outline: 1px solid var(--bt-focus-border);
+  outline: 1px solid var(--bkyd-focus-border);
   outline-offset: -1px;
 }
 .persistent-tasks button:disabled { opacity: .55; cursor: default; }
@@ -91,10 +91,10 @@
   flex: none;
   gap: 4px;
   white-space: nowrap;
-  color: var(--bt-button-foreground);
-  background: var(--bt-button-background);
+  color: var(--bkyd-button-foreground);
+  background: var(--bkyd-button-background);
 }
-.persistent-tasks .persistent-task-primary:hover:not(:disabled) { background: var(--bt-button-primary-hover-background); }
+.persistent-tasks .persistent-task-primary:hover:not(:disabled) { background: var(--bkyd-button-primary-hover-background); }
 .persistent-tasks .persistent-task-icon {
   display: inline-grid;
   flex: none;
@@ -105,7 +105,7 @@
   color: inherit;
   background: transparent;
 }
-.persistent-tasks .persistent-task-icon:hover:not(:disabled) { background: var(--bt-toolbar-hover-background); }
+.persistent-tasks .persistent-task-icon:hover:not(:disabled) { background: var(--bkyd-toolbar-hover-background); }
 .persistent-task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
 .persistent-task-list .persistent-task-row {
@@ -120,10 +120,10 @@
   color: inherit;
   background: transparent;
 }
-.persistent-task-list .persistent-task-row:hover { background: var(--bt-hover-background); }
+.persistent-task-list .persistent-task-row:hover { background: var(--bkyd-hover-background); }
 .persistent-task-list .persistent-task-row[aria-pressed="true"] {
-  color: var(--bt-active-selection-foreground);
-  background: var(--bt-active-selection-background);
+  color: var(--bkyd-active-selection-foreground);
+  background: var(--bkyd-active-selection-background);
 }
 .persistent-task-row :is(strong, .persistent-task-row-meta) {
   min-width: 0;
@@ -132,19 +132,19 @@
   white-space: nowrap;
 }
 .persistent-task-row strong { font-weight: 500; }
-.persistent-task-row-meta { color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
+.persistent-task-row-meta { color: var(--bkyd-text-muted); font-size: var(--bkyd-font-size-small); }
 .persistent-task-row[aria-pressed="true"] .persistent-task-row-meta { color: inherit; }
 .persistent-task-row > .codicon:last-child { font-size: 14px; }
 .persistent-task-badge, .goal-manager-status {
-  border: 1px solid var(--bt-panel-border);
+  border: 1px solid var(--bkyd-panel-border);
   border-radius: 4px;
   padding: 1px 5px;
   white-space: nowrap;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
 }
 .persistent-task-badge.is-needs_attention,
 .goal-manager-status:is(.goal-manager-status-blocked, .goal-manager-status-budget_limited, .goal-manager-status-usage_limited) {
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
 }
 .persistent-task-row[aria-pressed="true"] .persistent-task-badge { color: inherit; }
 .persistent-task-templates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 6px; }
@@ -157,33 +157,33 @@
   text-align: start;
   color: inherit;
   background: transparent;
-  border-color: var(--bt-panel-border);
+  border-color: var(--bkyd-panel-border);
 }
-.persistent-task-templates > button:hover:not(:disabled) { background: var(--bt-hover-background); }
+.persistent-task-templates > button:hover:not(:disabled) { background: var(--bkyd-hover-background); }
 .persistent-task-templates > button > span:last-child {
   grid-column: 2;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 .persistent-task-editor { display: flex; flex-direction: column; height: 100%; }
 .persistent-task-fields { flex: 1; align-content: start; overflow: auto; padding: 2px; }
 .persistent-task-fields, .persistent-task-editor fieldset { display: flex; flex-direction: column; gap: 10px; }
 .persistent-task-editor label { display: flex; flex-direction: column; gap: 5px; }
 .persistent-task-editor :is(input, select, textarea) { min-width: 0; max-width: 100%; box-sizing: border-box; }
-.persistent-task-editor fieldset { border: 1px solid var(--bt-panel-border); border-radius: 4px; min-width: 0; margin: 0; }
+.persistent-task-editor fieldset { border: 1px solid var(--bkyd-panel-border); border-radius: 4px; min-width: 0; margin: 0; }
 .persistent-task-editor textarea { min-height: 80px; resize: vertical; }
-.persistent-task-editor p { margin: 4px 0; line-height: 1.6; font-size: var(--bt-font-size-small); color: var(--bt-text-muted); }
+.persistent-task-editor p { margin: 4px 0; line-height: 1.6; font-size: var(--bkyd-font-size-small); color: var(--bkyd-text-muted); }
 .persistent-task-editor label:has(> input[type="checkbox"]) { flex-direction: row; align-items: center; }
 .persistent-task-editor-actions {
   flex: none;
   padding-top: 6px;
-  border-top: 1px solid var(--bt-panel-border);
+  border-top: 1px solid var(--bkyd-panel-border);
 }
 .persistent-task-runs { padding-inline-start: 22px; }
-.persistent-task-runs > li { padding: 8px 0; border-bottom: 1px solid var(--bt-panel-border); }
+.persistent-task-runs > li { padding: 8px 0; border-bottom: 1px solid var(--bkyd-panel-border); }
 .persistent-tasks [role="alert"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.goal-manager { padding: 8px; border: 1px solid var(--bt-panel-border); border-radius: 5px; }
+.goal-manager { padding: 8px; border: 1px solid var(--bkyd-panel-border); border-radius: 5px; }
 .goal-manager-heading, .goal-manager-title-row, .goal-manager-actions, .goal-manager-metrics, .goal-manager-empty {
   display: flex;
   align-items: center;
@@ -191,15 +191,15 @@
   gap: 6px;
 }
 .goal-manager-heading { justify-content: space-between; }
-.goal-manager-title-row > .codicon { color: var(--bt-accent); }
+.goal-manager-title-row > .codicon { color: var(--bkyd-accent); }
 .goal-manager-objective {
   margin: 8px 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
-.goal-manager-metrics, .goal-manager-empty { color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
-.goal-manager-metrics > span + span { border-inline-start: 1px solid var(--bt-panel-border); padding-inline-start: 6px; }
+.goal-manager-metrics, .goal-manager-empty { color: var(--bkyd-text-muted); font-size: var(--bkyd-font-size-small); }
+.goal-manager-metrics > span + span { border-inline-start: 1px solid var(--bkyd-panel-border); padding-inline-start: 6px; }
 .goal-manager-actions { margin-top: 8px; }
 .goal-manager-empty { justify-content: space-between; margin-top: 4px; }
 

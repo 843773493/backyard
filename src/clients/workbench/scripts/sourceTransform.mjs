@@ -156,15 +156,15 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
       const end = contents.indexOf('\n}\n\nexport default product;', fallback);
       if (fallback < 0 || end < 0) throw new Error('上游 Web 产品默认配置边界已变化');
       contents = contents.slice(0, fallback) + contents.slice(end);
-      contents = 'declare const __BOXTEAM_PRODUCT__: Pick<IProductConfiguration, "nameShort" | "nameLong" | "reportIssueUrl">;\n' +
+      contents = 'declare const __BACKYARD_PRODUCT__: Pick<IProductConfiguration, "nameShort" | "nameLong" | "reportIssueUrl">;\n' +
         replaceOnce(contents, '/*BUILD->INSERT_PRODUCT_CONFIGURATION*/',
-          `${productFields}, nameShort: __BOXTEAM_PRODUCT__.nameShort, nameLong: __BOXTEAM_PRODUCT__.nameLong, reportIssueUrl: __BOXTEAM_PRODUCT__.reportIssueUrl`);
+          `${productFields}, nameShort: __BACKYARD_PRODUCT__.nameShort, nameLong: __BACKYARD_PRODUCT__.nameLong, reportIssueUrl: __BACKYARD_PRODUCT__.reportIssueUrl`);
     }
     contents = transformAuxiliaryWindows(root, path, contents, replaceOnce);
     contents = transformProductSurfaces(upstream, path, contents, replaceOnce);
     if (path === join(upstream, terminalMenusPath)) {
       contents = replaceOnce(contents, "id: TerminalCommandId.New,\n\t\t\t\t\t\ttitle: localize({ key: 'miNewTerminal'",
-        "id: 'boxteam.terminal.newInActiveWorkspace',\n\t\t\t\t\t\ttitle: localize({ key: 'miNewTerminal'");
+        "id: 'backyard.terminal.newInActiveWorkspace',\n\t\t\t\t\t\ttitle: localize({ key: 'miNewTerminal'");
     }
     if (path === join(upstream, 'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts')) {
       // React DOM 从容器所属文档创建节点。沿用主窗口的构造域，插入时由浏览器将节点收归目标文档。
@@ -177,8 +177,8 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
       // 原生窗口类仍从宿主同步；外观由当前窗口投影，不能被主窗口下一次切焦或切主题冲掉。
       contents = replaceOnce(contents, "disposables.add(trackAttributes(this.layoutService.mainContainer, container, ['class'])); // only class attribute", `
         const mainContainer = this.layoutService.mainContainer;
-        const ownsAppearance = (name: string) => name.startsWith('boxteam-theme-') ||
-          name === 'boxteam-plugin-theme' || name === 'boxteam-accessible-colors';
+        const ownsAppearance = (name: string) => name.startsWith('backyard-theme-') ||
+          name === 'backyard-plugin-theme' || name === 'backyard-accessible-colors';
         const syncClasses = () => {
           const next = [...Array.from(mainContainer.classList).filter(name => !ownsAppearance(name)),
             ...Array.from(container.classList).filter(ownsAppearance)].join(' ');
@@ -190,7 +190,7 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
     if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts')) {
       // 原生控制区所在的扩展窗口也需要共享标题栏承载背景并避让按钮。
       contents = replaceOnce(contents, 'const useCustomTitle = isNative && hasCustomTitlebar(this.configurationService); // custom title in aux windows only enabled in native',
-        'const useCustomTitle = (isNative || Boolean(auxiliaryWindow.window.boxteamWindowControls)) && hasCustomTitlebar(this.configurationService);');
+        'const useCustomTitle = (isNative || Boolean(auxiliaryWindow.window.backyardWindowControls)) && hasCustomTitlebar(this.configurationService);');
     }
     if (path === join(upstream, 'src/vs/platform/actionWidget/browser/actionList.ts')) {
       // 已位于列表正上方的搜索框无需搬动。重复插入会让浏览器丢失输入焦点。
@@ -214,7 +214,7 @@ if (notification.severity === Severity.Error && (typeof notification.message ===
   const original = notification.message;
   const diagnostic = errorDiagnostic(original);
   if (original instanceof Error) this.logService.error(diagnostic);
-  const copy = toDispose.add(new Action('boxteam.notification.copyDiagnostic', t('shell.copyDiagnostic'), undefined, true, async () => {
+  const copy = toDispose.add(new Action('backyard.notification.copyDiagnostic', t('shell.copyDiagnostic'), undefined, true, async () => {
     try { await copyTextToClipboard(diagnostic); }
     catch (error) { this.logService.error(errorDiagnostic(error)); this.warn(errorSummary(error)); }
   }));
@@ -236,7 +236,7 @@ if (notification.severity === Severity.Error && (typeof notification.message ===
       // 配置 owner 的原异常保留提交与 HTTP 诊断；仍由原保存通知维护动作、关闭和去重。
       contents = replaceOnce(contents,
         'message,\n\t\t\tactions\n\t\t});\n\t\tEvent.once(handle.onDidClose)',
-        "message: resource.scheme === 'boxteam-config-source' && fileOperationError.cause instanceof Error ? fileOperationError.cause : message,\n\t\t\tactions\n\t\t});\n\t\tEvent.once(handle.onDidClose)");
+        "message: resource.scheme === 'backyard-config-source' && fileOperationError.cause instanceof Error ? fileOperationError.cause : message,\n\t\t\tactions\n\t\t});\n\t\tEvent.once(handle.onDidClose)");
     }
     contents = transformOutput(root, path, contents, replaceOnce);
     contents = transformExtensionBrowser(root, path, contents, replaceOnce);
@@ -340,7 +340,7 @@ export class WebLanguagePacksService extends LanguagePackBaseService {
     if (path === join(upstream, 'src/vs/workbench/contrib/localization/common/localizationsActions.ts')) {
       contents = replaceOnce(contents,
         `localize2('configureLocaleDescription', "Changes the locale of VS Code based on installed language packs. Common languages include French, Chinese, Spanish, Japanese, German, Korean, and more.")`,
-        `localize2('boxteamConfigureLocaleDescription', "Choose Simplified Chinese or English as the Workbench display language.")`);
+        `localize2('backyardConfigureLocaleDescription', "Choose Simplified Chinese or English as the Workbench display language.")`);
       contents = contents.replace("import { ILocaleService } from '../../../services/localization/common/locale.js';\n", "import { ILocaleService } from '../../../services/localization/common/locale.js';\nimport { Language } from '../../../../base/common/platform.js';\n");
       contents = contents.replace("import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';\n", "import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';\nimport { INotificationService } from '../../../../platform/notification/common/notification.js';\n");
       contents = contents.replace("\t\tconst languagePackService: ILanguagePackService = accessor.get(ILanguagePackService);\n", '');
@@ -392,7 +392,7 @@ export class WebLanguagePacksService extends LanguagePackBaseService {
         '');
       contents = replaceOnce(contents,
         "const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);\nworkbenchRegistry.registerWorkbenchContribution(WebLocalizationWorkbenchContribution, LifecyclePhase.Eventually);",
-        "registerWorkbenchContribution2('boxteam.localization.web', WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore);");
+        "registerWorkbenchContribution2('backyard.localization.web', WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore);");
     }
     if (path === join(upstream, 'src/vs/workbench/services/localization/browser/localeService.ts')) {
       // 清除偏好回到固定中文；语言包扩展 ID 不再参与本地语言 owner。
@@ -445,7 +445,7 @@ export class WebLanguagePacksService extends LanguagePackBaseService {
       contents = replaceOnce(contents,
         '\tasync reload(): Promise<void> {\n\t\tawait this.handleExpectedShutdown(ShutdownReason.RELOAD);',
         `\tasync reload(): Promise<void> {
-\t\tconst lifecycle = (globalThis as typeof globalThis & { boxteamWorkbenchLifecycle?: { prepareToClose(): Promise<void> } }).boxteamWorkbenchLifecycle;
+\t\tconst lifecycle = (globalThis as typeof globalThis & { backyardWorkbenchLifecycle?: { prepareToClose(): Promise<void> } }).backyardWorkbenchLifecycle;
 \t\tif (!lifecycle) throw new Error('缺少 Workbench renderer 状态提交入口');
 \t\tawait lifecycle.prepareToClose();
 \t\tawait this.handleExpectedShutdown(ShutdownReason.RELOAD);`);
@@ -556,7 +556,7 @@ export class AgentPluginService extends Disposable implements IAgentPluginServic
       // 不透明文件根已在 URI.path 内编码；原 skipEncoding 会让重读时的 URI.parse 折叠路径段。
       contents = replaceOnce(contents, 'export function getStoredWorkspaceFolder(folderURI: URI, forceAbsolute: boolean, folderName: string | undefined, targetConfigFolderURI: URI, extUri: IExtUri): IStoredWorkspaceFolder {',
         `export function getStoredWorkspaceFolder(folderURI: URI, forceAbsolute: boolean, folderName: string | undefined, targetConfigFolderURI: URI, extUri: IExtUri): IStoredWorkspaceFolder {
-      if (folderURI.scheme === 'boxteam-file') return { name: folderName, uri: folderURI.toString() };`);
+      if (folderURI.scheme === 'backyard-file') return { name: folderName, uri: folderURI.toString() };`);
     }
     if (path === join(upstream, 'src/vs/workbench/browser/layout.ts')) {
       // 自动恢复关闭面板时不得抢走 Quick Input 等外部控件的焦点；只交回原本属于面板的焦点。
@@ -591,12 +591,12 @@ export class AgentPluginService extends Disposable implements IAgentPluginServic
 const invalidate = () => {
   let revoked = false;
   for (const webview of this._webviews) {
-    if (webview.contentOptions.localResourceRoots?.some(root => root.scheme === 'boxteam-file')) {
+    if (webview.contentOptions.localResourceRoots?.some(root => root.scheme === 'backyard-file')) {
       webview.dispose();
       revoked = true;
     }
   }
-  if (revoked) notificationService.warn(localize('boxteam.webview.identityChanged', "Gateway or access credentials changed. Reopen the preview."));
+  if (revoked) notificationService.warn(localize('backyard.webview.identityChanged', "Gateway or access credentials changed. Reopen the preview."));
 };
 this._register(toDisposable(onGatewayTokenInvalidated(0, invalidate)));
 let gateway = workspaceContext.getSnapshot().gatewayId;
@@ -755,7 +755,7 @@ import { getWindowId } from '../../../../base/browser/dom.js';
       contents = replaceOnce(contents,
         'onUnexpectedError(err);\n\t\t\t\t\t\tthis.setTheme(currentTheme, undefined);',
         'this.notificationService.error(failureMessage(err));\n\t\t\t\t\t\tthis.setTheme(currentTheme, undefined);');
-      contents = `import { failureMessage } from '@boxteam/plugin-sdk/failures';\n` + contents;
+      contents = `import { failureMessage } from '@backyard/plugin-sdk/failures';\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/services/themes/common/colorThemeData.ts')) {
       // 现代标签栏按显式覆盖识别配色，运行态 overlay 与原自定义颜色使用同一优先级。
@@ -769,7 +769,7 @@ import { getWindowId } from '../../../../base/browser/dom.js';
       contents = replaceOnce(contents,
         "this.logService.info('Unable to reload {0}: {1}', this.currentColorTheme.location?.toString());",
         "this.logService.error('Unable to reload {0}: {1}', this.currentColorTheme.location?.toString(), failureMessage(error));");
-      contents = `import { failureMessage } from '@boxteam/plugin-sdk/failures';\n` + contents;
+      contents = `import { failureMessage } from '@backyard/plugin-sdk/failures';\n` + contents;
     }
     contents = transformMcp(root, path, contents, replaceOnce);
     contents = transformSearchEditor(root, path, contents, replaceOnce);

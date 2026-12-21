@@ -57,6 +57,6 @@ def require_settled_migration_journal(journal_path: Path) -> None:
         action = journal.get("action", "migrate-runtime-config")
         raise RuntimeError(
             "控制面迁移尚未完成，禁止读取部分迁移状态；停止相关服务后执行 "
-            f"uv run python -m configs.boxteam {action} 继续，"
+            f"uv run python -m configs.backyard {action} 继续，"
             "或加 --restore 恢复原件。"
         )

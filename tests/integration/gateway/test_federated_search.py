@@ -42,7 +42,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             health = (await client.get("/api/gateway/health")).json()["data"]
             gateway_id = health["gateway_id"]
             assert gateway_id == network.gateway_id
-            client.headers["X-BoxTeam-Target-Gateway-Id"] = gateway_id
+            client.headers["X-Backyard-Target-Gateway-Id"] = gateway_id
             listing = (await client.get("/api/gateway/workspaces", params={"check_health": False})).json()["data"]
             workspace_a, workspace_b, workspace_c = (
                 workspace_backend_id_for_root(root) for root in (network.workspace, network.secondary, network.stopped)
@@ -53,13 +53,13 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             assert workspace_a != workspace_b and owners[workspace_a] != owners[workspace_b]
             sessions = {}
             for route in (workspace_a, workspace_b):
-                client.headers["X-BoxTeam-Workspace-Id"] = route
+                client.headers["X-Backyard-Workspace-Id"] = route
                 sessions[route] = [await create_session(client, f"Shared Search {index}") for index in range(3)]
 
             async def navigation() -> dict[str, object]:
                 snapshots = {}
                 for route in (workspace_a, workspace_b):
-                    response = await client.get("/api/v1/session-catalog/snapshot", headers={"X-BoxTeam-Workspace-Id": route})
+                    response = await client.get("/api/v1/session-catalog/snapshot", headers={"X-Backyard-Workspace-Id": route})
                     response.raise_for_status()
                     snapshots[route] = response.json()["data"]
                 return snapshots
@@ -97,7 +97,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             ):
                 request_id = "req_budget_" + ("provider" if endpoint == "/api/v1/search" else "context")
                 rejected = await client.post(endpoint, json=payload,
-                    headers={"X-BoxTeam-Workspace-Id": workspace_a, "X-Request-ID": request_id})
+                    headers={"X-Backyard-Workspace-Id": workspace_a, "X-Request-ID": request_id})
                 observations.append({"endpoint": endpoint, "status": rejected.status_code, "body": rejected.json()})
                 assert rejected.status_code == 400, rejected.text
                 assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"] == request_id
@@ -164,7 +164,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
 
             for suffix in ("search", "children", "roots"):
                 response = await client.get(f"/api/v1/session-catalog/{suffix}",
-                    params={"query": "ShSe", "cursor": "MTIz"}, headers={"X-BoxTeam-Workspace-Id": workspace_a})
+                    params={"query": "ShSe", "cursor": "MTIz"}, headers={"X-Backyard-Workspace-Id": workspace_a})
                 assert response.status_code == 409, response.text
                 detail = response.json()["detail"]
                 assert (detail["owner"], detail["code"], detail["reason"]) == (
@@ -185,7 +185,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
 
             roots = {}
             for route in (workspace_a, workspace_b):
-                response = await client.get("/api/v1/workspace/files/roots", headers={"X-BoxTeam-Workspace-Id": route})
+                response = await client.get("/api/v1/workspace/files/roots", headers={"X-Backyard-Workspace-Id": route})
                 response.raise_for_status()
                 roots[route] = response.json()["data"]["workspace_uri"]
             file_targets = [
@@ -306,7 +306,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             restored_hit, = next(event for event in content_restarted if event["type"] == "page")["page"]["files"]["matches"]
             assert restored_hit == next_hit
             # 通过原保存入口更新已消费的同一文件，旧的文件内续点必须明确失效。
-            selection = {"X-BoxTeam-Workspace-Id": workspace_a}
+            selection = {"X-Backyard-Workspace-Id": workspace_a}
             current = await client.get("/api/v1/workspace/files/content", headers=selection, params={"path": hit["uri"]})
             current.raise_for_status()
             original = current.json()["data"]
@@ -328,7 +328,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             assert len(resumed[-1]["summary"]["branches"]) == 1
 
             # 通过产品修改 B 的目录版本，A 的旧页仍可继续；不替换 owner 响应制造冲突。
-            client.headers["X-BoxTeam-Workspace-Id"] = workspace_b
+            client.headers["X-Backyard-Workspace-Id"] = workspace_b
             await create_session(client, "Revision bump")
             invalidated = await search({"scope": {"mode": "resume", "scope": frozen}, "queries": [query],
                                         "continuations": [{"branch": item["branch"]["branch"], "cursor": item["branch"]["cursor"]} for item in pages]}, "req_federation_conflict")
@@ -354,13 +354,13 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             assert stopped["code"] == "target_unavailable" and stopped["state"] == "failed"
             assert sum(len(event["page"]["catalog"]["items"]) for event in full if event["type"] == "page") == 6
             assert full[-1]["summary"]["returned_results"] == 6
-            assert not (network.stopped / ".boxteam/sessions").exists()
+            assert not (network.stopped / ".bkyd/sessions").exists()
 
             # 产品入口发布真实 child，使名称续点停留在同一 Session 的 Thread 版本内。
             await enable_developer_tools_plugins(client, gateway_id=gateway_id, workspace_id=workspace_a,
                                                   package_version=network.developer_tools_version, plugin_ids=("terminal", "browser"))
             session_a = sessions[workspace_a][0]
-            selection = {"X-BoxTeam-Workspace-Id": workspace_a}
+            selection = {"X-Backyard-Workspace-Id": workspace_a}
             point_response = await client.get(f"/api/v1/sessions/{session_a}/fork-source-point", headers=selection,
                                               params={"mode": "full_rollout_copy"})
             assert point_response.status_code == 200, point_response.text
@@ -417,8 +417,8 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             assert all(branch["state"] != "failed" for branch in thread_retry[-1]["summary"]["branches"])
 
             # 只改变产品已创建 Session 的目录权限，不伪造日志或搜索回执。
-            sessions_root = network.workspace / ".boxteam/sessions"
-            with closing(SessionCatalogStore(network.workspace / ".boxteam/navigation/session-catalog.sqlite", sessions_root)) as catalog:
+            sessions_root = network.workspace / ".bkyd/sessions"
+            with closing(SessionCatalogStore(network.workspace / ".bkyd/navigation/session-catalog.sqlite", sessions_root)) as catalog:
                 node = catalog.get_node(sessions[workspace_a][0])
                 assert node.storage_relative_locator is not None
                 directory = catalog.resolve_session_locator(node.storage_relative_locator) / "logs/llm_requests"
@@ -428,7 +428,7 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(federated_s
             directory.chmod(0)
             try:
                 response = await client.post("/api/v1/search", json={"workspace_id": owners[workspace_a]["workspace_id"], **log_query},
-                    headers={"X-BoxTeam-Workspace-Id": workspace_a, "X-Request-ID": "req_provider_native_io"})
+                    headers={"X-Backyard-Workspace-Id": workspace_a, "X-Request-ID": "req_provider_native_io"})
                 assert response.status_code == 500, response.text
                 assert response.headers["X-Request-ID"] == "req_provider_native_io"
                 detail = response.json()["detail"]

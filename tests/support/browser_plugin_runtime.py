@@ -53,8 +53,8 @@ async def _open_browser_plugin(
             workspace_root=root, config_path=Path(config_path),
             schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
         )
-        home = run.boxteam_home_for_node(request.node.nodeid)
-        monkeypatch.setenv("BOXTEAM_HOME", str(home))
+        home = run.backyard_home_for_node(request.node.nodeid)
+        monkeypatch.setenv("BACKYARD_HOME", str(home))
         async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir, port, home,
             plugin_id="browser", companion_plugin_ids=companion_plugin_ids,
@@ -138,7 +138,7 @@ def resource_workspace(
 ) -> tuple[BrowserPluginClient, Path, TestRunContext]:
     _browser, root, _run = resource_client
     # 此测试不调用模型，仅覆盖资源入口；隔离配置不能依赖个人 Provider 凭据。
-    config_path = root / ".boxteam/workspace.jsonc"
+    config_path = root / ".bkyd/workspace.jsonc"
     config = json.loads(render_test_workspace_config(config_path.read_text(encoding="utf-8")))
     clear_test_provider_api_keys(config, endpoint="http://127.0.0.1:1/v1")
     config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -161,8 +161,8 @@ async def owner_mount(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[MountedWorkspace]:
     _client, root, run = browser_client
-    home = run.boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    home = run.backyard_home_for_node(request.node.nodeid)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     yield MountedWorkspace(load_or_create_workspace_id(root), root)
 
 

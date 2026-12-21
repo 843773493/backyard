@@ -36,9 +36,9 @@ import { ReactSurface } from '../react/surface.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceFileSource } from '../workspace/workspaceFiles.js';
 
-export const CHOOSE_BROWSER_HTML = 'boxteam.browser.chooseHtml';
-export const OPEN_BROWSER_EDITOR = 'boxteam.browser.openEditor';
-export const BROWSE_BROWSER_CAPTURES = 'boxteam.browser.captures';
+export const CHOOSE_BROWSER_HTML = 'backyard.browser.chooseHtml';
+export const OPEN_BROWSER_EDITOR = 'backyard.browser.openEditor';
+export const BROWSE_BROWSER_CAPTURES = 'backyard.browser.captures';
 
 async function chooseBrowserHtml(quick: IQuickInputService, owner: WorkspaceOwner, route?: GatewayWorkspaceRequestTarget): Promise<string | undefined> {
   const providerOptions: SearchInvocationOptions & IAnythingQuickAccessProviderRunOptions = {
@@ -46,7 +46,7 @@ async function chooseBrowserHtml(quick: IQuickInputService, owner: WorkspaceOwne
     includeOpenToSideButton: false,
     filter: item => {
       const resource = (item as ResourcePick).resource;
-      return !resource || (resource.scheme === 'boxteam-file' && /\.html?$/i.test(resource.path));
+      return !resource || (resource.scheme === 'backyard-file' && /\.html?$/i.test(resource.path));
     },
   };
   const [pick] = await quick.quickAccess.pick('', { enabledProviderPrefixes: [''], providerOptions }) ?? [];
@@ -143,13 +143,13 @@ async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialog
 }
 
 export class BrowserEditorInput extends EditorInput {
-  static readonly ID = 'boxteam.editor.browser';
+  static readonly ID = 'backyard.editor.browser';
   readonly resource: URI;
   route?: GatewayWorkspaceRequestTarget;
 
   constructor(readonly owner: WorkspaceOwner, readonly browserId: string, readonly thread?: ResourceThreadRef) {
     super();
-    this.resource = URI.from({ scheme: 'boxteam-browser', authority: owner.gatewayId, path: `/${owner.workspaceId}/${browserId}` });
+    this.resource = URI.from({ scheme: 'backyard-browser', authority: owner.gatewayId, path: `/${owner.workspaceId}/${browserId}` });
   }
 
   get typeId(): string { return BrowserEditorInput.ID; }
@@ -180,7 +180,7 @@ class BrowserEditorSerializer implements IEditorSerializer {
 
 /** 只承载既有 Browser。隐藏时卸载 attach；恢复重新核验目标，不恢复凭据。 */
 class BrowserEditorPane extends EditorPane {
-  static readonly ID = 'boxteam.editor.browserPane';
+  static readonly ID = 'backyard.editor.browserPane';
   private container!: HTMLElement;
   private surface?: ReactSurface;
   private loading?: AbortController;

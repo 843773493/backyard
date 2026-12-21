@@ -45,7 +45,7 @@ def activity_backend(
     config["profiles"]["provider.primary"]["settings"]["model_options"].update(
         {
             "endpoint": "https://opencode.ai/zen/v1",
-            "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+            "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",
             "custom_llm_provider": "openai",
         }
     )
@@ -58,7 +58,7 @@ def activity_backend(
         port=port_block.port(0),
         log_name="session-activity-backend",
         asgi_app="tests.support.e2e_control.backend_app:app",
-        env_overrides={**activity_replay.environment, "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key"},
+        env_overrides={**activity_replay.environment, "BACKYARD_TEST_MODEL_API_KEY": "e2e-local-model-key"},
     )
     try:
         yield f"http://127.0.0.1:{backend.port}", workspace_root
@@ -72,7 +72,7 @@ async def activity_client(
 ) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(
         base_url=activity_backend[0],
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": workspace_backend_id_for_root(str(activity_backend[1]))},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": workspace_backend_id_for_root(str(activity_backend[1]))},
         timeout=30,
     ) as client:
         yield client
@@ -145,7 +145,7 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
     assert recorded["identity"]["session_id"] == completed_session_id
     assert recorded["identity"]["thread_id"] == thread_id
 
-    state_db = activity_backend[1] / ".boxteam" / "state" / "workspace.sqlite"
+    state_db = activity_backend[1] / ".bkyd" / "state" / "workspace.sqlite"
     connection = sqlite3.connect(state_db, timeout=10)
     try:
         connection.execute(

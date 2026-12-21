@@ -4,7 +4,7 @@ import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import type { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import type { ISCMArtifact, ISCMArtifactProvider } from '../../upstream/src/vs/workbench/contrib/scm/common/artifact.js';
 import { gitArtifactGroups, sortByWorktreeTypeAndNameAsc, sortRefByName } from '../../upstream/extensions/git/src/artifactProvider.js';
-import type { WorkspaceGitHistoryRef, WorkspaceGitStashEntry, WorkspaceGitWorktree } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceGitHistoryRef, WorkspaceGitStashEntry, WorkspaceGitWorktree } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { readRefs, readWorktrees } from './gitLocalActions.js';
 import { readStashes } from './gitStashActions.js';
 import type { WorkspaceGitProvider } from './sourceControl.js';

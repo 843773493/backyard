@@ -54,8 +54,8 @@ test('配置保存原FileService保留cause，原保存通知显示原因和HTTP
   expect(result.visible).toEqual({ count: 1, message: '配置修改失败，草稿已保留。原配置字段拒绝',
     actions: ['RetrySaveModelAction', 'SaveModelAsAction', 'RevertModelAction'] });
   expect(result.copied).toContain('request_id: original-source-request');
-  expect(result.copied).toContain('source_uri: boxteam://workspace/original/resources/config/source');
-  expect(result.closes).toEqual([{ uri: 'boxteam-config-source://original-gateway/workspace/original-workspace/source.jsonc', handle: true }]);
+  expect(result.copied).toContain('source_uri: backyard://workspace/original/resources/config/source');
+  expect(result.closes).toEqual([{ uri: 'backyard-config-source://original-gateway/workspace/original-workspace/source.jsonc', handle: true }]);
 });
 
 test('原生通知仅交付未报告失败，混合聚合保留诊断且独立操作仍可显示', async () => {
@@ -65,7 +65,7 @@ test('原生通知仅交付未报告失败，混合聚合保留诊断且独立�
   expect(result.afterAggregate).toBe(1);
   expect(result.count).toBe(2);
   expect(result.visible.message).toBe('操作与状态重读部分失败');
-  expect(result.visible.actions).toContain('boxteam.notification.copyDiagnostic');
+  expect(result.visible.actions).toContain('backyard.notification.copyDiagnostic');
   expect(result.copied).toContain('状态重读拒绝');
   expect(result.copied).toContain('request_id: original-request');
   expect(result.copied).not.toContain('private-test-token');
@@ -123,7 +123,7 @@ for (const category of ['会话', 'Thread', '文件', '会话消息', '工具结
   expect(result.opened[0].group).toBe(-2); expect(result.opened[0].options.preserveFocus).toBe(false);
   if (category !== '文件') expect(result.opened.every(item => item.label === (category === 'Thread' || category === '会话消息' || category === '工具结果' ? 'needle Thread' : 'needle Session'))).toBe(true);
   if (positions) {
-    const location = category === 'Trace' ? 'boxteamTrace' : category === 'LLM 请求记录' ? 'boxteamRequestLog' : 'boxteamMessage';
+    const location = category === 'Trace' ? 'backyardTrace' : category === 'LLM 请求记录' ? 'backyardRequestLog' : 'backyardMessage';
     expect(result.opened.map(item => item.options[location].reference.start_codepoint)).toEqual([2, 8]);
     expect(result.opened[1].group).toBe(-1); expect(result.opened[1].options.preserveFocus).toBe(true);
   }
@@ -153,7 +153,7 @@ test('英文Trace候选侧开仍原样消费规范URI及独立位置', async () 
   expect(result.labels).toContain('Trace'); expect(result.labels.some(label => label.endsWith(' · Search complete'))).toBe(true);
   expect(result.placeholder).toContain('Search content · Trace');
   expect(result.parses.map(parse => parse.uri)).toEqual([result.expectedUri, result.expectedUri]);
-  expect(result.opened.map(item => item.options.boxteamTrace.reference.start_codepoint)).toEqual([2, 8]);
+  expect(result.opened.map(item => item.options.backyardTrace.reference.start_codepoint)).toEqual([2, 8]);
   expect(result.opened.map(item => item.group)).toEqual([-2, -1]);
 });
 
@@ -239,7 +239,7 @@ for (const mode of ['success', 'failure', 'cancel', 'unsupported']) test(`Compos
     expect(result.requests.map(item => item.uri.split('/').at(-1))).toEqual(['alpha.txt', 'beta.txt']);
   } else expect(result.requests).toEqual([]);
   if (mode === 'success') {
-    expect(result.writes[0]).toEqual([['alpha', 'beta'].map(name => `boxteam://gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/workspace/019a0000-0000-7000-8000-000000000001/resources/files/root/${name}.txt`).join('\n')]);
+    expect(result.writes[0]).toEqual([['alpha', 'beta'].map(name => `backyard://gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/workspace/019a0000-0000-7000-8000-000000000001/resources/files/root/${name}.txt`).join('\n')]);
     expect(result.events.filter(event => event.startsWith('append:'))).toEqual(['append:0']);
     expect(result.outcome).toEqual({});
   } else {
@@ -345,7 +345,7 @@ test('远端运行日志搜索、续查和原行接受保持明确连接', async
   const targets = result.requests[0].queries[0].diagnostic_targets;
   expect(targets.map(target => target.gateway_connection_id)).toEqual(['remote-log-connection', 'remote-log-connection']);
   expect(result.requests[1].continuations[0].branch.diagnostics.gateway_connection_id).toBe('remote-log-connection');
-  expect(result.commands).toEqual([['boxteam.output.openLog', {
+  expect(result.commands).toEqual([['backyard.output.openLog', {
     gateway_id: targets[0].gateway_id, gateway_connection_id: 'remote-log-connection',
     workspace_id: undefined, log_id: 'gateway:file:plugin.log',
     location: { scope: { source: 'gateway', workspace_ids: [] }, reference: {
@@ -451,7 +451,7 @@ test('文件使用原 QueryBuilder 选项，一次联邦 A+B，快分支续原 c
   expect(first.scope.owners).toEqual(federatedOwners);
   expect(first.queries[0].file_targets.map(item => item.owner)).toEqual(federatedOwners);
   expect(first.queries[0].file_targets.map(item => item.target.uri)).toEqual(federatedOwners
-    .map(owner => `boxteam://${owner.gateway_id}/workspace/${sharedWorkspaceId}/resources/files/root`));
+    .map(owner => `backyard://${owner.gateway_id}/workspace/${sharedWorkspaceId}/resources/files/root`));
   expect(first.queries[0].file_targets.every(item => item.target.search_options.ignore_mode === 'none')).toBe(true);
   expect(second.continuations).toEqual([{ branch: { owner: first.scope.owners[0], category: 'file', operation: 'name',
     resource_uri: first.queries[0].file_targets[0].target.uri }, cursor: 'A-original-cursor' }]);
@@ -623,8 +623,8 @@ test('首个范围事件前断流保留原响应请求身份，明确重查原�
 test('URI 原样交原 Opener 并冻结发起组，校验前不创建侧边组，后台接受保持原选项', async () => {
   const calls = await exercise('uriContract');
   expect(calls.map(call => call.uri)).toEqual([
-    'boxteam://workspace/workspace-a/resources/files/root/name%40target.txt',
-    'boxteam://workspace/workspace-a/resources/files/root/name%40target.txt#L2',
+    'backyard://workspace/workspace-a/resources/files/root/name%40target.txt',
+    'backyard://workspace/workspace-a/resources/files/root/name%40target.txt#L2',
     'https://example.test/file',
     'https://example.test:8042',
     'https://example.test/file:2:3',

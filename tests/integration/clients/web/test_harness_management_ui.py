@@ -29,9 +29,9 @@ from tests.support.ports import integration_ports_for_file
 @pytest.fixture(autouse=True)
 def management_ui_environment(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    prepared = os.getenv("BOXTEAM_MANAGEMENT_UI_ASSETS")
+    prepared = os.getenv("BACKYARD_MANAGEMENT_UI_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
@@ -61,7 +61,7 @@ async def test_management_sidebar_and_native_editors(mcp_plugin_case: McpPluginC
         result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
             capture_output=True, text=True, check=False, timeout=120,
             env={**os.environ, **temporary, **case.replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                 "BOXTEAM_BROWSER_ARTIFACTS": str(case.context.artifacts_dir), "BOXTEAM_BROWSER_FIXTURE": json.dumps({
+                 "BACKYARD_BROWSER_ARTIFACTS": str(case.context.artifacts_dir), "BACKYARD_BROWSER_FIXTURE": json.dumps({
                      "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id, "workspaceId": case.workspace_id})})
     (case.context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
     (case.context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
@@ -86,7 +86,7 @@ async def test_management_sidebar_and_native_editors(mcp_plugin_case: McpPluginC
     }
     assert observed["bilingualProviderManagement"] == {"chinese": True, "english": True}
     assert observed["appearanceManagement"] == {
-        "command": "boxteam.appearance.open", "menuEntry": "BoxTeam 外观", "categoryVisible": True,
+        "command": "backyard.appearance.open", "menuEntry": "Backyard 外观", "categoryVisible": True,
     }
     assert observed["appearanceManagementEnglish"] is True
     assert observed["keyboardShortcuts"] == {"loaded": True}

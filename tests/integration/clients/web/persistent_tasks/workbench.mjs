@@ -15,7 +15,7 @@ export async function selectThread(page, owner, groupIndex) {
     groupIndex === 0 ? "workbench.action.focusFirstEditorGroup" : "workbench.action.focusSecondEditorGroup");
   const workspace = page.getByTestId(`workspace-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}`).locator("..");
   await workspace.locator(`button[data-session-id="${owner.sessionId}"]`).dblclick();
-  const thread = group.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const thread = group.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(thread).toBeVisible();
   await expect(group).toHaveClass(/\bactive\b/);
   return thread;
@@ -30,7 +30,7 @@ export async function sessionTasks(page, owner, groupIndex) {
 }
 
 export async function persistentTasksPanel(page) {
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.persistentTasks.focus"));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("backyard.persistentTasks.focus"));
   const panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区任务", exact: true });
   await expect(panel).toBeVisible();
   return panel;

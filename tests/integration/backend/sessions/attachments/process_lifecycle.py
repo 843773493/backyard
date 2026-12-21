@@ -11,7 +11,7 @@ from tests.support.communication.cases import (
 
 
 def directory_snapshot(case: CommunicationCase) -> dict[str, object]:
-    database = case.workspace / ".boxteam/attachments/catalog.sqlite"
+    database = case.workspace / ".bkyd/attachments/catalog.sqlite"
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         connection.row_factory = sqlite3.Row
         row, = connection.execute(

@@ -24,8 +24,8 @@ from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.model_call_execution import ModelCallExecution
 from app.agents.model_call_graph import create_model_call_agent
 from app.agents.policy import ToolPolicyResolver
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import (
@@ -198,7 +198,7 @@ def inspection_resource_registry() -> ResourceRegistry:
     """检查面通过真实 Registry→coordinator→Saver 冻结，包含nullable URI资源。"""
     registry = ResourceRegistry()
     for resource_id, kind, uri in (
-        ("skill:inspection", "skills", "boxteam://workspace/test/resources/skills/inspection/SKILL.md"),
+        ("skill:inspection", "skills", "backyard://workspace/test/resources/skills/inspection/SKILL.md"),
         ("catalog:inspection", "mcp_tool_catalog", None),
     ):
         registry.publish(ResourceSnapshot(
@@ -222,7 +222,7 @@ def native_dispatch_workspace(integration_workspace_root_path) -> Path:
 
 @pytest.fixture
 def dispatch_saver(native_dispatch_workspace, session_bundle_factory, request):
-    sessions = native_dispatch_workspace / ".boxteam/sessions"
+    sessions = native_dispatch_workspace / ".bkyd/sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     with RolloutCheckpointSaver(sessions) as saver:
@@ -460,8 +460,8 @@ async def invoke_provider_dispatch(
 ) -> dict[str, object]:
     """父进程和重启子进程调用同一真实 LangChain/Provider 入口。"""
     model_type = {
-        "responses": BoxteamOpenAIResponsesModel,
-        "chat_completions": BoxteamLiteLLMChatModel,
+        "responses": BackyardOpenAIResponsesModel,
+        "chat_completions": BackyardLiteLLMChatModel,
     }[target_format]
     model = model_type(
         model="openai/gpt-4.1",
@@ -493,7 +493,7 @@ async def invoke_provider_dispatch(
     )
     producer = RegisteredToolSetProducer(
         agent_id="native-http-test",
-        selection_reader=ToolSelectionStore(boxteam_root=saver._storage.storage.sessions_dir.parent),
+        selection_reader=ToolSelectionStore(backyard_root=saver._storage.storage.sessions_dir.parent),
         policy_resolver=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={}),
         tools=(), metadata={},
     )

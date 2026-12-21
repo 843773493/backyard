@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Awaitable
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Depends,
@@ -393,7 +393,7 @@ async def get_execution_steer(
 )
 async def dispatch_inter_agent_message(
     session_id: CanonicalSessionId, payload: CommunicationAcceptanceRequest,
-    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
 ):
@@ -433,7 +433,7 @@ async def rotate_communication_cursor_key(
 @router.post("/{session_id}/communication-withdrawals")
 async def withdraw_communication(
     session_id: CanonicalSessionId, payload: TargetCommunicationWithdrawRequest,
-    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
 ):
@@ -451,7 +451,7 @@ async def withdraw_communication(
 @router.post("/{session_id}/thread-activity")
 async def inspect_thread_activity(
     session_id: CanonicalSessionId, payload: TargetThreadActivityRequest,
-    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
 ):
@@ -469,7 +469,7 @@ async def inspect_thread_activity(
 @router.post("/{session_id}/communication-observations")
 async def observe_communication(
     session_id: CanonicalSessionId, payload: CommunicationObservationRequest,
-    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
 ):

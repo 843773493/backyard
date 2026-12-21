@@ -81,7 +81,7 @@ def test_tool_call_envelope_carries_exactly_one_declaration(user_item, call_coun
 def test_user_attachment_identity_survives_canonical_serialization_and_job_projection(
     user_item: CanonicalItemRecord, has_directory: bool,
 ) -> None:
-    directory = "boxteam://workspace/admission-tests/resources/attachments/att_0123456789abcdef0123456789abcdef"
+    directory = "backyard://workspace/admission-tests/resources/attachments/att_0123456789abcdef0123456789abcdef"
     reference = AttachmentRef(file_id=directory + "/original/content", name="输入.txt", content_type="text/plain",
                               directory_uri=directory if has_directory else None)
     original = reference.model_dump(mode="json", exclude_none=True)
@@ -101,17 +101,17 @@ def test_user_attachment_identity_survives_canonical_serialization_and_job_proje
 
 @pytest.fixture(params=["legacy", "directory", "file"])
 def notice_attachment_payload(request):
-    uri = "boxteam://workspace/notice-tests/resources/session/ses_019c3635a6c278efb831fe265bdcd656/attachments/att_00000000000000000000000000000000"
+    uri = "backyard://workspace/notice-tests/resources/session/ses_019c3635a6c278efb831fe265bdcd656/attachments/att_00000000000000000000000000000000"
     metadata = {
         "origin": "generated", "schema_version": 1, "file_id": uri, "path": uri,
         "name": "input.png", "content_type": "image/png", "preview_status": "available",
     }
-    directory = "boxteam://workspace/notice-tests/resources/attachments/att_00000000000000000000000000000000"
+    directory = "backyard://workspace/notice-tests/resources/attachments/att_00000000000000000000000000000000"
     if request.param == "directory":
         uri = directory + "/original/content"
         metadata.update(file_id=uri, path=uri, directory_uri=directory)
     elif request.param == "file":
-        uri = "boxteam://workspace/notice-tests/resources/files/root/input.png"
+        uri = "backyard://workspace/notice-tests/resources/files/root/input.png"
         metadata.update(file_id=uri, path=uri)
     payload = {
         "prompt": "<system_reminder>私有正文</system_reminder>",
@@ -520,11 +520,11 @@ def test_tool_marker_extension_has_no_execution_authority(
     item = CanonicalItemRecord.create(**{
         **item_arguments, "semantic_kind": kind, "payload_kind": payload_kind,
         "payload": row["examples"][payload_kind], "turn_id": None, "turn_scope": "ambient",
-        "extensions": {"boxteam.test.annotations": {
+        "extensions": {"backyard.test.annotations": {
             "extension_version": "1", "protection": "public", "value": {"tool_outcome": "success"},
         }},
     })
-    assert item.extensions["boxteam.test.annotations"]["value"] == {"tool_outcome": "success"}
+    assert item.extensions["backyard.test.annotations"]["value"] == {"tool_outcome": "success"}
     if kind == "tool_result":
         assert item.payload["tool_outcome"] == "unknown"
 
@@ -718,7 +718,7 @@ def test_canonical_item_factory_rejects_coerced_ingress_values(
 @pytest.mark.parametrize("fault", ["reference", "metadata", "manifest", "output"])
 def test_runtime_notice_rejects_conflicting_attachment_directory(notice_attachment_payload, fault):
     raw = notice_attachment_payload
-    other = "boxteam://workspace/other/resources/attachments/att_11111111111111111111111111111111"
+    other = "backyard://workspace/other/resources/attachments/att_11111111111111111111111111111111"
     if fault == "reference":
         raw["attachments"][0]["directory_uri"] = other
     elif fault == "metadata":

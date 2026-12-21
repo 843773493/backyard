@@ -79,13 +79,13 @@ bun run worktree archive dev <task_name> --checked-references
 
 - 默认清单为根 `.env`、`.env.*` 中未被 Git 跟踪的真实配置，以及 `configs/` 内的 `*_local.jsonc`；清单可在 worktree_local 中扩展这些命名的配置文件。Git 跟踪的模板与默认配置随 base ref 检出，不用根文件覆盖它们。
 - 复制采用独立普通文件，保留必要权限；只报告相对路径和复制结果，不打印值、不纳入补丁/提交。目标已有本地修改时拒绝覆盖。配置缺失不从真实用户 Home 猜测补齐。
-- 复制本地配置不复制运行状态。不得顺带复制用户或开发 Home、`.boxteam/`、会话、数据库、身份、授权账本、实例锁、进程记录或证书私钥；确需数据迁移时另按其授权与原生身份核验处理。
+- 复制本地配置不复制运行状态。不得顺带复制用户或开发 Home、`.bkyd/`、会话、数据库、身份、授权账本、实例锁、进程记录或证书私钥；确需数据迁移时另按其授权与原生身份核验处理。
 - 复制配置中的 Home、工作区、端口与远程目标不能直接继承为启动选择；启动器必须显式核对并绑定本实例。release 不自动接收开发配置，使用部署账户的标准 Home 和明确部署配置。
 - 本机复制授权不扩展到 SSH、Docker 或其他机器；远端 `.env` 同步仍遵守跨平台目标的明确授权规则。
 
 ### Home 与服务实例
 
-一般根/dev/实验源码实例采用后端 checkout 的 `out/development-runtime/boxteam-home/`。`bun run workspace dev start|stop|status` 固定绑定 dev 后端 checkout、Home、工作区与分配的端口，前端始终使用主 worktree，不由 cwd 改变。`bun run workspace root start|stop|status` 选择根源码自测并保留显式 `BOXTEAM_DEV_PORT_OFFSET`；`bun run workspace experiment start|stop|status <absolute-path>` 选择受管实验，只有实验可用 `--home=<path>` 明确覆盖。各角色拒绝冲突的继承 Home/工作区选择，启动时展示实际路径。默认 dev 偏移 100，实验从 1000 开始每次增加 20；管理记录冻结偏移，不跨实例复用。启动器发现活动 Launcher 或端口占用时只报告错误，不能借启动流程终止已运行实例；停止使用对应 manager 的显式 stop。
+一般根/dev/实验源码实例采用后端 checkout 的 `out/development-runtime/backyard-home/`。`bun run workspace dev start|stop|status` 固定绑定 dev 后端 checkout、Home、工作区与分配的端口，前端始终使用主 worktree，不由 cwd 改变。`bun run workspace root start|stop|status` 选择根源码自测并保留显式 `BACKYARD_DEV_PORT_OFFSET`；`bun run workspace experiment start|stop|status <absolute-path>` 选择受管实验，只有实验可用 `--home=<path>` 明确覆盖。各角色拒绝冲突的继承 Home/工作区选择，启动时展示实际路径。默认 dev 偏移 100，实验从 1000 开始每次增加 20；管理记录冻结偏移，不跨实例复用。启动器发现活动 Launcher 或端口占用时只报告错误，不能借启动流程终止已运行实例；停止使用对应 manager 的显式 stop。
 
 ```bash
 bun run dev                         # 根 Vite + 固定 dev 的 Gateway/后端
@@ -102,7 +102,7 @@ bun run dev:stop --backend-root /absolute/backend-checkout
 bun run dev:foreground --backend-root /absolute/backend-checkout
 ```
 
-公开 `scripts/launch/dev.mjs` 和 `development/` 下的内部启动器都接受 `--backend-root`。布局中的 `BOXTEAM_PROJECT_ROOT` 指向后端源码，`BOXTEAM_FRONTEND_ROOT` 指向前端源码；未显式分离时两者相同。显式后端覆盖不会创建或同步 checkout，也不会接管另一实例的 Home。维护 start/stop/status 时应重复相同选择。运行 manifest、Workbench 开发资产及 Vite 缓存分别位于所选 Home 的 `state/runtime-manifest.json`、`state/workbench-assets/dist/` 与 `state/vite-cache/`，避免多个实例共享根源码时覆盖彼此的生成内容。
+公开 `scripts/launch/dev.mjs` 和 `development/` 下的内部启动器都接受 `--backend-root`。布局中的 `BACKYARD_PROJECT_ROOT` 指向后端源码，`BACKYARD_FRONTEND_ROOT` 指向前端源码；未显式分离时两者相同。显式后端覆盖不会创建或同步 checkout，也不会接管另一实例的 Home。维护 start/stop/status 时应重复相同选择。运行 manifest、Workbench 开发资产及 Vite 缓存分别位于所选 Home 的 `state/runtime-manifest.json`、`state/workbench-assets/dist/` 与 `state/vite-cache/`，避免多个实例共享根源码时覆盖彼此的生成内容。
 
 根、dev、实验与 installed/release 的 Home、业务工作区、端口、凭据和实例锁分别管理。现有端口偏移可用于独立源码实例；端口占用先核对所有者，不自动抢占其他实例。启动与验证应展示实际源码/产物、Home、工作区、Gateway 和 Web 地址；后端健康成功不能代替真实页面初始化链路。
 
@@ -128,15 +128,15 @@ bun run package:runtime --platform linux-x64 --development
 bun run release:policy record <published-sha> --accepted-by-user --evidence='<验收和发布记录>'
 ```
 
-基线以引用 commit 的 annotated tag 对象登记到本仓库 `refs/boxteam/releases/`，不更改用户标签或开发提交，重复提交拒绝登记；工具只选最近两条。新克隆需显式传输这些 refs，例如 `git fetch <remote> 'refs/boxteam/releases/*:refs/boxteam/releases/*'`，默认 fetch 不会带来它们。按发布基线比较但缺少所需记录时返回 `missing-release-baseline`。显式传两个 ref 时只读取 Git 源码，无需已验收发布记录、实例 Home 或业务数据库。比较结果不改变发布支持范围。
+基线以引用 commit 的 annotated tag 对象登记到本仓库 `refs/backyard/releases/`，不更改用户标签或开发提交，重复提交拒绝登记；工具只选最近两条。新克隆需显式传输这些 refs，例如 `git fetch <remote> 'refs/backyard/releases/*:refs/backyard/releases/*'`，默认 fetch 不会带来它们。按发布基线比较但缺少所需记录时返回 `missing-release-baseline`。显式传两个 ref 时只读取 Git 源码，无需已验收发布记录、实例 Home 或业务数据库。比较结果不改变发布支持范围。
 
 `contracts` 显示两端版本、契约文件变化和候选中的实际维护入口。旧提交缺声明时显示 `missing-source-declaration`。同版契约文件变化需要核对语义。`source_in_release_window` 表示来源是否在最近两次发布基线内。已接入会话 Catalog／Control、rollout SQLite、canonical JSONL、资源激活、Trace、附件目录、文件操作库、Gateway／Workspace 配置及状态库、Gateway 工作区登记／导航和密钥库。Graph revision 和浏览器阅读位置的版本变化分别提示核对 checkpoint 续跑和客户端阅读记录。
 
-版本标记使用 owner 运行时消费的 `Annotated[int, "boxteam.version:<稳定 ID>"]`。已有有序 SQLite 迁移清单直接标记原元组，版本取其长度。检查会指出旧步骤的变动，包括原顺序中的 SQL 文件和同文件回调。`registered_path` 只用于原有序清单，表示源码步骤覆盖，执行仍需原预检。`boxteam.contract-files:` 接受声明目录下的模式，前缀 `/` 表示仓库相对路径，`*` 可以匹配子目录。客户端标记放在实际使用的导出整数字面量前。
+版本标记使用 owner 运行时消费的 `Annotated[int, "backyard.version:<稳定 ID>"]`。已有有序 SQLite 迁移清单直接标记原元组，版本取其长度。检查会指出旧步骤的变动，包括原顺序中的 SQL 文件和同文件回调。`registered_path` 只用于原有序清单，表示源码步骤覆盖，执行仍需原预检。`backyard.contract-files:` 接受声明目录下的模式，前缀 `/` 表示仓库相对路径，`*` 可以匹配子目录。客户端标记放在实际使用的导出整数字面量前。
 
-显式转换从实际导入或定义的函数上的 `# boxteam.migrations:<契约 ID>:<来源版>:<目标版>`，或已被维护代码消费的 `Annotated[..., "boxteam.migrations:<契约 ID>"]` 映射读取。`boxteam.plan:` 标识所属维护方案，`boxteam.artifact:` 可标识 JSONC 文档、SQLite 配置快照等独立资产。仅在固定提交确实具有该输入版本时用 `boxteam.source:` 引用现有 SHA 常量。逐项列出的 `fixed_migrations` 供原方案预检，报告不会跨方案拼接版本路径。新增版本或迁移登记时只改所属 owner 或维护入口。
+显式转换从实际导入或定义的函数上的 `# backyard.migrations:<契约 ID>:<来源版>:<目标版>`，或已被维护代码消费的 `Annotated[..., "backyard.migrations:<契约 ID>"]` 映射读取。`backyard.plan:` 标识所属维护方案，`backyard.artifact:` 可标识 JSONC 文档、SQLite 配置快照等独立资产。仅在固定提交确实具有该输入版本时用 `backyard.source:` 引用现有 SHA 常量。逐项列出的 `fixed_migrations` 供原方案预检，报告不会跨方案拼接版本路径。新增版本或迁移登记时只改所属 owner 或维护入口。
 
-正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。创建 release 候选后仍需用户验收和发布。部署账户通过已安装的 `boxteam` 和标准 Home 管理 installed 服务。
+正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。创建 release 候选后仍需用户验收和发布。部署账户通过已安装的 `backyard` 和标准 Home 管理 installed 服务。
 
 正式安装、远程切换及发布继续按任务授权执行。用户 Home 不从 dev 克隆；需要升级真实数据时先确认来源、授权与可恢复备份，不改写身份或授权账本伪造原安装。
 
@@ -156,8 +156,8 @@ bun run release:policy record <published-sha> --accepted-by-user --evidence='<�
 
 正常初始化通过 [启动迁移入口](../../configs/maintenance/startup.py) 执行受支持且无需取舍的跨资源升级。共享控制库由各 owner 在开放服务前完成有序增量。独立的旧 Rollout 和 Trace 分别在首次需要 Thread 历史和首次读写 Session Trace 时升级，纯元数据查询和消息流维护不转换闲置 Rollout。已有的工作区级迁移按记录的计划恢复。产品行为见[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
 
-- 源码 checkout 可用 `uv run python -m configs.boxteam migrate --preview` 只读预检。旧工作区身份需要核验时，预检可以通过现有连接访问远端。发现未知版本或数据取舍时保留原件，请用户决定；未结算的操作由原 owner 处理。
-- 运行时配置需要定向预检时，用 `uv run python -m configs.boxteam migrate-runtime-config --preview --migration-workspace /absolute/workspace`，可重复指定工作区。若需要明确日志取值，先核对冲突，再按实际决定提供 `--level`、`--pretty`。停服务后移除 `--preview` 执行同一维护。它按候选更新配置文件和 SQLite 中的配置资产，保留备份与待生效状态。
+- 源码 checkout 可用 `uv run python -m configs.backyard migrate --preview` 只读预检。旧工作区身份需要核验时，预检可以通过现有连接访问远端。发现未知版本或数据取舍时保留原件，请用户决定；未结算的操作由原 owner 处理。
+- 运行时配置需要定向预检时，用 `uv run python -m configs.backyard migrate-runtime-config --preview --migration-workspace /absolute/workspace`，可重复指定工作区。若需要明确日志取值，先核对冲突，再按实际决定提供 `--level`、`--pretty`。停服务后移除 `--preview` 执行同一维护。它按候选更新配置文件和 SQLite 中的配置资产，保留备份与待生效状态。
 - 维护中断时按所属入口及 journal 的冻结计划继续，支持恢复的操作可沿同一入口用 `--restore` 恢复原件。若目标已有后续写入，恢复会拒绝覆盖。启动接续已有 journal 的范围与发起新迁移的范围分别由入口登记。用户明确回退后保留原方向。
 - 固定开发来源的显式维护按原授权及适用版本执行。落盘的候选、备份或迁移回执只证明该次转换，发布支持仍按[release 支持基线](#release-支持基线)核实。
 

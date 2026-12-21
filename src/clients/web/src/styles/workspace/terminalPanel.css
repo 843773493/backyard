@@ -6,7 +6,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  color: var(--bt-terminal-foreground);
+  color: var(--bkyd-terminal-foreground);
 }
 
 .terminal-panel-final-output {
@@ -17,7 +17,7 @@
   width: 100%;
   overflow: hidden;
   text-align: left;
-  color: var(--bt-terminal-foreground);
+  color: var(--bkyd-terminal-foreground);
 }
 
 .terminal-panel-output-screen {
@@ -27,7 +27,7 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
-  font-family: var(--bt-editor-font-family, monospace);
+  font-family: var(--bkyd-editor-font-family, monospace);
 }
 
 .terminal-panel-output-screen > .xterm { width: 100%; height: 100%; }
@@ -42,18 +42,18 @@
   gap: 5px;
   min-height: 25px;
   padding: 0 8px;
-  border: 1px solid var(--bt-input-border);
-  border-radius: var(--bt-radius-small);
+  border: 1px solid var(--bkyd-input-border);
+  border-radius: var(--bkyd-radius-small);
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font: inherit;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   cursor: pointer;
 }
 
 .terminal-panel-viewer-empty button:hover {
-  background: var(--bt-hover-background);
-  color: var(--bt-text-primary);
+  background: var(--bkyd-hover-background);
+  color: var(--bkyd-text-primary);
 }
 
 .terminal-panel-frame-fallback button {
@@ -62,12 +62,12 @@
   gap: 5px;
   min-height: 25px;
   padding: 0 8px;
-  border: 1px solid var(--bt-input-border);
-  border-radius: var(--bt-radius-small);
+  border: 1px solid var(--bkyd-input-border);
+  border-radius: var(--bkyd-radius-small);
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font: inherit;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   cursor: pointer;
 }
 
@@ -87,7 +87,7 @@
   min-width: 40px;
   max-width: calc(100% - 127px);
   min-height: 0;
-  border-left: 1px solid var(--bt-panel-border);
+  border-left: 1px solid var(--bkyd-panel-border);
   container: terminal-list / inline-size;
 }
 
@@ -107,7 +107,7 @@
 
 .terminal-panel-sash:hover,
 .terminal-panel-sash:focus-visible {
-  background: color-mix(in srgb, var(--bt-accent) 24%, transparent);
+  background: color-mix(in srgb, var(--bkyd-accent) 24%, transparent);
   outline: none;
 }
 
@@ -121,7 +121,7 @@
   align-items: center;
   height: 22px;
   min-width: 0;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .terminal-panel-list-item {
@@ -136,7 +136,7 @@
   padding: 0 8px;
   border: 0;
   font: inherit;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   background: transparent;
   color: inherit;
   line-height: 16px;
@@ -145,18 +145,18 @@
 }
 
 .terminal-panel-list-item .terminal-panel-list-custom-icon::before {
-  content: var(--bt-terminal-icon-content);
-  font-family: var(--bt-terminal-icon-font);
+  content: var(--bkyd-terminal-icon-content);
+  font-family: var(--bkyd-terminal-icon-font);
 }
 
 .terminal-panel-list-row:hover,
 .terminal-panel-list-row.active {
-  background: var(--bt-toolbar-hover-background);
-  color: var(--bt-text-primary);
+  background: var(--bkyd-toolbar-hover-background);
+  color: var(--bkyd-text-primary);
 }
 
 .terminal-panel-list-scroll button:focus-visible {
-  outline: 1px solid var(--bt-focus-border);
+  outline: 1px solid var(--bkyd-focus-border);
   outline-offset: -1px;
 }
 
@@ -179,7 +179,7 @@
 
 .terminal-panel-list-row:hover .terminal-panel-list-action,
 .terminal-panel-list-row:focus-within .terminal-panel-list-action { opacity: 1; }
-.terminal-panel-list-action:hover { background: var(--bt-toolbar-hover-background); }
+.terminal-panel-list-action:hover { background: var(--bkyd-toolbar-hover-background); }
 .terminal-panel-list-action:disabled { opacity: 0; cursor: default; }
 .terminal-panel-list-row:hover .terminal-panel-list-action:disabled,
 .terminal-panel-list-row:focus-within .terminal-panel-list-action:disabled { opacity: 0.4; }
@@ -194,8 +194,8 @@
 .terminal-panel-list-status {
   flex: 0 0 auto;
   margin-left: auto;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .terminal-panel-list-name {
@@ -215,8 +215,8 @@
 
 .terminal-panel-empty-list {
   padding: 18px 12px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   text-align: center;
 }
 
@@ -237,8 +237,8 @@
 .terminal-panel-frame {
   display: block;
   /* 与内嵌页面的 color-scheme 一致，避免浏览器给透明 iframe 补上实色画布。 */
-  color-scheme: var(--bt-color-scheme, light dark);
-  pointer-events: var(--bt-terminal-frame-pointer-events, auto);
+  color-scheme: var(--bkyd-color-scheme, light dark);
+  pointer-events: var(--bkyd-terminal-frame-pointer-events, auto);
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -264,14 +264,14 @@
   gap: 8px;
   padding: 8px 12px;
   overflow: auto;
-  background: var(--bt-error-background);
-  color: var(--bt-error-foreground);
-  font-size: var(--bt-font-size-small);
+  background: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
+  font-size: var(--bkyd-font-size-small);
   text-align: center;
 }
 
 .terminal-panel-frame-fallback strong {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .terminal-panel-viewer-empty {
@@ -283,14 +283,14 @@
   flex: 1 1 auto;
   flex-direction: column;
   padding: 24px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   text-align: center;
 }
 
 .terminal-panel-viewer-empty strong {
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
 }
 
 @media (max-width: 720px) {

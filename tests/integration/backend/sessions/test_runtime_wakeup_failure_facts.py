@@ -8,7 +8,7 @@ import logging
 from collections.abc import Mapping
 
 import pytest
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.core.execution_identity import get_current_gateway_id

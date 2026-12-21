@@ -10,15 +10,15 @@ const required = name => {
   if (!value) throw new Error(`本地化升级验收缺少 ${name}`);
   return value;
 };
-const base = required('BOXTEAM_BROWSER_BASE_URL'), output = required('BOXTEAM_BROWSER_RESULT_PATH');
-const expected = JSON.parse(required('BOXTEAM_LOCALIZATION_EXPECTED'));
+const base = required('BACKYARD_BROWSER_BASE_URL'), output = required('BACKYARD_BROWSER_RESULT_PATH');
+const expected = JSON.parse(required('BACKYARD_LOCALIZATION_EXPECTED'));
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_static_upgrade.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], network: [],
   externalTranslationRequests: [],
   boundary: 'A/B 均由完整源码的正式 build 生成，仅两份独占翻译输入不同；Gateway 同端口正常重启，Chromium 同 profile 正常关闭重开，不预写缓存或替换响应。' };
 let page, failure;
 try {
-  const context = await chromium.launchPersistentContext(join(required('BOXTEAM_BROWSER_RUNTIME_PATH'), 'localization-profile'), {
+  const context = await chromium.launchPersistentContext(join(required('BACKYARD_BROWSER_RUNTIME_PATH'), 'localization-profile'), {
     executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'), locale: 'en-US', headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
@@ -90,8 +90,8 @@ try {
     const health = await read('/api/gateway/health'), listing = await read('/api/gateway/workspaces');
     const owner = listing.active_workspace;
     if (health.gateway_id !== owner.gateway_id) throw new Error('Gateway 身份不一致');
-    headers['X-BoxTeam-Target-Gateway-Id'] = owner.gateway_id;
-    headers['X-BoxTeam-Workspace-Id'] = owner.workspace_id;
+    headers['X-Backyard-Target-Gateway-Id'] = owner.gateway_id;
+    headers['X-Backyard-Workspace-Id'] = owner.workspace_id;
     const workspace = await read('/api/v1/workspace');
     if (workspace.workspace_id !== owner.workspace_id) throw new Error('Workspace 身份不一致');
     return { receipts, owner: { gatewayId: owner.gateway_id, workspaceId: owner.workspace_id } };

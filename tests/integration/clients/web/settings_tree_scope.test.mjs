@@ -231,7 +231,7 @@ scenario('SourceSettings.inspect 驱动来源树，不读取窗口配置服务',
 });
 
 scenario('inspectSetting 的语言 override 保留同一 folder resource，区分 A/B 文件夹正文', () => {
-  const calls = [], a = URI.parse('boxteam-file://gateway-A/workspace-A/root/folder-A'), b = URI.parse('boxteam-file://gateway-A/workspace-A/root/folder-B');
+  const calls = [], a = URI.parse('backyard-file://gateway-A/workspace-A/root/folder-A'), b = URI.parse('backyard-file://gateway-A/workspace-A/root/folder-B');
   const configuration = { inspect(key, overrides) {
     calls.push({ key, overrides });
     const value = overrides.resource === a ? 'A' : 'B';
@@ -274,7 +274,7 @@ scenario('来源设置元素从 owner 当前文档读取只读状态', () => {
 });
 
 scenario('窗口设置树的语言值仍属于原 folder，两个 folder 的显示和 scopeValue 隔离', () => {
-  const a = URI.parse('boxteam-file://gateway-A/workspace-A/root/folder-A'), b = URI.parse('boxteam-file://gateway-A/workspace-A/root/folder-B');
+  const a = URI.parse('backyard-file://gateway-A/workspace-A/root/folder-A'), b = URI.parse('backyard-file://gateway-A/workspace-A/root/folder-B');
   const f = fixture(undefined, undefined, (_key, overrides) => {
     const value = overrides.resource === a ? 'A' : 'B';
     return overrides.overrideIdentifier

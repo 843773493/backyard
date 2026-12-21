@@ -655,12 +655,12 @@ if (extension instanceof WorkspaceMcpServer) {
   }
   if (relative.endsWith('/mcpServersView.ts')) {
     // 原列表的 hidden 规则归 Extensions 容器；项目面板在可移动视图自身接回原样式作用域。
-    contents = replaceOnce(contents, '\t\tsuper.renderBody(container);', "\t\tsuper.renderBody(container);\nif (this.id === 'boxteam.mcp.view') { this.element.classList.add('extensions-viewlet'); container.classList.add('boxteam-mcp-connections'); }");
+    contents = replaceOnce(contents, '\t\tsuper.renderBody(container);', "\t\tsuper.renderBody(container);\nif (this.id === 'backyard.mcp.view') { this.element.classList.add('extensions-viewlet'); container.classList.add('backyard-mcp-connections'); }");
     contents = replaceOnce(contents, "private currentQuery = '@mcp';", "private currentQuery = '@mcp';\nprivate workspaceMcpQueryFailed = false;");
     contents = replaceOnce(contents, '\t\tthis.currentQuery = query;', '\t\tthis.workspaceMcpQueryFailed = false;\n\t\ttry {\n\t\tthis.currentQuery = query;');
     contents = replaceOnce(contents, '\t\treturn this.input.model;\n\t}\n\n\tprivate renderInput()', '\t\treturn this.input.model;\n\t\t} catch (error) { this.workspaceMcpQueryFailed = true; throw error; }\n\t}\n\n\tprivate renderInput()');
     contents = replaceOnce(contents, '\t\tthis._register(this.list.onContextMenu(e => this.onContextMenu(e), this));', `\t\tthis._register(this.list.onContextMenu(e => this.onContextMenu(e), this));
-if (this.id === 'boxteam.mcp.view') void this.show('').catch(error => {
+if (this.id === 'backyard.mcp.view') void this.show('').catch(error => {
   if (!isCancellationError(error)) this.updateBody({ text: errorSummary(error), severity: Severity.Error });
 });`);
     contents = replaceOnce(contents, '"MCP Servers - Installed"', '"MCP Servers - Configured"');

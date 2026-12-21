@@ -6,7 +6,7 @@
 SSH 远程连接 SHALL（必须）只转发远程 Gateway 控制端点，MUST NOT（不得）直接转发远程 Workspace API、Terminal Manager 或 Browser Manager 端点。
 
 #### Scenario: 建立远程连接
-- **WHEN** 用户通过 SSH 连接远程 BoxTeam 安装
+- **WHEN** 用户通过 SSH 连接远程 Backyard 安装
 - **THEN** 本地 Gateway 在导入远程 Gateway 直接管理的工作区之前验证其协议
 
 #### Scenario: 两个入口访问同一原生 Gateway
@@ -134,7 +134,7 @@ Gateway 之间 MUST（必须）交换协议版本，并 SHALL（必须）拒绝�
 
 本地 Gateway SHALL（必须）只监听和应用自己的 Gateway 配置。涉及远程 Gateway 的配置、重启或运行时生命周期变化 MUST（必须）发送给拥有该目标的远程 Gateway 处理；本地 Gateway 只能更新远程工作区投影和展示远程应用结果，不得直接写入远程工作区或绕过远程生命周期。
 
-远程 Workspace 的 pending candidate SHALL（必须）由远程 Workspace 配置域保存和读取。委托链只能传递绑定远程 Workspace/config domain/candidate 的不透明 candidate_ref，并接收远程 generation health proof、promotion 或 recovery 结果；本地 Gateway 不得读取远程或本地 Workspace `.boxteam/` SQLite，也不得把候选 payload 或秘密复制到本地 registry/projection。
+远程 Workspace 的 pending candidate SHALL（必须）由远程 Workspace 配置域保存和读取。委托链只能传递绑定远程 Workspace/config domain/candidate 的不透明 candidate_ref，并接收远程 generation health proof、promotion 或 recovery 结果；本地 Gateway 不得读取远程或本地 Workspace `.bkyd/` SQLite，也不得把候选 payload 或秘密复制到本地 registry/projection。
 
 #### Scenario: 修改本地 Gateway 配置中的远程目标
 - **WHEN** 用户修改本地 Gateway 中远程 Gateway 的连接参数

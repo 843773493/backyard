@@ -9,7 +9,7 @@ const required = name => {
   if (!value) throw new Error(`工作区动作验收缺少 ${name}`);
   return value;
 };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_workspace_actions.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], discoveries: [], domainSearches: [],
   lifecycleWrites: [], receipts: [], apiReceipts: [], forbiddenWrites: [],
@@ -33,7 +33,7 @@ try {
   page.on('request', request => {
     const url = new URL(request.url()), headers = request.headers();
     const observed = { phase: result.phase, path: url.pathname, method: request.method(),
-      owner: { gateway_id: headers['x-boxteam-target-gateway-id'], workspace_id: headers['x-boxteam-workspace-id'] },
+      owner: { gateway_id: headers['x-backyard-target-gateway-id'], workspace_id: headers['x-backyard-workspace-id'] },
       params: Object.fromEntries(url.searchParams) };
     if (url.pathname === '/api/gateway/search/workspaces') result.discoveries.push(observed);
     if (url.pathname === '/api/gateway/search' || /^\/api\/v1\/(session-catalog|session-threads)\/search$/.test(url.pathname)) result.domainSearches.push(observed);
@@ -49,7 +49,7 @@ try {
         header: response.headers()['x-request-id'], request_id: body.request_id });
     })().catch(error => responseErrors.push(String(error))));
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = async (path, owner, data, method = data === undefined ? 'GET' : 'POST') => {
     const receipt = await page.evaluate(async ({ path, owner, data, method }) => {
@@ -57,7 +57,7 @@ try {
       const response = await fetch(path, { method,
         body: data === undefined ? undefined : JSON.stringify(data), headers: {
           'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
-          ...(owner ? { 'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id } : {}),
+          ...(owner ? { 'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id } : {}),
         } });
       return { path, status: response.status, header: response.headers.get('X-Request-ID'), body: await response.json() };
     }, { path, owner, data, method });
@@ -73,7 +73,7 @@ try {
   expect(ownerA.gateway_id).toBe(health.gateway_id);
   expect(metadata.workspace_id).toBe(ownerA.workspace_id);
   await api('/api/gateway/managed-workspaces', undefined,
-    { root_path: required('BOXTEAM_ACTION_OTHER_WORKSPACE'), name: 'Workspace Actions B' });
+    { root_path: required('BACKYARD_ACTION_OTHER_WORKSPACE'), name: 'Workspace Actions B' });
   const registered = await api('/api/gateway/workspaces?check_health=false');
   const b = registered.items.find(item => item.name === 'Workspace Actions B');
   expect(b?.gateway_id).toBe(health.gateway_id);
@@ -144,7 +144,7 @@ try {
   await checkpoint('open-backend-management');
   await show();
   await choose('管理后端');
-  const runtime = page.locator('.part.panel').getByTestId('boxteam.gatewayServices.runtime');
+  const runtime = page.locator('.part.panel').getByTestId('backyard.gatewayServices.runtime');
   const backend = runtime.locator('article');
   await expect(backend).toHaveCount(1);
   await expect(backend).toContainText('Workspace Actions B');
@@ -180,7 +180,7 @@ try {
   await backend.getByRole('button', { name: '复制运行时诊断', exact: true }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(ownerB.workspace_id);
   expect(phaseWrites(result.phase)).toEqual([]);
-  await command('boxteam.workspace.activate', { gatewayId: ownerA.gateway_id, workspaceId: ownerA.workspace_id });
+  await command('backyard.workspace.activate', { gatewayId: ownerA.gateway_id, workspaceId: ownerA.workspace_id });
   await expect.poll(async () => (await current()).active_workspace).toEqual(ownerA);
   expect(phaseWrites(result.phase)).toEqual([expect.objectContaining({ path: `/api/gateway/workspaces/${ownerA.workspace_id}/activate`, owner: ownerA })]);
   expect((await api('/api/v1/workspace')).workspace_id).toBe(ownerA.workspace_id);

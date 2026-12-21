@@ -24,14 +24,14 @@ export async function inspectNativeDebugUX({ page, browser, baseUrl, api, owner,
   };
   const checkContrast = async theme => {
     const scan = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
-      '--cdp', `http://127.0.0.1:${cdpPort}`, '--selector', '.boxteam-debug-configurations'], { timeout: 45_000 });
+      '--cdp', `http://127.0.0.1:${cdpPort}`, '--selector', '.backyard-debug-configurations'], { timeout: 45_000 });
     await writeFile(join(artifacts, `debug-contrast-${theme}.log`), scan.stdout + scan.stderr);
   };
   const openDebug = () => pane.open();
   const selectBreakpoints = async name => {
     await pane.menu(name, '选中以编辑断点');
     // 名称先显示，原生操作要等到此配置的实时快照就绪。
-    await expect(page.locator('[id="boxteam.status.debugBreakpoints"] a'))
+    await expect(page.locator('[id="backyard.status.debugBreakpoints"] a'))
       .toHaveAccessibleName(`断点：${name} · 工作区调试配置 · ${workspaceName}。修改作用于此配置，不跟随调试会话焦点。`);
   };
 
@@ -68,7 +68,7 @@ export async function inspectNativeDebugUX({ page, browser, baseUrl, api, owner,
   const samples = await page.evaluate(async ({ path, owner, configurationId }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const headers = { 'X-Local-Token': credential.data.token,
-      'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId };
+      'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId };
     const measured = [];
     for (let i = 0; i < 20; i++) {
       const start = performance.now();

@@ -26,7 +26,7 @@ import { IChatSessionsService } from '../../../../../../src/clients/workbench/up
 import { ICommandService } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
 
 const owner = { gatewayId: 'gateway-a', workspaceId: 'workspace-a' };
-const root = 'boxteam://workspace/workspace-a/resources/files/root';
+const root = 'backyard://workspace/workspace-a/resources/files/root';
 const uri = name => q.workspaceFileUri(owner, root + (name ? '/' + name : ''), root);
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 

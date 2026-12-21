@@ -109,5 +109,5 @@ out/tests/packages/launcher/src/instance-lock-errors/
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
 - Launcher停止默认等待160秒，比Gateway的150秒结清／释放期限多10秒；时间替身测试须核实际升级时刻，不能真等或只检查常量定义。
-- npm与standalone默认共用当前用户的`.boxteams`，source-development仍用`.boxteams-dev`；CLI冻结绝对Home后再交付配置和进程。start/config init统一经`acquireLauncherInstance`准入，短时原生文件锁串行检查并发布实例身份，生命周期锁保护后续初始化与服务运行。普通start同版本复用现有实例，通过原控制通道等待就绪，不重复初始化、探测或停止原服务；不兼容版本明确报来源，切换须显式restart。config init遇到运行或启动中的实例拒绝修改；记录损坏保留并报错。迁移仍由原configs/SQLite owner执行，不另建恢复或服务管理框架。
+- npm与standalone默认共用当前用户的`.backyard`，source-development仍用`.backyard-dev`；CLI冻结绝对Home后再交付配置和进程。start/config init统一经`acquireLauncherInstance`准入，短时原生文件锁串行检查并发布实例身份，生命周期锁保护后续初始化与服务运行。普通start同版本复用现有实例，通过原控制通道等待就绪，不重复初始化、探测或停止原服务；不兼容版本明确报来源，切换须显式restart。config init遇到运行或启动中的实例拒绝修改；记录损坏保留并报错。迁移仍由原configs/SQLite owner执行，不另建恢复或服务管理框架。
 - `instance-start.test.mjs`从真实CLI启动两个独立Node进程，以真实文件锁、控制Socket和日志核同时启动、等待、版本冲突、禁止运行期初始化及启动失败。仅Python配置初始化和Gateway进程为替身；不启动用户服务，不证明Windows命名管道或原生桌面验收。现场与原始输出保存在`out/tests/packages/launcher/src/instance-start/{workspace,artifacts}/<run_id>/`。

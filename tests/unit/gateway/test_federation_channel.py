@@ -18,7 +18,7 @@ from typing import Self
 
 import pytest
 import uvicorn
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -146,7 +146,7 @@ async def test_hello_disconnect_does_not_send_a_second_asgi_close(
             "raw_path": b"/channel",
             "query_string": b"",
             "headers": [
-                (b"x-boxteam-federation-token", credential.token.encode())
+                (b"x-backyard-federation-token", credential.token.encode())
             ],
             "client": ("test", 1),
             "server": ("test", 2),
@@ -357,7 +357,7 @@ async def _open_raw(
 ) -> _RawClient:
     websocket = await connect(
         gateway.ws_url,
-        additional_headers={"X-BoxTeam-Federation-Token": token},
+        additional_headers={"X-Backyard-Federation-Token": token},
     )
     client = _RawClient(websocket)
     await client.send(
@@ -671,7 +671,7 @@ async def test_hello_gateway_id_mismatch_is_closed_with_1008(tmp_path: Path) -> 
     ) as (spoke, hub, _root):
         websocket = await connect(
             spoke.ws_url,
-            additional_headers={"X-BoxTeam-Federation-Token": _issue(spoke, hub=hub)},
+            additional_headers={"X-Backyard-Federation-Token": _issue(spoke, hub=hub)},
         )
         await websocket.send(
             json.dumps(
@@ -723,7 +723,7 @@ async def test_malformed_first_frame_is_closed_with_reason(
         credential_bytes = credential_path.read_bytes()
         websocket = await connect(
             spoke.ws_url,
-            additional_headers={"X-BoxTeam-Federation-Token": token},
+            additional_headers={"X-Backyard-Federation-Token": token},
         )
         await websocket.send(raw)
         with pytest.raises(ConnectionClosed) as error:

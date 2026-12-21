@@ -14,8 +14,8 @@
         "workspace_id": "00000000-0000-4000-8000-000000000001"
       },
       "headers": {
-        "X-BoxTeam-Workspace-Id": "00000000-0000-4000-8000-000000000001",
-        "X-BoxTeam-Resource-Owner": "workspace-terminal"
+        "X-Backyard-Workspace-Id": "00000000-0000-4000-8000-000000000001",
+        "X-Backyard-Resource-Owner": "workspace-terminal"
       }
     },
     "response": {

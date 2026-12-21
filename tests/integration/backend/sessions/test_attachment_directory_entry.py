@@ -12,10 +12,10 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
-from boxteam.workspace.v2.message_pb2 import (
+from backyard.workspace.v2.message_pb2 import (
     AttachmentRef as ProtocolAttachmentRef,
 )
-from boxteam.workspace.v2.public_pb2 import (
+from backyard.workspace.v2.public_pb2 import (
     TurnAttachmentDTO as ProtocolTurnAttachment,
 )
 from google.protobuf.json_format import ParseDict
@@ -580,11 +580,11 @@ async def test_directory_file_access_keeps_attachment_uri_rules_without_filterin
         container.text_mutations.execute(CreateText(target=file_uri_child(root, "preview", "bad.txt"), content="x"))
     assert rejected.value.reason_code == "capability_denied"
     derived = file_uri_child(root, "derived")
-    private = native / "derived/.boxteam"
+    private = native / "derived/.bkyd"
     private.mkdir()
     (private / "secret.txt").write_text("private")
-    assert [item.name for item in (await service.list_files(path=derived)).items] == [".boxteam"]
-    assert (await service.get_file_content(path=file_uri_child(derived, ".boxteam", "secret.txt"))).content == "private"
+    assert [item.name for item in (await service.list_files(path=derived)).items] == [".bkyd"]
+    assert (await service.get_file_content(path=file_uri_child(derived, ".bkyd", "secret.txt"))).content == "private"
     outside = container.workspace_root / "outside.txt"
     outside.write_text("outside")
     (native / "derived/link.txt").symlink_to(outside)

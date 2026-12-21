@@ -38,7 +38,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
     port = integration_ports_for_file(Path(request.node.path)).port(20)
     workspace, backend_url, replay = theme_preview_backend
     version = json.loads((Path.cwd() / "plugins/alpine-lake/plugin.jsonc").read_text())["version"]
-    archive_path = context.artifacts_dir / f"boxteam.alpine-lake-{version}.zip"
+    archive_path = context.artifacts_dir / f"backyard.alpine-lake-{version}.zip"
     command = ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(archive_path)]
     packed = await asyncio.to_thread(subprocess.run, command, cwd=Path.cwd(), check=False,
         capture_output=True, text=True, timeout=60)
@@ -72,7 +72,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
             theme["id"] = "replacement"
             theme["name"] = "替代主题"
             theme["controls"]["button"]["slots"]["composer.primary_action"]["border_texture"] = {"mode": "none"}
-        updated_archive = context.artifacts_dir / f"boxteam.alpine-lake-{manifest['version']}.zip"
+        updated_archive = context.artifacts_dir / f"backyard.alpine-lake-{manifest['version']}.zip"
         with ZipFile(updated_archive, "w") as archive:
             for name in expected_files:
                 if name == "plugin.jsonc":
@@ -80,18 +80,18 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                 else:
                     archive.write(Path.cwd() / "plugins/alpine-lake" / name, name)
         updates.append({"path": str(updated_archive), "version": manifest["version"]})
-    home = context.boxteam_home_for_node(request.node.nodeid)
-    packages = [{"package_id": "boxteam.alpine-lake", "package_version": version, "archive": str(archive_path)}]
-    assert install_bundled_plugins(boxteam_home=home, packages=packages) == [f"boxteam.alpine-lake@{version}"]
-    assert install_bundled_plugins(boxteam_home=home, packages=packages) == []
+    home = context.backyard_home_for_node(request.node.nodeid)
+    packages = [{"package_id": "backyard.alpine-lake", "package_version": version, "archive": str(archive_path)}]
+    assert install_bundled_plugins(backyard_home=home, packages=packages) == [f"backyard.alpine-lake@{version}"]
+    assert install_bundled_plugins(backyard_home=home, packages=packages) == []
     server = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url, port=port,
-        boxteam_home=home, artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(theme_workbench_assets)})
+        backyard_home=home, artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(theme_workbench_assets)})
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
             health = client.get("/api/gateway/health").raise_for_status().json()["data"]
             gateway_id = health["gateway_id"]
-            image_path = f"/api/gateway/theme-packages/{gateway_id}/boxteam.alpine-lake/{version}/alpine-lake/alpine-lake/background"
+            image_path = f"/api/gateway/theme-packages/{gateway_id}/backyard.alpine-lake/{version}/alpine-lake/alpine-lake/background"
             image = client.get(image_path).raise_for_status()
             assert image.content == (Path.cwd() / "plugins/alpine-lake/alpine-lake.webp").read_bytes()
             assert image.headers["content-type"] == "image/webp"
@@ -118,9 +118,9 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                 result = await asyncio.to_thread(subprocess.run, driver, cwd=Path.cwd(), check=False,
                     capture_output=True, timeout=BROWSER_SUITE_TIMEOUT_SECONDS, env={**os.environ, **temporary, **replay.environment,
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                    "BOXTEAM_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
+                    "BACKYARD_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
                         "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir), "updates": updates, "initialVersion": version,
-                        "performanceBaseline": os.getenv("BOXTEAM_THEME_PERFORMANCE_BASELINE") == "1",
+                        "performanceBaseline": os.getenv("BACKYARD_THEME_PERFORMANCE_BASELINE") == "1",
                         "userImage": str(Path.cwd() / "plugins/alpine-lake/foliage-vine-cap.png"),
                         "modelUrl": f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(10)}/v1/chat/completions"})})
             stdout, stderr, exit_code = result.stdout, result.stderr, result.returncode
@@ -134,7 +134,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                 "elapsed_seconds": monotonic() - started, "timeout_seconds": BROWSER_SUITE_TIMEOUT_SECONDS}))
         assert exit_code == 0, f"{stdout.decode(errors='replace')}\n{stderr.decode(errors='replace')}\n{context.artifacts_dir}"
         evidence = json.loads((context.artifacts_dir / "theme-result.json").read_text())
-        if os.getenv("BOXTEAM_THEME_PERFORMANCE_BASELINE") == "1":
+        if os.getenv("BACKYARD_THEME_PERFORMANCE_BASELINE") == "1":
             assert evidence["phase"] == "performance-baseline-complete"
             return
         # 页面全程只用预装包；结束后再核普通安装入口可幂等安装同一份包。

@@ -141,7 +141,7 @@ def _reap_registered_process(record: dict[str, object]) -> None:
 def _assert_preserved_transport(
     root: str, original: dict[str, object], workspace_id: str
 ) -> dict[str, object]:
-    state = read_terminal_state(Path(root) / ".boxteam/terminal-manager/terminals.sqlite")
+    state = read_terminal_state(Path(root) / ".bkyd/terminal-manager/terminals.sqlite")
     assert state["schema_version"] == 1 and state["workspace_id"] == workspace_id
     record = terminal_state_record(root, str(original["terminal_id"]))
     assert not {

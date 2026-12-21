@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import { observeThreadExecution } from "../../api/jobs";
 import { queryExecutionSteer } from "../../api/session/sessionMessages";
-import type { ExecutionSteerReceiptDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ExecutionSteerReceiptDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { AppState } from "../../types/frontend";
 import type { PendingRequestList, ThreadExecutionControlDTO } from "../../types/backend";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";

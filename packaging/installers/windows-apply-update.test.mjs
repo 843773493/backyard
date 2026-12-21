@@ -20,8 +20,8 @@ test.skipIf(process.platform === "win32")("在线更新只读取当前用户对�
   mkdirSync(runtime, { recursive: true });
   mkdirSync(path.dirname(shell), { recursive: true });
   mkdirSync(artifacts, { recursive: true });
-  writeFileSync(shell, '#!/bin/sh\nprintf "%s" "$4" > "$BOXTEAM_TEST_REGISTRY_COMMAND"\nprintf "%s" "$BOXTEAM_TEST_INSTALLATION"\n', { mode: 0o700 });
-  writeFileSync(path.join(runtime, ".boxteam-components.ini"),
+  writeFileSync(shell, '#!/bin/sh\nprintf "%s" "$4" > "$BACKYARD_TEST_REGISTRY_COMMAND"\nprintf "%s" "$BACKYARD_TEST_INSTALLATION"\n', { mode: 0o700 });
+  writeFileSync(path.join(runtime, ".backyard-components.ini"),
     `[installation]\ntarget=windows-x64\nprotocol=1\nversion=1.2.3\ncommit=${"a".repeat(40)}\ngeneration={${runId}}\n`);
   await build({
     entryPoints: ["packaging/installers/windows-apply-update.mjs"], outfile: worker,
@@ -29,16 +29,16 @@ test.skipIf(process.platform === "win32")("在线更新只读取当前用户对�
     banner: { js: `Object.defineProperty(process, "execPath", { value: ${JSON.stringify(path.join(runtime, "node", "node.exe"))} });` },
   });
   for (const [edition, name] of [
-    ["stable", "BoxTeam"],
-    ["insiders", "BoxTeam Insiders"],
+    ["stable", "Backyard"],
+    ["insiders", "Backyard Insiders"],
   ]) {
-    writeFileSync(path.join(runtime, ".boxteam-update-trust.json"), JSON.stringify({
+    writeFileSync(path.join(runtime, ".backyard-update-trust.json"), JSON.stringify({
       channel: edition, edition, protocol: 1, public_key: "unused", base_url: "https://example.test/",
     }));
     const result = Bun.spawnSync([process.execPath, worker, "invalid-plan", "--prepare"], {
       cwd: root, timeout: 10_000, env: { ...process.env, SystemRoot: systemRoot,
-        BOXTEAM_TEST_REGISTRY_COMMAND: captured,
-        BOXTEAM_TEST_INSTALLATION: JSON.stringify({ location: root, version: "1.2.3" }) },
+        BACKYARD_TEST_REGISTRY_COMMAND: captured,
+        BACKYARD_TEST_INSTALLATION: JSON.stringify({ location: root, version: "1.2.3" }) },
     });
     const command = readFileSync(captured, "utf8");
     expect(command).toContain("OpenBaseKey('CurrentUser', 'Registry64')");
@@ -53,16 +53,16 @@ test.skipIf(process.platform === "win32" || !existsSync(python))(
     const runId = randomUUID();
     const workspace = path.join(output, "workspace", runId);
     const artifacts = path.join(output, "artifacts", runId);
-    const root = path.join(workspace, "BoxTeam");
-    const boxteamHome = path.join(workspace, "Home");
-    const updates = path.join(root, ".boxteam-updates");
+    const root = path.join(workspace, "Backyard");
+    const backyardHome = path.join(workspace, "Home");
+    const updates = path.join(root, ".backyard-updates");
     const id = randomUUID();
     const runRoot = path.join(updates, id);
-    const incoming = path.join(root, ".boxteam-incoming", "runtime");
+    const incoming = path.join(root, ".backyard-incoming", "runtime");
     const installed = path.join(root, "runtime");
     const application = path.join(incoming, "application");
     const active = path.join(updates, "active.json");
-    const source = path.join(boxteamHome, "source.json");
+    const source = path.join(backyardHome, "source.json");
     const worker = path.join(workspace, "update-worker.mjs");
     const from = "{" + randomUUID() + "}";
     function write(file, body, mode) {
@@ -70,15 +70,15 @@ test.skipIf(process.platform === "win32" || !existsSync(python))(
       writeFileSync(file, body, { mode });
     }
     write(path.join(runRoot, "receipt-plan.json"), JSON.stringify({
-      id, boxteamHome, from, sourceVersion: "1.2.3", to: "1.2.4",
+      id, backyardHome, from, sourceVersion: "1.2.3", to: "1.2.4",
       sequence: 2, indexDigest: "a".repeat(64), expiresAt: Date.now() + 60_000,
     }));
-    write(path.join(installed, ".boxteam-components.ini"),
+    write(path.join(installed, ".backyard-components.ini"),
       `[installation]\ntarget=windows-x64\nprotocol=1\nversion=1.2.3\ncommit=${"a".repeat(40)}\ngeneration=${from}\n`);
-    write(path.join(installed, ".boxteam-update-trust.json"), JSON.stringify({
+    write(path.join(installed, ".backyard-update-trust.json"), JSON.stringify({
       channel: "test", protocol: 1, public_key: "unused", base_url: "https://example.test/",
     }));
-    write(path.join(boxteamHome, "state", "launcher.lock"), JSON.stringify({
+    write(path.join(backyardHome, "state", "launcher.lock"), JSON.stringify({
       pid: 123, version: "1.2.3", manifest_path: path.join(installed, "runtime-manifest.json"),
     }));
     write(path.join(installed, "python", "Lib", "site-packages", "preview_owner.py"),
@@ -87,7 +87,7 @@ test.skipIf(process.platform === "win32" || !existsSync(python))(
       'component = "candidate"\n');
     write(path.join(incoming, "runtime-manifest.json"), 'candidate-runtime');
     write(path.join(installed, "python", "python.exe"), '#!/bin/sh\nexit 98\n', 0o700);
-    write(path.join(incoming, "python", "python.exe"), '#!/bin/sh\nexec "$BOXTEAM_TEST_PYTHON" "$@"\n', 0o700);
+    write(path.join(incoming, "python", "python.exe"), '#!/bin/sh\nexec "$BACKYARD_TEST_PYTHON" "$@"\n', 0o700);
     write(path.join(application, "configs", "cli.py"), `
 import json
 import os
@@ -98,9 +98,9 @@ from preview_owner import component
 def main():
     assert component == "candidate"
     assert sys.argv[1:] == ["migrate", "--preview", "--project-root", str(Path.cwd())]
-    manifest = Path(os.environ["BOXTEAM_RUNTIME_MANIFEST"])
+    manifest = Path(os.environ["BACKYARD_RUNTIME_MANIFEST"])
     assert manifest == Path.cwd().parent / "runtime-manifest.json" and manifest.read_text() == "candidate-runtime"
-    source = json.loads((Path(os.environ["BOXTEAM_HOME"]) / "source.json").read_text())
+    source = json.loads((Path(os.environ["BACKYARD_HOME"]) / "source.json").read_text())
     if source == "unknown":
         raise ValueError("来源版本未知，保留原件")
     print(json.dumps({"read_only": True, "upgrade_required": source == "old"}))
@@ -113,7 +113,7 @@ def main():
     function run(label, phase) {
       const log = path.join(artifacts, label + ".install.log");
       const cmd = [process.execPath, worker, "--worker", phase, root, runRoot, log];
-      const result = Bun.spawnSync(cmd, { env: { ...process.env, BOXTEAM_TEST_PYTHON: python }, timeout: 15_000 });
+      const result = Bun.spawnSync(cmd, { env: { ...process.env, BACKYARD_TEST_PYTHON: python }, timeout: 15_000 });
       const stdout = result.stdout.toString();
       const stderr = result.stderr.toString();
       write(path.join(artifacts, label + ".json"), JSON.stringify({ cmd, exitCode: result.exitCode, stdout, stderr }));
@@ -143,7 +143,7 @@ def main():
     expect(JSON.parse(readFileSync(active, "utf8")).id).toBe(id);
 
     const trial = JSON.parse(readFileSync(active, "utf8"));
-    write(trial.receipt, JSON.stringify({ id, version: trial.to, pid: 123, boxteamHome,
+    write(trial.receipt, JSON.stringify({ id, version: trial.to, pid: 123, backyardHome,
       error: "候选工作台未能初始化 Gateway" }));
     const failure = run("trial-reports-startup-error", "ready");
     expect(failure.status).toBe(1);
@@ -152,9 +152,9 @@ def main():
     expect(existsSync(path.join(runRoot, "ready.json"))).toBe(false);
     expect(JSON.parse(readFileSync(active, "utf8")).id).toBe(id);
 
-    const cache = path.join(boxteamHome, "installations", "windows-update");
+    const cache = path.join(backyardHome, "installations", "windows-update");
     const archive = path.join(cache, trial.indexDigest, "cached.tar.gz");
-    const offline = path.join(cache, "BoxTeam-offline.exe");
+    const offline = path.join(cache, "Backyard-offline.exe");
     write(archive, "更新缓存");
     write(offline, "用户下载");
     const abandoned = path.join(updates, randomUUID(), "receipt-plan.json");

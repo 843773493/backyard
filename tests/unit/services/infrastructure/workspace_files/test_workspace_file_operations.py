@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 
 from app.api import workspace as workspace_api
@@ -1017,7 +1017,7 @@ async def test_relocation_accepts_dot_directory_without_overwriting_existing_des
     case = file_case
     source = case.workspace / "target" / "source"
     source.mkdir()
-    dot_dir = source / ".boxteam"
+    dot_dir = source / ".bkyd"
     dot_dir.mkdir()
     other = case.workspace / "other"
     command = await intent(case, "other")
@@ -1035,4 +1035,4 @@ async def test_relocation_accepts_dot_directory_without_overwriting_existing_des
                                        data={"source_path": uri, "name": "destination"})
     assert (await terminal(case, receipt)).state == "committed"
     assert not source.exists()
-    assert (other / "destination" / ".boxteam").is_dir()
+    assert (other / "destination" / ".bkyd").is_dir()

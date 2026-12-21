@@ -46,7 +46,7 @@ def expected_replay_profile(
     workspace: Path, *, gateway_id: str, workspace_id: str, image_input_replay: bool = False,
 ) -> ChatWireProfile:
     """从测试的公开目标和模型配置构造期望来源，冷读时沿用发送端身份。"""
-    config = read_jsonc_object(workspace / ".boxteam/workspace.jsonc")
+    config = read_jsonc_object(workspace / ".bkyd/workspace.jsonc")
     provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = provider["models"]["default"]["model"]
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]

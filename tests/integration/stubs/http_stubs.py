@@ -81,7 +81,7 @@ def generation_target_stub(
             return
 
         def has_expected_workspace_identity(self) -> bool:
-            if self.headers.get("X-BoxTeam-Workspace-Id") == workspace_id:
+            if self.headers.get("X-Backyard-Workspace-Id") == workspace_id:
                 return True
             _json_response(
                 self,

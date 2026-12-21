@@ -74,7 +74,7 @@ async def test_durable_queue_recovers_original_job_after_process_exit(queue_proc
     context, root = queue_process_case
     await invoke(context, root, "produce", barrier, expected)
     frozen = json.loads((root / "identities.json").read_text())
-    sessions = root / "workspace/.boxteam/sessions"
+    sessions = root / "workspace/.bkyd/sessions"
     saver = RolloutCheckpointSaver(sessions_dir=sessions)
     before = saver.execution_queue_snapshot(frozen["session"], frozen["thread"])
     assert [row.cursor.admission.job_id for row in before.records] == [job["job_id"] for job in frozen["jobs"]][1 if barrier == "terminal" else 0:]

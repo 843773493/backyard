@@ -30,14 +30,14 @@ if (values.help) {
   [--from <Linux 在线来源完整 SHA>] [--compatibility-evidence <审查记录文件>]
 
 源目录需包含 manifest.unsigned.json。签发清单和渠道索引写入目标目录。
-私钥也可通过 BOXTEAM_COMPONENT_SIGNING_KEY_FILE 提供。--npm 仅用于后台组件包。`);
+私钥也可通过 BACKYARD_COMPONENT_SIGNING_KEY_FILE 提供。--npm 仅用于后台组件包。`);
   process.exit(0);
 }
 for (const option of ["component-source", "destination"]) {
   if (!values[option]) throw new Error(`必须显式提供 --${option}`);
 }
-const signingKeyFile = values["signing-key"] ?? process.env.BOXTEAM_COMPONENT_SIGNING_KEY_FILE?.trim();
-if (!signingKeyFile) throw new Error("请提供 --signing-key 或在签发端设置 BOXTEAM_COMPONENT_SIGNING_KEY_FILE");
+const signingKeyFile = values["signing-key"] ?? process.env.BACKYARD_COMPONENT_SIGNING_KEY_FILE?.trim();
+if (!signingKeyFile) throw new Error("请提供 --signing-key 或在签发端设置 BACKYARD_COMPONENT_SIGNING_KEY_FILE");
 const root = path.resolve(values["project-root"] ?? process.cwd());
 const source = path.resolve(values["component-source"]);
 const destination = path.resolve(values.destination);

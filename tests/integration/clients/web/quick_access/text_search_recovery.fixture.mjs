@@ -33,7 +33,7 @@ import { IAccessibilityService } from '../../../../../src/clients/workbench/upst
 import { InMemoryStorageService, IStorageService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/storage/common/storage.js';
 
 const owners = [{ gatewayId: 'gateway-a', workspaceId: 'workspace-a' }, { gatewayId: 'gateway-b', workspaceId: 'workspace-a' }];
-const root = owner => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
+const root = owner => `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
 const uri = (owner, name) => s.workspaceFileUri(owner, root(owner) + '/' + name, root(owner));
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 async function until(predicate, diagnostic = () => undefined) {

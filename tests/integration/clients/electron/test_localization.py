@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import ModelStreamReplay
@@ -56,11 +56,11 @@ async def test_packaged_electron_builtin_languages_and_renderer_reload(
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
         exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "driver.log", timeout=255, environment={**os.environ, **temporary, **provider.environment,
-                "BOXTEAM_LOCALIZATION_MODEL_INTERACTIONS": localization_execution_interaction,
-                "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-                "BOXTEAM_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
-                "BOXTEAM_ELECTRON_RUNTIME": str(runtime), "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path)})
+                "BACKYARD_LOCALIZATION_MODEL_INTERACTIONS": localization_execution_interaction,
+                "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+                "BACKYARD_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
+                "BACKYARD_ELECTRON_RUNTIME": str(runtime), "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path)})
     assert exit_code == 0, f"Electron 显示语言验收失败：{artifacts}"
     result = json.loads(result_path.read_text(encoding="utf-8"))
     assert result["phase"] == "complete" and result["pageErrors"] == []

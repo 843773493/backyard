@@ -10,7 +10,7 @@ const outputRoot = path.resolve('out/tests/packaging/electron/package');
 const runId = randomUUID();
 const entry = new URL('./assemble-distribution.mjs', import.meta.url).href;
 const targetPlatform = ({ win32: 'windows', darwin: 'macos' })[process.platform] ?? process.platform;
-const nsis = process.env.BOXTEAM_NSIS_BIN ?? Bun.which('makensis');
+const nsis = process.env.BACKYARD_NSIS_BIN ?? Bun.which('makensis');
 const esbuildBinary = process.platform === 'win32' ? undefined
   : createRequire(import.meta.resolve('esbuild')).resolve(`@esbuild/${process.platform}-${process.arch}/bin/esbuild`);
 
@@ -18,7 +18,7 @@ function fixture(scenario, platform = process.platform, installerFailure = false
   const workspace = path.join(outputRoot, 'workspace', runId, scenario);
   const artifacts = path.join(outputRoot, 'artifacts', runId, scenario);
   const output = path.join(workspace, '发布 with spaces %&');
-  const bundle = path.join(output, 'bundles', 'BoxTeam 中文.app');
+  const bundle = path.join(output, 'bundles', 'Backyard 中文.app');
   const installStagingDir = path.join(workspace, 'install-staging-dir');
   mkdirSync(artifacts, { recursive: true });
   const json = (relative, value) => {
@@ -77,7 +77,7 @@ await import(${JSON.stringify(entry)});
   return { workspace, artifacts, output, bundle, installStagingDir, run,
     package() { return run('package', [process.execPath, driver], { ...process.env, PATH: '',
       ...(esbuildBinary && { ESBUILD_BINARY_PATH: esbuildBinary }),
-      BOXTEAM_RELEASE_COMMIT: 'a'.repeat(40), ...(nsis ? { BOXTEAM_NSIS_BIN: nsis } : {}) }); },
+      BACKYARD_RELEASE_COMMIT: 'a'.repeat(40), ...(nsis ? { BACKYARD_NSIS_BIN: nsis } : {}) }); },
   };
 }
 
@@ -88,13 +88,13 @@ test.each([false, true])('没有外部 tar 时仍生成可迁移归档（开发�
   if (process.platform !== 'darwin') mkdirSync(path.join(probe.bundle, 'resources/app'), { recursive: true });
   const binary = Buffer.alloc(1024 * 1024);
   for (let index = 0; index < binary.length; index++) binary[index] = index % 251;
-  const executable = path.join(probe.bundle, 'boxteam');
+  const executable = path.join(probe.bundle, 'backyard');
   writeFileSync(executable, binary);
   chmodSync(executable, 0o755);
   const executableMode = statSync(executable).mode & 0o777;
   writeFileSync(path.join(probe.bundle, '.hidden'), '隐藏内容\n');
   if (process.platform !== 'win32') {
-    symlinkSync('../../boxteam', path.join(probe.bundle, 'Contents/Frameworks/Current'));
+    symlinkSync('../../backyard', path.join(probe.bundle, 'Contents/Frameworks/Current'));
   }
   const result = probe.package();
   expect(result.status).toBe(0);
@@ -105,7 +105,7 @@ test.each([false, true])('没有外部 tar 时仍生成可迁移归档（开发�
   expect(manifest.archives).toHaveLength(1);
   const { archive, sha256 } = manifest.archives[0];
   expect(() => statSync(probe.bundle)).toThrow();
-  expect(path.basename(archive)).toBe(`boxteam-desktop-${targetPlatform}-${process.arch}-1.2.3.tar.gz`);
+  expect(path.basename(archive)).toBe(`backyard-desktop-${targetPlatform}-${process.arch}-1.2.3.tar.gz`);
   expect(sha256).toBe(createHash('sha256').update(readFileSync(archive)).digest('hex'));
   expect(readFileSync(`${archive}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(archive)}\n`);
   const verifier = path.join(probe.artifacts, 'verify-archive.py');
@@ -116,20 +116,20 @@ archive, output, top, digest, mode = sys.argv[1:]
 with tarfile.open(archive, 'r:gz') as source:
     names = set(source.getnames())
     assert names == (
-        {top, top+'/boxteam', top+'/.hidden', top+'/empty', top+'/Contents', top+'/Contents/Frameworks'}
+        {top, top+'/backyard', top+'/.hidden', top+'/empty', top+'/Contents', top+'/Contents/Frameworks'}
         | ({top+'/Contents/Frameworks/Current'} if os.name != 'nt' else set())
         | ({top+'/resources', top+'/resources/app.asar'} if sys.platform != 'darwin' else set())
     )
-    assert source.getmember(top+'/boxteam').mode & 0o777 == int(mode)
+    assert source.getmember(top+'/backyard').mode & 0o777 == int(mode)
     source.extractall(output, filter='data')
 root = Path(output) / top
-assert hashlib.sha256((root/'boxteam').read_bytes()).hexdigest() == digest
+assert hashlib.sha256((root/'backyard').read_bytes()).hexdigest() == digest
 assert (root/'.hidden').read_text() == '隐藏内容\\n'
 assert (root/'empty').is_dir()
 if os.name != 'nt':
     link = root/'Contents/Frameworks/Current'
-    assert link.is_symlink() and os.readlink(link) == '../../boxteam'
-    assert link.read_bytes() == (root/'boxteam').read_bytes()
+    assert link.is_symlink() and os.readlink(link) == '../../backyard'
+    assert link.read_bytes() == (root/'backyard').read_bytes()
 `);
   expect(probe.run('verify', ['uv', 'run', '--no-sync', '--project', process.cwd(), 'python', verifier, archive,
     path.join(probe.workspace, '迁移位置'), path.basename(probe.bundle),
@@ -143,7 +143,7 @@ test('bundle 缺失时归档失败，不能生成摘要或成功清单', () => {
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain('ENOENT');
   expect(() => readFileSync(path.join(probe.output, 'release.json'))).toThrow();
-  const archive = path.join(probe.output, 'releases', `boxteam-desktop-${targetPlatform}-${process.arch}-1.2.3.tar.gz`);
+  const archive = path.join(probe.output, 'releases', `backyard-desktop-${targetPlatform}-${process.arch}-1.2.3.tar.gz`);
   expect(() => readFileSync(`${archive}.sha256`)).toThrow();
 });
 
@@ -154,15 +154,15 @@ test.skipIf(!nsis)('Windows 完整包与组件可独立生成，失败时不发�
   ]) {
     const probe = fixture(`windows-installer-${mode}-${failure}-${Boolean(reuse)}`, 'win32', failure, mode);
     mkdirSync(path.join(probe.bundle, 'resources/app'), { recursive: true });
-    writeFileSync(path.join(probe.bundle, 'boxteam.exe'), 'MZ application fixture');
+    writeFileSync(path.join(probe.bundle, 'backyard.exe'), 'MZ application fixture');
     if (failure) writeFileSync(path.join(probe.output, 'release.json'), '{"version":"stale"}');
-    const runtimePackage = path.join(probe.installStagingDir, 'boxteam-runtime-windows-x64-1.2.3');
+    const runtimePackage = path.join(probe.installStagingDir, 'backyard-runtime-windows-x64-1.2.3');
     mkdirSync(path.join(runtimePackage, 'runtime'), { recursive: true });
     const installerIcon = path.join(runtimePackage, 'runtime/application/resources/branding/icon.ico');
     mkdirSync(path.dirname(installerIcon), { recursive: true });
     writeFileSync(installerIcon, readFileSync(new URL('../../resources/branding/icon.ico', import.meta.url)));
 
-    writeFileSync(path.join(runtimePackage, 'BoxTeam.exe'), 'MZ launcher fixture');
+    writeFileSync(path.join(runtimePackage, 'Backyard.exe'), 'MZ launcher fixture');
     writeFileSync(path.join(runtimePackage, 'runtime/runtime-manifest.json'),
       JSON.stringify({ version: '1.2.3', chromium_executable: 'chromium/chromium-1273/chrome.exe' }));
     writeFileSync(path.join(runtimePackage, 'runtime/THIRD_PARTY_LICENSES.json'),
@@ -207,7 +207,7 @@ test.skipIf(!nsis)('Windows 完整包与组件可独立生成，失败时不发�
     }
     expect(manifest.installers).toHaveLength(1);
     const { installer, sha256 } = manifest.installers[0];
-    expect(path.basename(installer)).toBe(`boxteam-desktop-windows-${process.arch}-1.2.3-setup.exe`);
+    expect(path.basename(installer)).toBe(`backyard-desktop-windows-${process.arch}-1.2.3-setup.exe`);
     expect(sha256).toBe(createHash('sha256').update(readFileSync(installer)).digest('hex'));
     expect(readFileSync(`${installer}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(installer)}\n`);
     if (mode === 'release') expect(result.stdout).toMatch(/AddSize: 102[0-4] kb/);
@@ -219,7 +219,7 @@ test.skipIf(!nsis)('Windows 完整包与组件可独立生成，失败时不发�
       expect(embedded.status).toBe(0);
       expect(createHash('sha256').update(embedded.stdout).digest('hex')).toBe(web.archive_sha256);
     }
-    expect(readFileSync(path.join(runtimePackage, 'runtime/desktop/boxteam.exe'), 'utf8')).toBe('MZ application fixture');
+    expect(readFileSync(path.join(runtimePackage, 'runtime/desktop/backyard.exe'), 'utf8')).toBe('MZ application fixture');
     const asar = path.join(runtimePackage, 'runtime/desktop/resources/app.asar');
     expect(JSON.parse(extractFile(asar, 'package.json').toString()).version).toBe('1.2.3');
     expect(() => statSync(path.join(runtimePackage, 'runtime/desktop/resources/app'))).toThrow();

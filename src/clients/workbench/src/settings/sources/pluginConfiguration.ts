@@ -6,7 +6,7 @@ import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import type { ServicesAccessor } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
-import type { PluginBinding, PluginTarget, PluginPrivateInputReference, PluginPrivateInputWriteRequest } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginBinding, PluginTarget, PluginPrivateInputReference, PluginPrivateInputWriteRequest } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { gatewayWorkspaceRequestHeaders } from '../../../../web/src/api/http.js';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { gateway } from '../../workspace/agentApi.js';
@@ -28,7 +28,7 @@ type BindingEdit = ConfigurationBinding & { fromVersion?: string; followBundled?
 type Source = Awaited<ReturnType<ConfigurationSourceOwner['list']>>['sources'][number];
 type PrivateParameter = { pointer: string; schema: Record<string, unknown> };
 
-const targetHeader = (gatewayId: string) => ({ 'X-BoxTeam-Target-Gateway-Id': gatewayId });
+const targetHeader = (gatewayId: string) => ({ 'X-Backyard-Target-Gateway-Id': gatewayId });
 const sameBinding = (a: Pick<PluginBinding, 'package_id' | 'plugin_id'>, b: Pick<PluginBinding, 'package_id' | 'plugin_id'>) =>
   a.package_id === b.package_id && a.plugin_id === b.plugin_id;
 

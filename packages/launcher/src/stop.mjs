@@ -44,7 +44,7 @@ function validateLauncherPid(lock) {
 }
 
 async function waitForLauncherStop({
-  boxteamHome,
+  backyardHome,
   targetLock,
   pid,
   timeoutMs,
@@ -61,7 +61,7 @@ async function waitForLauncherStop({
   while (true) {
     let currentLock;
     try {
-      currentLock = readLockImpl(boxteamHome);
+      currentLock = readLockImpl(backyardHome);
       lockReadDeadline = undefined;
     } catch (error) {
       // Windows 在锁文件等待删除时可能返回 EPERM。只在已发出停止请求后短暂复读。
@@ -74,7 +74,7 @@ async function waitForLauncherStop({
     }
     if (!isAliveImpl(pid)) {
       if (lockHasTargetToken(currentLock, targetLock)) {
-        removeLockImpl(boxteamHome, targetLock.value.token);
+        removeLockImpl(backyardHome, targetLock.value.token);
       }
       return true;
     }
@@ -87,10 +87,10 @@ async function waitForLauncherStop({
   }
 }
 
-export async function requestLauncherStop({ boxteamHome, targetLock, timeoutMs = DEFAULT_STOP_TIMEOUT_MS, requireIdle = false }) {
-  const token = readFileSync(path.join(boxteamHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
+export async function requestLauncherStop({ backyardHome, targetLock, timeoutMs = DEFAULT_STOP_TIMEOUT_MS, requireIdle = false }) {
+  const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
   const response = await requestGatewaySupervisorControl({
-    address: gatewaySupervisorControlAddress(boxteamHome),
+    address: gatewaySupervisorControlAddress(backyardHome),
     timeoutMs,
     payload: { operation: "stop", token, pid: targetLock.value.pid, launcher_token: targetLock.value.token,
       ...(requireIdle && { require_idle: true }) },
@@ -109,7 +109,7 @@ export async function requestLauncherStop({ boxteamHome, targetLock, timeoutMs =
 }
 
 export async function stopLauncher({
-  boxteamHome,
+  backyardHome,
   expectedToken,
   requireIdle = false,
   readLockImpl = readLauncherLock,
@@ -125,7 +125,7 @@ export async function stopLauncher({
   forceTimeoutMs = DEFAULT_FORCE_STOP_TIMEOUT_MS,
   allowForce = !requireIdle,
 } = {}) {
-  const targetLock = readLockImpl(boxteamHome);
+  const targetLock = readLockImpl(backyardHome);
   if (targetLock === null) return Object.freeze({ status: "not-running" });
   if (expectedToken !== undefined && targetLock.value.token !== expectedToken) {
     throw new Error("升级预检后 Launcher 已被其它实例替换，保留当前实例");
@@ -133,7 +133,7 @@ export async function stopLauncher({
 
   const pid = validateLauncherPid(targetLock);
   if (!isAliveImpl(pid)) {
-    removeLockImpl(boxteamHome, targetLock.value.token);
+    removeLockImpl(backyardHome, targetLock.value.token);
     return Object.freeze({ status: "stale-lock-removed", pid });
   }
 
@@ -141,18 +141,18 @@ export async function stopLauncher({
   const useControl = requestStopImpl || requireIdle || platform === "win32";
   try {
     if (useControl) {
-      const accepted = await (requestStopImpl ?? requestLauncherStop)({ boxteamHome, targetLock, timeoutMs,
+      const accepted = await (requestStopImpl ?? requestLauncherStop)({ backyardHome, targetLock, timeoutMs,
         ...(requireIdle && { requireIdle }) });
       if (accepted === false) return Object.freeze({ status: "blocked", pid });
     } else killImpl(pid, "SIGTERM");
   } catch (error) {
     if (useControl || error?.code !== "ESRCH") throw error;
-    removeLockImpl(boxteamHome, targetLock.value.token);
+    removeLockImpl(backyardHome, targetLock.value.token);
     return Object.freeze({ status: "stopped", pid });
   }
 
   const stoppedGracefully = await waitForLauncherStop({
-    boxteamHome,
+    backyardHome,
     targetLock,
     pid,
     timeoutMs: Math.max(0, stopDeadline - nowImpl()),
@@ -174,11 +174,11 @@ export async function stopLauncher({
     killImpl(pid, "SIGKILL");
   } catch (error) {
     if (error?.code !== "ESRCH") throw error;
-    removeLockImpl(boxteamHome, targetLock.value.token);
+    removeLockImpl(backyardHome, targetLock.value.token);
     return Object.freeze({ status: "force-stopped", pid });
   }
   const stoppedAfterKill = await waitForLauncherStop({
-    boxteamHome,
+    backyardHome,
     targetLock,
     pid,
     timeoutMs: forceTimeoutMs,

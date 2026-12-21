@@ -16,7 +16,7 @@ from tests.support.processes.gateway import (
 
 @pytest.fixture(scope="module")
 def e2e_backend_composition(e2e_service_ports: TestFilePorts) -> tuple[str, dict[str, str]]:
-    return "app.main:app", {"BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{e2e_service_ports.port(1)}"}
+    return "app.main:app", {"BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{e2e_service_ports.port(1)}"}
 
 
 @pytest.fixture

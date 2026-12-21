@@ -33,7 +33,7 @@ def debug_runtime_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     )
     gateway_id = "gateway_" + "a" * 32
     instance_id = "instance-original"
-    binding = PluginBinding(package_id="boxteam.developer-tools", plugin_id="debugging",
+    binding = PluginBinding(package_id="backyard.developer-tools", plugin_id="debugging",
         package_version="0.1.0", workspace_id=workspace_id, enabled=True)
     slot = PluginSlot(
         binding=binding, gateway_id=gateway_id, package_digest="b" * 64,
@@ -108,7 +108,7 @@ def debug_runtime_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 def test_plugin_service_websocket_keeps_direct_control_and_original_frames(debug_runtime_proxy) -> None:
     app, workspace_id, _debugger, slot, forwarded, forwarded_event = debug_runtime_proxy
     path = (
-        "/api/gateway/service-plugins/boxteam.developer-tools/debugging/instances/"
+        "/api/gateway/service-plugins/backyard.developer-tools/debugging/instances/"
         f"{slot.receipt.instance_id}/services/dap/control?package_version=0.1.0&workspace_id={workspace_id}"
     )
     with TestClient(app) as client, client.websocket_connect(path, headers={"X-Local-Token": "local-auth"}) as socket:
@@ -122,7 +122,7 @@ def test_debug_runtime_route_sends_exact_ready_identity_and_relays_control_frame
 ) -> None:
     app, workspace_id, debugger, slot, forwarded, forwarded_event = debug_runtime_proxy
     path = (
-        "/api/gateway/service-plugins/boxteam.developer-tools/debugging/instances/"
+        "/api/gateway/service-plugins/backyard.developer-tools/debugging/instances/"
         f"{slot.receipt.instance_id}/debug-runtime?package_version=0.1.0&workspace_id={workspace_id}"
     )
     request = {
@@ -137,7 +137,7 @@ def test_debug_runtime_route_sends_exact_ready_identity_and_relays_control_frame
     }
     with TestClient(app) as client, client.websocket_connect(path, headers={
         "X-Local-Token": "local-auth",
-        "X-BoxTeam-Workspace-Id": workspace_id,
+        "X-Backyard-Workspace-Id": workspace_id,
     }) as socket:
         ready = socket.receive_json()
         assert ready == {
@@ -145,7 +145,7 @@ def test_debug_runtime_route_sends_exact_ready_identity_and_relays_control_frame
             "type": "ready",
             "gateway_id": slot.gateway_id,
             "workspace_id": workspace_id,
-            "package_id": "boxteam.developer-tools",
+            "package_id": "backyard.developer-tools",
             "plugin_id": "debugging",
             "package_version": "0.1.0",
             "package_digest": slot.package_digest,
@@ -166,13 +166,13 @@ def test_debug_runtime_route_rejects_query_credentials_before_opening_an_upstrea
 ) -> None:
     app, workspace_id, _debugger, slot, forwarded, _event = debug_runtime_proxy
     path = (
-        "/api/gateway/service-plugins/boxteam.developer-tools/debugging/instances/"
+        "/api/gateway/service-plugins/backyard.developer-tools/debugging/instances/"
         f"{slot.receipt.instance_id}/debug-runtime?package_version=0.1.0&workspace_id={workspace_id}&token=secret"
     )
     with pytest.raises(WebSocketDenialResponse) as denied, TestClient(app) as client, client.websocket_connect(
         path, headers={
             "X-Local-Token": "local-auth",
-            "X-BoxTeam-Workspace-Id": workspace_id,
+            "X-Backyard-Workspace-Id": workspace_id,
         },
     ):
         pass

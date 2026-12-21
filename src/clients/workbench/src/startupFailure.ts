@@ -1,4 +1,4 @@
-import { failureMessage, formatFailureDiagnostic } from '@boxteam/plugin-sdk/failures';
+import { failureMessage, formatFailureDiagnostic } from '@backyard/plugin-sdk/failures';
 import { failureSummary } from '../../shared/core/failurePresentation.js';
 import { copyTextToClipboard } from '../../web/src/utils/clipboard.js';
 import bootstrapMessages from '../../shared/core/i18n/bootstrapMessages.json';

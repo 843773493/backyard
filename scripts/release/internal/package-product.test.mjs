@@ -31,7 +31,7 @@ function releaseFixture(name) {
     return result.stdout.trim();
   };
   git(primary, ["worktree", "add", "--detach", workspace, "HEAD"]);
-  writeFileSync(path.join(git(workspace, ["rev-parse", "--absolute-git-dir"]), "boxteam-worktree.json"), JSON.stringify({
+  writeFileSync(path.join(git(workspace, ["rev-parse", "--absolute-git-dir"]), "backyard-worktree.json"), JSON.stringify({
     schema_version: 1, role: "release", primary_root: primary, base_commit: git(workspace, ["rev-parse", "HEAD"]),
   }));
   return { workspace, artifacts };
@@ -54,7 +54,7 @@ const calls = [];
 const workspace = ${JSON.stringify(probe.workspace)};
 const version = ${JSON.stringify(mockVersion)};
 const mkdtemp = fs.mkdtempSync;
-fs.mkdtempSync = (prefix) => mkdtemp(path.basename(prefix) === 'bt-' ? path.join(workspace, 'bt-') : prefix);
+fs.mkdtempSync = (prefix) => mkdtemp(path.basename(prefix) === 'bkyd-' ? path.join(workspace, 'bkyd-') : prefix);
 function writeComponentBuild(output, target, env) {
   const source = path.join(output, 'component-release');
   const bytes = target + version;
@@ -64,7 +64,7 @@ function writeComponentBuild(output, target, env) {
   writeFileSync(path.join(source, archive), bytes);
   writeFileSync(path.join(source, 'manifest.unsigned.json'), JSON.stringify({
     protocol: COMPONENT_PROTOCOL, ...componentTargets[target], target, version,
-    commit: env.BOXTEAM_RELEASE_COMMIT, edition: env.BOXTEAM_PACKAGE_EDITION,
+    commit: env.BACKYARD_RELEASE_COMMIT, edition: env.BACKYARD_PACKAGE_EDITION,
     components: [{ id: 'application', layout: 1, paths: ['application'], archive, archive_sha256: digest,
       archive_bytes: bytes.length, content_sha256: digest, content_bytes: bytes.length }],
   }));
@@ -79,10 +79,10 @@ childProcess.spawnSync = (command, args, options) => {
   if (args[0]?.startsWith(path.join(workspace, 'packaging'))) {
     const script = path.relative(workspace, args[0]).replaceAll('\\\\', '/');
     const standalone = args.indexOf('--install-staging-dir');
-    calls.push({ script, command, args, cwd: options.cwd, root: options.env.BOXTEAM_PROJECT_ROOT,
-      commit: options.env.BOXTEAM_RELEASE_COMMIT, date: options.env.BOXTEAM_RELEASE_DATE,
-      edition: options.env.BOXTEAM_PACKAGE_EDITION,
-      windowsTrust: options.env.BOXTEAM_WINDOWS_UPDATE_TRUST,
+    calls.push({ script, command, args, cwd: options.cwd, root: options.env.BACKYARD_PROJECT_ROOT,
+      commit: options.env.BACKYARD_RELEASE_COMMIT, date: options.env.BACKYARD_RELEASE_DATE,
+      edition: options.env.BACKYARD_PACKAGE_EDITION,
+      windowsTrust: options.env.BACKYARD_WINDOWS_UPDATE_TRUST,
       installStagingPresent: standalone !== -1 && existsSync(args[standalone + 1]),
       staleRelease: existsSync(path.join(${JSON.stringify(output)}, 'release.json')),
       stagePresent: existsSync(path.join(args[2], script.startsWith('packaging/electron/') ? 'runtime/stage' : 'stage')) });
@@ -104,7 +104,7 @@ await import(${JSON.stringify(new URL(`../package-${product}.mjs`, import.meta.u
 `);
   const command = ["node", driver];
   const result = spawnSync(command[0], command.slice(1), {
-    cwd: probe.workspace, env: { ...process.env, BOXTEAM_PROJECT_ROOT: path.join(probe.workspace, "错误环境根") },
+    cwd: probe.workspace, env: { ...process.env, BACKYARD_PROJECT_ROOT: path.join(probe.workspace, "错误环境根") },
     timeout: 10_000, encoding: "utf8",
   });
   writeFileSync(path.join(probe.artifacts, "stdout.raw"), result.stdout ?? "");
@@ -307,14 +307,14 @@ test("Windows 桌面打包仅接受 Ed25519 SPKI，私钥在构建前拒绝", ()
   expect(build.result.status).toBe(0);
   expect(JSON.parse(build.calls.at(-1).windowsTrust)).toEqual({
     protocol: 1, channel: "test", public_key: pem,
-    base_url: "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/",
+    base_url: "https://github.com/843773493/backyard/releases/latest/download/",
   });
   const stable = runEntry(fixture("desktop-update-trust-stable"), { ...options,
     args: ["--development", "--windows-channel-public-key", keyPath] });
   expect(stable.result.status).toBe(0);
   expect(JSON.parse(stable.calls.at(-1).windowsTrust)).toEqual({
     protocol: 1, channel: "stable", public_key: pem,
-    base_url: "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/",
+    base_url: "https://github.com/843773493/backyard/releases/latest/download/",
   });
   const insidersArgs = ["--development", "--insiders", "--windows-channel-public-key", keyPath];
   const insiders = runEntry(fixture("desktop-update-trust-insiders"), { ...options,

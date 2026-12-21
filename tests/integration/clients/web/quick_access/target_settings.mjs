@@ -9,7 +9,7 @@ const required = name => {
   if (!value) throw new Error(`目标设置验收缺少 ${name}`);
   return value;
 };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_target_settings.py');
 const sourceKey = 'workspace_root_mutable_override', sourcePath = `/api/v1/config/sources/${sourceKey}`;
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], requests: [], receipts: [], apiReceipts: [], forbiddenWrites: [],
@@ -28,7 +28,7 @@ try {
   context.on('request', request => {
     const url = new URL(request.url()), headers = request.headers();
     const item = { phase: result.phase, path: url.pathname, method: request.method(), params: Object.fromEntries(url.searchParams),
-      owner: { gateway_id: headers['x-boxteam-target-gateway-id'], workspace_id: headers['x-boxteam-workspace-id'] },
+      owner: { gateway_id: headers['x-backyard-target-gateway-id'], workspace_id: headers['x-backyard-workspace-id'] },
       body: request.postData() ? JSON.parse(request.postData()) : undefined };
     if (url.pathname.startsWith('/api/v1/config/')) result.requests.push(item);
     if (request.method() !== 'GET' && /\/(messages|jobs)(\/|$)/.test(url.pathname)) result.forbiddenWrites.push(item);
@@ -42,14 +42,14 @@ try {
         header: response.headers()['x-request-id'], request_id: body.request_id, data: body.data });
     })().catch(error => responseErrors.push(String(error))));
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = async (path, owner, method = 'GET', data) => {
     const receipt = await page.evaluate(async ({ path, owner, method, data }) => {
       const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
       const response = await fetch(path, { method, body: data === undefined ? undefined : JSON.stringify(data), headers: {
         'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
-        ...(owner ? { 'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id } : {}),
+        ...(owner ? { 'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id } : {}),
       } });
       return { path, method, status: response.status, header: response.headers.get('X-Request-ID'), body: await response.json() };
     }, { path, owner, method, data });
@@ -63,7 +63,7 @@ try {
   const ownerA = initial.active_workspace, metadata = await api('/api/v1/workspace');
   const ownerAIdentity = { gateway_id: ownerA.gateway_id, workspace_id: ownerA.workspace_id };
   expect(ownerA.gateway_id).toBe(health.gateway_id); expect(metadata.workspace_id).toBe(ownerA.workspace_id);
-  await api('/api/gateway/managed-workspaces', undefined, 'POST', { root_path: required('BOXTEAM_SETTINGS_OTHER_WORKSPACE'), name: 'Target Settings B' });
+  await api('/api/gateway/managed-workspaces', undefined, 'POST', { root_path: required('BACKYARD_SETTINGS_OTHER_WORKSPACE'), name: 'Target Settings B' });
   const registered = await api('/api/gateway/workspaces?check_health=false');
   const b = registered.items.find(item => item.name === 'Target Settings B');
   expect(b?.status).toBe('ready');
@@ -105,7 +105,7 @@ try {
   };
   const startStatusCommand = async location => page.evaluate(location => {
     globalThis.targetSettingsStatusRun = { state: 'running' };
-    globalThis.workbench.commands.executeCommand('boxteam.settings.defaultAgentSource', location).then(
+    globalThis.workbench.commands.executeCommand('backyard.settings.defaultAgentSource', location).then(
       () => { globalThis.targetSettingsStatusRun.state = 'complete'; },
       error => { globalThis.targetSettingsStatusRun = { state: 'error', error: String(error) }; });
   }, location);
@@ -135,7 +135,7 @@ try {
   await openAgentSource(sourceKey);
   const sourceDefault = () => form.getByRole('button', { name: '配置中的默认 Agent', exact: true });
   await sourceDefault().click();
-  await page.locator('.boxteam-search-dropdown').getByText('Code Reviewer', { exact: true }).click();
+  await page.locator('.backyard-search-dropdown').getByText('Code Reviewer', { exact: true }).click();
   await expect(sourceDefault()).toHaveText('Code Reviewer');
   await expect(page.locator('.tabs-container .tab.active')).toHaveClass(/\bdirty\b/);
   expect(phaseWrites('open-agent-form')).toEqual([]);
@@ -201,7 +201,7 @@ try {
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   quick = page.locator('.quick-input-widget');
   form = page.locator('.configuration-entities[data-definition-kind="agents"]');
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('.native-session-navigation').getByText('Target Settings B', { exact: true })).toBeVisible();
   await openAgentSource(sourceKey);

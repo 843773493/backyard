@@ -10,7 +10,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_loop_web_assets as chat_loop_web_assets,  # noqa: PLC0414
@@ -19,9 +19,9 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
 
 @pytest.mark.parametrize("chat_backend", ["tests.integration.clients.web.message_stream_retirement_app:app"],
                          indirect=True, ids=["bounded-retirement"])
-async def test_retirement_preserves_history_and_notices(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request):
+async def test_retirement_preserves_history_and_notices(chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request):
     result = await run_composer_status(
-        chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request, "composer_status_notices", retirement=True,
+        chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request, "composer_status_notices", retirement=True,
     )
     retirement = result["retirement"]
     assert retirement["batch"]["released_bytes"] > 0

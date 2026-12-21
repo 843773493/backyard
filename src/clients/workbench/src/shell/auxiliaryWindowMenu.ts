@@ -27,11 +27,11 @@ import { auxiliaryWindowConfiguration, auxiliaryWindowConfigurationSnapshot, obs
 import { closedAuxiliaryWindows, forgetClosedAuxiliaryWindow, sameAuxiliaryWindow, type AuxiliaryWindowIdentity, type AuxiliaryWindowState } from './auxiliaryWindowState.js';
 import './auxiliaryWindowMenu.css';
 
-const menuCommand = 'boxteam.window.menu';
-const menuClassName = 'boxteam-auxiliary-window-menu';
-const settingsCommand = 'boxteam.window.settings';
-const reopenCommand = 'boxteam.window.reopenLast';
-const moveToWindow = MenuId.for('BoxTeamMoveEditorToAuxiliaryWindow');
+const menuCommand = 'backyard.window.menu';
+const menuClassName = 'backyard-auxiliary-window-menu';
+const settingsCommand = 'backyard.window.settings';
+const reopenCommand = 'backyard.window.reopenLast';
+const moveToWindow = MenuId.for('BackyardMoveEditorToAuxiliaryWindow');
 const newWindow = { id: NEW_EMPTY_EDITOR_WINDOW_COMMAND_ID, title: t('workbench.newAuxiliaryWindow') };
 const windowMenu = { id: menuCommand, title: t('workbench.auxiliaryWindows.title'), icon: Codicon.multipleWindows };
 for (const [order, command] of [
@@ -61,7 +61,7 @@ class AuxiliaryWindowMenu extends Disposable {
     super();
     this._register(actionViews.register(MenuId.TitleBarAdjacentCenter, menuCommand, (action, options) =>
       new DropdownMenuActionViewItem(action, { getActions: () => this.actions() }, menus, {
-        ...options, classNames: ['codicon-multiple-windows', 'boxteam-auxiliary-window-trigger'], menuClassName,
+        ...options, classNames: ['codicon-multiple-windows', 'backyard-auxiliary-window-trigger'], menuClassName,
         anchorAlignmentProvider: () => AnchorAlignment.RIGHT,
       })));
     // 标题栏已在恢复阶段创建；先注册下拉渲染器，再让原生工具栏收到入口加入事件。
@@ -80,7 +80,7 @@ class AuxiliaryWindowMenu extends Disposable {
       for (const row of container.querySelectorAll<HTMLElement>('.action-menu-item[role="menuitem"]')) {
         const label = row.querySelector<HTMLElement>('.action-label');
         if (!label?.textContent || label.scrollWidth <= label.clientWidth) continue;
-        const options = { content: label.textContent, additionalClasses: ['boxteam-auxiliary-window-name-hover'],
+        const options = { content: label.textContent, additionalClasses: ['backyard-auxiliary-window-name-hover'],
           position: { hoverPosition: HoverPosition.RIGHT },
           persistence: { hideOnHover: true, hideOnKeyDown: true } };
         rowHovers.add(hover.setupDelayedHover(row, options, { setupKeyboardEvents: false }));
@@ -90,12 +90,12 @@ class AuxiliaryWindowMenu extends Disposable {
     this._register(menus.onDidHideContextMenu(() => rowHovers.clear()));
     this._register(CommandsRegistry.registerCommand(settingsCommand, async () => {
       const gatewayId = (await workspaceContext.ensureReady()).gatewayId!;
-      await commands.executeCommand('boxteam.settings.openTarget', managementGateway('settings', gatewayId),
+      await commands.executeCommand('backyard.settings.openTarget', managementGateway('settings', gatewayId),
         { source_scope: 'gateway' }, { settingsCategory: 'auxiliaryWindows' });
     }));
     this._register(CommandsRegistry.registerCommand(reopenCommand, () => {
       const saved = this.latestClosed();
-      if (saved) return this.open(saved.boxteamIdentity, saved);
+      if (saved) return this.open(saved.backyardIdentity, saved);
     }));
     this._register(groups.onDidCreateAuxiliaryEditorPart(() => this.updateWindows()));
     this._register(onDidUnregisterWindow(() => this.updateWindows()));
@@ -119,7 +119,7 @@ class AuxiliaryWindowMenu extends Disposable {
   }
 
   private label(part: IAuxiliaryEditorPart, index: number): string {
-    return auxiliaryWindowConfiguration(part.boxteamIdentity)?.name ?? t('workbench.auxiliaryWindows.temporary', index + 1);
+    return auxiliaryWindowConfiguration(part.backyardIdentity)?.name ?? t('workbench.auxiliaryWindows.temporary', index + 1);
   }
 
   private summary(part: IAuxiliaryEditorPart): string {
@@ -138,11 +138,11 @@ class AuxiliaryWindowMenu extends Disposable {
     this.moveMenu.clear();
     if (!parts.length) return;
     this.moveMenu.add(MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, {
-      submenu: moveToWindow, title: t('workbench.auxiliaryWindows.moveTo'), group: '2_boxteam_window', order: 1,
+      submenu: moveToWindow, title: t('workbench.auxiliaryWindows.moveTo'), group: '2_backyard_window', order: 1,
     }));
     parts.forEach((part, index) => {
-      if (part.boxteamIdentity) part.setBoxTeamWindowTitle(auxiliaryWindowConfiguration(part.boxteamIdentity)?.name ?? '');
-      const id = 'boxteam.window.moveTo.' + part.windowId;
+      if (part.backyardIdentity) part.setBackyardWindowTitle(auxiliaryWindowConfiguration(part.backyardIdentity)?.name ?? '');
+      const id = 'backyard.window.moveTo.' + part.windowId;
       this.moveMenu.add(MenuRegistry.appendMenuItem(moveToWindow, {
         command: { id, title: this.label(part, index) }, order: index,
       }));
@@ -163,20 +163,20 @@ class AuxiliaryWindowMenu extends Disposable {
 
   private latestClosed(): AuxiliaryWindowState | undefined {
     const open = this.openParts();
-    return closedAuxiliaryWindows(this.storage).find(({ boxteamIdentity: identity }) => !identity ||
-      (identity.gatewayId === this.gatewayId && !open.some(part => sameAuxiliaryWindow(part.boxteamIdentity, identity))));
+    return closedAuxiliaryWindows(this.storage).find(({ backyardIdentity: identity }) => !identity ||
+      (identity.gatewayId === this.gatewayId && !open.some(part => sameAuxiliaryWindow(part.backyardIdentity, identity))));
   }
 
   private async open(identity?: AuxiliaryWindowIdentity, saved?: AuxiliaryWindowState): Promise<void> {
-    const existing = identity && this.openParts().find(part => sameAuxiliaryWindow(part.boxteamIdentity, identity));
+    const existing = identity && this.openParts().find(part => sameAuxiliaryWindow(part.backyardIdentity, identity));
     if (existing) return this.focus(existing);
     // 已移除的名称不能重新成为共享窗口；仅「重开上一个」可将原布局作为临时窗口打开。
     if (identity && !auxiliaryWindowConfiguration(identity) && !saved) return;
     const key = JSON.stringify(identity ?? null);
     let creating = this.opening.get(key);
     if (!creating) {
-      const previous = saved ?? (identity && closedAuxiliaryWindows(this.storage).find(item => sameAuxiliaryWindow(item.boxteamIdentity, identity)));
-      creating = this.groups.createAuxiliaryEditorPart({ ...previous, boxteamIdentity: auxiliaryWindowConfiguration(identity) ? identity : undefined })
+      const previous = saved ?? (identity && closedAuxiliaryWindows(this.storage).find(item => sameAuxiliaryWindow(item.backyardIdentity, identity)));
+      creating = this.groups.createAuxiliaryEditorPart({ ...previous, backyardIdentity: auxiliaryWindowConfiguration(identity) ? identity : undefined })
         .then(part => {
           if (previous) forgetClosedAuxiliaryWindow(this.storage, previous);
           return part;
@@ -205,7 +205,7 @@ class AuxiliaryWindowMenu extends Disposable {
     });
     if (published) for (const [id, profile] of Object.entries(published.windows)) {
       const identity = { gatewayId: published.gateway_id, id };
-      if (!parts.some(part => sameAuxiliaryWindow(part.boxteamIdentity, identity))) {
+      if (!parts.some(part => sameAuxiliaryWindow(part.backyardIdentity, identity))) {
         choices.push(toAction({ id, label: profile.name, tooltip: profile.name, run: () => this.open(identity) }));
       }
     }
@@ -214,4 +214,4 @@ class AuxiliaryWindowMenu extends Disposable {
   }
 }
 
-registerWorkbenchContribution2('boxteam.auxiliaryWindowMenu', AuxiliaryWindowMenu, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2('backyard.auxiliaryWindowMenu', AuxiliaryWindowMenu, WorkbenchPhase.AfterRestored);

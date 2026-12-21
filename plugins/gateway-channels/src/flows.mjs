@@ -1,5 +1,5 @@
-import { failureMessage } from "@boxteam/plugin-sdk/failures";
-import { PluginChannelError } from "@boxteam/plugin-sdk/channels";
+import { failureMessage } from "@backyard/plugin-sdk/failures";
+import { PluginChannelError } from "@backyard/plugin-sdk/channels";
 
 import { registrationIdentity, requireValue } from "./shared.mjs";
 

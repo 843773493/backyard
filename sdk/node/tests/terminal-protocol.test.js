@@ -4,7 +4,7 @@ import {
   encodeTerminalClientMessage,
   encodeTerminalServerMessage,
   normalizeTerminalClientMessage,
-} from "@boxteam/plugin-sdk/terminal-protocol";
+} from "@backyard/plugin-sdk/terminal-protocol";
 
 describe("Terminal Protobuf JSON adapter", () => {
   test("attach oneof 传递本次一次性 grant", () => {

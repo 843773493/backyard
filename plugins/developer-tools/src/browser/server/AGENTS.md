@@ -72,7 +72,7 @@ Session资源保护使用Node的Unix毫秒时钟：`lastNetworkActivityAtUnixMs`
 
 Manager关闭时，先同步关闭当前整批运行资源（含已冷回收资源）的操作准入，再通过队列唯一的`drain()`等待各资源完整已接纳集合；本批共用默认5秒的单调截止，后续资源只使用剩余预算，不为每个资源重新计时，覆盖串行排队及并发准备/执行；不能由`discarded`或在途计数为零跳过。单次定时预算覆盖整份集合，不随操作阶段重置，也不受系统校时影响；它不是资源租约或持久时刻。Session排空超时在清理连接、解锁与检查点转换之前明确报错，原操作仍由队列持有；排空后仍为冷状态的资源保留原检查点。Manager收集排空超时后继续处理其它资源，但不将超时资源改成lost、不删除其检查点，也不关闭共享运行时池；汇总原错误后明确失败，原操作结束后可沿同一入口重试。检查点失败后的收尾若再次失败，Manager按资源保留原采集错误与收尾错误，继续其它资源，但不关闭共享池。Session只在context释放、检查点删除和状态保存完成后落为lost；失败保持原status与unknown，保留原句柄供同入口重试，unknown保存也失败时保留两份异常。整个关闭期限、其它失败收尾和挂起操作终止核实仍由后续合同推进。
 
-生产信号关闭复用原Manager.shutdown；失败记录完整原错误并保留HTTP管理入口与原运行时，关闭准入保持。信号监听允许核实后再次关闭，在途重复信号不重复发起；成功后才关闭HTTP/WebSocket并按信号退出。HTTP收尾复用`@boxteam/plugin-sdk/http`，5秒后明确失败、关闭原连接并退出1；正常SIGTERM保持143。未捕获致命错误仍按原规则退出，在途关闭也先记录致命事实并升级最终退出码；完整shutdown期限、上层启动器强杀协调继续TODO。
+生产信号关闭复用原Manager.shutdown；失败记录完整原错误并保留HTTP管理入口与原运行时，关闭准入保持。信号监听允许核实后再次关闭，在途重复信号不重复发起；成功后才关闭HTTP/WebSocket并按信号退出。HTTP收尾复用`@backyard/plugin-sdk/http`，5秒后明确失败、关闭原连接并退出1；正常SIGTERM保持143。未捕获致命错误仍按原规则退出，在途关闭也先记录致命事实并升级最终退出码；完整shutdown期限、上层启动器强杀协调继续TODO。
 
 ## 恢复记录与落盘
 
@@ -110,7 +110,7 @@ Manager启动先完整核验检查点目录和配额，并清理崩溃临时文�
 
 导航状态发布归操作队列。自动补帧使用有截止时间的独立 CDP 会话，捕获结果只在原页面、文档和授权仍有效且仍缺少画面时发布。
 
-`entry.js` 装配进程管理与 Browser Manager，HTTP 和 WebSocket 分发位于 `transport/`。跨连接封包复用归 `transport/protocol.js`，线格式归 `@boxteam/plugin-sdk/browser-protocol`，待发帧和 ACK 归 `transport/browserFrameFlow.js`。
+`entry.js` 装配进程管理与 Browser Manager，HTTP 和 WebSocket 分发位于 `transport/`。跨连接封包复用归 `transport/protocol.js`，线格式归 `@backyard/plugin-sdk/browser-protocol`，待发帧和 ACK 归 `transport/browserFrameFlow.js`。
 
 流统计也按这两层理解：Session 的 `BrowserFrameObservation` 记录本进程的单调毫秒观察点和 JPEG 正文字节，`fps/bitrate_bps` 来自以最新样本为终点的约五秒窗口，静默期间不刷新。采样、窗口淘汰和`attachRequestedAtMonotonicMs`统一使用`performance.now()`并向下取整到毫秒，保留原有整毫秒跨度与首帧耗时精度；系统校时不改变统计，这些进程内起点不落盘。`last_attach_first_frame_ms`仍为最近attach开始到下一次帧观察的毫秒差，不能当作客户端绘制耗时。帧线格式的`timestamp`继续保留CDP帧交换时刻或手动截图的Node观察时刻，单位Unix秒；不得与单调观察点相减。
 
@@ -136,12 +136,12 @@ Manager启动先完整核验检查点目录和配额，并清理崩溃临时文�
 
 - 不要把主聊天前端组件放到这里。
 - 不要直接依赖 FastAPI 容器或 Python 服务。
-- 不要把浏览器状态持久化到 `.boxteam/browser-manager/` 以外的位置。
+- 不要把浏览器状态持久化到 `.bkyd/browser-manager/` 以外的位置。
 
 # 规范
 
 - 使用 Node.js ESM。
-- 产品诊断统一使用 `@boxteam/plugin-sdk/logging`；独立启动时显式提供 `BOXTEAM_PROJECT_ROOT` 或从 application root 启动。PTY 和网页 console 原始输出不经过诊断等级过滤。
+- 产品诊断统一使用 `@backyard/plugin-sdk/logging`；独立启动时显式提供 `BACKYARD_PROJECT_ROOT` 或从 application root 启动。PTY 和网页 console 原始输出不经过诊断等级过滤。
 - 导航先识别显式协议，再由同一白名单校验；不支持的协议明确拒绝，不补成另一个 HTTP(S) 目标。只有裸主机地址补缺省协议，主机后的数字端口与协议段分开识别。
 - 失败时返回明确 HTTP 错误或 WebSocket error 消息。
 - `browserRuntimeFailure`及`BrowserToolTimeoutError.recordRecoveryFailure`的日志次错只补入原cause，按发生顺序保留两份原异常，不替换原阶段、错误码、创建回执或可重试超时；同步timer及异步恢复catch都必须继续结算原失败。`browserRuntimeErrors.test.js`验证这两个出口，不把它当作全部状态存储和生命周期的日志故障闭包。

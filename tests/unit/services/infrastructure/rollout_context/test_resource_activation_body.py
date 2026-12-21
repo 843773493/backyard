@@ -85,7 +85,7 @@ def body_workspace(request: pytest.FixtureRequest) -> Path:
 
 @pytest.fixture
 def activation_body_store(body_workspace: Path):
-    sessions_root = body_workspace / ".boxteam" / "sessions"
+    sessions_root = body_workspace / ".bkyd" / "sessions"
     bundle = seed_catalog_session_bundle(sessions_root, SESSION_ID)
     storage = RolloutContextStore(sessions_root, message_codec=LangChainMessageCodec())
     storage.storage.initialize(SESSION_ID, validate_jsonl_items=False)
@@ -107,7 +107,7 @@ def _snapshot_with_detail(detail_ref: DetailRef, payload: object, thread_id: str
     )
     binding = ResourceProvenanceRef(
         resource_id="skill:body-owner",
-        display_uri="boxteam://workspace/test/resources/skills/body-owner/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/body-owner/SKILL.md",
         resource_kind="skills",
         owner_scope="session",
         facet="activation",
@@ -289,7 +289,7 @@ def test_payload_binding_still_checks_the_verified_body_digest(activation_body_s
 
 
 def test_exact_sensitive_payload_persists_without_key_dependencies(body_workspace: Path) -> None:
-    sessions_root = body_workspace / ".boxteam" / "sessions"
+    sessions_root = body_workspace / ".bkyd" / "sessions"
     bundle = seed_catalog_session_bundle(sessions_root, SESSION_ID)
     storage = RolloutContextStore(sessions_root, message_codec=LangChainMessageCodec())
     storage.storage.initialize(SESSION_ID, validate_jsonl_items=False)
@@ -325,7 +325,7 @@ async def test_coordinator_freezes_through_protected_body_port(
             resource_id=f"skill:body-owner-{index}",
             resource_kind="skills",
             facet="activation",
-            display_uri="boxteam://workspace/test/resources/skills/body-owner/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/body-owner/SKILL.md",
             revision=sha256_jcs(payload),
             payload=payload,
             source_lineage=(("source-1", "source-revision-1"),),

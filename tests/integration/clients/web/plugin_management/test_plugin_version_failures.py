@@ -13,7 +13,7 @@ from zipfile import ZipFile
 import commentjson
 import psutil
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -32,15 +32,15 @@ from tests.support.workspaces import (
 _ENTRY = '''
 import asyncio, json, os, sys
 from pathlib import Path
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+sys.path.insert(0, os.environ['BACKYARD_PROJECT_ROOT'])
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.logging import configure_application_logging
 from app.core.trace_middleware import TraceMiddleware
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='version-failure-probe')
-identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
+identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])
 attempts = Path(sys.argv[1])
 with attempts.open('a', encoding='utf-8') as stream:
     stream.write(json.dumps({'version': identity['package_version'], 'pid': os.getpid()}) + '\\n')
@@ -61,7 +61,7 @@ app.include_router(plugin_command_router({}, shutdown=shutdown))
 async def echo(request: Request):
     return {'version': identity['package_version'], 'instance_id': identity['instance_id'],
         'request_id': request.headers.get('X-Request-ID')}
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BACKYARD_PLUGIN_PORT']), log_config=None))
 asyncio.run(server.serve())
 '''
 
@@ -107,17 +107,17 @@ def test_workbench_version_failure_keeps_desired_and_requires_explicit_restart(
             archive.writestr("plugin.jsonc", json.dumps(manifest, ensure_ascii=False))
             archive.writestr("entry.py", _ENTRY)
         packages.append(str(path))
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
 
     def start(phase: str):
         return start_gateway_process(workspace_root=workspace, default_backend_url=None, port=version_failure_port,
-            boxteam_home=home, artifacts_dir=context.artifacts_dir / phase / "gateway",
-            extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
+            backyard_home=home, artifacts_dir=context.artifacts_dir / phase / "gateway",
+            extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)})
 
     def run_browser(phase: str, expected_starts: int = 0) -> dict:
         result_path = context.artifacts_dir / f"{phase}.json"
         environment = os.environ | {"PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-            "BOXTEAM_PLUGIN_VERSION_FAILURE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{version_failure_port}",
+            "BACKYARD_PLUGIN_VERSION_FAILURE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{version_failure_port}",
                 "packages": packages, "attempts": str(attempts), "resultPath": str(result_path),
                 "phase": phase, "expectedStarts": expected_starts})}
         command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",

@@ -12,7 +12,7 @@ function required(name) {
   if (!value) throw new Error(`缺少环境变量 ${name}`);
   return value;
 }
-const fixture = JSON.parse(required("BOXTEAM_BROWSER_FIXTURE"));
+const fixture = JSON.parse(required("BACKYARD_BROWSER_FIXTURE"));
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_attachment_directory.py");
 const result = { classification: "Integration", modelBoundary: "model_stream", pageErrors: [], settingsFailures: [], viewRestored: false, saved: false, reopened: false };
 let page;
@@ -31,15 +31,15 @@ try {
     }
   });
   // 使用本次真实 Gateway 的本机凭据，不拦截页面请求或伪造工作区状态。
-  const target = new URL("/", required("BOXTEAM_BROWSER_BASE_URL"));
-  const threadSelector = `section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`;
+  const target = new URL("/", required("BACKYARD_BROWSER_BASE_URL"));
+  const threadSelector = `section.backyard-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`;
   const thread = page.locator(threadSelector);
   const navigationEntry = targetPage => targetPage.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)
     .locator("..").locator(`button[data-session-id="${fixture.sessionId}"]`);
   const metadata = page.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.sessionId}`
-    && response.request().headers()["x-boxteam-workspace-id"] === fixture.workspaceId
-    && response.request().headers()["x-boxteam-target-gateway-id"] === fixture.gatewayId);
+    && response.request().headers()["x-backyard-workspace-id"] === fixture.workspaceId
+    && response.request().headers()["x-backyard-target-gateway-id"] === fixture.gatewayId);
   await page.goto(target.href, { waitUntil: "domcontentloaded" });
   await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
   const sessionEntry = navigationEntry(page);
@@ -72,8 +72,8 @@ try {
   assert.equal(added.headers()["x-request-id"], receipt.request_id);
   assert.ok(receipt.data.session_shortcuts.some((shortcut) => shortcut.path === fixture.directoryUri));
   const owner = await added.request().allHeaders();
-  assert.equal(owner["x-boxteam-workspace-id"], fixture.workspaceId);
-  assert.equal(owner["x-boxteam-target-gateway-id"], fixture.gatewayId);
+  assert.equal(owner["x-backyard-workspace-id"], fixture.workspaceId);
+  assert.equal(owner["x-backyard-target-gateway-id"], fixture.gatewayId);
   const openResult = async () => {
     await thread.getByRole("tab", { name: "文件", exact: true }).click();
     const tree = thread.getByRole("tree", { name: "工作区文件树", exact: true });
@@ -113,8 +113,8 @@ try {
   assert.equal((await saved.json()).data.path, fixture.directoryUri + "/derived/result.txt");
   result.saved = true;
   const savedHeaders = await saved.request().allHeaders();
-  assert.equal(savedHeaders["x-boxteam-workspace-id"], fixture.workspaceId);
-  assert.equal(savedHeaders["x-boxteam-target-gateway-id"], fixture.gatewayId);
+  assert.equal(savedHeaders["x-backyard-workspace-id"], fixture.workspaceId);
+  assert.equal(savedHeaders["x-backyard-target-gateway-id"], fixture.gatewayId);
 
   const peer = await browser.newContext({ viewport: { width: 1800, height: 1100 } });
   scope.addCleanup("独立文件观察上下文", () => peer.close());
@@ -160,7 +160,7 @@ try {
   await observer.goto(target.href, { waitUntil: "domcontentloaded" });
   await expect(navigationEntry(observer)).toBeVisible({ timeout: 30_000 });
   await observer.evaluate(uri => globalThis.workbench.commands.executeCommand("_workbench.open", uri),
-    `boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${fixture.sessionId}/threads/${fixture.threadId}`);
+    `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${fixture.sessionId}/threads/${fixture.threadId}`);
   const peerThread = observer.locator(threadSelector);
   await expect(peerThread.getByTestId("composer-input")).toBeEditable();
   const peerCard = peerThread.locator(".message-attachment").filter({ hasText: fixture.attachment.name });
@@ -217,7 +217,7 @@ try {
   await expect(entryFor(thread, afterClose)).toBeVisible();
   result.ordinaryFiles = { dualObservation: true, recovered: true, afterPeerClose: true };
 
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   const restoredRead = page.waitForResponse((response) => {
     const url = new URL(response.url());
     return response.request().method() === "GET" && url.pathname === "/api/v1/workspace/files/content"
@@ -240,11 +240,11 @@ try {
 } finally {
   const errors = failure ? [failure] : [];
   try {
-    if (page) await page.screenshot({ path: required("BOXTEAM_BROWSER_SCREENSHOT_PATH"), fullPage: true });
+    if (page) await page.screenshot({ path: required("BACKYARD_BROWSER_SCREENSHOT_PATH"), fullPage: true });
     if (failure && observer && !observer.isClosed()) {
-      await observer.screenshot({ path: required("BOXTEAM_BROWSER_SCREENSHOT_PATH").replace(/\.png$/, "-peer.png"), fullPage: true });
+      await observer.screenshot({ path: required("BACKYARD_BROWSER_SCREENSHOT_PATH").replace(/\.png$/, "-peer.png"), fullPage: true });
     }
-    await writeFile(required("BOXTEAM_BROWSER_RESULT_PATH"), JSON.stringify(result, null, 2) + "\n");
+    await writeFile(required("BACKYARD_BROWSER_RESULT_PATH"), JSON.stringify(result, null, 2) + "\n");
   } catch (error) { errors.push(error); }
   try { await scope.close(); } catch (error) { errors.push(error); }
   if (errors.length) throw new AggregateError(errors, "附件目录 Web 验收失败");

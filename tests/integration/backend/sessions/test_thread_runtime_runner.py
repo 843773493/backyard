@@ -18,9 +18,9 @@ from uuid import UUID
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -37,7 +37,7 @@ from app.agents.graph_binding import (
     GraphBinding,
     compute_capability_profile_hash,
 )
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.agents.sealed_assembly_dispatch import (
     SealedAssemblyDispatch,
     read_sealed_assembly_dispatch,
@@ -76,7 +76,7 @@ from app.core.model_delta_context import (
     AgentRunLifecycleCallbackHandler,
     AgentToolExecutionCallbackHandler,
 )
-from app.core.path_utils import get_boxteam_home, workspace_context
+from app.core.path_utils import get_backyard_home, workspace_context
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import (
@@ -182,7 +182,7 @@ def runner_case(
 ) -> RunnerCase:
     workspace = prepare_rollout_workspace(request)
     # 此装具替换外部模型，不应要求开发机配置个人 Provider 凭据。
-    config_path = workspace / ".boxteam/workspace.jsonc"
+    config_path = workspace / ".bkyd/workspace.jsonc"
     config = json.loads(render_test_workspace_config(
         (Path.cwd() / "configs/tests/workspace/default.jsonc").read_text(encoding="utf-8"),
     ))
@@ -194,8 +194,8 @@ def runner_case(
     config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
-    bundled_workspace_team(context.boxteam_home)
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
+    bundled_workspace_team(context.backyard_home)
     container = _build_owned_container(workspace, monkeypatch, request)
     container.job_service._execution_cancel_timeout_seconds = 0.02
     container.job_service._job_startup_timeout_seconds = 10
@@ -303,7 +303,7 @@ async def runtime_case(
                     self.received_finish_reason = finish_reason
                 yield chunk
 
-    class RuntimeProtocolModel(BoxteamLiteLLMChatModel):
+    class RuntimeProtocolModel(BackyardLiteLLMChatModel):
         admission_observer: Callable[[ExecutionAdmission], None]
         request_observer: Callable[[dict[str, object]], None]
 
@@ -328,7 +328,7 @@ async def runtime_case(
 
         endpoint = compaction_endpoint(provider, invocation_purpose=invocation_purpose)
         return RuntimeProtocolModel(
-            name="BoxteamLiteLLMChatModel",
+            name="BackyardLiteLLMChatModel",
             model=provider["model"],
             provider_id=provider["provider_id"],
             api_key="runtime-fixture-key",
@@ -473,7 +473,7 @@ async def test_real_tool_body_waits_for_durable_start_and_producer_closes(
     case = runtime_case
     session_id, thread_id = await _session(case.runner)
     skill_name = "runtime-start-gate"
-    skill_file = case.runner.workspace / ".boxteam" / "skills" / skill_name / "SKILL.md"
+    skill_file = case.runner.workspace / ".bkyd" / "skills" / skill_name / "SKILL.md"
     skill_file.parent.mkdir(parents=True, exist_ok=True)
     skill_file.write_text(
         f"---\nname: {skill_name}\ndescription: 工具开始持久化屏障\n---\n真实工具正文。\n",
@@ -797,13 +797,13 @@ async def _child(
     graph_binding: GraphBinding = DEEP_AGENT_GRAPH_BINDING,
 ) -> str:
     container = case.runner.container
-    sessions_root = case.runner.workspace / ".boxteam" / "sessions"
+    sessions_root = case.runner.workspace / ".bkyd" / "sessions"
     control = SessionControlStore(
         container.session_service.path_resolver.resolve_session_node(session_id)
         / "session-control.sqlite"
     )
     catalog = SessionCatalogStore(
-        case.runner.workspace / ".boxteam" / "navigation" / "session-catalog.sqlite",
+        case.runner.workspace / ".bkyd" / "navigation" / "session-catalog.sqlite",
         sessions_root,
     )
     try:
@@ -866,7 +866,7 @@ async def test_real_runner_checkpoint_reuses_committed_model_response(runtime_ca
     assert raw.count(encrypted) == 1
     assert raw.count(reply) == 1
     with (
-        RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions") as cold,
+        RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions") as cold,
         session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
     ):
         items = cold.read_canonical_items(session_id, thread_id)
@@ -1666,7 +1666,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
                 (dispatch.snapshot.assembly_id,),
             ).fetchall()
             assert cuts and all(cut == (None, None) for cut in cuts)
-    cold = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    cold = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     for dispatch in candidates:
         frozen_candidate = cold.get_context_assembly(
             session_id, thread_id, assembly_id=dispatch.snapshot.assembly_id,
@@ -1837,7 +1837,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
             "WHERE namespace.checkpoint_ns='' AND item.semantic_kind='compaction_summary'",
         ).fetchall()
         assert dict(selected_summaries) == {summaries[0].item_id: 0, latest_summary.item_id: 1}
-    recovered = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    recovered = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     for trigger in trigger_snapshots:
         assert recovered.get_context_assembly(session_id, thread_id, assembly_id=trigger.assembly_id).to_dict() == trigger.to_dict()
     for dispatch in all_candidates:
@@ -2682,7 +2682,7 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
         "同代 Skill 正文 V1 Ω\n", "同代 Skill 正文 V2 é\n", "关闭后 Skill 正文 V3\n",
     )
     frontmatter = f"---\nname: {skill_name}\ndescription: 同代自动刷新\n---\n"
-    skill_file = case.runner.workspace / ".boxteam" / "skills" / skill_name / "SKILL.md"
+    skill_file = case.runner.workspace / ".bkyd" / "skills" / skill_name / "SKILL.md"
     skill_file.parent.mkdir(parents=True, exist_ok=True)
     skill_file.write_text(frontmatter + old_body, encoding="utf-8", newline="")
     provider_call_id = "call_runtime_resident_skill"
@@ -2734,7 +2734,7 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
     assert len(set(file_registry.observation_channel.subscriber_ids) - subscribers_before) == 1
     publication_tasks = [
         task for task in asyncio.all_tasks()
-        if task.get_name() == f"boxteam-skill-catalog:{scope.name}"
+        if task.get_name() == f"backyard-skill-catalog:{scope.name}"
     ]
     assert len(publication_tasks) == 1
     first_dispatch = case.model_dispatches[0]
@@ -2805,7 +2805,7 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
     assert "同代 Skill 正文 V2 é" in json.dumps(case.model_requests[2]["messages"], ensure_ascii=False)
 
     # 原工具仍从第一次请求的 durable activation 恢复 V1，与 live V2 彻底隔离。
-    restarted = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    restarted = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     restored, restored_model_call_id = restarted.load_tool_call_resource_activation(
         session_id, thread_id=thread_id,
         tool_call_id=f"{model_call_id}:tool-call:{provider_call_id}",
@@ -2871,7 +2871,7 @@ async def skill_untrack_client(runtime_case: RuntimeCase):
 async def gateway_skill_publication(runtime_case: RuntimeCase):
     """真实 raw 文件 owner 与传输协议桩；真实 Gateway 进程另由闭环用例验证。"""
     owner = GatewaySkillSourceOwner(
-        gateway_id=COMPACTION_GATEWAY_ID, skills_root=get_boxteam_home() / "skills",
+        gateway_id=COMPACTION_GATEWAY_ID, skills_root=get_backyard_home() / "skills",
     )
     await owner.start()
     source = runtime_case.runner.container.resource_platform.gateway_skill_sources
@@ -2926,8 +2926,8 @@ async def test_real_runner_discovers_skill_overrides_and_downgrades_without_rebi
     gateway_updated = "Gateway 被覆盖后继续跟踪 G2\n"
     workspace_body = "Workspace 新高层正文 W1\n"
     frontmatter = f"---\nname: {name}\ndescription: 目录动态发现\n---\n"
-    workspace_root = case.runner.workspace / ".boxteam" / "skills"
-    gateway_file = get_boxteam_home() / "skills" / name / "SKILL.md"
+    workspace_root = case.runner.workspace / ".bkyd" / "skills"
+    gateway_file = get_backyard_home() / "skills" / name / "SKILL.md"
     workspace_file = workspace_root / name / "SKILL.md"
     extra_name = "runtime-new-entry"
     extra_file = workspace_root / extra_name / "SKILL.md"
@@ -2951,7 +2951,7 @@ async def test_real_runner_discovers_skill_overrides_and_downgrades_without_rebi
     session_id, thread_id = await _session(case.runner)
     file_registry = case.runner.container.workspace_file_resource_registry
     catalog_id = "skill-entry:workspace:catalog:catalog"
-    gateway_uri = f"boxteam://gateway/{gateway_id}/resources/skills/{name}/SKILL.md"
+    gateway_uri = f"backyard://gateway/{gateway_id}/resources/skills/{name}/SKILL.md"
     gateway_request_number = 0
 
     async def complete_with_gateway():
@@ -3099,7 +3099,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
     old_body = "冻结 Skill 正文 Ω 001  \n保留 é 与 e\u0301。\n"
     new_body = "当前 live Skill 正文 Ω 002\n"
     frontmatter = f"---\nname: {skill_name}\ndescription: 真实工具冻结归属\n---\n"
-    skill_file = case.runner.workspace / ".boxteam" / "skills" / skill_name / "SKILL.md"
+    skill_file = case.runner.workspace / ".bkyd" / "skills" / skill_name / "SKILL.md"
     skill_file.parent.mkdir(parents=True, exist_ok=True)
     skill_file.write_text(frontmatter + old_body, encoding="utf-8", newline="")
     session_id, thread_id = await _session(case.runner)
@@ -3248,7 +3248,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
                 dispatch.snapshot.assembly_id, admission.execution_id, admission.turn_id,
             ) for dispatch in case.model_dispatches
         }
-    restarted = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    restarted = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     for call_id, frozen, model_call_id in resolutions:
         persisted_id = f"{model_call_id}:tool-call:{call_id}"
         restored, restored_model_call_id = restarted.load_tool_call_resource_activation(

@@ -64,7 +64,7 @@ def settlement_gateway(
 ) -> Iterator[SettlementGateway]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace = Path(integration_workspace_root_path)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     ports = integration_ports_for_file(Path(request.node.path))
     with ExitStack() as resources:
         backend = start_backend_process(
@@ -73,9 +73,9 @@ def settlement_gateway(
         resources.callback(close_backend_process, backend)
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=f"http://127.0.0.1:{backend.port}",
-            port=ports.port(1), boxteam_home=home, artifacts_dir=context.artifacts_dir,
+            port=ports.port(1), backyard_home=home, artifacts_dir=context.artifacts_dir,
             asgi_app="tests.integration.gateway.config.apply_settlement_app:app",
-            extra_env={"BOXTEAM_SETTLEMENT_TEST_SCENARIO": request.node.callspec.params["scenario"]},
+            extra_env={"BACKYARD_SETTLEMENT_TEST_SCENARIO": request.node.callspec.params["scenario"]},
         )
         resources.callback(close_gateway_process, gateway)
         client = resources.enter_context(httpx.Client(

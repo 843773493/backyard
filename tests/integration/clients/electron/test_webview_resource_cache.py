@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import ModelStreamReplay
@@ -60,10 +60,10 @@ async def test_packaged_electron_image_and_webview_restart_cache(
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
         exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "driver.log", timeout=255, environment={**os.environ, **temporary,
-                "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-                "BOXTEAM_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
-                "BOXTEAM_ELECTRON_RUNTIME": str(runtime), "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_WEBVIEW_FIXTURE": json.dumps(fixture)})
+                "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+                "BACKYARD_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
+                "BACKYARD_ELECTRON_RUNTIME": str(runtime), "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_WEBVIEW_FIXTURE": json.dumps(fixture)})
     assert exit_code == 0, f"Electron 图片／Webview 重启缓存验收失败：{artifacts}"
     result = assert_webview_result(result_path)
     native = result["native"]

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -128,7 +128,7 @@ class _Transport:
 
     async def resolve_main(self, *, source: GlobalThreadAddress, session_id: str, workspace_id: str | None) -> ResolvedMainTargetBinding:
         # 与真实 Gateway transport 一致，URI 通过中央 grammar 取得 catalog 稳定 ID。
-        if session_id.startswith("boxteam://"):
+        if session_id.startswith("backyard://"):
             parsed = parse_resource_uri(session_id, local_gateway_id=source.gateway_id)
             if parsed.scope != "workspace" or parsed.kind != "session" or len(parsed.tail_segments) != 1 or parsed.tail_segments == ("inventory",):
                 raise ValueError("通信 target URI 必须指向单个 workspace Session")
@@ -557,7 +557,7 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
     """真实 Workspace/Gateway HTTP；只用受控 Provider 写入目标可读记录。"""
     case = communication_case
     clock = control_request(
-        json.loads(case.replay.control.environment["BOXTEAM_E2E_TEST_CONTROL"]),
+        json.loads(case.replay.control.environment["BACKYARD_E2E_TEST_CONTROL"]),
         {"action": "clock"},
     )
     assert isinstance(clock, dict)
@@ -589,7 +589,7 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
         "source_call_id": "cop_http_bad", "page_identity": _observation_page_identity(source, "cop_http_bad"),
         "page_ordinal": 1, "query": {"read": read.model_copy(update={"cursor": tampered}).model_dump(mode="json")},
     })
-    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{case.backend.port}", headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Gateway-Id": case.gateway_id, "X-BoxTeam-Workspace-Id": case.backend.workspace_id, "X-BoxTeam-Communication-Origin": case.gateway_id}) as backend:
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{case.backend.port}", headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Gateway-Id": case.gateway_id, "X-Backyard-Workspace-Id": case.backend.workspace_id, "X-Backyard-Communication-Origin": case.gateway_id}) as backend:
         direct = await backend.post(f"/api/v1/sessions/{target_id}/communication-observations", json=bad.model_dump(mode="json"))
     case.record("observation-direct-response", direct.json())
     assert direct.status_code == 409, direct.text
@@ -636,7 +636,7 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
         "source_call_id": direct_call_id,
         "page_identity": _observation_page_identity(source, direct_call_id),
     })
-    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{case.backend.port}", headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Gateway-Id": case.gateway_id, "X-BoxTeam-Workspace-Id": case.backend.workspace_id, "X-BoxTeam-Communication-Origin": case.gateway_id}) as backend:
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{case.backend.port}", headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Gateway-Id": case.gateway_id, "X-Backyard-Workspace-Id": case.backend.workspace_id, "X-Backyard-Communication-Origin": case.gateway_id}) as backend:
         missing_direct = await backend.post(
             f"/api/v1/sessions/{target_id}/communication-observations",
             json=missing_direct_request.model_dump(mode="json"),

@@ -1,6 +1,6 @@
 {
-  "name": "@boxteam/electron",
-  "productName": "BoxTeam",
+  "name": "@backyard/electron",
+  "productName": "Backyard",
   "version": "0.0.1",
   "private": true,
   "type": "module",

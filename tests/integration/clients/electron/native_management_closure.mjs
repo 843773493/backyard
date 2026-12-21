@@ -13,10 +13,10 @@ const required = name => {
   if (!value) throw new Error(`原生管理闭环缺少 ${name}`);
   return value;
 };
-const owner = JSON.parse(required('BOXTEAM_ELECTRON_OWNER'));
-const artifacts = required('BOXTEAM_ELECTRON_ARTIFACTS');
-const workspace = required('BOXTEAM_NATIVE_MANAGEMENT_WORKSPACE');
-const token = required('BOXTEAM_ELECTRON_TOKEN');
+const owner = JSON.parse(required('BACKYARD_ELECTRON_OWNER'));
+const artifacts = required('BACKYARD_ELECTRON_ARTIFACTS');
+const workspace = required('BACKYARD_NATIVE_MANAGEMENT_WORKSPACE');
+const token = required('BACKYARD_ELECTRON_TOKEN');
 const resultPath = path.join(artifacts, 'native-management.json');
 const run = TestRunContext.fromTestFile('tests/integration/clients/electron/test_native_management_closure.py');
 const result = { classification: 'Integration', phase: 'initialize', writes: [], backendValues: [], pageErrors: [],
@@ -26,7 +26,7 @@ let page, failure, closing = false;
 async function readSource() {
   const response = await page.evaluate(async ({ owner, token }) => {
     const response = await fetch('/api/v1/config/sources/workspace_root_mutable_override', { headers: {
-      'X-Local-Token': token, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id,
+      'X-Local-Token': token, 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id,
     } });
     const body = await response.json();
     if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(body));
@@ -59,7 +59,7 @@ try {
   const location = { version: 2, gateway_id: owner.gateway_id, workspace_id: owner.workspace_id,
     source_key: 'workspace_root_mutable_override', name: 'Electron 管理工作区' };
   const sourceUrl = '/api/v1/config/sources/workspace_root_mutable_override';
-  await command('boxteam.settings.modelsProviders', location);
+  await command('backyard.settings.modelsProviders', location);
   const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
   await expect(form).toBeVisible();
   await form.getByRole('button', { name: '添加模型服务', exact: true }).click();
@@ -108,7 +108,7 @@ try {
   assert.equal(sourceWrite.workspace_id, owner.workspace_id);
   result.backendValues.push({ requestId: envelope.request_id, gatewayId: sourceWrite.gateway_id,
     workspaceId: sourceWrite.workspace_id, model: stored.models['native-management-model'].model, apiKeyReference, edit: envelope.data.edit });
-  const physicalConfig = path.join(workspace, '.boxteam/workspace.jsonc');
+  const physicalConfig = path.join(workspace, '.bkyd/workspace.jsonc');
   const physicalText = await readFile(physicalConfig, 'utf8');
   assert(physicalText.includes('native-management-model-saved'), `目标工作区配置文件未保存：${physicalConfig}`);
   result.physicalSource = { path: physicalConfig, sha256: createHash('sha256').update(physicalText).digest('hex') };
@@ -116,7 +116,7 @@ try {
   await host.reload();
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   result.phase = 'reopened';
-  await command('boxteam.settings.modelsProviders', location, providerId, 'native-management-model');
+  await command('backyard.settings.modelsProviders', location, providerId, 'native-management-model');
   await expect(modelName).toHaveValue('native-management-model-saved');
   const reloaded = await readSource();
   const reloadedProvider = reloaded.data.source_effective.llm.providers[providerId];

@@ -35,11 +35,11 @@ def test_activity_prune_gateway_pagination_budget(request: pytest.FixtureRequest
     workspace = Path(integration_workspace_root_path)
     port = integration_ports_for_file(Path(request.node.path)).port(1)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=f"http://127.0.0.1:{integration_backend_port}",
-                                    port=port, boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir)
+                                    port=port, backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir)
     try:
         url = f"http://127.0.0.1:{port}"
         workspace_id = workspace_backend_id_for_root(workspace)
-        with httpx.Client(base_url=url, headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": workspace_id}, trust_env=False) as client:
+        with httpx.Client(base_url=url, headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": workspace_id}, trust_env=False) as client:
             response = client.post("/api/v1/sessions", json={"title": "维护延迟有效会话"})
             response.raise_for_status()
             session_id = response.json()["data"]["session_id"]

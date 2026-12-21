@@ -62,7 +62,7 @@ async def tool_history(runtime_case: RuntimeCase, history_client: httpx.AsyncCli
         job = container.job_service._jobs[accepted["job_id"]]
         await asyncio.wait_for(asyncio.shield(job.task), 25)
         assert job.status.value == "completed", job.error_message
-        node = get_session_path_resolver(case.runner.workspace / ".boxteam" / "sessions").resolve_session_node(session)
+        node = get_session_path_resolver(case.runner.workspace / ".bkyd" / "sessions").resolve_session_node(session)
         output_path, = (node / "tool-results").iterdir()
         assert output_path.read_text(encoding="utf-8") == LARGE_TEST_OUTPUT
         yield base, main, child, accepted, output_path

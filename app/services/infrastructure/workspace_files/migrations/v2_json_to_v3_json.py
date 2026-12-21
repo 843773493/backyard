@@ -3,7 +3,7 @@
 from app.schemas.internal_v2.workspace import FileTreeShortcutDTO
 
 
-# boxteam.migrations:workspace.session-file-favorites.json:2:3
+# backyard.migrations:workspace.session-file-favorites.json:2:3
 def merge_session_favorites(
     inherited: list[FileTreeShortcutDTO],
     session: list[FileTreeShortcutDTO],

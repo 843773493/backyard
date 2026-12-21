@@ -48,10 +48,10 @@ import { syncBuiltinESMExports } from "node:module";
 
 const pathExists = fs.existsSync;
 const readFile = promises.readFile;
-const directory = "/sys/fs/cgroup/boxteam-governor-proof";
+const directory = "/sys/fs/cgroup/backyard-governor-proof";
 const files = new Map([
   ["/proc/meminfo", "MemTotal: 1000000 kB\\nMemAvailable: 600000 kB\\n"],
-  ["/proc/self/cgroup", "0::/boxteam-governor-proof\\n"],
+  ["/proc/self/cgroup", "0::/backyard-governor-proof\\n"],
   [`${directory}/memory.max`, "1000"],
   [`${directory}/memory.current`, "400"],
   [`${directory}/memory.events`, "high 0\\noom 0\\noom_kill 0\\n"],
@@ -74,8 +74,8 @@ syncBuiltinESMExports();
         )
         node_options = os.environ.get("NODE_OPTIONS", "")
         monkeypatch.setenv("NODE_OPTIONS", f"{node_options} --import={preload.as_uri()}".strip())
-        home = run.boxteam_home_for_node(request.node.nodeid)
-        monkeypatch.setenv("BOXTEAM_HOME", str(home))
+        home = run.backyard_home_for_node(request.node.nodeid)
+        monkeypatch.setenv("BACKYARD_HOME", str(home))
         async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir / "original", unused_tcp_port, home,
             plugin_id="browser", prepared_package_root=prepared_developer_tools_package,

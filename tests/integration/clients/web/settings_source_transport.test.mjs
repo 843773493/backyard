@@ -145,13 +145,13 @@ test('备份恢复先取得来源和相对 schema，保留草稿的旧 CAS 而�
   expect(restored.currentDocument(f.resource)).toBe(f.document);
   expect(restored.backup(f.resource)).toEqual(backup);
   expect(f.calls.map(call => call.path)).toEqual(['/api/gateway/config/sources/' + f.sourceKey]);
-  expect(f.calls[0].headers['X-BoxTeam-Target-Gateway-Id']).toBe(f.target.gateway_id);
+  expect(f.calls[0].headers['X-Backyard-Target-Gateway-Id']).toBe(f.target.gateway_id);
   restored.dispose(); f.files.dispose();
 });
 
 test('先登记的来源在打开表单时补齐文档，保留待查询提交身份', () => {
   const f = fixture(), restored = f.createFiles();
-  f.stored.set('boxteam.configurationSource.submission:' + f.resource.toString(), { key: 'pending-save', gatewayConnectionId: 'saved-route' });
+  f.stored.set('backyard.configurationSource.submission:' + f.resource.toString(), { key: 'pending-save', gatewayConnectionId: 'saved-route' });
   expect(restored.pendingSubmission(f.resource)).toBe('pending-save');
   restored.prepareEditor(f.target, f.sourceKey, f.document);
   expect(restored.currentDocument(f.resource)).toBe(f.document);
@@ -181,9 +181,9 @@ test('工作区配置列表、读取、预检和保存向 HTTP 层传递选定�
     await owner.save(intent);
     expect(requests.map(request => request.method)).toEqual(['GET', 'GET', 'POST', 'PUT']);
     for (const request of requests) {
-      expect(request.headers.get('X-BoxTeam-Target-Gateway-Id')).toBe(target.gateway_id);
-      expect(request.headers.get('X-BoxTeam-Workspace-Id')).toBe(target.workspace_id);
-      expect(request.headers.get('X-BoxTeam-Gateway-Connection-Id')).toBe(target.gateway_connection_id);
+      expect(request.headers.get('X-Backyard-Target-Gateway-Id')).toBe(target.gateway_id);
+      expect(request.headers.get('X-Backyard-Workspace-Id')).toBe(target.workspace_id);
+      expect(request.headers.get('X-Backyard-Gateway-Connection-Id')).toBe(target.gateway_connection_id);
     }
   } finally { globalThis.fetch = originalFetch; invalidateGatewayToken(0); }
 });

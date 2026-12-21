@@ -12,7 +12,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.core.resource_uri import parse_resource_uri
 from app.gateway.federation.ports import principal_ref_for_gateway
@@ -33,15 +33,15 @@ from tests.support.target_gateway_network import (
 
 @pytest.fixture(autouse=True)
 def skill_management_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SKILL_MANAGEMENT_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SKILL_MANAGEMENT_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.fixture
 def skill_management_network(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> TargetGatewayNetwork:
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
     return request.getfixturevalue("target_gateway_network")
 
 
@@ -117,7 +117,7 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
     remote_sources = remote_sources_response.json()["data"]
     remote_skill, = [item for item in remote_sources["entries"] if item["name"] == remote_skill_name]
     assert remote_skill["display_uri"] == (
-        f"boxteam://gateway/{remote_gateway_id}/resources/skills/{remote_skill_name}/SKILL.md"
+        f"backyard://gateway/{remote_gateway_id}/resources/skills/{remote_skill_name}/SKILL.md"
     )
 
     workspaces = client.get("/api/gateway/workspaces?check_health=false").raise_for_status().json()["data"]["items"]
@@ -134,13 +134,13 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
     gateway_sources = response.json()["data"]["sources"]
     response = client.get("/api/v1/config/sources", headers={
         TARGET_GATEWAY_ID_HEADER: gateway_id,
-        "X-BoxTeam-Workspace-Id": workspace_id,
+        "X-Backyard-Workspace-Id": workspace_id,
     })
     response.raise_for_status()
     workspace_sources = response.json()["data"]["sources"]
     assert gateway_sources and workspace_sources
 
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"]).resolve(strict=True)
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"]).resolve(strict=True)
     main_asset = assets / "out/main.js"
     (context.artifacts_dir / "skill-management-assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256(main_asset.read_bytes()).hexdigest(),
@@ -150,14 +150,14 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
         "--timeout-seconds", "180", "--", "node", "tests/integration/clients/web/skill_management.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_SKILL_MANAGEMENT_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_SKILL_MANAGEMENT_RESULT": str(result_path), "BOXTEAM_SKILL_MANAGEMENT_GATEWAY_ID": gateway_id,
-                 "BOXTEAM_SKILL_MANAGEMENT_REMOTE_GATEWAY_ID": remote_gateway_id,
-                 "BOXTEAM_SKILL_MANAGEMENT_WORKSPACE_ID": workspace_id,
-                 "BOXTEAM_SKILL_MANAGEMENT_WORKSPACE_NAME": workspace["name"],
-                 "BOXTEAM_SKILL_MANAGEMENT_REMOTE_SKILL_NAME": remote_skill_name,
-                 "BOXTEAM_SKILL_MANAGEMENT_REMOTE_SKILL_MARKER": remote_skill_marker,
-                 "BOXTEAM_SKILL_MANAGEMENT_LOCAL_WORKSPACE_COUNT": str(len(local_workspaces)),
+            env={**os.environ, **temporary, "BACKYARD_SKILL_MANAGEMENT_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_SKILL_MANAGEMENT_RESULT": str(result_path), "BACKYARD_SKILL_MANAGEMENT_GATEWAY_ID": gateway_id,
+                 "BACKYARD_SKILL_MANAGEMENT_REMOTE_GATEWAY_ID": remote_gateway_id,
+                 "BACKYARD_SKILL_MANAGEMENT_WORKSPACE_ID": workspace_id,
+                 "BACKYARD_SKILL_MANAGEMENT_WORKSPACE_NAME": workspace["name"],
+                 "BACKYARD_SKILL_MANAGEMENT_REMOTE_SKILL_NAME": remote_skill_name,
+                 "BACKYARD_SKILL_MANAGEMENT_REMOTE_SKILL_MARKER": remote_skill_marker,
+                 "BACKYARD_SKILL_MANAGEMENT_LOCAL_WORKSPACE_COUNT": str(len(local_workspaces)),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=195, check=False)
     (context.artifacts_dir / "skill-management-process.json").write_text(json.dumps({
@@ -181,10 +181,10 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
     assert remote_gateway_id in observed["remoteBrowse"]["pickerRow"]
 
     remote_metadata_responses = [item for item in observed["requests"] if item["path"] == "/api/v1/resources/gateway-skills"
-                                 and item["headers"].get("x-boxteam-target-gateway-id") == remote_gateway_id]
+                                 and item["headers"].get("x-backyard-target-gateway-id") == remote_gateway_id]
     assert remote_metadata_responses
     assert all(item["method"] == "GET" for item in remote_metadata_responses)
-    assert all(item["headers"]["x-boxteam-workspace-id"] == workspace_id for item in remote_metadata_responses)
+    assert all(item["headers"]["x-backyard-workspace-id"] == workspace_id for item in remote_metadata_responses)
     assert all(item["status"] == 200 for item in remote_metadata_responses)
     assert all(item["requestId"] and item["requestId"] == item["envelopeRequestId"]
                for item in remote_metadata_responses)
@@ -192,16 +192,16 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
     remote_skill, = [item for item in remote_metadata["data"]["entries"] if item["name"] == remote_skill_name]
     assert remote_metadata["data"]["gateway_id"] == remote_gateway_id
     assert remote_metadata["data"]["workspace_id"] == workspace_id
-    assert remote_skill["display_uri"] == f"boxteam://gateway/{remote_gateway_id}/resources/skills/{remote_skill_name}/SKILL.md"
+    assert remote_skill["display_uri"] == f"backyard://gateway/{remote_gateway_id}/resources/skills/{remote_skill_name}/SKILL.md"
     remote_navigation_responses = [item for item in observed["requests"]
                                    if item["path"] == "/api/v1/resources/navigation"
-                                   and item["headers"].get("x-boxteam-target-gateway-id") == remote_gateway_id]
+                                   and item["headers"].get("x-backyard-target-gateway-id") == remote_gateway_id]
     assert remote_navigation_responses
     assert all(item["method"] == "POST" for item in remote_navigation_responses)
     assert all(parse_resource_uri(item["body"]["uri"], local_gateway_id=remote_gateway_id).display_uri
                == remote_skill["display_uri"] for item in remote_navigation_responses)
     assert all(item["body"]["operation"] == "read" for item in remote_navigation_responses)
-    assert all(item["headers"]["x-boxteam-workspace-id"] == workspace_id for item in remote_navigation_responses)
+    assert all(item["headers"]["x-backyard-workspace-id"] == workspace_id for item in remote_navigation_responses)
     assert all(item["status"] == 200 for item in remote_navigation_responses)
     assert all(item["requestId"] and item["requestId"] == item["envelopeRequestId"]
                for item in remote_navigation_responses)
@@ -223,12 +223,12 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
     assert gateway_refresh["method"] == "POST"
     assert gateway_refresh["status"] == 200
     assert gateway_refresh["requestId"] and gateway_refresh["requestId"] == gateway_refresh["envelopeRequestId"]
-    assert gateway_refresh["headers"].get("x-boxteam-workspace-id") is None
+    assert gateway_refresh["headers"].get("x-backyard-workspace-id") is None
     assert workspace_refresh["method"] == "POST"
     assert workspace_refresh["status"] == 200
     assert workspace_refresh["requestId"] and workspace_refresh["requestId"] == workspace_refresh["envelopeRequestId"]
-    assert workspace_refresh["headers"]["x-boxteam-target-gateway-id"] == gateway_id
-    assert workspace_refresh["headers"]["x-boxteam-workspace-id"] == workspace_id
+    assert workspace_refresh["headers"]["x-backyard-target-gateway-id"] == gateway_id
+    assert workspace_refresh["headers"]["x-backyard-workspace-id"] == workspace_id
     assert len([item for item in observed["requests"] if item["method"] == "POST" and item["path"] == gateway_refresh["path"]]) == 1
     assert len([item for item in observed["requests"] if item["method"] == "POST" and item["path"] == workspace_refresh["path"]]) == 1
     assert any(item["path"] == "/api/gateway/config/sources" for item in observed["requests"])

@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Path
 
 from app.api.deps import get_agent_memory_service, verify_local_token

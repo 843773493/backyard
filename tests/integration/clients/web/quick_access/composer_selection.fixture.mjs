@@ -15,7 +15,7 @@ import { ATTACH_RESOURCE_URI, PASTE_SELECTED_CONTENT } from '../../../../../src/
 export async function composerResourceSelectionContract(mode) {
   const originalFetch = globalThis.fetch, before = workspaceContext.getSnapshot();
   const owner = { gatewayId: 'gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', workspaceId: '019a0000-0000-7000-8000-000000000001' };
-  const root = `boxteam://workspace/${owner.workspaceId}/resources/files/root`;
+  const root = `backyard://workspace/${owner.workspaceId}/resources/files/root`;
   const files = ['alpha.txt', 'beta.txt'].map(name => ({ label: name, resource: workspaceFileUri(owner, `${root}/${name}`, root) }));
   const requests = [], writes = [[], []], events = [], second = Promise.withResolvers(), ready = Promise.withResolvers();
   const recipient = mode.startsWith('recipient-'), paste = mode.startsWith('recipient-paste-');
@@ -59,7 +59,7 @@ export async function composerResourceSelectionContract(mode) {
     if (requests.length === 2) { ready.resolve(); await second.promise; }
     if (mode === 'failure' && requests.length === 2) return Response.json({ detail: '第二项地址解析失败' }, { status: 409 });
     return Response.json({ code: 0, message: 'ok', request_id: 'composer-selection-contract', data: { gateway_id: owner.gatewayId, scope: 'workspace', scope_id: owner.workspaceId,
-      reference_uri: `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/${requests.length === 1 ? 'alpha' : 'beta'}.txt` } });
+      reference_uri: `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/${requests.length === 1 ? 'alpha' : 'beta'}.txt` } });
   };
   try {
     const pending = CommandsRegistry.getCommand(paste ? PASTE_SELECTED_CONTENT : ATTACH_RESOURCE_URI)

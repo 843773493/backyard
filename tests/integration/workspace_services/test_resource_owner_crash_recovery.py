@@ -287,17 +287,17 @@ async def test_force_termination_unknown_stop_new_process_preserves_owner_and_do
         assert identity["pid"] == child.pid and identity["happened"] is happened
         assert identity["retention_scope"] == retention_scope
         assert child.poll() is None
-        record = next(item for item in json.loads((workspace / ".boxteam" / f"{kind}-resources.json").read_text())["records"] if item["resource_id"] == identity["rid"])
+        record = next(item for item in json.loads((workspace / ".bkyd" / f"{kind}-resources.json").read_text())["records"] if item["resource_id"] == identity["rid"])
         assert record["status"] == "stopping"
         assert record["retention_scope"] == retention_scope
-        ledger = read_lease_snapshot(workspace / ".boxteam" / "resources.sqlite")
+        ledger = read_lease_snapshot(workspace / ".bkyd" / "resources.sqlite")
         assert next(item for item in ledger["leases"] if item["lease_id"] == identity["lease_id"])["status"] == "dispatching"
         child.kill()
         await asyncio.to_thread(_assert_force_terminated, child)
         # 恢复进程尚未启动：活实例已经有持久权威记录，不能靠重扫外部实例补造。
-        killed_record = next(item for item in json.loads((workspace / ".boxteam" / f"{kind}-resources.json").read_text())["records"] if item["resource_id"] == identity["rid"])
+        killed_record = next(item for item in json.loads((workspace / ".bkyd" / f"{kind}-resources.json").read_text())["records"] if item["resource_id"] == identity["rid"])
         assert killed_record == record
-        assert read_lease_snapshot(workspace / ".boxteam" / "resources.sqlite") == ledger
+        assert read_lease_snapshot(workspace / ".bkyd" / "resources.sqlite") == ledger
         if kind == "terminal":
             terminal = TerminalPluginClient(
                 workspace_id=load_or_create_workspace_id(workspace),
@@ -432,7 +432,7 @@ async def test_real_browser_target_rejection_keeps_owner_verified_and_grant_unis
         assert current["owner_revision"] == revision + (race == "revision")
         assert owner._leases.leases_for_resource(rid) == []
         persisted = next(item for item in json.loads(
-            (workspace / ".boxteam/browser-resources.json").read_text(),
+            (workspace / ".bkyd/browser-resources.json").read_text(),
         )["records"] if item["resource_id"] == rid)
         assert persisted["reconciliation_status"] == "verified"
         assert persisted["owner_revision"] == current["owner_revision"]

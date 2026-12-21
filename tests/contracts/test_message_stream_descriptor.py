@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import cast
 
 import pytest
-from boxteam.workspace.message.v1 import message_stream_pb2
+from backyard.workspace.message.v1 import message_stream_pb2
 from google.protobuf import message_factory
 from google.protobuf.descriptor import Descriptor, FileDescriptor
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorProto
@@ -232,7 +232,7 @@ def test_fresh_descriptor_adds_payload_without_another_dispatch_entry() -> None:
     envelope = next(message for message in file.message_type if message.name == "MessageStreamEvent")
     envelope.field.add(
         name="model_paused", number=max(field.number for field in envelope.field) + 1, label=FieldDescriptorProto.LABEL_OPTIONAL,
-        type=FieldDescriptorProto.TYPE_MESSAGE, type_name=".boxteam.workspace.message.v1.ModelStarted",
+        type=FieldDescriptorProto.TYPE_MESSAGE, type_name=".backyard.workspace.message.v1.ModelStarted",
         oneof_index=next(index for index, oneof in enumerate(envelope.oneof_decl) if oneof.name == "payload"),
     )
     descriptor = _event_descriptor_variant(file)
@@ -333,9 +333,9 @@ def extended_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshot.field.add(name="offsets", number=41, type=FieldDescriptorProto.TYPE_UINT64,
                        label=FieldDescriptorProto.LABEL_REPEATED)
     snapshot.field.add(name="sample", number=42, type=FieldDescriptorProto.TYPE_MESSAGE,
-                       type_name=".boxteam.workspace.message.v1.SnapshotSample")
+                       type_name=".backyard.workspace.message.v1.SnapshotSample")
     snapshot.field.add(name="samples", number=43, type=FieldDescriptorProto.TYPE_MESSAGE,
-                       type_name=".boxteam.workspace.message.v1.SnapshotSample",
+                       type_name=".backyard.workspace.message.v1.SnapshotSample",
                        label=FieldDescriptorProto.LABEL_REPEATED)
     descriptor = _event_descriptor_variant(file)
     monkeypatch.setattr(message_stream_pb2, "MessageStreamEvent", message_factory.GetMessageClass(descriptor))

@@ -12,7 +12,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
@@ -53,7 +53,7 @@ async def test_manage_runtime_resources_without_opening_details(
     )
     for root in (first, other):
         config_path = install_test_workspace_config(workspace_root=root,
-            config_path=workspace / ".boxteam/workspace.jsonc",
+            config_path=workspace / ".bkyd/workspace.jsonc",
             schema_path=context.project_root / "configs/workspace_schema.jsonc")
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
         config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
@@ -62,7 +62,7 @@ async def test_manage_runtime_resources_without_opening_details(
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     result_path = context.artifacts_dir / "runtime-actions.json"
     seed_developer_tools_package(
-        prepared_developer_tools_package, context.boxteam_home_for_node(request.node.nodeid),
+        prepared_developer_tools_package, context.backyard_home_for_node(request.node.nodeid),
     )
     gateway_id = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]["gateway_id"]
     managed_targets = []
@@ -82,10 +82,10 @@ async def test_manage_runtime_resources_without_opening_details(
                "node", "tests/integration/clients/web/quick_access/resources/runtime_actions.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                 "BOXTEAM_SOURCE_WORKSPACE_A_ID": a["workspace_id"],
-                 "BOXTEAM_SOURCE_OTHER_WORKSPACE_ID": b["workspace_id"],
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                 "BACKYARD_SOURCE_WORKSPACE_A_ID": a["workspace_id"],
+                 "BACKYARD_SOURCE_OTHER_WORKSPACE_ID": b["workspace_id"],
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=195, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

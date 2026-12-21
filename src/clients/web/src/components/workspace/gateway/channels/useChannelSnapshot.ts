@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { getChannelSnapshot, watchChannelSnapshot } from '../../../../api/gateway/channels.js';
 import { onGatewayTokenInvalidated } from '../../../../api/http.js';
-import type { ChannelGatewayTarget, ChannelSnapshotDTO } from '../../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
+import type { ChannelGatewayTarget, ChannelSnapshotDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
 import { errorMessage } from '../../../../utils/errorMessage.js';
 
 type ChannelObservation = { controller: AbortController; observe: () => void; failed: boolean; read: number };

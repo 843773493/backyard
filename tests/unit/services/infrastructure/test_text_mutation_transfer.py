@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -40,18 +40,18 @@ TARGET = "gateway_123456789abcdef0123456789abcdef0"
 
 def test_create_edit_and_patch_use_ordinary_dot_directory(transfer_case):
     case = transfer_case
-    private = case.source / ".boxteam/private-original.txt"
+    private = case.source / ".bkyd/private-original.txt"
     private.write_text("before\n", encoding="utf-8")
     requests = [
-        CreateText(target=".boxteam/created.txt", content="created"),
-        EditText(target=".boxteam/private-original.txt", old_string="before", new_string="edited"),
-        PatchText(target=".", input="*** Begin Patch\n*** Update File: .boxteam/private-original.txt\n@@\n-edited\n+patched\n*** End Patch",
+        CreateText(target=".bkyd/created.txt", content="created"),
+        EditText(target=".bkyd/private-original.txt", old_string="before", new_string="edited"),
+        PatchText(target=".", input="*** Begin Patch\n*** Update File: .bkyd/private-original.txt\n@@\n-edited\n+patched\n*** End Patch",
                   explanation=""),
     ]
     for request in requests:
         assert case.owner.execute(request)["status"] == "success"
     assert private.read_text(encoding="utf-8") == "patched\n"
-    assert (case.source / ".boxteam/created.txt").read_text(encoding="utf-8") == "created"
+    assert (case.source / ".bkyd/created.txt").read_text(encoding="utf-8") == "created"
 
 
 @dataclass
@@ -147,8 +147,8 @@ def test_remote_commands_publish_at_target_and_return_target_receipt(transfer_ca
     assert authorized == [case.target_uri + "/file.txt"]
     assert receipt["files"][0]["content_hash"] == "sha256:" + sha256_hex(expected)
     assert receipt["files"][0]["path"] == case.target_uri + "/file.txt"
-    assert not (case.source / ".boxteam/cache/text_mutations").exists()
-    assert not (case.target / ".boxteam/cache/text_mutations").exists()
+    assert not (case.source / ".bkyd/cache/text_mutations").exists()
+    assert not (case.target / ".bkyd/cache/text_mutations").exists()
     assert str(case.source) not in json.dumps(receipt) and str(case.target) not in json.dumps(receipt)
 
 

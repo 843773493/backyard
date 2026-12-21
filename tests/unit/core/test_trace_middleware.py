@@ -8,11 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 
 import pytest
-from boxteam_plugin_sdk.commands import PluginCommandEventDTO
-from boxteam_plugin_sdk.http import get_request_id
-from boxteam_plugin_sdk.logging import RuntimeLogRecord, format_runtime_log_record
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.commands import PluginCommandEventDTO
+from backyard_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.logging import RuntimeLogRecord, format_runtime_log_record
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     require_current_request_id,
 )
@@ -317,7 +317,7 @@ async def test_cancelled_request_resets_trace_contextvars() -> None:
         "headers": [
             (b"x-request-id", b"req_cancel"),
             (GATEWAY_ID_HEADER.lower().encode(), b"gateway_cccccccccccccccccccccccccccccccc"),
-            (b"x-boxteam-navigation-actor", b"actor_cancel"),
+            (b"x-backyard-navigation-actor", b"actor_cancel"),
         ],
         "client": ("127.0.0.1", 1234),
         "server": ("127.0.0.1", 80),
@@ -456,7 +456,7 @@ async def test_http_failure_keeps_native_diagnostics_and_original_stream_identit
     scope: Scope = {
         "type": "http", "method": "GET", "path": "/http-failure", "raw_path": b"/http-failure",
         "scheme": "http", "query_string": b"", "server": ("127.0.0.1", 80),
-        "headers": [(b"x-request-id", b"req_failure"), (b"x-boxteam-navigation-actor", b"actor_failure"),
+        "headers": [(b"x-request-id", b"req_failure"), (b"x-backyard-navigation-actor", b"actor_failure"),
                     (GATEWAY_ID_HEADER.lower().encode(), b"gateway_cccccccccccccccccccccccccccc")],
     }
     messages: list[Message] = []

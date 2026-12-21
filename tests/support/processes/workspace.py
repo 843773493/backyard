@@ -189,7 +189,7 @@ def wait_for_backend_ready(
     started = time.monotonic()
     deadline = started + TEST_READY_TIMEOUT_SECONDS
     url = f"http://127.0.0.1:{port}/api/v1/health"
-    request = Request(url, headers={"X-BoxTeam-Workspace-Id": workspace_id})
+    request = Request(url, headers={"X-Backyard-Workspace-Id": workspace_id})
     last_error: OSError | None = None
 
     while (remaining := deadline - time.monotonic()) > 0:
@@ -336,7 +336,7 @@ def start_backend_process(
     backend_generation: str | None = None,
     env_unset: Sequence[str] = (),
     refresh_user_configuration: bool = True,
-    boxteam_home: Path | None = None,
+    backyard_home: Path | None = None,
     artifacts_dir: Path | None = None,
 ) -> BackendProcess:
     ensure_local_port_available(port, service_name="Workspace 后端")
@@ -345,10 +345,10 @@ def start_backend_process(
 
     project_root = Path.cwd().resolve()
     python_executable = resolve_workspace_python_executable(project_root)
-    boxteam_home = (boxteam_home or Path(workspace_root).resolve().parent / "boxteam-home").resolve()
+    backyard_home = (backyard_home or Path(workspace_root).resolve().parent / "backyard-home").resolve()
     observe_test_path(Path(workspace_root), "workspace")
-    prepare_test_home(boxteam_home, force=refresh_user_configuration)
-    workspace_config_path = Path(workspace_root) / ".boxteam" / "workspace.jsonc"
+    prepare_test_home(backyard_home, force=refresh_user_configuration)
+    workspace_config_path = Path(workspace_root) / ".bkyd" / "workspace.jsonc"
     if not workspace_config_path.is_file():
         raise FileNotFoundError(
             f"启动测试后端前必须先复制工作区配置: {workspace_config_path}"
@@ -356,12 +356,12 @@ def start_backend_process(
     env = os.environ.copy()
     env.pop("WORKSPACE_ROOT", None)
     env["PYTHONUNBUFFERED"] = "1"
-    env["BOXTEAM_RUNTIME_CONTROL_TOKEN"] = TEST_LOCAL_CONTROL_TOKEN
+    env["BACKYARD_RUNTIME_CONTROL_TOKEN"] = TEST_LOCAL_CONTROL_TOKEN
     for name in env_unset:
         env.pop(name, None)
     if env_overrides:
         env.update(env_overrides)
-    env["BOXTEAM_HOME"] = str(boxteam_home)
+    env["BACKYARD_HOME"] = str(backyard_home)
     backend_workspace_id = resolve_backend_workspace_id(
         project_root,
         Path(workspace_root),
@@ -371,10 +371,10 @@ def start_backend_process(
     )
     if mount.workspace_id != backend_workspace_id or mount.workspace_root != Path(workspace_root).resolve():
         raise ValueError("测试 Backend 的 startup mount 与指定工作区身份不一致")
-    env["BOXTEAM_MOUNTED_WORKSPACES"] = json.dumps(
+    env["BACKYARD_MOUNTED_WORKSPACES"] = json.dumps(
         [mount.to_payload()], separators=(",", ":"),
     )
-    env["BOXTEAM_BACKEND_GENERATION"] = backend_generation or f"test_backend_{uuid4().hex}"
+    env["BACKYARD_BACKEND_GENERATION"] = backend_generation or f"test_backend_{uuid4().hex}"
 
     cmd = [str(python_executable)]
     if debugpy_port is not None:
@@ -401,7 +401,7 @@ def start_backend_process(
         ]
     )
 
-    log_dir = artifacts_dir or Path(workspace_root) / ".boxteam" / "logs"
+    log_dir = artifacts_dir or Path(workspace_root) / ".bkyd" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     # 创建失败时回收已打开的日志；成功后交给 BackendProcess 持有。
     with ExitStack() as log_files:

@@ -69,7 +69,7 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
         credential, = [item for item in FederationCredentialStore(storage_path=credential_path).list_valid()
                         if item.peer_gateway_id == gateway_a]
         with httpx.Client(base_url=str(native.base_url), headers={
-            "X-BoxTeam-Federation-Token": credential.token, "X-BoxTeam-Gateway-Id": gateway_a,
+            "X-Backyard-Federation-Token": credential.token, "X-Backyard-Gateway-Id": gateway_a,
         }, timeout=25, trust_env=False) as peer:
             denied = exchange(peer, "GET", source_path, "gateway-source-default-denied")
             assert denied.status_code == 403, denied.text

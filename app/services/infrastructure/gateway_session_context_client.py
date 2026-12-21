@@ -6,7 +6,7 @@ from functools import partial
 from typing import TypeVar
 
 import httpx
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.request_context import require_current_request_id
 from pydantic import BaseModel, ValidationError
 
 from app.abstractions.session_context import (
@@ -233,9 +233,9 @@ class GatewaySessionContextClient:
 
     @staticmethod
     def _history_target_headers(gateway_id: str, workspace_id: str, connection_id: str | None) -> dict[str, str]:
-        headers = {TARGET_GATEWAY_ID_HEADER: gateway_id, "X-BoxTeam-Workspace-Id": workspace_id}
+        headers = {TARGET_GATEWAY_ID_HEADER: gateway_id, "X-Backyard-Workspace-Id": workspace_id}
         if connection_id is not None:
-            headers["X-BoxTeam-Gateway-Connection-Id"] = connection_id
+            headers["X-Backyard-Gateway-Connection-Id"] = connection_id
         return headers
 
     async def search_resource_context(

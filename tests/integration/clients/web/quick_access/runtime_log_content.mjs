@@ -5,9 +5,9 @@ import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { searchReceipt } from '../../../../support/workbench/search-observation.mjs';
 import { confirmContentCategories } from './default_interactions.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
-if (!base || !output || !screenshot || !process.env.BOXTEAM_LOG_WORKSPACE_B) throw new Error('运行日志验收缺少隔离目标或产物目录');
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshot = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
+if (!base || !output || !screenshot || !process.env.BACKYARD_LOG_WORKSPACE_B) throw new Error('运行日志验收缺少隔离目标或产物目录');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_runtime_log_content.py');
 const QUERY = '运行日志验收😀词', GATEWAY_QUERY = 'Gateway日志验收😀词';
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], console: [], failedRequests: [], searchResponses: [], searches: [], receipts: [], locations: [], fullDiagnostics: [],
@@ -50,7 +50,7 @@ try {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: {
       'X-Local-Token': token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id,
+        'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id,
       } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const payload = await response.json();
     if (response.status !== expected || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, status: response.status, payload }));
@@ -61,7 +61,7 @@ try {
   await expect(navigation).toBeVisible({ timeout: 30_000 });
   const health = await api('/api/gateway/health'), active = await api('/api/v1/workspace');
   const a = { gateway_id: health.gateway_id, workspace_id: active.workspace_id };
-  await api('/api/gateway/managed-workspaces', { root_path: process.env.BOXTEAM_LOG_WORKSPACE_B, name: '日志隔离 B' });
+  await api('/api/gateway/managed-workspaces', { root_path: process.env.BACKYARD_LOG_WORKSPACE_B, name: '日志隔离 B' });
   const workspaces = await api('/api/gateway/workspaces?check_health=false');
   const b = workspaces.items.find(item => item.name === '日志隔离 B');
   expect(b.backend_url).not.toBe(workspaces.items.find(item => item.workspace_id === a.workspace_id).backend_url);

@@ -21,7 +21,7 @@ const { FileEditorInput, URI, Event } = await import(pathToFileURL(bundle).href)
 function fixture() {
   const release = Promise.withResolvers(), entered = Promise.withResolvers();
   const references = [], body = {}, state = { fail: false };
-  const input = new FileEditorInput(URI.parse('boxteam-file://gateway/workspace/file.txt'),
+  const input = new FileEditorInput(URI.parse('backyard-file://gateway/workspace/file.txt'),
     undefined, undefined, undefined, undefined, undefined, undefined,
     {}, { files: { get: () => undefined, onDidCreate: Event.None, resolve: async () => body } },
     { async createModelReference() {

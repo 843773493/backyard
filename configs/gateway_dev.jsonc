@@ -12,9 +12,9 @@
           "name": "Gateway E2E Docker Gateway",
           "host": "127.0.0.1",
           "port": 22222,
-          "username": "boxteam",
-          "private_key_path": "~/.ssh/boxteam-container",
-          "ssh_config_host": "boxteam-container",
+          "username": "backyard",
+          "private_key_path": "~/.ssh/backyard-container",
+          "ssh_config_host": "backyard-container",
           "remote_gateway_port": 8014,
           "activate": false
         }

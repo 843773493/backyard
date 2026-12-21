@@ -56,7 +56,7 @@ def test_resource_address_http_projection_uses_descriptor_and_fresh_message_root
 
     # 模拟本轮 proto 新增、旧 Python 绑定尚不存在的消息，不能跳过结构校验。
     document = deepcopy(gateway_openapi)
-    file = next(file for file in http_descriptor_bundle.file if file.package == "boxteam.gateway.v2" and file.name.endswith("public.proto"))
+    file = next(file for file in http_descriptor_bundle.file if file.package == "backyard.gateway.v2" and file.name.endswith("public.proto"))
     name = "FutureResourceAddressDTO"
     message = file.message_type.add(name=name)
     message.field.add(name="uri", number=1, type=FieldDescriptorProto.TYPE_STRING)
@@ -90,7 +90,7 @@ def test_gateway_directory_schema_uses_actual_routes_and_keeps_business_validati
     binding = gateway_openapi["paths"]["/api/gateway/native-directories/workspaces/{workspace_id}"]["post"]
     assert binding["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/NativeDirectoryBindRequest")
 
-    uri = "boxteam://gateway/gateway_" + "a" * 32 + "/resources/files/01900000000070008000000000000001"
+    uri = "backyard://gateway/gateway_" + "a" * 32 + "/resources/files/01900000000070008000000000000001"
     value = {"name": "原生目录", "path": uri, "home_path": uri, "limit": 120, "entries": [{"name": "child", "path": uri + "/child"}]}
     listing = GatewayDirectoryListDTO.model_validate(value)
     assert listing.path == uri and listing.entries[0].path == uri + "/child"
@@ -125,7 +125,7 @@ def test_gateway_managed_workspace_schema_uses_actual_routes_and_keeps_business_
         assert creation["$ref"].endswith("/" + request_model)
     for model in (CreateGatewayManagedWorkspaceRequest, CreateFederationManagedWorkspaceRequest):
         for root in ("/private/native-workspace", r"C:\用户\原生工作区",
-                     "boxteam://gateway/gateway_" + "a" * 32 + "/resources/files/01900000000070008000000000000001"):
+                     "backyard://gateway/gateway_" + "a" * 32 + "/resources/files/01900000000070008000000000000001"):
             request = model(root_path=root)
             assert request.root_path == root and request.create_directory is True
         for invalid in ({"root_path": ""}, {"root_path": "/native", "name": ""},
@@ -328,7 +328,7 @@ def test_export_rejects_gateway_proto_drift_before_publishing(
     tmp_path: Path, http_descriptor_bundle: FileDescriptorSet, message_name: str,
     openapi_output: Path, openapi_export: Callable[[Path, Path], None],
 ) -> None:
-    file = next(file for file in http_descriptor_bundle.file if file.package == "boxteam.gateway.v2" and file.name.endswith("/public.proto"))
+    file = next(file for file in http_descriptor_bundle.file if file.package == "backyard.gateway.v2" and file.name.endswith("/public.proto"))
     message = next(message for message in file.message_type if message.name == message_name)
     message.field.add(name="new_public_field", number=100, type=FieldDescriptorProto.TYPE_STRING)
     descriptor_set = tmp_path / "fresh.binpb"

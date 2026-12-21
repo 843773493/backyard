@@ -1,6 +1,6 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../../web/src/api/http.js';
-import type { InstallPluginRequest, PluginInstallOperationDTO, PluginInventoryResultDTO, PluginSourceCatalogDTO, PluginTarget, PluginUninstallResultDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { InstallPluginRequest, PluginInstallOperationDTO, PluginInventoryResultDTO, PluginSourceCatalogDTO, PluginTarget, PluginUninstallResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import { timeout } from '../../../upstream/src/vs/base/common/async.js';
 import { generateUuid } from '../../../upstream/src/vs/base/common/uuid.js';

@@ -20,7 +20,7 @@ function createBrowserManagerWithStateWriter(writer, options = {}) {
     workspaceRoot,
     { recursive: true },
   );
-  writeFileSync(path.join(workspaceRoot, ".boxteam", "workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
+  writeFileSync(path.join(workspaceRoot, ".bkyd", "workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
   const manager = new BrowserManager({ workspaceRoot, ...options, workspaceId });
   if (writer !== null) manager.stateStore.write = writer;
   return manager;

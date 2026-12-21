@@ -5,10 +5,10 @@ import { getWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhas
 import { IOutputService } from '../../upstream/src/vs/workbench/services/output/common/output.js';
 import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 
-const channel = 'boxteam.git';
+const channel = 'backyard.git';
 
 class GitOutput extends Disposable {
-  static readonly ID = 'boxteam.gitOutput';
+  static readonly ID = 'backyard.gitOutput';
   readonly logger;
 
   constructor(@ILoggerService logs: ILoggerService) {

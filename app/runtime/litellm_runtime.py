@@ -58,7 +58,7 @@ def _import_litellm() -> ModuleType:
                 else:
                     os.environ[_LOCAL_ONLY] = previous
                 _import_local_only = None
-        # BoxTeam 使用上游返回的用量，关闭 LiteLLM 的本地估算以免在请求中加载分词器。
+        # Backyard 使用上游返回的用量，关闭 LiteLLM 的本地估算以免在请求中加载分词器。
         sdk.disable_token_counter = True
         return sdk
 
@@ -370,7 +370,7 @@ def refresh_model_metadata(*, owner_key: str, routes: ProxyRoutes) -> None:
     if _local_only_mode():
         return
     replay = is_model_stream_replay()
-    from app.core.path_utils import get_boxteam_home
+    from app.core.path_utils import get_backyard_home
 
     revision = routes.revision
     retired = None
@@ -384,7 +384,7 @@ def refresh_model_metadata(*, owner_key: str, routes: ProxyRoutes) -> None:
                 _retired_runtimes[owner_key].append(retired)
             identity = sha256((owner_key + "\0" + revision).encode()).hexdigest()
             runtime = ModelMetadataRuntime(
-                cache_root=get_boxteam_home() / "cache" / "model-metadata" / identity, routes=routes,
+                cache_root=get_backyard_home() / "cache" / "model-metadata" / identity, routes=routes,
             )
             _owner_runtimes[owner_key] = (revision, runtime)
         else:

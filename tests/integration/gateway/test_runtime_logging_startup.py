@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging import runtime_log_path_identity
+from backyard_plugin_sdk.logging import runtime_log_path_identity
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.ports import integration_ports_for_file
@@ -29,7 +29,7 @@ def gateway_v5_configuration(
     request: pytest.FixtureRequest,
 ) -> tuple[TestRunContext, Path, bytes]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     config = home / "config"
     config.mkdir(parents=True, exist_ok=True)
     original = (
@@ -42,12 +42,12 @@ def gateway_v5_configuration(
 
 def _initialize_configuration(context: TestRunContext, home: Path, workspace: Path, label: str) -> dict:
     environment = {
-        **os.environ, "BOXTEAM_HOME": str(home),
-        "BOXTEAM_GATEWAY_ROOT": str(home / "state/gateway"),
-        "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT": str(workspace),
+        **os.environ, "BACKYARD_HOME": str(home),
+        "BACKYARD_GATEWAY_ROOT": str(home / "state/gateway"),
+        "BACKYARD_DEFAULT_USER_WORKSPACE_ROOT": str(workspace),
         "PYTHONIOENCODING": "utf-8",
     }
-    command = [str(resolve_workspace_python_executable(context.project_root)), "-m", "configs.boxteam",
+    command = [str(resolve_workspace_python_executable(context.project_root)), "-m", "configs.backyard",
                "initialize", "--project-root", str(context.project_root), "--workspace", str(workspace)]
     with (context.artifacts_dir / f"{label}.stdout.log").open("w", encoding="utf-8") as stdout, (
         context.artifacts_dir / f"{label}.stderr.log"
@@ -88,7 +88,7 @@ def test_gateway_v5_configuration_upgrade_starts_and_restarts_original_workspace
     for generation in range(2):
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=port,
-            boxteam_home=home, artifacts_dir=context.artifacts_dir / f"start-{generation}",
+            backyard_home=home, artifacts_dir=context.artifacts_dir / f"start-{generation}",
         )
         try:
             with httpx.Client(
@@ -126,7 +126,7 @@ def test_incompatible_default_workspace_storage_does_not_block_gateway_or_other_
     request: pytest.FixtureRequest, integration_workspace_root_path: str,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     workspace = Path(integration_workspace_root_path)
     other = workspace / "independent-backend"
     other.mkdir(exist_ok=True)
@@ -136,7 +136,7 @@ def test_incompatible_default_workspace_storage_does_not_block_gateway_or_other_
     def run_gateway(label: str) -> Iterator[httpx.Client]:
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=port,
-            boxteam_home=home, artifacts_dir=context.artifacts_dir / label,
+            backyard_home=home, artifacts_dir=context.artifacts_dir / label,
         )
         try:
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS,
@@ -153,7 +153,7 @@ def test_incompatible_default_workspace_storage_does_not_block_gateway_or_other_
         registered.raise_for_status()
         other_id, = (item["workspace_id"] for item in registered.json()["data"]["items"] if item["name"] == "independent-backend")
 
-    database = workspace / ".boxteam/state/workspace.sqlite"
+    database = workspace / ".bkyd/state/workspace.sqlite"
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("INSERT INTO schema_migrations VALUES (999, 'future')")
     original = database.read_bytes()
@@ -187,7 +187,7 @@ def logging_gateway(
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None,
         port=integration_ports_for_file(Path(request.node.path)).port(0),
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir,
     )
     try:

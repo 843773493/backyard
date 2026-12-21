@@ -18,7 +18,7 @@ from tests.support.resource_owners.sessions import WORKSPACE_ID
 async def browser_plugin_client(monkeypatch: pytest.MonkeyPatch) -> BrowserPluginClient:
     monkeypatch.setattr("app.services.infrastructure.gateway_plugin_transport.get_gateway_local_token", lambda: "gateway-token")
     client = BrowserPluginClient(workspace_id=WORKSPACE_ID, gateway_url="http://gateway.test",
-        config_service=Mock(), binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
+        config_service=Mock(), binding=PluginBinding(package_id="backyard.developer-tools", package_version="0.1.0",
             plugin_id="browser", enabled=True, workspace_id=WORKSPACE_ID))
     yield client
     await client.aclose()
@@ -39,9 +39,9 @@ async def test_owner_client_sends_workspace_owner_and_per_call_actor_headers(
         "data": {"summary": "ok"},
     }
     request, = requests
-    assert request.headers["X-BoxTeam-Actor"] == "agent"
-    assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
-    assert request.headers["X-BoxTeam-Resource-Owner"] == "workspace-browser"
+    assert request.headers["X-Backyard-Actor"] == "agent"
+    assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
+    assert request.headers["X-Backyard-Resource-Owner"] == "workspace-browser"
 
 
 @pytest.mark.asyncio
@@ -101,7 +101,7 @@ async def test_browser_client_routes_through_the_exact_workspace_plugin(resource
     resource_http(respond)
     await browser_plugin_client._json_request("GET", "/api/browsers")
     request, = requests
-    assert request.url == "http://gateway.test/api/gateway/service-plugins/boxteam.developer-tools/browser/services/http/api/browsers?package_version=0.1.0&workspace_id=" + WORKSPACE_ID
+    assert request.url == "http://gateway.test/api/gateway/service-plugins/backyard.developer-tools/browser/services/http/api/browsers?package_version=0.1.0&workspace_id=" + WORKSPACE_ID
     assert request.headers["X-Local-Token"] == "gateway-token"
 
 

@@ -8,7 +8,7 @@ import type { INotificationService } from '../../../upstream/src/vs/platform/not
 import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../../web/src/api/http.js';
 import { watchPluginRuntimeStatus } from '../../../../web/src/api/pluginRuntimeStatus.js';
 import { watchConfigChanges } from '../../../../web/src/api/configSources.js';
-import type { PluginBinding, PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginBinding, PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { createManagementTargetLifecycle, managementGateway } from '../../workspace/managementTarget.js';
 import type { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
@@ -275,7 +275,7 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   if (themes.length && !plugin.runtime && !configuration) return actions;
   if (canEditParameters) {
     if (configuration) {
-      action('plugin.settings', t('plugins.openSettings'), () => commands.executeCommand('boxteam.settings.openTarget',
+      action('plugin.settings', t('plugins.openSettings'), () => commands.executeCommand('backyard.settings.openTarget',
         { ...managementGateway('extensions', target.gateway_id), ...target },
         { source_scope: scope, workspace_id: workspace?.workspace_id },
         { settingsCategory: 'plugins', query: `@ext:${manifest.package_id}/${plugin.id}` }), false);

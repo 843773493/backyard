@@ -5,7 +5,7 @@ import path from "node:path";
 import Ajv from "ajv";
 import { parse, printParseErrorCode } from "jsonc-parser";
 
-const CONFIG_ENV = "BOXTEAM_CROSS_PLATFORM_TARGET_CONFIG";
+const CONFIG_ENV = "BACKYARD_CROSS_PLATFORM_TARGET_CONFIG";
 
 function replaceTokens(value, { projectRoot, homeDirectory }) {
   return value.replace(/\$\{(PROJECT_ROOT|HOME)\}/g, (_, token) =>
@@ -59,11 +59,11 @@ function validateResolvedTarget(target) {
 
 export function defaultTargetConfigPath({ environment = process.env } = {}) {
   const homeDirectory = os.homedir();
-  const configuredHome = environment.BOXTEAM_HOME?.trim();
-  const boxteamHome = configuredHome
+  const configuredHome = environment.BACKYARD_HOME?.trim();
+  const backyardHome = configuredHome
     ? path.resolve(configuredHome.replace(/^~(?=$|[\\/])/, () => homeDirectory))
-    : path.join(homeDirectory, ".boxteams-dev");
-  return path.join(boxteamHome, "config", "cross-platform-development-targets.jsonc");
+    : path.join(homeDirectory, ".backyard-dev");
+  return path.join(backyardHome, "config", "cross-platform-development-targets.jsonc");
 }
 
 export function loadTargetConfiguration({

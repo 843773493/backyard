@@ -11,8 +11,8 @@ from typing import Annotated
 from urllib.parse import unquote
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from cachetools import TTLCache
 from fastapi import (
     APIRouter,
@@ -119,9 +119,9 @@ logger = logging.getLogger(__name__)
 # 工作区 API 代理在逐跳头部之外还要剥离浏览器 Cookie；Gateway 凭据
 # 与目标选择头部共用代理的同一份集合。
 PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
-    "x-boxteam-service-plugin-runtime-manage",
-    "x-boxteam-backend-workspace-id",
-    "x-boxteam-communication-origin",
+    "x-backyard-service-plugin-runtime-manage",
+    "x-backyard-backend-workspace-id",
+    "x-backyard-communication-origin",
     MEMORY_ACTOR_HEADER.lower(),
     "cookie",
     *RECEIVER_HEADERS,
@@ -196,11 +196,11 @@ def _proxy_headers(
     headers["X-Request-ID"] = get_request_id(request)
     # 按请求注入 Gateway 自身稳定身份；客户端同名头部已在上面的剥离集合里剔除，
     # 故这里写入的永远是本机 Gateway 的权威 gateway_id。
-    headers["X-BoxTeam-Gateway-Id"] = gateway_id
+    headers["X-Backyard-Gateway-Id"] = gateway_id
     if navigation_actor is not None:
         headers[NAVIGATION_ACTOR_HEADER] = navigation_actor
     if target is not None:
-        headers["X-BoxTeam-Workspace-Id"] = target.workspace_id
+        headers["X-Backyard-Workspace-Id"] = target.workspace_id
         if target.connection_kind == "remote_gateway":
             headers[TARGET_GATEWAY_ID_HEADER] = target.gateway_id
         if include_credentials:
@@ -222,7 +222,7 @@ def _set_authoritative_header(
     """按大小写不敏感地写入 Gateway 自己的权威头部值。
 
     httpx 把上游响应头名统一小写，而这里写入的是规范拼写。若上游带了同名头部
-    （嵌套 Gateway 也会带自己的 X-BoxTeam-Route-Revision），直接赋值会在同一个
+    （嵌套 Gateway 也会带自己的 X-Backyard-Route-Revision），直接赋值会在同一个
     dict 里留下两个仅大小写不同的键；Starlette 原样序列化成两条同名头部，浏览器
     的大小写不敏感 get() 只取第一条，读到的是上游值而非本机权威值。先剔除全部
     同名条目再写入。
@@ -392,12 +392,12 @@ async def _proxy_workspace_request(
     read_projection: Callable[[WorkspaceTarget], Response | None] | None = None,
     bind_navigation_actor: bool = False,
 ) -> Response:
-    if "X-BoxTeam-Backend-Workspace-Id" in request.headers:
+    if "X-Backyard-Backend-Workspace-Id" in request.headers:
         raise HTTPException(status_code=400, detail="旧 Backend 工作区身份头已失效，请使用同一工作区 UUID")
     requested_gateway_id = parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER))
     registry = get_registry(request)
     local_gateway_id = load_proxy_gateway_id()
-    header_workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
+    header_workspace_id = request.headers.get("X-Backyard-Workspace-Id")
     path_workspace_id = path.split("/", 2)[1] if path.startswith("workspaces/") else None
     if path_workspace_id is not None and header_workspace_id is not None and path_workspace_id != header_workspace_id:
         raise HTTPException(status_code=400, detail="路径与请求头的工作区 UUID 不一致")
@@ -432,7 +432,7 @@ async def _proxy_workspace_request(
             detail="bounded federation 禁止通过远程 Gateway 继续代理嵌套工作区",
         )
     connection_id = (download_binding.gateway_connection_id if download_binding is not None
-                     else request.headers.get("X-BoxTeam-Gateway-Connection-Id"))
+                     else request.headers.get("X-Backyard-Gateway-Connection-Id"))
     if connection_id is not None and (not connection_id or target.connection_kind != "remote_gateway" or auth is None or auth.kind == "federation"):
         raise HTTPException(400, "明确 Gateway 连接只允许当前页面选择已关联的远端工作区")
 
@@ -614,7 +614,7 @@ async def _proxy_workspace_request(
             headers[MEMORY_ACTOR_HEADER] = auth.peer_gateway_id or local_gateway_id
         if configuration_request and target.connection_kind == "local":
             assert auth is not None  # 配置准入已在取得路由前核验。
-            headers["X-BoxTeam-Service-Plugin-Runtime-Manage"] = (
+            headers["X-Backyard-Service-Plugin-Runtime-Manage"] = (
                 "true" if federation_capability_allowed(request, auth, "service_plugin_runtime_manage") else "false"
             )
         if transfer is not None and target.connection_kind == "local":
@@ -715,7 +715,7 @@ async def _proxy_workspace_request(
             # 路由 revision 是本机权威信息，上游的同名头部一律被这里覆盖。
             _set_authoritative_header(
                 headers,
-                "X-BoxTeam-Route-Revision",
+                "X-Backyard-Route-Revision",
                 route_lease.token,
             )
             registry.promote_route_reference(route_lease)
@@ -797,7 +797,7 @@ async def _proxy_context_request(
             gateway_id=resource.gateway_authority or service.gateway_id,
             resource_identity=str(resource.resource_identity), uri=resource.uri, scope=resource.scope,
         )
-        connection_id = request.headers.get("X-BoxTeam-Gateway-Connection-Id")
+        connection_id = request.headers.get("X-Backyard-Gateway-Connection-Id")
         if connection_id is not None and resource.scope == "workspace":
             registry = get_registry(request)
             try:
@@ -869,14 +869,14 @@ async def bind_native_download(
     registry = get_registry(request)
     try:
         target = registry.resolve_request_target(
-            request.headers.get("X-BoxTeam-Workspace-Id"),
+            request.headers.get("X-Backyard-Workspace-Id"),
             parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER)),
         )
     except (ValueError, RuntimeError) as error:
         raise HTTPException(400, str(error)) from error
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
-    connection_id = request.headers.get("X-BoxTeam-Gateway-Connection-Id")
+    connection_id = request.headers.get("X-Backyard-Gateway-Connection-Id")
     if uri is not None:
         if session_id is not None or scope != "workspace":
             raise HTTPException(400, "浏览器产物只属于 URI 指定的工作区")
@@ -993,12 +993,12 @@ async def proxy_node_debug_dap(
         if websocket.query_params.get("token") is not None:
             auth = verify_gateway_access(
                 x_local_token=websocket.headers.get("x-local-token") or websocket.query_params["token"],
-                x_boxteam_federation_token=websocket.headers.get("x-boxteam-federation-token"),
+                x_backyard_federation_token=websocket.headers.get("x-backyard-federation-token"),
             )
         else:
             auth = verify_gateway_access(
                 x_local_token=websocket.headers.get("x-local-token"),
-                x_boxteam_federation_token=websocket.headers.get("x-boxteam-federation-token"),
+                x_backyard_federation_token=websocket.headers.get("x-backyard-federation-token"),
             )
         require_federation_capability(websocket, auth, "send")
         require_federation_capability(websocket, auth, "read")
@@ -1009,7 +1009,7 @@ async def proxy_node_debug_dap(
             header_gateway_id is not None and header_gateway_id != requested_gateway_id
         ):
             raise ValueError("Debug DAP 目标 Gateway 身份缺失或与请求头冲突")
-        header_workspace_id = websocket.headers.get("x-boxteam-workspace-id")
+        header_workspace_id = websocket.headers.get("x-backyard-workspace-id")
         if header_workspace_id is not None and header_workspace_id != workspace_id:
             raise ValueError("Debug DAP Workspace 身份与请求头冲突")
         target = registry.resolve_request_target(workspace_id, requested_gateway_id)
@@ -1018,7 +1018,7 @@ async def proxy_node_debug_dap(
         if auth.kind == "federation" and target.connection_kind != "local":
             raise HTTPException(400, "联邦入站请求不能继续 Relay 到远端 Gateway")
 
-        header_connection = websocket.headers.get("X-BoxTeam-Gateway-Connection-Id")
+        header_connection = websocket.headers.get("X-Backyard-Gateway-Connection-Id")
         if header_connection is not None and gateway_connection_id is not None and header_connection != gateway_connection_id:
             raise ValueError("Debug DAP 的 Gateway 连接头部与查询冲突")
         connection_id = header_connection if header_connection is not None else gateway_connection_id

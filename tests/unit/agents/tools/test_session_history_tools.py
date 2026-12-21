@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -204,12 +204,12 @@ async def test_workspace_inventory_keeps_cold_query(history_context):
     assert history_context.session_context_query_service.calls[0][0] == "read"
 
 
-async def test_read_rejects_non_boxteam_resource_as_tool_error(history_context):
+async def test_read_rejects_non_backyard_resource_as_tool_error(history_context):
     tool = create_read_context_tool(history_context)
     result = await tool.ainvoke({"type": "tool_call", "id": "call_bad_resource", "name": tool.name,
                                 "args": {**_session_input(), "uri": "file:///context.jsonl"}})
     assert isinstance(result, ToolMessage) and result.status == "error"
-    assert "boxteam://" in result.text
+    assert "backyard://" in result.text
 
 
 @pytest.mark.parametrize("identity", [

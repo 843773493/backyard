@@ -35,7 +35,7 @@ export function discoverNpmComponentRelease(version, edition) {
   const { platform, arch } = process;
   const target = PLATFORM_RUNTIME_TARGETS.get(platformKey(platform, arch));
   if (!target || (platform === "linux" && !process.report.getReport().header.glibcVersionRuntime)) {
-    throw new Error(`当前平台没有匹配的 BoxTeam 运行时: os=${platform} cpu=${arch}${platform === "linux" ? "，需要 GNU libc" : ""}`);
+    throw new Error(`当前平台没有匹配的 Backyard 运行时: os=${platform} cpu=${arch}${platform === "linux" ? "，需要 GNU libc" : ""}`);
   }
   const product = productEdition(edition);
   const packageName = npmRuntimePackage(target, edition);
@@ -55,12 +55,12 @@ export function discoverNpmComponentRelease(version, edition) {
 export function discoverRuntimeManifestPath({
   environment = process.env,
 } = {}) {
-  const explicitPath = environment.BOXTEAM_RUNTIME_MANIFEST?.trim();
+  const explicitPath = environment.BACKYARD_RUNTIME_MANIFEST?.trim();
   if (explicitPath) {
     return path.resolve(explicitPath);
   }
 
-  throw new Error("缺少 BoxTeam 运行时代清单");
+  throw new Error("缺少 Backyard 运行时代清单");
 }
 
 export function discoverRuntime(options = {}) {

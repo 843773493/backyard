@@ -14,8 +14,8 @@ from app.core.sqlite_state import SQLiteStateDatabase, load_sql
 
 _MIGRATIONS: Annotated[
     tuple[str, ...],
-    "boxteam.version:rollout-history-prune.sqlite",
-    "boxteam.contract-files:migrations/*.sql",
+    "backyard.version:rollout-history-prune.sqlite",
+    "backyard.contract-files:migrations/*.sql",
 ] = ("migrations/001.sql",)
 
 HISTORY_PRUNE_SCHEMA_VERSION = len(_MIGRATIONS)

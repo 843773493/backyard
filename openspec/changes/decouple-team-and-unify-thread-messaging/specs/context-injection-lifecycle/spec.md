@@ -34,7 +34,7 @@ Workspace 内置团队贡献 SHALL 只为已激活工作流且有权的精确 Th
 #### Scenario: 文件读取后显式激活仍以冻结来源为准
 
 - **WHEN** 模型读取 SKILL.md 后文件发生变化，再调用 skill_load
-- **THEN** skill_load 仍使用发起该调用的冻结 catalog/source binding，不把普通读取结果当作激活 snapshot，不在工具路径临时重新读盘；旧 .boxteam Skill 挂载与路径白名单不恢复
+- **THEN** skill_load 仍使用发起该调用的冻结 catalog/source binding，不把普通读取结果当作激活 snapshot，不在工具路径临时重新读盘；旧 .bkyd Skill 挂载与路径白名单不恢复
 
 #### Scenario: 团队任务状态更新
 

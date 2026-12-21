@@ -5,7 +5,7 @@ import { assertNoLinkedParents, atomicJson, commitFor, git, gitText, metadataPat
 import { assertCleanCheckout } from "./configuration.mjs";
 
 function privateIndex(checkout, action) {
-  const index = path.join(gitText(checkout, ["rev-parse", "--absolute-git-dir"]), `boxteam-index-${randomUUID()}`);
+  const index = path.join(gitText(checkout, ["rev-parse", "--absolute-git-dir"]), `backyard-index-${randomUUID()}`);
   const run = (args, options = {}) => git(checkout, args, { ...options, environment: { GIT_INDEX_FILE: index } });
   try { return action(run); }
   finally { rmSync(index, { force: true }); rmSync(`${index}.lock`, { force: true }); }

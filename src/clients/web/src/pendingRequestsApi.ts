@@ -4,7 +4,7 @@ import type {
   PendingRequestList,
   PendingRequestPolicyUpdateRequest,
 } from "./types/backend";
-import type { PendingRequestWithdrawalDTO } from "./types/protocol_generated/boxteam/workspace/v2/public";
+import type { PendingRequestWithdrawalDTO } from "./types/protocol_generated/backyard/workspace/v2/public";
 
 export type PendingWithdrawalTarget = { messageId: string; operationId?: string };
 

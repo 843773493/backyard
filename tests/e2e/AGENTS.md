@@ -33,10 +33,10 @@
 - 后端启动前先检查端口；只能通过本用例持有的进程句柄回收旧进程，未知监听者占用端口时明确失败。退出时释放所有已持有进程，不按端口杀进程。
 - 真实模型调用使用实际配置的 API key；上游重放和手工 SSE 不要求真实模型密钥。产品自身的 Gateway／Workspace 鉴权仍按实际链路验证，不得随模型模式省略。
 - 测试统一使用 pytest fixture 进行依赖注入；应用代码统一使用 FastAPI Depends 进行依赖注入
-- 每个测试必须隔离 `BOXTEAM_HOME`、Gateway 状态目录和工作区目录。
+- 每个测试必须隔离 `BACKYARD_HOME`、Gateway 状态目录和工作区目录。
 - 正式 E2E 测试的输出目录必须镜像测试文件路径：`tests/e2e/<path>/test_name.py` 写入 `out/tests/e2e/<path>/test_name/`，工作区放在其 `workspace/` 子目录，可复查证据放在 `artifacts/` 子目录。
 - `out/tests/temp/YYYY/MM/DD/<task_name>/` 只用于 Codex/Agent 在正式测试脚本之外创建的一次性诊断和临时操作，不得作为正式 E2E fixture 的输出目录。
-- 需要工作区配置时，先复制测试工作区，再创建 `.boxteam/`，最后把测试配置及 schema 复制进去；不得修改 `asset/` 模板或把项目根目录注册为工作区。
+- 需要工作区配置时，先复制测试工作区，再创建 `.bkyd/`，最后把测试配置及 schema 复制进去；不得修改 `asset/` 模板或把项目根目录注册为工作区。
 - Gateway 持久化测试必须覆盖进程重启后的恢复；验证注册表重连时，应移除仅用于首次声明目标的配置，避免测试实际上依赖启动配置重新创建目标。
-- 会话存储断言必须通过 session manifest 或正式路径解析 API 找到物理会话节点，禁止继续假设 `.boxteam/sessions/{session_id}/` 固定路径。
+- 会话存储断言必须通过 session manifest 或正式路径解析 API 找到物理会话节点，禁止继续假设 `.bkyd/sessions/{session_id}/` 固定路径。
 - 会话目录 E2E 必须覆盖稳定 ID、SQLite-only folder、嵌套导航、移动、显示名更新、删除和物理 Session 被手工挪走后的访问拒绝；导航改动不得移动 Session 目录或改写不可变 manifest。只对仍有生产 owner 的显式迁移验证对应输入，不保留已下线的物理 folder 布局迁移测试。

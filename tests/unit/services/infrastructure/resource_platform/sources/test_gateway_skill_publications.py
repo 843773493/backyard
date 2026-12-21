@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -67,7 +67,7 @@ async def _until(predicate: Callable[[], bool]) -> None:
 
 @pytest.fixture
 async def publication_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "gateway-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "gateway-home"))
     skill = tmp_path / "gateway-home/skills/demo/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("已发布的初版\n")

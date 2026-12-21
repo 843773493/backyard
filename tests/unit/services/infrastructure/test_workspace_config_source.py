@@ -10,7 +10,7 @@ from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
 # 存储层只承载 URI（real path 不持久化）；用真实形态的 inline URI 做往返断言。
-_URI = "boxteam://inline/source-development-0_0_2/resources/config/workspace_inline"
+_URI = "backyard://inline/source-development-0_0_2/resources/config/workspace_inline"
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_journal_row_projection_preserves_every_column(workspace_root: Path):
             presence="present",
             origin="api",
             fanout_id="fanout-full",
-            uri="boxteam://workspace/ws-1/resources/config/workspace_mutable_override",
+            uri="backyard://workspace/ws-1/resources/config/workspace_mutable_override",
         )
         listed = store.list_config_source_journal(source_key="user")
         assert len(listed) == 1
@@ -71,7 +71,7 @@ def test_journal_row_projection_preserves_every_column(workspace_root: Path):
         assert (projected.source_key, projected.source_generation) == ("user", 1)
         assert projected.source_event_id == "ev-full"
         assert projected.uri == (
-            "boxteam://workspace/ws-1/resources/config/workspace_mutable_override"
+            "backyard://workspace/ws-1/resources/config/workspace_mutable_override"
         )
         assert projected.layer_revision == 4
         assert projected.layer_digest == "digest-full"
@@ -152,7 +152,7 @@ def test_journal_event_id_rebind_differs_between_public_and_in_transaction_paths
                         connection,
                         source_key="other",
                         source_event_id="ev1",
-                        uri="boxteam://inline/source-development-0_0_2/resources/config/other_inline",
+                        uri="backyard://inline/source-development-0_0_2/resources/config/other_inline",
                         presence="present",
                         layer_revision=7,
                         layer_digest="z",
@@ -264,7 +264,7 @@ def test_in_transaction_journal_helper_rejects_source_key_rebind_alone(workspace
                         connection,
                         source_key="other",
                         source_event_id="ev1",
-                        uri="boxteam://inline/source-development-0_0_2/resources/config/other_inline",
+                        uri="backyard://inline/source-development-0_0_2/resources/config/other_inline",
                         presence="present",
                         layer_revision=1,
                         layer_digest="a",
@@ -603,7 +603,7 @@ def test_persisted_source_records_never_hold_real_path(workspace_root: Path):
     try:
         store.sync_config_source(
             config_key="workspace_root_mutable_override",
-            uri="boxteam://workspace/ws-1/resources/config/workspace_root_mutable_override",
+            uri="backyard://workspace/ws-1/resources/config/workspace_root_mutable_override",
             config_version=1,
             presence="present",
             payload={"ui": {"default_model": "info"}},
@@ -624,7 +624,7 @@ def test_persisted_source_records_never_hold_real_path(workspace_root: Path):
         layer = store.get_source_layer("workspace_root_mutable_override")
         assert layer is not None
         assert layer.uri == (
-            "boxteam://workspace/ws-1/resources/config/"
+            "backyard://workspace/ws-1/resources/config/"
             "workspace_root_mutable_override"
         )
         assert str(workspace_root) not in layer.uri
@@ -642,14 +642,14 @@ def test_source_layer_uri_round_trips_and_sqlite_layer_is_unaddressable(workspac
     try:
         addressable = store.sync_config_source(
             config_key="workspace_inline",
-            uri="boxteam://inline/source-development-0_0_2/resources/config/workspace_inline",
+            uri="backyard://inline/source-development-0_0_2/resources/config/workspace_inline",
             config_version=1,
             presence="present",
             payload={"ui": {"default_model": "info"}},
             layer_digest="ld1",
         )
         assert addressable.uri == (
-            "boxteam://inline/source-development-0_0_2/resources/config/workspace_inline"
+            "backyard://inline/source-development-0_0_2/resources/config/workspace_inline"
         )
         unaddressable = store.sync_config_source(
             config_key="workspace_runtime_override",

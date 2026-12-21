@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -34,10 +34,10 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def test_media_uri_reopen_keeps_owner_and_original_isolated_webview(
@@ -49,7 +49,7 @@ async def test_media_uri_reopen_keeps_owner_and_original_isolated_webview(
         workspace_root=context.workspace_root / "media-B",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True,
     )
-    install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
+    install_test_workspace_config(workspace_root=other, config_path=workspace / ".bkyd/workspace.jsonc",
                                   schema_path=context.project_root / "configs/workspace_schema.jsonc")
     for target, frames in ((workspace, 4000), (other, 8000)):
         with wave.open(str(target / "same-audio.wav"), "wb") as audio:
@@ -62,8 +62,8 @@ async def test_media_uri_reopen_keeps_owner_and_original_isolated_webview(
                "node", "tests/integration/clients/web/quick_access/media_reopen.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(output), "BOXTEAM_MEDIA_OTHER_WORKSPACE": str(other),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(output), "BACKYARD_MEDIA_OTHER_WORKSPACE": str(other),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

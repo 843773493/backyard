@@ -17,8 +17,8 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
 
-COPY_PARTY_URL_HEADER = "x-boxteam-internal-upload-url"
-COPY_PARTY_PASSWORD_HEADER = "x-boxteam-internal-upload-password"
+COPY_PARTY_URL_HEADER = "x-backyard-internal-upload-url"
+COPY_PARTY_PASSWORD_HEADER = "x-backyard-internal-upload-password"
 UPLOAD_PUBLICATION_AUTH_PATH = "/api/gateway/files/authorize-publication"
 UploadHash = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{44}$")]
 TransferClient = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{16,80}$")]

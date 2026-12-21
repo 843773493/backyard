@@ -2,7 +2,7 @@
    面板骨架（.panel-view/.panel-header/.empty-state）复用 panelShared.css。 */
 
 .child-thread-panel {
-  border-top: var(--bt-surface-border);
+  border-top: var(--bkyd-surface-border);
 }
 
 .thread-resource-threads-body .child-thread-panel { height: 100%; border: 0; }
@@ -19,9 +19,9 @@
   overflow: auto;
 }
 .child-thread-main[aria-current="page"] {
-  --bt-button-hover-background: color-mix(in srgb, var(--bt-inactive-selection-background), var(--bt-inactive-selection-foreground) 8%);
-  background: var(--bt-inactive-selection-background);
-  color: var(--bt-inactive-selection-foreground);
+  --bkyd-button-hover-background: color-mix(in srgb, var(--bkyd-inactive-selection-background), var(--bkyd-inactive-selection-foreground) 8%);
+  background: var(--bkyd-inactive-selection-background);
+  color: var(--bkyd-inactive-selection-foreground);
 }
 
 .child-thread-list {
@@ -35,9 +35,9 @@
 }
 
 .child-thread-item {
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--bt-text-primary) 3%, transparent);
+  background: color-mix(in srgb, var(--bkyd-text-primary) 3%, transparent);
 }
 
 .child-thread-row {
@@ -54,13 +54,13 @@
 }
 
 .child-thread-main {
-  --bt-button-hover-background: var(--bt-hover-background);
+  --bkyd-button-hover-background: var(--bkyd-hover-background);
   flex: 1 1 auto;
   min-width: 0;
   padding: 3px 4px 3px 8px;
   border: 0;
   background: transparent;
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
   font: inherit;
   line-height: 1.25;
   text-align: left;
@@ -68,7 +68,7 @@
 }
 
 .child-thread-icon {
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .child-thread-copy {
@@ -79,22 +79,22 @@
 .child-thread-copy strong {
   display: block;
   overflow: hidden;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .child-thread-status {
-  --child-thread-status-color: var(--bt-text-muted);
+  --child-thread-status-color: var(--bkyd-text-muted);
   flex: 0 0 auto;
   max-width: 74px;
   overflow: hidden;
   padding: 1px 5px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--child-thread-status-color) 18%, transparent);
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -105,7 +105,7 @@
     width: 6px;
     height: 6px;
     padding: 0;
-    border: 1px solid var(--bt-text-muted);
+    border: 1px solid var(--bkyd-text-muted);
     background: var(--child-thread-status-color);
   }
 
@@ -118,26 +118,26 @@
 /* 状态配色与 resource-status-* 一致：pending=警告、running=成功、failed=危险。 */
 .child-thread-status-idle,
 .child-thread-status-pending {
-  --child-thread-status-color: var(--bt-status-warning);
+  --child-thread-status-color: var(--bkyd-status-warning);
 }
 
 .child-thread-status-running,
 .child-thread-status-completed {
-  --child-thread-status-color: var(--bt-status-success);
+  --child-thread-status-color: var(--bkyd-status-success);
 }
 
 .child-thread-report-link {
   margin: 4px 8px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .child-thread-report-link,
 .child-thread-conversation button {
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 4px;
-  background: var(--bt-input-background);
-  color: var(--bt-text-primary);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-text-primary);
   cursor: pointer;
 }
 
@@ -145,9 +145,9 @@
   container-type: inline-size;
   margin: 8px;
   padding: 8px;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .child-thread-conversation-header,
@@ -177,24 +177,24 @@
 }
 .child-thread-conversation-history { max-height: 420px; overflow: auto; }
 .child-thread-turn,
-.child-thread-report { padding: 8px 0; border-bottom: var(--bt-surface-border); }
+.child-thread-report { padding: 8px 0; border-bottom: var(--bkyd-surface-border); }
 .child-thread-user { margin-bottom: 10px; }
 .child-thread-conversation form { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .child-thread-conversation button[aria-disabled="true"] {
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   cursor: default;
 }
 .child-thread-conversation textarea {
   box-sizing: border-box;
   width: 100%;
   resize: vertical;
-  background: var(--bt-input-background);
-  color: var(--bt-text-primary);
-  border: var(--bt-surface-border);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-text-primary);
+  border: var(--bkyd-surface-border);
 }
 
 .child-thread-status-failed {
-  --child-thread-status-color: var(--bt-status-danger);
+  --child-thread-status-color: var(--bkyd-status-danger);
 }
 
 .child-thread-row .child-thread-report-link {
@@ -213,7 +213,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--bt-link-foreground);
+  background: var(--bkyd-link-foreground);
   content: "";
 }
 
@@ -223,8 +223,8 @@
 
 .child-thread-error summary {
   width: max-content;
-  color: var(--bt-status-danger);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-status-danger);
+  font-size: var(--bkyd-font-size);
   cursor: pointer;
 }
 
@@ -234,10 +234,10 @@
   margin-top: 4px;
   overflow: auto;
   padding: 5px 6px;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 5px;
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

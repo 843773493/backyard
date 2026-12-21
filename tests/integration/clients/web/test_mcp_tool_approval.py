@@ -50,7 +50,7 @@ def approval_browser():
             result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
                 timeout=150, check=False, capture_output=True, text=True,
                 env={**os.environ, **temporary_environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                     "BOXTEAM_BROWSER_ARTIFACTS": str(artifacts), "BOXTEAM_BROWSER_FIXTURE": json.dumps({
+                     "BACKYARD_BROWSER_ARTIFACTS": str(artifacts), "BACKYARD_BROWSER_FIXTURE": json.dumps({
                          "baseUrl": base_url, "sessionTitle": title, "workspaceId": case.mount.workspace_id,
                          "sessionId": session_id, "threadId": thread_id,
                      })})
@@ -66,7 +66,7 @@ async def test_web_edits_and_rejects_original_tool_calls(
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("web-approval") as original,
-        product_case(secure, original, web=True, gateway_environment={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        product_case(secure, original, web=True, gateway_environment={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
                      tool_restrictions={"confirmation_required": ["mcp__schema__probe"]}) as (client, replay, case),
     ):
         title = "Web 逐调用工具审批"
@@ -84,7 +84,7 @@ async def test_web_edits_and_rejects_original_tool_calls(
                    and message.get("tool_call_id") in {call["id"] for call in calls}]
         assert {message["tool_call_id"] for message in results} == {call["id"] for call in calls}
         assert any("浏览器明确拒绝第二个调用" in str(message["content"]) for message in results)
-        with RolloutCheckpointSaver(case.mount.workspace_root / ".boxteam/sessions") as saver:
+        with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
             for record in records:
                 with saver._storage.storage.read_connection(session, thread) as connection:
                     assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (record["identity"]["model_call_id"],)).fetchone()

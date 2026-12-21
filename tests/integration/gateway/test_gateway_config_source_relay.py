@@ -36,7 +36,7 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
     ) -> httpx.Response:
         headers = {**(extra_headers or {}), "X-Request-ID": request_id}
         if target is not None:
-            headers["X-BoxTeam-Target-Gateway-Id"] = target
+            headers["X-Backyard-Target-Gateway-Id"] = target
         response = client.request(method, path, json=body, headers=headers, params=params)
         payload = response.json()
         assert response.headers["X-Request-ID"] == payload["request_id"] == request_id, response.text
@@ -172,7 +172,7 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
             assert invalid.status_code == expected, invalid.text
         with connect_sse(relay, "GET", "/api/gateway/config/events/stream", headers={
             "X-Request-ID": "source-relay-stream",
-            "X-BoxTeam-Target-Gateway-Id": gateway_b,
+            "X-Backyard-Target-Gateway-Id": gateway_b,
             "Last-Event-ID": cursor,
         }) as stream:
             assert stream.response.status_code == 200

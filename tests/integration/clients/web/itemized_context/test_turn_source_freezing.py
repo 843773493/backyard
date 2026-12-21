@@ -98,8 +98,8 @@ async def verify_agents_source_boundary(
         registry = await client.get("/api/gateway/workspaces")
         assert registry.status_code == 200, registry.text
         active_owner = registry.json()["data"]["active_workspace"]
-        client.headers["X-BoxTeam-Target-Gateway-Id"] = active_owner["gateway_id"]
-        client.headers["X-BoxTeam-Workspace-Id"] = active_owner["workspace_id"]
+        client.headers["X-Backyard-Target-Gateway-Id"] = active_owner["gateway_id"]
+        client.headers["X-Backyard-Workspace-Id"] = active_owner["workspace_id"]
         created = await client.post("/api/v1/sessions", json={"title": "工具循环中更新来源", "agent_id": "default"})
         assert created.status_code == 200, created.text
         session = created.json()["data"]
@@ -140,22 +140,22 @@ async def verify_agents_source_boundary(
         policy["default_boundary"] = "model_call"
         policy_change = {"path": str(policy_update), "content": json.dumps(config, ensure_ascii=False, indent=2) + "\n"}
     environment = os.environ | replay.environment | {
-        "BOXTEAM_BROWSER_BASE_URL": base_url,
-        "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts),
-        "BOXTEAM_BROWSER_TEST_OWNER": str(request.node.path),
-        "BOXTEAM_BROWSER_OWNER": json.dumps({"gatewayId": active_owner["gateway_id"], "workspaceId": session["workspace_id"],
+        "BACKYARD_BROWSER_BASE_URL": base_url,
+        "BACKYARD_BROWSER_ARTIFACT_ROOT": str(artifacts),
+        "BACKYARD_BROWSER_TEST_OWNER": str(request.node.path),
+        "BACKYARD_BROWSER_OWNER": json.dumps({"gatewayId": active_owner["gateway_id"], "workspaceId": session["workspace_id"],
             "sessionId": session_id, "threadId": thread_id}),
-        "BOXTEAM_BROWSER_CONTEXT_RESOURCE": json.dumps({key: session[key] for key in ("resource_identity", "uri", "scope")}),
-        "BOXTEAM_BROWSER_AGENTS_FILE": str(agents_source),
-        "BOXTEAM_BROWSER_AGENTS_VERSIONS": json.dumps(AGENTS_VERSIONS),
-        "BOXTEAM_BROWSER_AGENTS_BOUNDARY": boundary,
-        "BOXTEAM_BROWSER_FIRST_REPLY": first_reply,
-        "BOXTEAM_BROWSER_MODEL_CASSETTES": json.dumps(cassettes),
-        **({"BOXTEAM_BROWSER_MIXED_SKILL": json.dumps({"path": str(skill_source),
-            "uri": f"boxteam://workspace/{session['workspace_id']}/resources/skills/{SKILL_NAME}/SKILL.md",
+        "BACKYARD_BROWSER_CONTEXT_RESOURCE": json.dumps({key: session[key] for key in ("resource_identity", "uri", "scope")}),
+        "BACKYARD_BROWSER_AGENTS_FILE": str(agents_source),
+        "BACKYARD_BROWSER_AGENTS_VERSIONS": json.dumps(AGENTS_VERSIONS),
+        "BACKYARD_BROWSER_AGENTS_BOUNDARY": boundary,
+        "BACKYARD_BROWSER_FIRST_REPLY": first_reply,
+        "BACKYARD_BROWSER_MODEL_CASSETTES": json.dumps(cassettes),
+        **({"BACKYARD_BROWSER_MIXED_SKILL": json.dumps({"path": str(skill_source),
+            "uri": f"backyard://workspace/{session['workspace_id']}/resources/skills/{SKILL_NAME}/SKILL.md",
             "currentAgents": MIXED_CURRENT_AGENTS,
             "versions": [skill_file_content(body) for body in SKILL_BODIES]})} if skill_source is not None else {}),
-        **({"BOXTEAM_BROWSER_POLICY_UPDATE": json.dumps(policy_change)} if policy_change is not None else {}),
+        **({"BACKYARD_BROWSER_POLICY_UPDATE": json.dumps(policy_change)} if policy_change is not None else {}),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     command = ["node", "tests/integration/clients/web/itemized_context/turn_source_freezing.mjs"]
@@ -203,7 +203,7 @@ async def verify_agents_source_boundary(
         assert all("WEB_TURN_SOURCE_C_CURRENT_IS_NOT_HISTORY" not in json.dumps(record["request"], ensure_ascii=False)
                    for record in captures.values())
 
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     node = resolver.resolve_thread_node(session_id, thread_id)
     audit = audit_sealed_requests(node / "rollout/index.sqlite",
         (resolver.resolve_session_node(session_id) / "logs/llm_requests").glob("*.json"), captures)
@@ -218,7 +218,7 @@ async def verify_agents_source_boundary(
     catalogs = []
     agent_bindings = []
     policies = []
-    with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         for ordinal, call in enumerate(calls):
             assembly_id = by_call[call]["assembly_id"]
             snapshot = cold.get_context_assembly(session_id, thread_id, assembly_id=assembly_id)
@@ -238,7 +238,7 @@ async def verify_agents_source_boundary(
             chain = next(item for item in agents if item.facet == "chain")
             raw = next(item for item in agents if item.facet == "raw-file")
             assert chain.resource_id == WORKSPACE_AGENTS_RESOURCE_ID and chain.display_uri is None
-            assert raw.display_uri == f"boxteam://workspace/{session['workspace_id']}/resources/agent-spec/root/AGENTS.md"
+            assert raw.display_uri == f"backyard://workspace/{session['workspace_id']}/resources/agent-spec/root/AGENTS.md"
             assert chain.source_lineage_ref.sources == ((raw.resource_id, raw.revision),)
             for binding in agents:
                 expected_version = version_indexes[ordinal]

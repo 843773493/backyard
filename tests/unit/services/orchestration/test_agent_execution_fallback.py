@@ -665,7 +665,7 @@ def _build_agent_execution_service(dependencies):
         workspace_root=dependencies["workspace_root"],
         workspace_file_resource_registry=dependencies["workspace_file_resource_registry"],
         session_catalog=get_session_catalog_components(
-            dependencies["workspace_root"] / ".boxteam" / "sessions",
+            dependencies["workspace_root"] / ".bkyd" / "sessions",
             workspace_id=dependencies["workspace_id"],
         ),
         control_inbox_state_path=lambda _session_id, turn_stream_id: (
@@ -1024,7 +1024,7 @@ async def test_primary_success_no_fallback(stream_agent, agent_execution_depende
         async def mock_events(*args, **kwargs):
             yield {
                 "event": "on_chat_model_stream",
-                "name": "BoxteamLiteLLMChatModel",
+                "name": "BackyardLiteLLMChatModel",
                 "data": {
                     "chunk": create_chunk(
                         "主模型成功",

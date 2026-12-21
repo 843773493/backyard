@@ -338,10 +338,10 @@ DEEP_AGENT_GRAPH_ID: Final[str] = "deep-agent"
 
 DEEP_AGENT_GRAPH_REVISION: Annotated[
     int,
-    "boxteam.version:graph.deep-agent",
-    "boxteam.contract-files:checkpoint_recovery.py",
-    "boxteam.contract-files:/app/services/infrastructure/rollout_context/checkpoint/codec/*.py",
-    "boxteam.review:checkpoint-resume",
+    "backyard.version:graph.deep-agent",
+    "backyard.contract-files:checkpoint_recovery.py",
+    "backyard.contract-files:/app/services/infrastructure/rollout_context/checkpoint/codec/*.py",
+    "backyard.review:checkpoint-resume",
 ] = 19
 """deep agent 当前版本；改变已持久调度状态或续跑语义时提升版本。"""
 

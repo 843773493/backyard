@@ -21,8 +21,8 @@ async function observeCli(cliUrl, home, manifestPath, events, gate, args) {
   const { default: net } = await import("node:net");
   const { EventEmitter } = await import("node:events");
   const { setTimeout: sleep } = await import("node:timers/promises");
-  process.env.BOXTEAM_HOME = home;
-  process.env.BOXTEAM_RUNTIME_MANIFEST = manifestPath;
+  process.env.BACKYARD_HOME = home;
+  process.env.BACKYARD_RUNTIME_MANIFEST = manifestPath;
   let gateway;
   // 控制 Socket 仍通过真实路径连接，测试的公开监听器使用系统分配的端口。
   const listen = net.Server.prototype.listen;
@@ -30,7 +30,7 @@ async function observeCli(cliUrl, home, manifestPath, events, gate, args) {
     return listen.call(this, target?.port === 8014 ? { ...target, port: 0 } : target, ...args);
   };
   globalThis.fixtureRuntimeProcess = (command) => {
-    if (command[2] === "configs.boxteam") {
+    if (command[2] === "configs.backyard") {
       fs.appendFileSync(events, command.includes("--gateway-startup") ? "initialize-for-gateway\n" : "initialize\n");
       return { async capture() { return { stdout: "fixture initialized" }; } };
     }
@@ -79,8 +79,8 @@ function fixture(name) {
   const root = path.join(workspace, name);
   const home = path.join(root, "home");
   const application = path.join(root, "application");
-  mkdirSync(path.join(application, "node_modules/@boxteam"), { recursive: true });
-  symlinkSync(path.join(project, "sdk/node"), path.join(application, "node_modules/@boxteam/plugin-sdk"), process.platform === "win32" ? "junction" : "dir");
+  mkdirSync(path.join(application, "node_modules/@backyard"), { recursive: true });
+  symlinkSync(path.join(project, "sdk/node"), path.join(application, "node_modules/@backyard/plugin-sdk"), process.platform === "win32" ? "junction" : "dir");
   writeFileSync(path.join(application, "package.json"), '{"type":"module"}');
   const binding = path.join(application, "packages/process-runtime/bindings/node");
   mkdirSync(binding, { recursive: true });
@@ -168,7 +168,7 @@ for (const scenario of ["wait", "simultaneous", "startup-failure"]) test(`两个
     expect(readFileSync(path.join(f.home, "state/launcher.lock"))).toEqual(identity);
     writeFileSync(f.gate, "ready");
     expect(await waiter.closed).toBe(0);
-    expect(waiter.stdout).toContain("BoxTeam 已连接: http://127.0.0.1:8014");
+    expect(waiter.stdout).toContain("Backyard 已连接: http://127.0.0.1:8014");
     expect(owner.child.exitCode).toBeNull();
     expect(readFileSync(path.join(f.home, "state/launcher.lock"))).toEqual(identity);
     const connected = launch("npm");
@@ -187,18 +187,18 @@ for (const scenario of ["wait", "simultaneous", "startup-failure"]) test(`两个
 test("并发准入只交付一个owner，版本冲突和损坏记录不改原锁", async () => {
   const home = path.join(workspace, "admission");
   const runtime = { version: "1.2.3", distribution: "npm", manifestPath: "/fixture/npm-manifest" };
-  const instances = await Promise.all(Array.from({ length: 8 }, () => acquireLauncherInstance({ boxteamHome: home, runtime })));
+  const instances = await Promise.all(Array.from({ length: 8 }, () => acquireLauncherInstance({ backyardHome: home, runtime })));
   const owner = instances.find(instance => instance.owned);
   try {
     expect(instances.filter(instance => instance.owned)).toHaveLength(1);
     expect(new Set(instances.map(instance => instance.value.token)).size).toBe(1);
     const original = readFileSync(owner.path);
-    await expect(acquireLauncherInstance({ boxteamHome: home, runtime: { ...runtime, version: "2.0.0" } })).rejects.toThrow("不兼容");
+    await expect(acquireLauncherInstance({ backyardHome: home, runtime: { ...runtime, version: "2.0.0" } })).rejects.toThrow("不兼容");
     expect(readFileSync(owner.path)).toEqual(original);
   } finally { owner.release(); }
   const lockPath = path.join(home, "state/launcher.lock");
   writeFileSync(lockPath, '{"pid":0}');
-  await expect(acquireLauncherInstance({ boxteamHome: home, runtime })).rejects.toThrow("原记录已保留");
+  await expect(acquireLauncherInstance({ backyardHome: home, runtime })).rejects.toThrow("原记录已保留");
   expect(readFileSync(lockPath, "utf8")).toBe('{"pid":0}');
   writeFileSync(path.join(artifacts, "admission.json"), JSON.stringify({ owners: instances.filter(instance => instance.owned).length, sharedToken: owner.value.token }));
 });
@@ -206,13 +206,13 @@ test("并发准入只交付一个owner，版本冲突和损坏记录不改原锁
 test("等待已有实例有界超时，保留原锁；显式不同Home各有自己的owner", async () => {
   const runtime = { version: "1.2.3", distribution: "npm", manifestPath: "/fixture/manifest" };
   const home = path.join(workspace, "unavailable-control");
-  const first = await acquireLauncherInstance({ boxteamHome: home, runtime });
-  const second = await acquireLauncherInstance({ boxteamHome: `${home}-other`, runtime });
+  const first = await acquireLauncherInstance({ backyardHome: home, runtime });
+  const second = await acquireLauncherInstance({ backyardHome: `${home}-other`, runtime });
   try {
     expect(first.owned).toBe(true);
     expect(second.owned).toBe(true);
     const original = readFileSync(first.path);
-    await expect(connectLauncher({ boxteamHome: home, instance: first.value, timeoutMs: 25 })).rejects.toThrow("未完成启动");
+    await expect(connectLauncher({ backyardHome: home, instance: first.value, timeoutMs: 25 })).rejects.toThrow("未完成启动");
     expect(readFileSync(first.path)).toEqual(original);
   } finally { first.release(); second.release(); }
 });

@@ -26,7 +26,7 @@ export function isExpandedBranch(
 }
 
 export function changedPathToTreePath(uri: string): string {
-  if (!uri.startsWith("boxteam://")) throw new Error(t("fileTree.errors.changeMissingUri"));
+  if (!uri.startsWith("backyard://")) throw new Error(t("fileTree.errors.changeMissingUri"));
   return uri;
 }
 
@@ -39,7 +39,7 @@ export function shortWorkspaceLabel(_workspaceRoot: string | null, workspaceName
 }
 
 export function referenceForTreePath(uri: string): string {
-  if (!uri.startsWith("boxteam://")) throw new Error(t("fileTree.errors.resourceUriUnavailable"));
+  if (!uri.startsWith("backyard://")) throw new Error(t("fileTree.errors.resourceUriUnavailable"));
   return uri;
 }
 
@@ -84,7 +84,7 @@ export function parseClipboardFilePaths(text: string): [string, ...string[]] {
       if (/^file:\/\//i.test(unquoted)) {
         return parseFileUri(unquoted);
       }
-      if (unquoted.startsWith("boxteam://")) return unquoted;
+      if (unquoted.startsWith("backyard://")) return unquoted;
       if (unquoted.startsWith("/") || /^[A-Za-z]:[\\/]/.test(unquoted)) {
         return unquoted;
       }

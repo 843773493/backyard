@@ -27,7 +27,7 @@ def pending_owner_case(source_seal_case):
     manager = case.manager()
     manager.register(ContextSourceDescriptor(
         source_id="recovery-skill", source_kind="skill", name="recovery",
-        description="只读恢复合同", internal_locator="/.boxteam/skills/recovery/SKILL.md",
+        description="只读恢复合同", internal_locator="/.bkyd/skills/recovery/SKILL.md",
     ))
     load_fixture_skill(manager, "recovery", "沿原工具调用读取冻结上下文。")
     receipt, _ = case.seal(manager)

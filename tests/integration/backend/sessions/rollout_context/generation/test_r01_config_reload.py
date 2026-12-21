@@ -55,7 +55,7 @@ def instruction_file_input(input_kind: str, producer_id: str, monkeypatch: pytes
             files.append(path)
             uri = resource_display_uri(scope="workspace", scope_id=load_or_create_workspace_id(workspace),
                                        kind="files", tail_segments=("root", path.name))
-            config_path = workspace / ".boxteam/workspace.jsonc"
+            config_path = workspace / ".bkyd/workspace.jsonc"
             payload = read_jsonc_object(config_path)
             instructions = payload["settings"].setdefault("workspace", {}).setdefault("agents", {}).setdefault("default", {}).setdefault("instructions", {})
             if producer_id == "R01":
@@ -99,7 +99,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     before_workspace_source = before_workspace_sources[0]
     initial_layer = source_store.get_source_layer(workspace_source_key)
     assert initial_layer is not None
-    initial_config_path = case.runner.workspace / ".boxteam" / "workspace.jsonc"
+    initial_config_path = case.runner.workspace / ".bkyd" / "workspace.jsonc"
     assert (
         before_workspace_source.precedence,
         before_workspace_source.source_key,
@@ -262,7 +262,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     assert source_state().latest_visible_committed_revision == produced[0].revision
 
     # 写入正式测试工作区的真实 source 层，由 ConfigService 发布并激活快照。
-    config_path = case.runner.workspace / ".boxteam" / "workspace.jsonc"
+    config_path = case.runner.workspace / ".bkyd" / "workspace.jsonc"
     source_config = read_jsonc_object(config_path)
     workspace_settings = source_config["settings"].setdefault("workspace", {})
     workspace_settings.setdefault("agents", {}).setdefault("default", {}).setdefault(

@@ -832,7 +832,7 @@ Gateway SHALL 保留原 registry／navigation store 的工作区顺序权威，�
 
 ### Requirement: Provider 选择与释放必须保持唯一归属
 
-工作区 SHALL 按领域类别及操作／模式选择唯一 Provider owner，provider ID 用于实现及诊断归属；文件的 VS Code scheme＋file／text 分派 SHALL 保留，MUST NOT 用公共 `boxteam` scheme 代替所有业务分派。注册冲突 SHALL 明确失败，不靠最后注册覆盖；多个明确来源应形成具名分支，不隐式 fallback。树浏览 SHALL 调原导航 owner，不强制所有搜索 Provider 实现导航或文件接口。
+工作区 SHALL 按领域类别及操作／模式选择唯一 Provider owner，provider ID 用于实现及诊断归属；文件的 VS Code scheme＋file／text 分派 SHALL 保留，MUST NOT 用公共 `backyard` scheme 代替所有业务分派。注册冲突 SHALL 明确失败，不靠最后注册覆盖；多个明确来源应形成具名分支，不隐式 fallback。树浏览 SHALL 调原导航 owner，不强制所有搜索 Provider 实现导航或文件接口。
 
 注册 SHALL 具有可释放生命周期。服务关闭、Provider 注销或能力版本变化 SHALL 禁止新准入，取消受影响在途操作并沿原 owner 安全结算后释放资源；迟到结果 MUST NOT 发布或改投替代 Provider。缺少 Provider 或版本不匹配 SHALL 在正文扫描前作为明确分支错误，MUST NOT 永久等待扩展激活或新增插件宿主。
 

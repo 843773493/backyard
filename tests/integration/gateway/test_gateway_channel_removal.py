@@ -178,7 +178,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
         }))
     await install_plugin_async(lambda path, payload: case.client.post(path, json=payload),
         gateway_id=case.gateway_id, path=str(unrelated))
-    private_inputs_before = _private_input_files(case.boxteam_home)
+    private_inputs_before = _private_input_files(case.backyard_home)
     snapshot = await _channel_snapshot(case.client, case.gateway_id)
     snapshot, account = await _save_fixture_account(
         case,
@@ -187,7 +187,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
         provider_id=case.provider_id,
     )
     account_id = cast(str, account["account_id"])
-    private_inputs_saved = _private_input_files(case.boxteam_home)
+    private_inputs_saved = _private_input_files(case.backyard_home)
     created_private_inputs = set(private_inputs_saved) - set(private_inputs_before)
     assert len(created_private_inputs) == 1
 
@@ -388,7 +388,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
         if cast(dict[str, object], item["chat"])["account_id"] == account_id
     )
     assert retained_binding == binding
-    assert _private_input_files(case.boxteam_home) == private_inputs_saved
+    assert _private_input_files(case.backyard_home) == private_inputs_saved
     history_after_uninstall = await _thread_history(case, session_id, thread_id)
     assert history_after_uninstall == history_before
 
@@ -411,7 +411,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
         item["account_id"] == account_id
         for item in cast(list[dict[str, object]], snapshot["accounts"])
     )
-    assert _private_input_files(case.boxteam_home) == private_inputs_saved
+    assert _private_input_files(case.backyard_home) == private_inputs_saved
     history_after_unbind = await _thread_history(case, session_id, thread_id)
     assert history_after_unbind == history_before
 
@@ -429,7 +429,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
         cast(dict[str, object], item["chat"])["account_id"] != account_id
         for item in cast(list[dict[str, object]], snapshot["bindings"])
     )
-    assert _private_input_files(case.boxteam_home) == private_inputs_before
+    assert _private_input_files(case.backyard_home) == private_inputs_before
     history_after_delete = await _thread_history(case, session_id, thread_id)
     assert history_after_delete == history_before
 
@@ -454,7 +454,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
                 "private_inputs": {
                     "before_account": private_inputs_before,
                     "after_save": private_inputs_saved,
-                    "after_explicit_delete": _private_input_files(case.boxteam_home),
+                    "after_explicit_delete": _private_input_files(case.backyard_home),
                 },
                 "workspace_history": {
                     "session_id": session_id,

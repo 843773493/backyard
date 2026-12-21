@@ -40,7 +40,7 @@ const compactCategories = settingsCategories.flatMap(category => {
 
 /** 功能沿原 TOC 导航；范围只决定当前功能编辑哪个正式来源，不改变运行或导航状态。 */
 export class SettingsCategoryNavigation extends Disposable {
-  private readonly nodes = settingsCategories.map(category => new SettingsTreeGroupElement(`boxteam.settings.category.${category.id}`, undefined, t(category.label), 0, false));
+  private readonly nodes = settingsCategories.map(category => new SettingsTreeGroupElement(`backyard.settings.category.${category.id}`, undefined, t(category.label), 0, false));
   private readonly tocGroups = new Map<string, SettingsTreeGroupElement>();
   private readonly nodeGroups = new Map<string, { category: SettingsCategory; groupId: string }>();
   private currentRoot: SettingsTreeGroupElement | undefined;
@@ -173,7 +173,7 @@ export class SettingsCategoryNavigation extends Disposable {
   get selectedNode(): SettingsTreeGroupElement { return this.nodes[settingsCategories.findIndex(item => item.id === this.category)]; }
   groupId(id: string): string | undefined { return this.nodeGroups.get(id)?.groupId; }
   navigationNode(id: string): SettingsTreeGroupElement | undefined {
-    return this.tocGroups.get(`boxteam.settings.navigation.${this.category}.${id}`);
+    return this.tocGroups.get(`backyard.settings.navigation.${this.category}.${id}`);
   }
   private workspaces(target: ManagementTarget) {
     return workspaceContext.getSnapshot().workspaces.filter(item => item.gateway_id === target.gateway_id);
@@ -207,7 +207,7 @@ export class SettingsCategoryNavigation extends Disposable {
   }
   setNarrow(narrow: boolean): void { this.categoryControl.hidden = !narrow; }
   categoryForNode(element: SettingsTreeGroupElement | null) {
-    const id = element && (settingsCategories.find(category => `boxteam.settings.category.${category.id}` === element.id)?.id
+    const id = element && (settingsCategories.find(category => `backyard.settings.category.${category.id}` === element.id)?.id
       ?? this.nodeGroups.get(element.id)?.category);
     return settingsCategories.find(category => category.id === id);
   }
@@ -222,7 +222,7 @@ export class SettingsCategoryNavigation extends Disposable {
     this.currentRoot = root;
     // 导航节点只保存名称与身份；来源模型只用于右侧过滤。
     const nodeFor = (category: SettingsCategory, groupId: string, label: string, level: number): SettingsTreeGroupElement => {
-      const id = `boxteam.settings.navigation.${category}.${groupId}`;
+      const id = `backyard.settings.navigation.${category}.${groupId}`;
       let node = this.tocGroups.get(id);
       if (!node) {
         node = this._register(new SettingsTreeGroupElement(id, undefined, label, level, false));

@@ -46,7 +46,7 @@ for (const mode of ['cancel-target', 'cancel-source']) test(`${mode} 原命令�
 test('原命令选 owner 和来源后进入 Agent 定义表单，不编辑 default_agent 文本', async () => {
   const result = await exercise('open-form');
   expect(result.commandCalls).toHaveLength(1);
-  expect(result.commandCalls[0]).toMatchObject({ id: 'boxteam.settings.agents', args: [{ gateway_id: result.ownerA.gateway_id,
+  expect(result.commandCalls[0]).toMatchObject({ id: 'backyard.settings.agents', args: [{ gateway_id: result.ownerA.gateway_id,
     workspace_id: result.ownerA.workspace_id, source_key: result.sourceKey, version: 2, name: '原目标 A' }] });
   expect(writes(result)).toEqual([]);
   expect(result.requests.every(item => item.owner.gateway_id === result.ownerA.gateway_id

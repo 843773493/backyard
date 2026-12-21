@@ -1,4 +1,4 @@
-import { boundedFailureText } from '@boxteam/plugin-sdk/failures';
+import { boundedFailureText } from '@backyard/plugin-sdk/failures';
 
 /** 只投影默认可见文本；原原因及诊断继续由各 owner 保存。 */
 export function failureSummary(message: string, operation?: string): string {

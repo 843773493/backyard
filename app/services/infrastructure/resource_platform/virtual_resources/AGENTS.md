@@ -1,6 +1,6 @@
 # 目录用途
 
-`resource_platform/virtual_resources/` 提供统一资源寻址的 catalog 绑定、资源值对象与 typed resolver。`boxteam://` 的纯 grammar、解析值与构造器唯一归 `app/core/resource_uri.py`；本目录消费该内核，不再拥有 grammar 模块。URI 只是安全展示/引用层，不是 identity、capability、dedupe 或幂等 key，也不携带物理路径、endpoint 或 credential。
+`resource_platform/virtual_resources/` 提供统一资源寻址的 catalog 绑定、资源值对象与 typed resolver。`backyard://` 的纯 grammar、解析值与构造器唯一归 `app/core/resource_uri.py`；本目录消费该内核，不再拥有 grammar 模块。URI 只是安全展示/引用层，不是 identity、capability、dedupe 或幂等 key，也不携带物理路径、endpoint 或 credential。
 
 # 可修改内容
 

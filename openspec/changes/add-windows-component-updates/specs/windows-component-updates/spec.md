@@ -20,7 +20,7 @@
 
 ### Requirement: Windows 首次安装默认按用户并允许自定义目录
 
-Windows 完整 EXE 安装和更新 SHALL 以当前用户权限运行，系统盘 SHALL 仅允许使用当前用户的个人目录或 LocalAppData，其他本机固定磁盘允许使用可写程序目录。正式版默认程序目录为 `%LOCALAPPDATA%\Programs\BoxTeam`，Insiders 为 `%LOCALAPPDATA%\Programs\BoxTeam Insiders`。折叠的高级设置 SHALL 提供独立 Home 选择，两版默认分别为 `%USERPROFILE%\.boxteams` 和 `%USERPROFILE%\.boxteams-insiders`。安装器 MUST 用实际用户权限校验写入、重命名和删除，并拒绝 Windows、Program Files 及其子目录、需要提权的路径及程序目录和 Home 重叠。实际程序目录、Home、版本和归属 SHALL 记录到当前用户对应该发行类别的安装登记，升级沿该记录在原位置进行。检测到仅有旧系统级安装登记时 SHALL 在写入前提示从 Windows 设置卸载旧程序，再按用户安装并复用原 Home 和工作区。
+Windows 完整 EXE 安装和更新 SHALL 以当前用户权限运行，系统盘 SHALL 仅允许使用当前用户的个人目录或 LocalAppData，其他本机固定磁盘允许使用可写程序目录。正式版默认程序目录为 `%LOCALAPPDATA%\Programs\Backyard`，Insiders 为 `%LOCALAPPDATA%\Programs\Backyard Insiders`。折叠的高级设置 SHALL 提供独立 Home 选择，两版默认分别为 `%USERPROFILE%\.backyard` 和 `%USERPROFILE%\.backyard-insiders`。安装器 MUST 用实际用户权限校验写入、重命名和删除，并拒绝 Windows、Program Files 及其子目录、需要提权的路径及程序目录和 Home 重叠。实际程序目录、Home、版本和归属 SHALL 记录到当前用户对应该发行类别的安装登记，升级沿该记录在原位置进行。检测到仅有旧系统级安装登记时 SHALL 在写入前提示从 Windows 设置卸载旧程序，再按用户安装并复用原 Home 和工作区。
 
 #### Scenario: 不提升权限完成默认首装
 
@@ -146,12 +146,12 @@ Windows 安装版 SHALL 复用 Code OSS 的原生帮助菜单、管理菜单更�
 
 开始准备下载时，更新器 SHALL 清理自身管理的旧更新下载缓存，包括已失效的更新描述和对应归档。目标就绪且安装事务已提交后，SHALL 清理本次下载缓存和已释放的安装暂存。暂存仍受执行器占用时，SHALL 在退出后清理并在下次更新重试已结算的残留。有效重试、回滚或恢复仍需要的文件，以及用户自行取得的离线安装包 SHALL 保留。
 
-Windows 桌面 SHALL 分别发布 BoxTeam 桌面应用与 Electron 运行时。Electron 可执行文件的内容 SHALL 独立于 BoxTeam 应用版本和桌面 ASAR 摘要。两个组件 SHALL 绑定在同一签名候选中，并由同一安装事务应用。BoxTeam 的运行版本 SHALL 由已应用的桌面应用报告。
+Windows 桌面 SHALL 分别发布 Backyard 桌面应用与 Electron 运行时。Electron 可执行文件的内容 SHALL 独立于 Backyard 应用版本和桌面 ASAR 摘要。两个组件 SHALL 绑定在同一签名候选中，并由同一安装事务应用。Backyard 的运行版本 SHALL 由已应用的桌面应用报告。
 
 #### Scenario: 桌面应用变更时复用 Electron
 
 - **WHEN** 新候选更改桌面应用，Electron 运行时和 Browser Manager 的独立 Chromium 内容保持相同
-- **THEN** 下载记录包含变化的应用资产和更新执行器，两个浏览器运行环境均无需重新下载或重写，新桌面报告目标签名候选的 BoxTeam 版本
+- **THEN** 下载记录包含变化的应用资产和更新执行器，两个浏览器运行环境均无需重新下载或重写，新桌面报告目标签名候选的 Backyard 版本
 
 #### Scenario: 从合并桌面组件升级
 

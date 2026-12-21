@@ -10,8 +10,8 @@ const required = name => {
   if (!value) throw new Error(`会话恢复验收缺少 ${name}`);
   return value;
 };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
-const otherUrl = required('BOXTEAM_HEALTH_OTHER_URL');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
+const otherUrl = required('BACKYARD_HEALTH_OTHER_URL');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_thread_restore_health.py');
 const result = { phase: 'initialize', classification: 'Integration', pageErrors: [], requests: [],
   boundary: '仅B健康HTTP服务为受控替身；A真实受管后端、真实Gateway及正式Workbench，未预写会话／浏览器状态' };
@@ -28,7 +28,7 @@ try {
     const url = new URL(request.url());
     if (url.pathname === '/api/gateway/workspaces') result.requests.push({ phase: result.phase, url: request.url() });
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const api = (path, init = {}) => page.evaluate(async ({ path, init }) => {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
@@ -41,7 +41,7 @@ try {
   }, { path, init });
   const listing = await api('/api/gateway/workspaces?check_health=false');
   const owner = listing.data.active_workspace;
-  const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
+  const headers = { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id };
   const created = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '独立恢复A' }) });
   const session = created.data;
   const main = await api(`/api/v1/sessions/${session.session_id}/main-thread`, { headers });
@@ -53,10 +53,10 @@ try {
   const [bootstrap] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/sessions/${session.session_id}/bootstrap`
       && new URL(response.url()).searchParams.get('thread_id') === main.data.thread_id, { timeout: 15_000 }),
-    command('_workbench.open', `boxteam-thread://${owner.gateway_id}/${owner.workspace_id}/${session.session_id}/${main.data.thread_id}`,
+    command('_workbench.open', `backyard-thread://${owner.gateway_id}/${owner.workspace_id}/${session.session_id}/${main.data.thread_id}`,
       [undefined, { pinned: true }]),
   ]);
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspace_id}"]`
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${owner.workspace_id}"]`
     + `[data-session-id="${session.session_id}"][data-thread-id="${main.data.thread_id}"]`);
   await expect(thread.getByTestId('composer-input')).toBeVisible({ timeout: 15_000 });
   await expect(thread.getByTestId('composer-input')).toBeEditable();
@@ -77,7 +77,7 @@ try {
   const healthStart = performance.now();
   const health = await api('/api/gateway/workspaces?check_health=true');
   result.healthMs = performance.now() - healthStart;
-  const target = health.data.items.find(item => item.workspace_id === required('BOXTEAM_HEALTH_OTHER_ID'));
+  const target = health.data.items.find(item => item.workspace_id === required('BACKYARD_HEALTH_OTHER_ID'));
   expect(target.status).toBe('offline');
   expect(target.services.workspace_api.error).toBeTruthy();
   result.health = { status: target.status, services: target.services, requestId: health.requestId };

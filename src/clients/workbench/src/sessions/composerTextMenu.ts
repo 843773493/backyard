@@ -73,7 +73,7 @@ export function bindComposerTextMenu(instantiation: IInstantiationService, conta
           },
         }));
       const recall = getRecall();
-      actions.push(new Separator(), toAction({ id: 'boxteam.composer.recentInputs', label: t('composer.history.menu'),
+      actions.push(new Separator(), toAction({ id: 'backyard.composer.recentInputs', label: t('composer.history.menu'),
         enabled: Boolean(recall), run: async () => {
           if (!recall || getRecall() !== recall || !input.checkVisibility()) return;
           input.focus({ preventScroll: true });

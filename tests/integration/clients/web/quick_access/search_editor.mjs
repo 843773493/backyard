@@ -34,13 +34,13 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
     await expect(editors).toHaveCount(1);
   } finally { page.off('console', observeTransferError); }
   const a = editors.first();
-  await expect(a.locator('.boxteam-search-scope')).toContainText('home');
+  await expect(a.locator('.backyard-search-scope')).toContainText('home');
   await expect(lines(a)).toContainText('dirtyword');
   expect(result.searches.slice(beforeTransfer)).toEqual([]);
   await query(a, 'quickscope', 'dirtyword quickscope', ownerA);
   await expect(lines(a)).not.toContainText('foreign-buffer');
   // 原扩展必须把已保存的完整位置交给同一文件 Provider，不能拼到 workbench:/Workspace。
-  await expect(lines(a)).toContainText(`boxteam-file://${ownerA.gatewayId}/${ownerA.workspaceId}/`);
+  await expect(lines(a)).toContainText(`backyard-file://${ownerA.gatewayId}/${ownerA.workspaceId}/`);
   result.editorViewScope = true;
 
   result.phase = 'independent-search-editor-and-prior-config';
@@ -51,7 +51,7 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
     filesToExclude: '*.code-search', useExcludeSettingsAndIgnoreFiles: false, contextLines: 0, onlyOpenEditors: false });
   await expect(editors).toHaveCount(2);
   const b = editors.nth(1);
-  await expect(b.locator('.boxteam-search-scope')).toContainText('搜索隔离 B');
+  await expect(b.locator('.backyard-search-scope')).toContainText('搜索隔离 B');
   await expect(lines(b)).toContainText('foreign-buffer quickscope');
   await expect(lines(b)).not.toContainText('dirtyword');
   // A 复制的旧标签仍留在同组；复用命令只能复用同范围，不能把它改写为 B。
@@ -80,7 +80,7 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   await expect(picker).not.toBeVisible();
   await expect.poll(() => page.evaluate(() => globalThis.searchEditorSave)).toEqual({ done: true });
   const saved = await readFile(join(saveRoot, saveName), 'utf-8');
-  const metadata = JSON.parse(saved.split('\n').find(line => line.startsWith('# BoxTeamScope: ')).slice('# BoxTeamScope: '.length));
+  const metadata = JSON.parse(saved.split('\n').find(line => line.startsWith('# BackyardScope: ')).slice('# BackyardScope: '.length));
   expect(metadata.workspaces.map(target => [target.gatewayId, target.workspaceId, target.rootUri])).toEqual([[ownerA.gatewayId, ownerA.workspaceId, ownerA.root]]);
   expect(saved).toContain('dirtyword');
   result.editorSavedScope = true;
@@ -88,13 +88,13 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   result.phase = 'search-editor-close-reopen-and-reload';
   await command('workbench.action.closeActiveEditor');
   await command('_workbench.open', await fileUri(ownerB, saveName), [undefined, { pinned: true }]);
-  await expect(a.locator('.boxteam-search-scope')).toContainText('home');
+  await expect(a.locator('.backyard-search-scope')).toContainText('home');
   await query(a, 'quickscope', 'dirtyword quickscope', ownerA);
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(editors).toHaveCount(2);
-  await expect(a.locator('.boxteam-search-scope')).toContainText('home');
-  await expect(b.locator('.boxteam-search-scope')).toContainText('搜索隔离 B');
+  await expect(a.locator('.backyard-search-scope')).toContainText('home');
+  await expect(b.locator('.backyard-search-scope')).toContainText('搜索隔离 B');
   await query(a, 'dirtyword', 'dirtyword quickscope', ownerA);
   await query(b, 'foreign-buffer', 'foreign-buffer quickscope', ownerB);
   result.editorReloadScopes = true;
@@ -110,7 +110,7 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   await command('_workbench.open', await fileUri(ownerB, 'legacy.code-search'), [undefined, { pinned: true }]);
   const legacy = page.locator('.editor-group-container').first().locator('.search-editor');
   await expect(lines(legacy)).toContainText('legacy-display-only');
-  await expect(legacy.locator('.boxteam-search-scope')).toContainText('没有明确范围');
+  await expect(legacy.locator('.backyard-search-scope')).toContainText('没有明确范围');
   await lines(legacy).click();
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.type('must-not-edit-legacy');
@@ -120,13 +120,13 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   await queryInput(legacy).press('Enter');
   await expect(page.locator('.notifications-toasts')).toContainText('历史结果没有明确范围');
   expect(result.searches.slice(beforeLegacy)).toEqual([]);
-  await legacy.locator('.boxteam-search-scope').click();
+  await legacy.locator('.backyard-search-scope').click();
   const scopes = page.locator('.quick-input-widget');
   await expect(scopes).toBeVisible();
   const targetB = scopes.locator('.monaco-list-row').filter({ hasText: '搜索隔离 B' });
   await targetB.getByRole('checkbox').click();
   await scopes.getByRole('button', { name: '确定', exact: true }).click();
-  await expect(legacy.locator('.boxteam-search-scope')).toContainText('搜索隔离 B');
+  await expect(legacy.locator('.backyard-search-scope')).toContainText('搜索隔离 B');
   await expect(lines(legacy)).toContainText('foreign-buffer quickscope');
   await expect(lines(legacy)).not.toContainText('legacy-display-only');
   await expect(lines(legacy)).not.toContainText('dirtyword');

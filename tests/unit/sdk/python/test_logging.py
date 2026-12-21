@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.logging import (
     APPLICATION_LOG_HANDLER_NAME,
     RuntimeLoggingApply,
     RuntimeLoggingConflictError,
@@ -17,7 +17,7 @@ from boxteam_plugin_sdk.logging import (
     configure_application_logging,
     runtime_logging_state,
 )
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -30,8 +30,8 @@ def test_managed_startup_applies_revision_before_first_log_and_does_not_replay_o
 ) -> None:
     output = io.StringIO()
     monkeypatch.setattr("sys.stderr", output)
-    monkeypatch.delenv("BOXTEAM_RUNTIME_LOG_SINK", raising=False)
-    monkeypatch.setenv("BOXTEAM_RUNTIME_LOGGING", json.dumps({"revision": "startup-r1", "level": "warning", "pretty": False}))
+    monkeypatch.delenv("BACKYARD_RUNTIME_LOG_SINK", raising=False)
+    monkeypatch.setenv("BACKYARD_RUNTIME_LOGGING", json.dumps({"revision": "startup-r1", "level": "warning", "pretty": False}))
     configure_application_logging(service="backend")
     initial = runtime_logging_state()
     assert (initial.applied_revision, initial.level, initial.pretty) == ("startup-r1", "warning", False)
@@ -53,7 +53,7 @@ def test_managed_startup_applies_revision_before_first_log_and_does_not_replay_o
 def test_malformed_managed_logging_startup_is_rejected_before_readiness(
     isolated_root_logger: logging.Logger, monkeypatch: pytest.MonkeyPatch, payload: dict[str, object],
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_RUNTIME_LOGGING", json.dumps(payload))
+    monkeypatch.setenv("BACKYARD_RUNTIME_LOGGING", json.dumps(payload))
     with pytest.raises((ValueError, TypeError)):
         configure_application_logging(service="backend")
 

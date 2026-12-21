@@ -23,7 +23,7 @@ from app.schemas.gateway_control import (
 )
 
 logger = logging.getLogger(__name__)
-WORKSPACE_NAVIGATION_VERSION: Annotated[int, "boxteam.version:gateway.workspace-navigation"] = 2
+WORKSPACE_NAVIGATION_VERSION: Annotated[int, "backyard.version:gateway.workspace-navigation"] = 2
 
 
 class WorkspaceNavigationStore:

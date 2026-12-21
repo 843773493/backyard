@@ -170,7 +170,7 @@ def test_schema_policy_manifests_match_runtime_policy_registries():
 
 def test_schema_policy_manifest_rejects_drift():
     schema = read_jsonc_object(Path("configs/gateway_schema.jsonc"))
-    manifest = schema["x-boxteam-policy-manifest"]
+    manifest = schema["x-backyard-policy-manifest"]
     assert isinstance(manifest, list)
     manifest[0] = {**manifest[0], "policy": "next_job"}
     with pytest.raises(ValueError, match="策略表不一致"):

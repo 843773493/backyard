@@ -30,7 +30,7 @@ def _contribution(
         source_revision="rev-role",
         content_hash=contribution_content_hash("prompt", BODY),
         request_only=True,
-        extensions={"boxteam.test.annotation": {"extension_version": "1", "protection": "public", "value": annotations or {}}},
+        extensions={"backyard.test.annotation": {"extension_version": "1", "protection": "public", "value": annotations or {}}},
         contribution_kind="prompt",
         body=BODY,
         source_ordinal=0,

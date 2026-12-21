@@ -47,10 +47,10 @@ async def test_gateway_preserves_trace_cursor_and_relays_idle_heartbeat(
             assert create_response.status_code == 200, create_response.text
             session_id = create_response.json()["data"]["session_id"]
 
-            thread_id = get_session_path_resolver(workspace_root / ".boxteam" / "sessions").main_thread_id(session_id)
+            thread_id = get_session_path_resolver(workspace_root / ".bkyd" / "sessions").main_thread_id(session_id)
             event_id = "evt_gateway_sse_cursor"
             trace_store = TraceEventStore(
-                sessions_dir=workspace_root / ".boxteam" / "sessions"
+                sessions_dir=workspace_root / ".bkyd" / "sessions"
             )
             records = ["evt_gateway_page_0", "evt_gateway_page_1", event_id]
             for recorded_id in records:
@@ -118,7 +118,7 @@ async def test_gateway_preserves_trace_cursor_and_relays_idle_heartbeat(
                 assert headers["content-type"] == "application/x-ndjson"
                 assert headers["cache-control"] == "no-cache"
                 assert headers["x-accel-buffering"] == "no"
-                route_revision = headers["x-boxteam-route-revision"]
+                route_revision = headers["x-backyard-route-revision"]
                 assert route_revision
                 assert headers["x-request-id"] != ready["request_id"]
                 for recorded_id in records:
@@ -130,7 +130,7 @@ async def test_gateway_preserves_trace_cursor_and_relays_idle_heartbeat(
                                               "headers": {"Last-Event-ID": frame["id"]}}))
                 resumed = json.loads(await socket.recv())
                 assert (resumed["type"], resumed["status"], resumed["subscription_id"]) == ("headers", 200, 2)
-                assert resumed["headers"]["x-boxteam-route-revision"] == route_revision
+                assert resumed["headers"]["x-backyard-route-revision"] == route_revision
                 assert json.loads(await socket.recv()) == {"type": "heartbeat", "subscription_id": 2}
     finally:
         close_gateway_process(gateway)

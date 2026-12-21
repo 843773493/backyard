@@ -32,7 +32,7 @@ out/tests/packages/launcher/src/gateway/control-channel-encoding/
 
 `control-client.test.mjs`在独立Node进程把IPC端点选择替换成随机本地TCP端点，保留真实请求、响应及连接事件，验证上述生命周期；不创建用户socket或运行Gateway。它不验证Unix路径选择、Windows命名管道或真实generation切换，不能替代`handoff.test.mjs`中的完整handoff场景。
 
-控制端点按规范化的home确定：POSIX保留短home中的`state/gateway-supervisor.sock`，长home使用同一home摘要对应的绝对临时socket；备用地址仍超过100字节时在监听前明确报错。Windows使用`\\.\pipe\boxteam-gateway-supervisor-<home摘要>`命名管道，不对管道执行mkdir、chmod或rm。JS客户端和服务端调用同一地址解析器；Launcher在启动Gateway前先监听，将`address/pid`通过`BOXTEAM_LAUNCHER_CONTROL`交付给子进程，Python消费者直接使用该端点，不复制地址公式。
+控制端点按规范化的home确定：POSIX保留短home中的`state/gateway-supervisor.sock`，长home使用同一home摘要对应的绝对临时socket；备用地址仍超过100字节时在监听前明确报错。Windows使用`\\.\pipe\backyard-gateway-supervisor-<home摘要>`命名管道，不对管道执行mkdir、chmod或rm。JS客户端和服务端调用同一地址解析器；Launcher在启动Gateway前先监听，将`address/pid`通过`BACKYARD_LAUNCHER_CONTROL`交付给子进程，Python消费者直接使用该端点，不复制地址公式。
 
 发行版与开发版均在这一控制端点提供 `operation: runtime_logging`，日志命令另核对 Gateway 已有私有 token；不以资源 owner 固定头代替认证。发行版仍直接监听公开端口，明确拒绝 generation handoff，不能为日志控制启动第二个公开代理或新 daemon。
 

@@ -100,7 +100,7 @@ def test_autouse_config_remains_private_to_each_test(
     test_config_path: str,
     case: str,
 ) -> None:
-    installed = Path(os.environ["BOXTEAM_HOME"]) / "config" / "workspace.jsonc"
+    installed = Path(os.environ["BACKYARD_HOME"]) / "config" / "workspace.jsonc"
     expected = workspaces.render_test_workspace_config(
         Path(test_config_path).read_text(encoding="utf-8"),
     )

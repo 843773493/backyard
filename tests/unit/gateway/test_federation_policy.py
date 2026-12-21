@@ -695,7 +695,7 @@ def test_signed_read_grant_target_cannot_authorize_fork(
 
 @pytest.fixture
 def file_write_target():
-    return TextMutationGrantTarget(gateway_id="gateway_c", uri=f"boxteam://gateway_c/workspace/{WORKSPACE_ID}/resources/files/root")
+    return TextMutationGrantTarget(gateway_id="gateway_c", uri=f"backyard://gateway_c/workspace/{WORKSPACE_ID}/resources/files/root")
 
 
 @pytest.mark.parametrize("operation", ["send", "read", "wait", "reply", "fork_source", "fork_target"])

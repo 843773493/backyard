@@ -18,7 +18,7 @@ MatchingPolicy = Literal["strict"]
 ReplayPolicy = Literal["request_reusable", "call_identity"]
 TimingMode = Literal["none"]
 
-MODEL_STREAM_CONFIG_ENV = "BOXTEAM_TEST_MODEL_STREAM_CONFIG"
+MODEL_STREAM_CONFIG_ENV = "BACKYARD_TEST_MODEL_STREAM_CONFIG"
 DEFAULT_FIXTURE_ROOT = Path("tests/fixtures/model_stream")
 DEFAULT_ARTIFACT_ROOT = Path("out/tests/temp/model_stream/artifacts")
 

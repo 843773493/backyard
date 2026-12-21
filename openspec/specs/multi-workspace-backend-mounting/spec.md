@@ -1,12 +1,12 @@
 ## Purpose
 
-定义「一个后端进程挂载多个工作区」这一运行形态的**workspace 身份层**：进程内权威的已挂载工作区注册表、workspace 身份在 HTTP API 上的显式寻址载体、工作区根目录与 `.boxteam/` 数据目录的定位规则、按 workspace_id 分区的进程级资源边界、Gateway 显式传目标的角色变化，以及破坏性迁移与回滚边界。本 capability 是 workspace 身份在寻址层的唯一 owner，只引用「统一资源寻址」change 的 `作用域 / scope`、`拒绝码 / rejection code` 与术语（含`资源身份 / ResourceIdentity`、`资源 URI`、`真实路径 / real path`、`三层分离 / three-layer separation`、`网关授权段 / gateway authority`、`星型解析 / star-topology resolution`），不重新定义 URI 语法。
+定义「一个后端进程挂载多个工作区」这一运行形态的**workspace 身份层**：进程内权威的已挂载工作区注册表、workspace 身份在 HTTP API 上的显式寻址载体、工作区根目录与 `.bkyd/` 数据目录的定位规则、按 workspace_id 分区的进程级资源边界、Gateway 显式传目标的角色变化，以及破坏性迁移与回滚边界。本 capability 是 workspace 身份在寻址层的唯一 owner，只引用「统一资源寻址」change 的 `作用域 / scope`、`拒绝码 / rejection code` 与术语（含`资源身份 / ResourceIdentity`、`资源 URI`、`真实路径 / real path`、`三层分离 / three-layer separation`、`网关授权段 / gateway authority`、`星型解析 / star-topology resolution`），不重新定义 URI 语法。
 
 ## Requirements
 
 ### Requirement: 进程内必须维护权威的已挂载工作区注册表
 
-一个工作区后端进程 MUST 维护当前 generation 的**已挂载工作区 runtime 注册表**，每项按稳定 `workspace_id` 对应已挂载根目录。该 registry 是本 generation 内请求解析的权威 runtime view，但 MUST NOT 持久化物理根或成为根绑定来源；根 MUST 来自下述唯一原生 Gateway binding。工作区根目录与 `.boxteam/` 数据目录的定位 MUST 由「显式 workspace_id → 当前 runtime registry」得出，MUST NOT 依赖进程级单例、环境变量或「当前激活工作区」推断。
+一个工作区后端进程 MUST 维护当前 generation 的**已挂载工作区 runtime 注册表**，每项按稳定 `workspace_id` 对应已挂载根目录。该 registry 是本 generation 内请求解析的权威 runtime view，但 MUST NOT 持久化物理根或成为根绑定来源；根 MUST 来自下述唯一原生 Gateway binding。工作区根目录与 `.bkyd/` 数据目录的定位 MUST 由「显式 workspace_id → 当前 runtime registry」得出，MUST NOT 依赖进程级单例、环境变量或「当前激活工作区」推断。
 
 #### Scenario: 两个工作区同进程挂载
 
@@ -20,7 +20,7 @@
 
 #### Scenario: 根目录解析无进程级前提
 
-- **WHEN** 后端需要某工作区的根目录或 `.boxteam/` 数据目录
+- **WHEN** 后端需要某工作区的根目录或 `.bkyd/` 数据目录
 - **THEN** 它 MUST 以显式 `workspace_id` 查当前 generation runtime registry 得到，MUST NOT 读取进程级全局工作区根；runtime 项缺失时必须报错，不扫描磁盘寻找根
 
 ### Requirement: 工作区物理根必须绑定到唯一原生 Gateway
@@ -64,7 +64,7 @@ workspace runtime API、普通 Workspace DTO、解析结果、模型载荷和跨
 
 ### Requirement: workspace 身份必须由显式寻址载体承载
 
-按工作区维度操作的 HTTP API MUST 显式携带 workspace 身份。规范载体 MUST 是路径段 `/api/v1/workspaces/{workspace_id}/...`；Gateway 内部代理层 MAY 使用 `X-BoxTeam-Workspace-Id` 请求头作为等价载体。两个载体 MUST 指向同一注册表项，MUST NOT 各自为政或产生不同的解析结果。
+按工作区维度操作的 HTTP API MUST 显式携带 workspace 身份。规范载体 MUST 是路径段 `/api/v1/workspaces/{workspace_id}/...`；Gateway 内部代理层 MAY 使用 `X-Backyard-Workspace-Id` 请求头作为等价载体。两个载体 MUST 指向同一注册表项，MUST NOT 各自为政或产生不同的解析结果。
 
 #### Scenario: 路径段与头一致
 

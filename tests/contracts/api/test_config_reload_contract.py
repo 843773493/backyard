@@ -175,7 +175,7 @@ def test_configuration_diagnostics_redact_pending_payload_and_keep_secret_refere
             state="candidate_validated",
             secret_bindings={
                 "/api_key": {
-                    "secret_ref": "env:BOXTEAM_TEST_API_KEY",
+                    "secret_ref": "env:BACKYARD_TEST_API_KEY",
                     "secret_version": "version-1",
                     "binding_digest": "binding-digest",
                 }
@@ -214,7 +214,7 @@ def test_configuration_diagnostics_redact_pending_payload_and_keep_secret_refere
         assert "literal-secret-must-not-appear" not in serialized
         pending = result["workspace"]["sqlite"]["pending"]
         assert pending[0]["secret_bindings"]["/api_key"]["secret_ref"] == (
-            "env:BOXTEAM_TEST_API_KEY"
+            "env:BACKYARD_TEST_API_KEY"
         )
         assert "payload_json" not in pending[0]
         assert "persistence_location" not in pending[0]

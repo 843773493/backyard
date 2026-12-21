@@ -20,7 +20,7 @@ from app.core.filesystem import (
     open_private_file,
     restrict_private_path_access,
 )
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.runtime.network_proxy import ProxyRoutes
 
 CHATGPT_TOKEN_DIR_ENV = "CHATGPT_TOKEN_DIR"
@@ -64,12 +64,12 @@ def resolve_chatgpt_auth_files(provider: Mapping[str, object]) -> ChatGPTAuthFil
         source = (directory / "auth.json").resolve()
         # 同一规范来源共用一份轮换凭据，不同来源各自保存。
         source_key = sha256(os.fsencode(os.path.normcase(str(source)))).hexdigest()
-        installed = get_boxteam_home() / "auth" / "chatgpt" / "codex" / source_key / "auth.json"
+        installed = get_backyard_home() / "auth" / "chatgpt" / "codex" / source_key / "auth.json"
         return ChatGPTAuthFiles(source, installed, explicit=True)
 
     source = (Path(os.environ.get("CODEX_HOME", "").strip() or "~/.codex").expanduser() / "auth.json").resolve()
     configured_token_dir = os.environ.get(CHATGPT_TOKEN_DIR_ENV)
-    token_dir = Path(configured_token_dir).expanduser() if configured_token_dir else get_boxteam_home() / "auth" / "chatgpt"
+    token_dir = Path(configured_token_dir).expanduser() if configured_token_dir else get_backyard_home() / "auth" / "chatgpt"
     filename = os.environ.get(CHATGPT_AUTH_FILE_ENV, DEFAULT_CHATGPT_AUTH_FILE)
     return ChatGPTAuthFiles(source, (token_dir / filename).expanduser().resolve())
 

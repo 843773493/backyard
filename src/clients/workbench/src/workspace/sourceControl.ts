@@ -45,7 +45,7 @@ import { gitActionNetworkButtons, gitHasChangesToCommit } from '../../upstream/e
 import { gitStatusCommands, type GitHead, type GitOperation } from '../../upstream/extensions/git/src/statusbar.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import type { WorkspaceGitBranchesDTO, WorkspaceGitChangeDTO, WorkspaceGitLocalActionRequest, WorkspaceGitRepositoryDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceGitBranchesDTO, WorkspaceGitChangeDTO, WorkspaceGitLocalActionRequest, WorkspaceGitRepositoryDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { GitComparisonDocuments, gitComparisonUri, gitDiffResources, type GitComparison, type GitGroup } from '../resources/gitComparisonDocuments.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
 import { workspaceFileConnection, workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';
@@ -86,8 +86,8 @@ const groupDefinition = {
   conflict: ['merge', 'Merge Changes'], staged: ['index', 'Staged Changes'],
   unstaged: ['workingTree', 'Changes'], untracked: ['untracked', 'Untracked Changes'],
 } as const;
-const sourceControlState = new RawContextKey<string>('boxteam.scmState', 'loading');
-const selectBrowseWorkspace = 'boxteam.workspaceFiles.selectWorkspace';
+const sourceControlState = new RawContextKey<string>('backyard.scmState', 'loading');
+const selectBrowseWorkspace = 'backyard.workspaceFiles.selectWorkspace';
 const openRepositoryCount = new RawContextKey<number>('gitOpenRepositoryCount', 0);
 const parentRepositoryCount = new RawContextKey<number>('git.parentRepositoryCount', 0);
 const closedRepositoryCount = new RawContextKey<number>('git.closedRepositoryCount', 0);
@@ -430,7 +430,7 @@ export class WorkspaceGitProvider extends Disposable implements ISCMProvider {
     return kind === 'checkout' || kind === 'commit' || kind === 'sync';
   }
   baseline(resource: URI, side: 'index' | 'head', forQuickDiff = true): URI | null {
-    if (resource.scheme !== 'boxteam-file') return null;
+    if (resource.scheme !== 'backyard-file') return null;
     const { path } = workspaceFileSource(resource);
     if (!path.startsWith(this.root + '/') || path.slice(this.root.length + 1).split('/')
       .some(segment => decodeURIComponent(segment).toLowerCase() === '.git')) return null;
@@ -487,7 +487,7 @@ class SelectWorkspace extends Action2 {
 }
 
 class WorkspaceSourceControl extends Disposable {
-  static readonly ID = 'boxteam.workspaceSourceControl';
+  static readonly ID = 'backyard.workspaceSourceControl';
   private readonly observation = this._register(new MutableDisposable());
   private readonly repositories = new Map<string, { provider: WorkspaceGitProvider;
     repository: ReturnType<ISCMService['registerSCMProvider']>; snapshot?: WorkspaceGitRepositoryDTO }>();
@@ -611,7 +611,7 @@ class WorkspaceSourceControl extends Disposable {
     if (this.visible && !visible) this.browser.closeWorkspaceMenu();
     this.visible = visible;
     const resource = this.editors.activeEditor?.resource;
-    const editorObservation = resource?.scheme === 'boxteam-file' && (
+    const editorObservation = resource?.scheme === 'backyard-file' && (
       this.configuration.getValue<string>('scm.diffDecorations', { resource }) !== 'none' ||
       this.configuration.getValue<boolean>('git.blame.editorDecoration.enabled', { resource }) ||
       this.configuration.getValue<boolean>('git.blame.statusBarItem.enabled', { resource }));
@@ -811,7 +811,7 @@ registerLocalGitCommands(WorkspaceGitProvider, GitResourceGroup, localRepository
 registerNetworkGitCommands(WorkspaceGitProvider, localRepository, gitText);
 registerCloneGitCommands(gitText);
 
-const realtimeCommand = 'boxteam.git.configureRealtime';
+const realtimeCommand = 'backyard.git.configureRealtime';
 CommandsRegistry.registerCommand(realtimeCommand, async (accessor, context?: unknown) => {
   const repository = localRepository(context, accessor.get(ISCMService), accessor.get(ISCMViewService));
   if (repository?.provider instanceof WorkspaceGitProvider) await configureGitRealtime(accessor, repository.provider);

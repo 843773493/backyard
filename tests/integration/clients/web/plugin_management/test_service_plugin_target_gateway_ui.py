@@ -19,8 +19,8 @@ import commentjson
 import httpx
 import psutil
 import pytest
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
-from boxteam_process_runtime import bounded_command_args
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
@@ -45,9 +45,9 @@ _PLUGIN_ID = "echo"
 
 @pytest.fixture(autouse=True)
 def target_management_workbench_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
-    prepared = os.getenv("BOXTEAM_TARGET_GATEWAY_UI_ASSETS")
+    prepared = os.getenv("BACKYARD_TARGET_GATEWAY_UI_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 def test_workbench_settings_selects_remote_gateway_and_returns_to_local(
@@ -77,15 +77,15 @@ def test_workbench_settings_selects_remote_gateway_and_returns_to_local(
         }]}
 
     _save_gateway_config(network.clients[1], gateway_b, grant_configuration_read, "settings-target-allow-read")
-    settings_build = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    settings_build = Path(os.environ["BACKYARD_WEB_ASSETS"])
     assert settings_build.is_dir(), "必须显式复用已验收的完整 Workbench 构建"
     result_path = context.artifacts_dir / "settings-target-gateway-result.json"
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
         "--", "bun", str(Path(__file__).with_name("settings_target_gateway_ui.mjs"))]
     environment = os.environ | {
-        "BOXTEAM_SETTINGS_TARGET_UI_FIXTURE": json.dumps({"baseUrl": str(client_a.base_url), "gatewayA": gateway_a,
+        "BACKYARD_SETTINGS_TARGET_UI_FIXTURE": json.dumps({"baseUrl": str(client_a.base_url), "gatewayA": gateway_a,
             "gatewayB": gateway_b, "remoteName": remote_name, "workspaceId": network.workspace_id}),
-        "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+        "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     (context.artifacts_dir / "settings-target-workbench-assets.json").write_text(json.dumps({
@@ -168,8 +168,8 @@ def _write_package(path: Path, version: str) -> None:
         }],
     }
     entry = PYTHON_PLUGIN.replace(
-        "identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])",
-        "identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])\n"
+        "identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])",
+        "identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])\n"
         "if identity['package_version'] == '2.0.0':\n"
         "    import time\n"
         "    time.sleep(2.0)",
@@ -266,15 +266,15 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
         log_contract.root_for(network.gateway_homes[1]), "service-plugin", slots[1]["instance"]["instance_id"],
     )
     assert remote_log_path.is_file()
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     client_b = network.clients[1]
     remote_workspace = prepare_test_workspace(
         workspace_root=network.workspace_roots[1] / "managed-log-scope",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", template_items=(),
     )
     install_test_workspace_config(
-        workspace_root=remote_workspace, config_path=network.workspace_roots[1] / ".boxteam/workspace.jsonc",
-        schema_path=network.workspace_roots[1] / ".boxteam/workspace_schema.jsonc",
+        workspace_root=remote_workspace, config_path=network.workspace_roots[1] / ".bkyd/workspace.jsonc",
+        schema_path=network.workspace_roots[1] / ".bkyd/workspace_schema.jsonc",
     )
     workspace_name = "联邦工作区日志验证"
     registered = client_b.post("/api/gateway/workspaces/local", json={
@@ -291,7 +291,7 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     federation = config["settings"]["gateway"]["permissions"]["federation"]
     federation["rules"] = [rule for rule in federation["rules"] if rule["capability"] != "read"]
     environment = os.environ | {
-        "BOXTEAM_PLUGIN_LOG_UI_FIXTURE": json.dumps({
+        "BACKYARD_PLUGIN_LOG_UI_FIXTURE": json.dumps({
             "baseUrl": str(client_a.base_url), "gatewayA": gateway_a, "gatewayB": gateway_b,
             "workspaceId": network.workspace_id, "remoteName": "日志目标 Gateway B",
             "connectionId": connection["gateway_connection_id"], "packageId": _PACKAGE_ID, "pluginId": _PLUGIN_ID,
@@ -477,7 +477,7 @@ def test_workbench_extension_title_target_keeps_remote_plugin_state_on_original_
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
         "--timeout-seconds", "240", "--", "bun", str(Path(__file__).with_name("service_plugin_target_gateway_ui.mjs"))]
     environment = os.environ | {
-        "BOXTEAM_TARGET_PLUGIN_UI_FIXTURE": json.dumps({
+        "BACKYARD_TARGET_PLUGIN_UI_FIXTURE": json.dumps({
             "baseUrl": str(client_a.base_url),
             "gatewayA": gateway_a,
             "gatewayB": gateway_b,

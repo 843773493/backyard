@@ -3,7 +3,7 @@ import ListFeedback from '../feedback/ListFeedback.js';
 import PanelFeedback from '../feedback/PanelFeedback.js';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { ConfigSourceDocumentDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ConfigSourceDocumentDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
 import { ModelOptionFields } from './ModelOptionFields.js';
 import { ModelOptionsInspection, type ConfigurationOptionsReceipt } from './ModelOptionsInspection.js';
 import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
@@ -359,7 +359,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     {selectedId !== undefined && !selected ? <div className="configuration-entity-feedback">
       <p role="alert">{t('configuration.entities.definitionChanged', selectedId)}</p>
     </div> : null}
-    {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
+    {error ? <p className="failure-summary bkyd-error-notice" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
       <div className="configuration-definition-selector" ref={providerList}>
         <div className="configuration-directory-heading">{t('configuration.entities.providerList')} · {entries.length}</div>
         {(entries.length > 1 || providerSearch) ? <div className="configuration-entity-field configuration-provider-search">

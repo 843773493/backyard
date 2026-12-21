@@ -385,7 +385,7 @@ async def test_catalog_delete_settles_active_and_queued_jobs_before_isolation(
         return await service.start_job(
             session_id, content, thread_id=thread_id, execution_binding=identity,
             message_id=message_id, message_created_at=now.isoformat(),
-            message_metadata={"boxteam_model_plan_id": "default"},
+            message_metadata={"backyard_model_plan_id": "default"},
         )
 
     active = await accept("旧 active 输入", "msg-active-delete")
@@ -590,7 +590,7 @@ async def test_catalog_delete_drain_failure_rejects_late_admission(
         execution_binding=active_identity,
         message_id="msg-active-session",
         message_created_at=active_created_at.isoformat(),
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     active_job = job_service._jobs[active_dispatch.job_id]
     assert active_job.session_id == active_session_id

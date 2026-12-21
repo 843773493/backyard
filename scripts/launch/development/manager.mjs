@@ -15,7 +15,7 @@ import { resolveDevelopmentLayout } from "./environment.mjs";
 import { MANAGER_START_TIMEOUT_MS } from "./readiness.mjs";
 import { terminateDetachedProcess } from "../../../packages/launcher/src/detached-process.mjs";
 import { resolveServiceLogPath } from "../../../packages/launcher/src/logging/service-log.mjs";
-import { loadRuntimeLogContract } from "@boxteam/plugin-sdk/logging";
+import { loadRuntimeLogContract } from "@backyard/plugin-sdk/logging";
 import { GATEWAY_SHUTDOWN_TIMEOUT_MS } from "../../../packages/launcher/src/gateway/supervisor.mjs";
 
 const MANAGER_STOP_GRACE_MS = GATEWAY_SHUTDOWN_TIMEOUT_MS + 20_000;
@@ -32,7 +32,7 @@ function createManagerLayout(environment = process.env, cwd = process.cwd(), arg
     runtimeRoot,
     readyFile: path.join(runtimeRoot, "detached-ready.json"),
     operationLockFile: path.join(runtimeRoot, "manager-operation.lock"),
-    logPath: resolveServiceLogPath(layout.boxteamHome, environment, loadRuntimeLogContract()),
+    logPath: resolveServiceLogPath(layout.backyardHome, environment, loadRuntimeLogContract()),
     frontendUrl: `http://127.0.0.1:${layout.ports.frontend}`,
     gatewayHealthUrl: `http://127.0.0.1:${layout.ports.gateway}/api/gateway/health`,
   };
@@ -60,7 +60,7 @@ function readManagerRecord(layout) {
   }
   if (
     (record.project_root !== undefined && record.project_root !== layout.projectRoot) ||
-    (record.boxteam_home !== undefined && record.boxteam_home !== layout.boxteamHome)
+    (record.backyard_home !== undefined && record.backyard_home !== layout.backyardHome)
   ) {
     throw new Error(`development manager ready 文件不属于当前项目布局: ${layout.readyFile}`);
   }
@@ -261,7 +261,7 @@ function printManagerReady(layout, pid, state) {
   process.stdout.write(
     `[dev-manager] ${state}: pid=${pid} frontend=${layout.frontendUrl} ` +
       `frontend_root=${layout.frontendRoot} backend_root=${layout.projectRoot} ` +
-      `boxteam_home=${layout.boxteamHome}\n`,
+      `backyard_home=${layout.backyardHome}\n`,
   );
 }
 
@@ -284,9 +284,9 @@ async function startPortable(layout) {
       cwd: layout.frontendRoot,
       env: {
         ...process.env,
-        BOXTEAM_PROJECT_ROOT: layout.projectRoot,
-        BOXTEAM_FRONTEND_ROOT: layout.frontendRoot,
-        BOXTEAM_HOME: layout.boxteamHome,
+        BACKYARD_PROJECT_ROOT: layout.projectRoot,
+        BACKYARD_FRONTEND_ROOT: layout.frontendRoot,
+        BACKYARD_HOME: layout.backyardHome,
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -440,7 +440,7 @@ async function statusPortable(layout) {
     frontend: layout.frontendUrl,
     frontend_root: layout.frontendRoot,
     backend_root: layout.projectRoot,
-    boxteam_home: layout.boxteamHome,
+    backyard_home: layout.backyardHome,
   })}\n`);
   if (!gatewayReady) process.exitCode = 1;
 }

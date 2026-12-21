@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 from langchain_core.messages import HumanMessage
 
 from app.container import AppContainer, build_app_container
@@ -57,7 +57,7 @@ def runner_case(
     )
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
     container = build_app_container(project_root=Path.cwd(), workspace_root=workspace)
     container.job_service._execution_cancel_timeout_seconds = 0.02
     container.job_service._job_startup_timeout_seconds = 10
@@ -127,7 +127,7 @@ async def _start_job(case: RunnerCase, origin: str, session_id: str, thread_id: 
         thread_id=thread_id,
         message_id=message_id,
         message_created_at=created_at.isoformat(),
-        message_metadata={**metadata, "boxteam_model_plan_id": "default"},
+        message_metadata={**metadata, "backyard_model_plan_id": "default"},
         execution_binding=binding,
     )
     return case.container.job_service._jobs[dispatch.job_id]

@@ -11,7 +11,7 @@ from tests.support.e2e_control.backend_app import (
     app as app,  # noqa: PLC0414 - ASGI 入口保留产品 app。
 )
 
-marker = Path(os.environ["BOXTEAM_TEAM_DISABLE_FAULT"])
+marker = Path(os.environ["BACKYARD_TEAM_DISABLE_FAULT"])
 withdraw_job = JobService.withdraw_collaboration_job
 claim = ExecutionQueueService.claim
 

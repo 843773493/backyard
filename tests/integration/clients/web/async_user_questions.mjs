@@ -5,9 +5,9 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
 
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACT_ROOT;
 if (!artifacts) throw new Error('必须设置浏览器产物目录');
-const stopSessionCdpPort = process.env.BOXTEAM_BROWSER_STOP_SESSION_CDP_PORT;
+const stopSessionCdpPort = process.env.BACKYARD_BROWSER_STOP_SESSION_CDP_PORT;
 const result = { phase: 'bootstrap', pageErrors: [], receipts: [], reads: [], boundary: '真实 Workbench/Gateway/Backend；仅上游模型使用精确回放与响应 barrier' };
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage',
@@ -17,9 +17,9 @@ page.on('pageerror', error => result.pageErrors.push(String(error)));
 page.on('request', request => { if (request.method() === 'GET' && /\/questions$/.test(new URL(request.url()).pathname)) result.reads.push(request.url()); });
 let gate;
 async function runScenario() {
-  await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
+  await page.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
-  const apiRoot = process.env.BOXTEAM_BROWSER_BASE_URL;
+  const apiRoot = process.env.BACKYARD_BROWSER_BASE_URL;
   const credential = await page.request.get(apiRoot + '/api/gateway/auth/local-credential');
   expect(credential.ok()).toBe(true);
   const { data: { token } } = await credential.json();
@@ -38,14 +38,14 @@ async function runScenario() {
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const owner = workspaces.active_workspace;
   expect(owner.gateway_id).toBe(health.gateway_id);
-  const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
+  const headers = { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id };
   expect((await api('/api/v1/workspace', { headers })).workspace_id).toBe(owner.workspace_id);
   const session = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '异步留言与用户消息顺序' }) });
   const thread = await api(`/api/v1/sessions/${session.session_id}/main-thread`, { headers });
   const base = `/api/v1/sessions/${session.session_id}`, questions = `${base}/threads/${thread.thread_id}/questions`;
   result.owner = { ...owner, session_id: session.session_id, thread_id: thread.thread_id };
   await page.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`).click({ timeout: 30_000 });
-  const surface = page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${thread.thread_id}"]`);
+  const surface = page.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${thread.thread_id}"]`);
   const composer = surface.locator('[data-testid="composer-input"]');
   await expect(composer).toBeEnabled({ timeout: 30_000 });
   const send = async (text, queued = false) => {
@@ -125,7 +125,7 @@ async function runScenario() {
     result.phase = 'stop-with-queued-input';
     const [heldStop] = await planChatCalls(session.session_id, thread.thread_id, [
       { label: 'stop-with-queued-input', text: '该执行应被停止。' },
-    ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     gate = heldStop;
     await testControl({ action: 'arm', operation_id: gate, phase: 'model.response_ready' });
     await send('停止会话时应结束此执行');
@@ -145,7 +145,7 @@ async function runScenario() {
       { id: 'q2', name: 'ask_user_async', arguments: { markdown: '**日志保留**\n\n请确认保留周期。' } },
       { id: 'q3', name: 'ask_user_async', arguments: { markdown: '**维护窗口**\n\n请确认开始时间。' } }] },
     { label: 'continue', text: '我已留下问题，继续独立工作。' },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   result.phase = 'ask';
   await send('继续工作，有问题请留言');
   const trigger = surface.locator('[data-status-section="questions"]');
@@ -170,7 +170,7 @@ async function runScenario() {
   const planned = await planChatCalls(session.session_id, thread.thread_id, [
     { label: 'holding', text: '当前执行完成。' }, { label: 'b', text: 'B处理完成。' }, { label: 'a', text: 'A处理完成。' },
     { label: 'claimed', text: '已领取的消息处理完成。' },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   gate = planned[0];
   await testControl({ action: 'arm', operation_id: gate, phase: 'model.response_ready' });
   await send('先完成当前执行');
@@ -401,6 +401,6 @@ try {
   throw error;
 } finally {
   if (gate) await testControl({ action: 'release', operation_id: gate, phase: 'model.response_ready' });
-  await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
+  await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
   await browser.close();
 }

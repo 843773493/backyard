@@ -114,7 +114,7 @@ def transport(bundle: TerminalOwnerFixture | BrowserOwnerFixture, url: str) -> T
         gateway_url=url,
         config_service=Mock() if not is_terminal else None,
         binding=PluginBinding(
-            package_id="boxteam.developer-tools",
+            package_id="backyard.developer-tools",
             plugin_id="terminal" if is_terminal else "browser",
             package_version="0.1.0",
             workspace_id=WORKSPACE_ID,
@@ -517,7 +517,7 @@ async def test_stop_receipt_must_match_the_revision_published_by_this_operation(
             )
             record = bundle.owner._store.get(rid)
             assert record.reconciliation_status == "unknown"
-            saved = json.loads((bundle.root / ".boxteam" / f"{kind}-resources.json").read_text())
+            saved = json.loads((bundle.root / ".bkyd" / f"{kind}-resources.json").read_text())
             assert saved["records"][0]["reconciliation_status"] == "unknown"
             assert len(pending_http.requests) == 1
         finally:

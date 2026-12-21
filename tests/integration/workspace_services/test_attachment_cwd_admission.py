@@ -9,7 +9,7 @@ from pathlib import Path
 
 import psutil
 import pytest
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.core.execution_identity import get_current_gateway_id
 from app.core.mounted_workspaces import MountedWorkspace
@@ -86,7 +86,7 @@ async def test_attachment_cwd_admission_keeps_peer_http_and_publishes_real_proce
                 patch.setattr(store._catalog, "require_available_directory", require)
                 creating = asyncio.create_task(client.post("/api/v1/resources/terminals", json={
                     "session_id": sid, "retention_scope": "thread", "cwd_relative": str(target),
-                }, headers={"X-Request-ID": request_id, "X-BoxTeam-Gateway-Id": gateway_id}))
+                }, headers={"X-Request-ID": request_id, "X-Backyard-Gateway-Id": gateway_id}))
                 try:
                     await asyncio.wait_for(entered.wait(), 7)
                     assert not expired and not creating.done()

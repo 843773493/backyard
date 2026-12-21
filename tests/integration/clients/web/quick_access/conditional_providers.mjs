@@ -10,7 +10,7 @@ const required = name => {
   if (!value) throw new Error(`条件模式验收缺少 ${name}`);
   return value;
 };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_workspace_actions.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], initialization: [],
   modes: [], requests: [], unexpectedWrites: [], externalRequests: [],
@@ -41,7 +41,7 @@ try {
       result.unexpectedWrites.push(entry);
     }
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {

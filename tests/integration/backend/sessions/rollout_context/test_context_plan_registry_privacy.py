@@ -27,7 +27,7 @@ def test_access_classification_keeps_exact_body_hash(draft, registry_db, protect
     annotation = {"api_key": "internal-business-value", "headers": {"Authorization": "business-value"}}
     contribution = replace(
         original, body=None, protection=protection,
-        extensions={**original.extensions, "boxteam.test.annotation": {"extension_version": "v1", "value": annotation, "protection": protection}},
+        extensions={**original.extensions, "backyard.test.annotation": {"extension_version": "v1", "value": annotation, "protection": protection}},
     )
     ref = replace(draft.refs[0], protection=protection)
     plan = replace(draft, refs=(ref,), contributions=(contribution,))
@@ -40,7 +40,7 @@ def test_access_classification_keeps_exact_body_hash(draft, registry_db, protect
     assert canonical_json_bytes(plan.to_dict()) == before
     assert restored.draft.contributions[0].body is None
     assert restored.draft.contributions[0].content_hash == original.content_hash
-    assert restored.draft.contributions[0].extensions["boxteam.test.annotation"]["value"] == annotation
+    assert restored.draft.contributions[0].extensions["backyard.test.annotation"]["value"] == annotation
 
 
 def test_tool_policy_persists_exact_internal_values(draft, registry_db):

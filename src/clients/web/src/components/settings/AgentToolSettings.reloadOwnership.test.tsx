@@ -83,8 +83,8 @@ interface Deferred {
 function installToolCatalogFetch(catalogs: Record<string, Deferred>): void {
   installGatewayFetch((request: GatewayFetchRequest) => {
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNERS[0].workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNERS[0].workspaceId);
     if (request.path === "/api/v1/tools") {
       const agentId = new URL(request.url, "http://localhost").searchParams.get("agent_id");
       const deferred = agentId ? catalogs[agentId] : undefined;
@@ -259,8 +259,8 @@ describe("工具测试进度的 owner 归属", () => {
 
     installGatewayFetch((request: GatewayFetchRequest) => {
       const headers = new Headers(request.init?.headers);
-      expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNERS[0].workspaceId);
-      expect(OWNERS.some(owner => owner.gatewayId === headers.get("X-BoxTeam-Target-Gateway-Id"))).toBe(true);
+      expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNERS[0].workspaceId);
+      expect(OWNERS.some(owner => owner.gatewayId === headers.get("X-Backyard-Target-Gateway-Id"))).toBe(true);
       if (request.path === "/api/v1/tools") {
         return new Promise<Response>((resolve) => {
           catalogs.agent_a.resolve = resolve;
@@ -283,7 +283,7 @@ describe("工具测试进度的 owner 归属", () => {
         });
       }
       if (request.path === "/api/v1/tools/tests/tooltest_1/events") {
-        expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
+        expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
         runObservationRequests += 1;
         return new Promise<Response>((resolve) => {
           runObservation.resolve = resolve;
@@ -371,8 +371,8 @@ describe("工具测试进度的 owner 归属", () => {
     await confirmToolTest(renderer);
     expect(startRequest).toBeDefined();
     const originalHeaders = new Headers(startRequest?.init?.headers);
-    expect(originalHeaders.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
-    expect(originalHeaders.get("X-BoxTeam-Workspace-Id")).toBe(OWNERS[0].workspaceId);
+    expect(originalHeaders.get("X-Backyard-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
+    expect(originalHeaders.get("X-Backyard-Workspace-Id")).toBe(OWNERS[0].workspaceId);
     expect(JSON.parse(String(startRequest?.init?.body)).agent_id).toBe("agent_a");
 
     await act(async () => {
@@ -403,8 +403,8 @@ describe("工具测试进度的 owner 归属", () => {
     const running = toolTestRunPayload("tooltest_same_agent", "running", 25);
     installGatewayFetch((request) => {
       const headers = new Headers(request.init?.headers);
-      expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
-      expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNERS[0].workspaceId);
+      expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNERS[0].gatewayId);
+      expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNERS[0].workspaceId);
       if (request.path === "/api/v1/tools") return apiSuccessResponse(toolCatalogPayload("shared_tool"));
       if (request.path === "/api/v1/tools/tests") {
         return apiSuccessResponse({ items: [running], next_cursor: null, has_more: false });

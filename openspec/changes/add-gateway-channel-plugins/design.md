@@ -28,7 +28,7 @@
 | Gateway 通道 owner | 统一 UI 数据、账号配置交接、聊天发现、绑定、精确消息转发、来源关联、工具发送准入／分段及近期回执 |
 | Workspace 原 owner | 消息权限、幂等与排队、Job／Agent、CSM 来源、扩展工具发现／调用与审批、canonical item、附件和会话历史 |
 
-Gateway 通过原 API 提交和读取 Workspace 数据，不直接访问 `.boxteam/`。外部正文作为用户输入；平台／聊天／发送者沿原 CSM 封装，软件发送规则与外部展示数据分开。平台身份不取得安装、配置或审批权限。模型 response_mode 和原工作台历史保持原合同，改变的是对外发送由模型工具显式触发。
+Gateway 通过原 API 提交和读取 Workspace 数据，不直接访问 `.bkyd/`。外部正文作为用户输入；平台／聊天／发送者沿原 CSM 封装，软件发送规则与外部展示数据分开。平台身份不取得安装、配置或审批权限。模型 response_mode 和原工作台历史保持原合同，改变的是对外发送由模型工具显式触发。
 
 新绑或改绑时，通道 owner 向原 Backend 请求精确 Thread 定位结果。未给 Thread ID 时沿用原 main Thread 入口；已给 Thread ID 时复用 Session owner 的精确 `resolve_thread` 及原目标准入，回执只需确认归属。移除将一轮历史读取当作存在性检查的调用。Gateway 继续持有聊天绑定、管理准入、期望 revision 和提交。 [通道目标解析](../../../app/gateway/channels/workspace.py#L69) · [Session 精确解析](../../../app/services/business/session_service.py#L478)
 

@@ -27,7 +27,7 @@ def sdk_test_project(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Pa
         destination = root / "tests/harness/performance" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / "tests/harness/performance" / name, destination)
-    package = root / "node_modules/@boxteam/plugin-sdk"
+    package = root / "node_modules/@backyard/plugin-sdk"
     package.parent.mkdir(parents=True)
     package.symlink_to(root / "sdk/node", target_is_directory=True)
     (root / "package.json").write_text('{"type":"module"}')
@@ -44,8 +44,8 @@ def sdk_test_project(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Pa
 def run(project: tuple[Path, Path], label: str, command: list[str]) -> subprocess.CompletedProcess[str]:
     root, artifacts = project
     result = subprocess.run(command, cwd=root, env={**os.environ,
-        "BOXTEAM_PROJECT_ROOT": str(root), "SDK_BUILD_MARKER": str(root / "builds.txt"),
-        "BOXTEAM_TEST_PREPARED_NODE_SDK_ROOT": "", "BOXTEAM_TEST_RUN_ID": label,
+        "BACKYARD_PROJECT_ROOT": str(root), "SDK_BUILD_MARKER": str(root / "builds.txt"),
+        "BACKYARD_TEST_PREPARED_NODE_SDK_ROOT": "", "BACKYARD_TEST_RUN_ID": label,
     }, capture_output=True, text=True, timeout=30, check=False)
     (artifacts / f"{label}.stdout.log").write_text(result.stdout)
     (artifacts / f"{label}.stderr.log").write_text(result.stderr)
@@ -81,7 +81,7 @@ def write_consumer(root: Path, file: Path, engine: str) -> None:
     file.write_text(f'import {{ test }} from "{engine}:test";\n'
         'import assert from "node:assert/strict";\n'
         'import { writeFileSync } from "node:fs";\n'
-        'import { preparationProbe } from "@boxteam/plugin-sdk/maintenance";\n'
+        'import { preparationProbe } from "@backyard/plugin-sdk/maintenance";\n'
         'test("读取本次 SDK", () => {\n'
         '  assert.equal(preparationProbe, "current");\n'
         f'  writeFileSync({json.dumps(str(root / f"{engine}.marker"))}, "executed");\n'

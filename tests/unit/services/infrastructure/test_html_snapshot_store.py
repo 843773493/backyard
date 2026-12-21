@@ -45,7 +45,7 @@ def long_path_workspace(tmp_path: Path) -> tuple[Path, WorkspacePathResolverProb
         workspace_root /= f"long-segment-{index:02d}-abcdefghijklmnop"
     native_io_path(workspace_root).mkdir(parents=True)
     path_resolver = WorkspacePathResolverProbe(
-        sessions_root=workspace_root / ".boxteam" / "sessions",
+        sessions_root=workspace_root / ".bkyd" / "sessions",
         workspace_id="workspace_probe",
     )
     return workspace_root, path_resolver
@@ -53,7 +53,7 @@ def long_path_workspace(tmp_path: Path) -> tuple[Path, WorkspacePathResolverProb
 
 @pytest.fixture
 def snapshot_storage(tmp_path: Path, session_bundle_factory) -> HtmlSnapshotFixture:
-    sessions_root = tmp_path / ".boxteam" / "sessions"
+    sessions_root = tmp_path / ".bkyd" / "sessions"
     session_directory = session_bundle_factory(sessions_root, SESSION_ID)
     catalog_components = get_session_catalog_components(sessions_root)
     html_snapshot_store = HtmlSnapshotStore(
@@ -184,7 +184,7 @@ async def test_workspace_snapshot_round_trips_with_windows_long_path(
     long_path_workspace: tuple[Path, WorkspacePathResolverProbe],
 ) -> None:
     workspace_root, path_resolver = long_path_workspace
-    snapshots_directory = workspace_root / ".boxteam" / "logs" / "webview"
+    snapshots_directory = workspace_root / ".bkyd" / "logs" / "webview"
     assert len(str(snapshots_directory)) > 260
 
     service = HtmlSnapshotStore(

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export const PREVIEW_ORIGINS = /^https:\/\/[^/]+\.boxteam-preview\.invalid\//;
+export const PREVIEW_ORIGINS = /^https:\/\/[^/]+\.backyard-preview\.invalid\//;
 const PREFIX = "/workspace-document/";
 const POLICY = [
   "default-src 'none'", "script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'",
@@ -10,7 +10,7 @@ const POLICY = [
 
 /** 文档只认识临时源；文件读凭据留在此页 route 的 Node 闭包中。 */
 export async function installHtmlPreview(page, { entry, read_url, read_grant }) {
-  const origin = `https://${randomUUID()}.boxteam-preview.invalid`;
+  const origin = `https://${randomUUID()}.backyard-preview.invalid`;
   const url = `${origin}${PREFIX}${encodeURIComponent(entry)}`;
   const entryPath = new URL(url).pathname;
   const access = new AbortController();
@@ -47,7 +47,7 @@ export async function installHtmlPreview(page, { entry, read_url, read_grant }) 
     let response;
     try {
       response = await fetch(file, {
-        headers: { "X-BoxTeam-Browser-Preview": read_grant },
+        headers: { "X-Backyard-Browser-Preview": read_grant },
         signal: AbortSignal.any([access.signal, AbortSignal.timeout(5_000)]),
         redirect: "error",
       });

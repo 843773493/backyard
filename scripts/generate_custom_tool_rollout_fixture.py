@@ -689,16 +689,16 @@ def _write_fixture(
 ) -> None:
     if clean:
         for relative_path in (
-            ".boxteam/checkpoints",
-            ".boxteam/logs",
-            ".boxteam/migrations",
-            ".boxteam/state",
-            ".boxteam/terminal-manager",
+            ".bkyd/checkpoints",
+            ".bkyd/logs",
+            ".bkyd/migrations",
+            ".bkyd/state",
+            ".bkyd/terminal-manager",
         ):
             target = workspace_root / relative_path
             if target.exists():
                 shutil.rmtree(target)
-    sessions_dir = workspace_root / ".boxteam" / "sessions"
+    sessions_dir = workspace_root / ".bkyd" / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
     fixture_dir = workspace_root / "fixture"
     fixture_dir.mkdir(parents=True, exist_ok=True)
@@ -788,7 +788,7 @@ def _write_fixture(
         fork_source=(STATIC_LONG_SESSION_ID, "checkpoint-0064"),
 
     )
-    migrations_dir = workspace_root / ".boxteam" / "migrations"
+    migrations_dir = workspace_root / ".bkyd" / "migrations"
     if migrations_dir.exists():
         shutil.rmtree(migrations_dir)
     fixture_sessions: list[dict[str, object]] = [
@@ -865,7 +865,7 @@ def _write_fixture(
 
 def _write_static_long_session(workspace_root: Path, *, artifacts_dir: Path) -> None:
     """只重建确定性 mock 长会话，不触碰真实模型会话。"""
-    sessions_dir = workspace_root / ".boxteam" / "sessions"
+    sessions_dir = workspace_root / ".bkyd" / "sessions"
     resolver = _catalog_resolver(sessions_dir)
     try:
         resolver.catalog_store.get_node(STATIC_LONG_SESSION_ID)
@@ -947,7 +947,7 @@ def main() -> None:
         if args.only_static_long_session:
             _write_static_long_session(workspace_root, artifacts_dir=args.artifacts_dir.resolve())
         elif args.only_large_session:
-            sessions_dir = workspace_root / ".boxteam" / "sessions"
+            sessions_dir = workspace_root / ".bkyd" / "sessions"
             resolver = _catalog_resolver(sessions_dir)
             try:
                 resolver.catalog_store.get_node(LARGE_LONG_SESSION_ID)

@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from boxteam_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolUi
 from langchain_core.tools import BaseTool
 
 from app.agents.model_tool_schema import (

@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from boxteam_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolUi
 
 from app.agents.builtin_tool_registry import resolve_builtin_tool_factory
 from app.agents.policy.tool_groups import (

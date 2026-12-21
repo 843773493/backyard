@@ -89,7 +89,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
 
     def slot(workspace_id, state):
         result = send("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id})
-        return next((entry for entry in result["plugins"] if entry["binding"]["package_id"] == "boxteam.team"
+        return next((entry for entry in result["plugins"] if entry["binding"]["package_id"] == "backyard.team"
                      and entry["binding"]["workspace_id"] == workspace_id and entry["state"] == state), None)
 
     def tool_ids(workspace_id):
@@ -121,7 +121,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
         }, status=status)
 
     def save_toggle(workspace_id, enabled, attempt, **kwargs):
-        return edit_plugins(workspace_id, [{"package_id": "boxteam.team", "package_version": "@bundled",
+        return edit_plugins(workspace_id, [{"package_id": "backyard.team", "package_version": "@bundled",
                                             "plugin_id": "team", "enabled": enabled}], attempt, **kwargs)
 
     def discard(workspace_id, pending):
@@ -131,7 +131,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
         })
 
     def recovery_request(workspace_id, failed, operation_id):
-        return {"gateway_id": gateway_id, "workspace_id": workspace_id, "package_id": "boxteam.team",
+        return {"gateway_id": gateway_id, "workspace_id": workspace_id, "package_id": "backyard.team",
                 "plugin_id": "team", "package_version": version, "revision": failed["revision"],
                 "workspace_config_revision": failed["workspace_config_revision"],
                 "workspace_attempt_id": failed["workspace_attempt_id"], "operation_id": operation_id}
@@ -211,11 +211,11 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
     try:
         gateway_id = send("GET", "/api/gateway/health")["gateway_id"]
         inventory = send("POST", inventory_path, {"gateway_id": gateway_id})
-        package, = [entry for entry in inventory["packages"] if entry["manifest"]["package_id"] == "boxteam.team"]
+        package, = [entry for entry in inventory["packages"] if entry["manifest"]["package_id"] == "backyard.team"]
         assert package["bundled_state"] == "current"
         version = package["manifest"]["version"]
         send("POST", "/api/gateway/service-plugins/uninstall", {
-            "gateway_id": gateway_id, "package_id": "boxteam.team", "package_version": version,
+            "gateway_id": gateway_id, "package_id": "backyard.team", "package_version": version,
         }, status=409)
         default = next(item for item in send("GET", "/api/gateway/workspaces")["items"] if item["system_default"])
         if shared_backend:
@@ -234,7 +234,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
         assert second_ready["binding"]["enabled"]
         assert "create_team" in tool_ids(first_id)
         if not shared_backend:
-            rejected = edit_plugins(first_id, [{"package_id": "boxteam.team", "package_version": version,
+            rejected = edit_plugins(first_id, [{"package_id": "backyard.team", "package_version": version,
                                                "plugin_id": "team", "enabled": True, "pinned": True}],
                                     "pin", preflight=True, status=422)
             assert "@bundled" in json.dumps(rejected, ensure_ascii=False), rejected
@@ -300,7 +300,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
             assert send("GET", original_board)["tasks"][0]["assigned_turn_id"] == original_turn
             assert send("GET", original_team_job)["status"] == "queued"
             assert send("GET", sibling_team_job)["status"] == "queued"
-            box = context.workspace_root / "gateway-default/.boxteam"
+            box = context.workspace_root / "gateway-default/.bkyd"
             with closing(sqlite3.connect((box / "navigation/session-catalog.sqlite").as_uri() + "?mode=ro", uri=True)) as catalog:
                 locator, = catalog.execute(
                     "SELECT storage_relative_locator FROM nodes WHERE node_id=?", (session["session_id"],),
@@ -322,7 +322,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
             assert not failed_slot["binding"]["enabled"]
             assert "测试中断团队停用结算" in json.dumps(failed_slot, ensure_ascii=False), failed_slot
             assert send("GET", original_team_job)["status"] == "cancelled"
-            saver = RolloutCheckpointSaver(context.workspace_root / "gateway-default/.boxteam/sessions")
+            saver = RolloutCheckpointSaver(context.workspace_root / "gateway-default/.bkyd/sessions")
             admission = saver.execution_queue_record(session["session_id"], child, original_team_job.rsplit("/", 1)[1]).cursor.admission
             terminal = saver.execution_terminal_result(admission)
             assert terminal is not None and terminal.failure is not None
@@ -339,7 +339,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
         assert not eventually(lambda: slot(first_id, "stopped"))["binding"]["enabled"]
         # 旧实例的通知只有重读权限，不携带可写入的旧 ready 状态。
         send("POST", f"/api/internal/service-plugins/workspaces/{first_id}/refresh", {"bindings": []},
-             headers={"X-BoxTeam-Backend-Generation": target["backend_generation"]})
+             headers={"X-Backyard-Backend-Generation": target["backend_generation"]})
         assert not eventually(lambda: slot(first_id, "stopped"))["binding"]["enabled"]
         sibling_ready = eventually(lambda: slot(second_id, "ready"))
         assert sibling_ready["binding"]["enabled"]
@@ -353,7 +353,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
         assert "create_team" in tool_ids(second_id)
         if not shared_backend:
             # 原文件 watcher 与管理 API 共用提交点，去掉覆盖会恢复随附默认值。
-            config_path = roots[0] / ".boxteam" / "workspace.jsonc"
+            config_path = roots[0] / ".bkyd" / "workspace.jsonc"
             source = commentjson.loads(config_path.read_text(encoding="utf-8"))
             source["settings"]["workspace"]["plugins"]["runtime"]["entries"] = []
             config_path.write_text(json.dumps(source, ensure_ascii=False), encoding="utf-8")
@@ -479,9 +479,9 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
             _, _, unavailable_job_path, _, unavailable_thread, _ = queue_team_assignment(
                 first_id, unavailable_session, unavailable_team["team_id"], queue_user=False,
             )
-            home = context.boxteam_home_for_node(request.node.nodeid)
+            home = context.backyard_home_for_node(request.node.nodeid)
             package_store = PluginPackageStore(home / "plugins/packages")
-            entrypoint = package_store.package_root("boxteam.team", version) / "entrypoint.py"
+            entrypoint = package_store.package_root("backyard.team", version) / "entrypoint.py"
             original_entrypoint = entrypoint.read_bytes()
             try:
                 entrypoint.write_bytes(original_entrypoint + b"\n# fixture drift\n")
@@ -505,8 +505,8 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
                 identity = backend_identity(workspace(first["name"]))
                 process = psutil.Process(identity["pid"])
                 environment = process.environ()
-                assert environment["BOXTEAM_BACKEND_GENERATION"] == identity["generation"]
-                assert Path(environment["BOXTEAM_HOME"]).resolve() == home.resolve()
+                assert environment["BACKYARD_BACKEND_GENERATION"] == identity["generation"]
+                assert Path(environment["BACKYARD_HOME"]).resolve() == home.resolve()
                 process.kill()
 
                 def old_backend_exited():
@@ -582,7 +582,7 @@ def test_team_disable_preserves_sibling_active_job(workspace_plugin_case, team_m
 
     def slot(workspace_id, state):
         return next((row for row in send("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id})["plugins"]
-                     if row["binding"]["package_id"] == "boxteam.team" and row["binding"]["workspace_id"] == workspace_id
+                     if row["binding"]["package_id"] == "backyard.team" and row["binding"]["workspace_id"] == workspace_id
                      and row["state"] == state), None)
 
     ready = eventually(lambda: slot(primary["workspace_id"], "ready"))
@@ -601,8 +601,8 @@ def test_team_disable_preserves_sibling_active_job(workspace_plugin_case, team_m
     call_id, = control.plan_model_calls(session_id, thread_id, cassette.raw["interactions"])
     phase = "model.response_ready"
     control.arm(call_id, phase)
-    home = context.boxteam_home_for_node(request.node.nodeid)
-    package = PluginPackageStore(home / "plugins/packages").package_root("boxteam.team", ready["binding"]["package_version"])
+    home = context.backyard_home_for_node(request.node.nodeid)
+    package = PluginPackageStore(home / "plugins/packages").package_root("backyard.team", ready["binding"]["package_version"])
     entrypoint = package / "entrypoint.py"
     original = entrypoint.read_bytes()
     try:
@@ -615,7 +615,7 @@ def test_team_disable_preserves_sibling_active_job(workspace_plugin_case, team_m
         document = send("GET", source_path)
         source = commentjson.loads(document["jsonc"])
         plugins = source["settings"]["workspace"].setdefault("plugins", {}).setdefault("runtime", {})
-        plugins["entries"] = [{"package_id": "boxteam.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False}]
+        plugins["entries"] = [{"package_id": "backyard.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False}]
         entrypoint.write_bytes(original + b"\n# fixture drift during running instance\n")
         receipt = send("PUT", source_path, {
             "gateway_id": gateway_id, "workspace_id": primary["workspace_id"], "source_key": source_key,
@@ -652,19 +652,19 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
         workspace_root=root, config_path=Path("configs/tests/workspace/default.jsonc"),
         schema_path=Path("configs/workspace_schema.jsonc"),
     )
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     bundled_workspace_team(home)
     expected_state = "failed" if damaged_artifact else "ready"
     if damaged_artifact:
         store = PluginPackageStore(home / "plugins/packages")
-        entrypoint = store.package_root("boxteam.team", team_bundled_package["package_version"]) / "entrypoint.py"
+        entrypoint = store.package_root("backyard.team", team_bundled_package["package_version"]) / "entrypoint.py"
         entrypoint.write_bytes(entrypoint.read_bytes() + b"\n# fixture drift\n")
     gateway_port = unused_tcp_port_factory()
     address = f"http://127.0.0.1:{gateway_port}"
     with ExitStack() as processes:
         backend = start_backend_process(
             workspace_root=str(root), port=unused_tcp_port_factory(), log_name="external-team",
-            boxteam_home=home, artifacts_dir=context.artifacts_dir, env_overrides={"BOXTEAM_GATEWAY_URL": address},
+            backyard_home=home, artifacts_dir=context.artifacts_dir, env_overrides={"BACKYARD_GATEWAY_URL": address},
         )
         processes.callback(close_backend_process, backend)
         backend_url = f"http://127.0.0.1:{backend.port}"
@@ -673,7 +673,7 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
         for _ in range(2):
             gateway = start_gateway_process(
                 workspace_root=root, port=gateway_port, default_backend_url=backend_url,
-                boxteam_home=home, artifacts_dir=context.artifacts_dir,
+                backyard_home=home, artifacts_dir=context.artifacts_dir,
             )
             processes.callback(close_gateway_process, gateway)
             with httpx.Client(base_url=address, headers=LOCAL_TOKEN_HEADERS, timeout=5, trust_env=False) as client:
@@ -682,7 +682,7 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
                 while True:
                     response = client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})
                     slots = response.raise_for_status().json()["data"]["plugins"]
-                    team = next((slot for slot in slots if slot["binding"]["package_id"] == "boxteam.team"
+                    team = next((slot for slot in slots if slot["binding"]["package_id"] == "backyard.team"
                                  and slot["binding"]["workspace_id"] == backend.workspace_id), None)
                     if team is not None and team["state"] == expected_state:
                         snapshots.append((gateway.process.pid, gateway_id, team))
@@ -708,7 +708,7 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
             close_gateway_process(gateway)
             assert backend.process.poll() is None
             with httpx.Client(headers=LOCAL_TOKEN_HEADERS, timeout=5, trust_env=False) as client:
-                health = client.get(f"{backend_url}/api/v1/health", headers={"X-BoxTeam-Workspace-Id": backend.workspace_id})
+                health = client.get(f"{backend_url}/api/v1/health", headers={"X-Backyard-Workspace-Id": backend.workspace_id})
                 assert health.raise_for_status().json()["workspace_id"] == backend.workspace_id
         first, second = snapshots
         assert first[0] != second[0]
@@ -717,7 +717,7 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
             # 仍使用损坏制品和原 Backend。无待结算项，无实例也能完成停用。
             gateway = start_gateway_process(
                 workspace_root=root, port=gateway_port, default_backend_url=backend_url,
-                boxteam_home=home, artifacts_dir=context.artifacts_dir,
+                backyard_home=home, artifacts_dir=context.artifacts_dir,
             )
             processes.callback(close_gateway_process, gateway)
             with httpx.Client(base_url=address, headers=LOCAL_TOKEN_HEADERS, timeout=25, trust_env=False) as client:
@@ -725,7 +725,7 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
                 first_failure = second[2]
                 recover = {
                     "gateway_id": gateway_id, "workspace_id": backend.workspace_id,
-                    "package_id": "boxteam.team", "plugin_id": "team", "package_version": first_failure["binding"]["package_version"],
+                    "package_id": "backyard.team", "plugin_id": "team", "package_version": first_failure["binding"]["package_version"],
                     "revision": first_failure["revision"], "workspace_config_revision": first_failure["workspace_config_revision"],
                     "workspace_attempt_id": first_failure["workspace_attempt_id"], "operation_id": "retry-with-damaged-entrypoint",
                 }
@@ -735,7 +735,7 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
                 while True:
                     result = client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})
                     current = next(slot for slot in result.raise_for_status().json()["data"]["plugins"]
-                                   if slot["binding"]["package_id"] == "boxteam.team")
+                                   if slot["binding"]["package_id"] == "backyard.team")
                     if current["state"] == "failed" and current["workspace_attempt_id"] == retry["workspace_attempt_id"]:
                         break
                     assert time.monotonic() < deadline, current
@@ -747,7 +747,7 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
                 document = client.get(path).raise_for_status().json()["data"]
                 source = commentjson.loads(document["jsonc"])
                 source["settings"]["workspace"].setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{
-                    "package_id": "boxteam.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False,
+                    "package_id": "backyard.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False,
                 }]
                 receipt = client.put(path, json={
                     "gateway_id": gateway_id, "workspace_id": backend.workspace_id, "source_key": source_key,
@@ -761,7 +761,7 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
                 while True:
                     slots = client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})
                     disabled = next(slot for slot in slots.raise_for_status().json()["data"]["plugins"]
-                                    if slot["binding"]["package_id"] == "boxteam.team")
+                                    if slot["binding"]["package_id"] == "backyard.team")
                     if disabled["state"] == "stopped":
                         break
                     assert time.monotonic() < deadline, disabled

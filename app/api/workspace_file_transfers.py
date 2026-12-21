@@ -8,7 +8,7 @@ from hmac import compare_digest
 from typing import Annotated
 
 import httpx
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     get_request_id,
     verify_local_control_request,
     verify_runtime_control_token,
@@ -88,11 +88,11 @@ TransferWorkspace = Annotated[WorkspaceService, Depends(get_workspace_service)]
 TransferActor = Annotated[str, Depends(_file_transfer_actor)]
 TransferRequestId = Annotated[str, Depends(get_request_id)]
 TransferEndpoint = Annotated[Up2kEndpoint, Depends(_up2k_endpoint)]
-TransferSender = Annotated[TransferClient, Header(alias="X-BoxTeam-Upload-Sender")]
+TransferSender = Annotated[TransferClient, Header(alias="X-Backyard-Upload-Sender")]
 _TRANSFER_ERRORS = (ForbiddenError, OSError, ValueError, KeyError, WorkspaceFileOperationConflictError,
                     ReceptionConflictError, SessionDeletionPendingError, UploadIntegrityError, UploadUpstreamError)
 TransferReceipt = APIResponse[WorkspaceFileOperationReceiptDTO | AttachmentUploadReceipt]
-AttachmentResultKey = Annotated[TransferClient | None, Header(alias="X-BoxTeam-Attachment-Result-Key")]
+AttachmentResultKey = Annotated[TransferClient | None, Header(alias="X-Backyard-Attachment-Result-Key")]
 
 
 def _public_receipt(receipt: WorkspaceFileOperationReceiptDTO | AttachmentUploadReceipt):
@@ -225,7 +225,7 @@ async def handshake_file_transfer(
 async def upload_file_transfer_chunk(
     operation_id: str, index: int, request: Request, workspace: TransferWorkspace, actor: TransferActor,
     sender: TransferSender, endpoint: TransferEndpoint, request_id: TransferRequestId,
-    chunk_hash: Annotated[UploadHash, Header(alias="X-BoxTeam-Upload-Hash")],
+    chunk_hash: Annotated[UploadHash, Header(alias="X-Backyard-Upload-Hash")],
     length: Annotated[int, Header(alias="Content-Length", ge=1)],
 ):
     receiver = workspace.file_operations.upload_receiver

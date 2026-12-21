@@ -55,7 +55,7 @@ class ConfigFileWatcher:
         self._stopping = False
         task = self._task = asyncio.create_task(
             self._watch_loop(),
-            name="boxteam-config-watcher",
+            name="backyard-config-watcher",
         )
         task.add_done_callback(lambda _task: self._ready.set())
         try:

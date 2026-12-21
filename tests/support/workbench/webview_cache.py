@@ -27,7 +27,7 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_WEBVIEW_CACHE_ASSETS")
+    prepared = os.getenv("BACKYARD_WEBVIEW_CACHE_ASSETS")
     assets = source_workbench_assets(request, prepared)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as main:
@@ -35,7 +35,7 @@ def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "assets": str(assets), "main_sha256": fingerprint, "prepared": bool(prepared),
     }) + "\n", encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def prepare_webview_files(
@@ -47,7 +47,7 @@ async def prepare_webview_files(
         fresh_identity=True,
     )
     install_test_workspace_config(
-        workspace_root=target, config_path=workspace / ".boxteam/workspace.jsonc",
+        workspace_root=target, config_path=workspace / ".bkyd/workspace.jsonc",
         schema_path=context.project_root / "configs/workspace_schema.jsonc",
     )
     registered = await client.post("/api/gateway/managed-workspaces", json={
@@ -58,8 +58,8 @@ async def prepare_webview_files(
     current = await metadata_data(client, "/api/gateway/workspaces")
     owner = next(item for item in current["items"] if item["name"] == "Webview Cache Target")
     assert owner["workspace_id"] != current["active_workspace"]["workspace_id"]
-    client.headers.update({"X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                           "X-BoxTeam-Workspace-Id": owner["workspace_id"]})
+    client.headers.update({"X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                           "X-Backyard-Workspace-Id": owner["workspace_id"]})
     roots = await metadata_data(client, "/api/v1/workspace/files/roots")
     directory = target / "webview-cache"
     directory.mkdir()
@@ -83,7 +83,7 @@ async def prepare_webview_files(
         template_items=(),
     )
     install_test_workspace_config(
-        workspace_root=replacement, config_path=workspace / ".boxteam/workspace.jsonc",
+        workspace_root=replacement, config_path=workspace / ".bkyd/workspace.jsonc",
         schema_path=context.project_root / "configs/workspace_schema.jsonc",
     )
     replacement_files = replacement / "webview-cache"

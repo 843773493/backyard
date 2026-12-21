@@ -43,7 +43,7 @@ def _sealed_aggregates(
     """只消费产品封存结果，验证原请求、空地址和正文不依赖来源进程。"""
     aggregates = {"skill-entry:workspace:catalog:catalog", MCP_TOOL_CATALOG_RESOURCE_ID}
     result = {}
-    with RolloutCheckpointSaver(node.workspace / ".boxteam/sessions") as saver:
+    with RolloutCheckpointSaver(node.workspace / ".bkyd/sessions") as saver:
         assemblies = read_retained_request_snapshots(saver._storage, session, thread) if assembly_ids is None else tuple(
             saver.get_context_assembly(session, thread, assembly_id=identity) for identity in assembly_ids
         )

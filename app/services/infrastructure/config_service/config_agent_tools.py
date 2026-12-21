@@ -6,7 +6,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
-from boxteam_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolUi
 
 from app.agents.custom_tools import load_custom_tool_factory
 from app.agents.policy import (
@@ -42,7 +42,7 @@ class ConfigAgentToolsMixin:
             if binding is not None:
                 if not declaration.binding.same_execution(binding):
                     continue
-            elif (declaration.binding.package_id, declaration.binding.plugin_id) != ("boxteam.developer-tools", plugin_id):
+            elif (declaration.binding.package_id, declaration.binding.plugin_id) != ("backyard.developer-tools", plugin_id):
                 continue
             service = declaration.services.get(service_id)
             if service is not None:

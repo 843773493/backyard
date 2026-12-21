@@ -480,11 +480,11 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
     catalog = await case.client.get("/api/v1/session-catalog/export")
     assert catalog.status_code == 200, catalog.text
     node = next(item for item in catalog.json()["data"]["items"] if item["node_id"] == session_id)
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     thread_node = resolver.resolve_thread_node(session_id, resolver.main_thread_id(session_id))
     assert "storage_relative_path" not in node
     assert resolver.resolve_session_node(session_id).name == session_id
-    sessions = case.workspace / ".boxteam/sessions"
+    sessions = case.workspace / ".bkyd/sessions"
     with RolloutCheckpointSaver(sessions) as cold:
         owner = cold.forks.source.resolve_main_thread_owner(session_id)
         owner_key = ContextSourceOwnerKey(owner.session_id, owner.thread_id)

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { setLocaleResources, t } from '../../../../shared/core/i18n/index.js';
 import chinese from '../../../../shared/core/i18n/messages/zh-cn.json';
-import { ConfigActiveOptionsInspectionDTO, ConfigModelInspectionDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
+import { ConfigActiveOptionsInspectionDTO, ConfigModelInspectionDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
 import type { ConfigurationSelector } from './configurationDefinition.js';
 import { ModelOptionsInspection } from './ModelOptionsInspection.js';
 import { HttpRequestError } from '../../api/http.js';
@@ -94,7 +94,7 @@ test('Provider预检使用独立节点及发现地址，链、网络和节点值
   const inspect = mock(async (_reference: ConfigurationSelector, _signal: AbortSignal) => ConfigSourcePreflightDTO.fromPartial({ provider_options: {
     provider_id: 'team', config_ref: '#/profiles/service', node_id: 'service', shared: true,
     catalog_url: 'https://provider.test/v1/models', options: { endpoint: 'https://provider.test/v1' },
-    chain: [{ node_id: 'base', source_key: 'workspace_mutable_override', source_uri: 'boxteam://user/local/resources/config/workspace_mutable_override', definition_path: '' },
+    chain: [{ node_id: 'base', source_key: 'workspace_mutable_override', source_uri: 'backyard://user/local/resources/config/workspace_mutable_override', definition_path: '' },
       { node_id: 'service', parent_id: 'base', source_key: 'workspace', definition_path: '/profiles/service' }],
     local_settings: { model_options: { endpoint: 'https://provider.test/v1' } },
     inherited_settings: { model_options: { api_key: '${PROVIDER_KEY}' } }, network: { proxy: { mode: 'direct' } },

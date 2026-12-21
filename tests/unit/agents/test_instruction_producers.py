@@ -145,7 +145,7 @@ def test_registration_uses_unique_csm_and_rejects_control_metadata(
     assert [item["name"] for item in manager.metadata()] == [spec.name]
     descriptors = manager.descriptors()
     assert descriptors[0].source_id == spec.source_id
-    assert "boxteam" not in descriptors[0].internal_locator
+    assert "backyard" not in descriptors[0].internal_locator
     assert_toolset_policy_binding(spec, ())
     with pytest.raises(InstructionProducerError) as excinfo:
         register_instruction_producer(

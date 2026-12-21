@@ -59,7 +59,7 @@ export async function configureChromiumTemporaryDirectory(runtimeDirectory) {
     } else if (process.platform === "darwin" || process.platform === "win32") {
       // macOS 使用 /tmp；Windows 使用系统临时目录并通过 junction 避免权限要求。
       const aliasRoot = process.platform === "darwin" ? "/tmp" : tmpdir();
-      aliasDirectory = await mkdtemp(join(aliasRoot, "boxteam-chromium-"));
+      aliasDirectory = await mkdtemp(join(aliasRoot, "backyard-chromium-"));
       temporaryDirectory = join(aliasDirectory, "runtime");
       await symlink(
         absoluteRuntimeDirectory,

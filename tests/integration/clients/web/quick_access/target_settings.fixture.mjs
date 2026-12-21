@@ -35,8 +35,8 @@ export async function targetSettingsContract(mode) {
   installSessionApiFetchMock(({ path, url, method, init }) => {
     const params = Object.fromEntries(new URL(url, location.origin).searchParams), headers = new Headers(init.headers);
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
-    requests.push({ path, method, params, body, owner: { gateway_id: headers.get('X-BoxTeam-Target-Gateway-Id'),
-      workspace_id: headers.get('X-BoxTeam-Workspace-Id') } });
+    requests.push({ path, method, params, body, owner: { gateway_id: headers.get('X-Backyard-Target-Gateway-Id'),
+      workspace_id: headers.get('X-Backyard-Workspace-Id') } });
     const response = data => Response.json({ code: 0, request_id: 'source-request', data },
       { headers: { 'X-Request-ID': 'source-request' } });
     if (path === '/api/v1/config/sources') return response({ sources: [{ source_key: sourceKey, layer: 'workspace', presence: 'present', precedence: 4 }] });

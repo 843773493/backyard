@@ -44,17 +44,17 @@ def _parse_port_env(name: str, default: int) -> int:
 
 def ssh_tunnel_port_range_from_env() -> tuple[int, int]:
     start = _parse_port_env(
-        "BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MIN",
+        "BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MIN",
         DEFAULT_SSH_TUNNEL_PORT_MIN,
     )
     end = _parse_port_env(
-        "BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MAX",
+        "BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MAX",
         DEFAULT_SSH_TUNNEL_PORT_MAX,
     )
     if start > end:
         raise ValueError(
-            "BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MIN 不能大于 "
-            f"BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MAX: {start}>{end}"
+            "BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MIN 不能大于 "
+            f"BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MAX: {start}>{end}"
         )
     return start, end
 

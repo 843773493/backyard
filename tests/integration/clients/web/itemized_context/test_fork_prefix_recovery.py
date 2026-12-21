@@ -50,7 +50,7 @@ def prefix_runtime(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.run_root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
-    prepared_assets = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared_assets = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     web_assets = source_workbench_assets(request, prepared_assets)
     assert (web_assets / "version.json").is_file(), web_assets
     if prepared_assets:
@@ -66,13 +66,13 @@ def prefix_runtime(
     provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     config["profiles"]["provider.primary"]["settings"]["model_options"].update({
         "endpoint": f"http://127.0.0.1:{ports.port(10)}/v1",
-        "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+        "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",
         "custom_llm_provider": "openai",
     })
     provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     runtime = context.runtime_root_for_node(request.node.nodeid)
-    boxteam_home = workspace.parent / "boxteam-home"
+    backyard_home = workspace.parent / "backyard-home"
     with ExitStack() as lifetime:
         replay = lifetime.enter_context(model_stream_replay(
             context.run_root / "artifacts", runtime_root=runtime, business_assertion="fork-prefix-backend-restart",
@@ -82,16 +82,16 @@ def prefix_runtime(
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(20),
             artifacts_dir=artifacts / "gateway",
-            boxteam_home=boxteam_home,
+            backyard_home=backyard_home,
             asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=replay.environment | {
-                "BOXTEAM_WEB_ASSETS": str(web_assets),
-                "BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(0)),
-                "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
+                "BACKYARD_WEB_ASSETS": str(web_assets),
+                "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(0)),
+                "BACKYARD_TEST_MODEL_API_KEY": "e2e-local-model-key",
             },
         )
         lifetime.callback(close_gateway_process, gateway)
-        token_file = boxteam_home / "state" / "gateway" / "credentials" / "local-token"
+        token_file = backyard_home / "state" / "gateway" / "credentials" / "local-token"
         yield f"http://127.0.0.1:{gateway.port}", workspace, replay, gateway.process.pid, token_file
 
 
@@ -131,16 +131,16 @@ async def _run_browser(
     command = ["node", "tests/integration/clients/web/itemized_context/fork_prefix_recovery.mjs", scenario]
     environment = {
         **os.environ, **replay.environment,
-        "BOXTEAM_BROWSER_BASE_URL": base_url,
-        "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts),
-        "BOXTEAM_BROWSER_TEST_OWNER": str(request.node.path),
-        "BOXTEAM_PREFIX_PYTHON": sys.executable,
-        "BOXTEAM_PREFIX_TEST_TOKEN_FILE": str(token_file),
-        "BOXTEAM_PREFIX_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
-        "BOXTEAM_PREFIX_GATEWAY": json.dumps({
+        "BACKYARD_BROWSER_BASE_URL": base_url,
+        "BACKYARD_BROWSER_ARTIFACT_ROOT": str(artifacts),
+        "BACKYARD_BROWSER_TEST_OWNER": str(request.node.path),
+        "BACKYARD_PREFIX_PYTHON": sys.executable,
+        "BACKYARD_PREFIX_TEST_TOKEN_FILE": str(token_file),
+        "BACKYARD_PREFIX_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
+        "BACKYARD_PREFIX_GATEWAY": json.dumps({
             "pid": gateway_pid, "created_at": psutil.Process(gateway_pid).create_time(),
         }),
-        "BOXTEAM_BROWSER_MODEL_CASSETTES": json.dumps(_cassettes(
+        "BACKYARD_BROWSER_MODEL_CASSETTES": json.dumps(_cassettes(
             f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
         )),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
@@ -242,7 +242,7 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
     assert "# 统一测试工作区" in tool_results[3][0][1]
     assert tool_results[3][1][1] == "分支截点尚无结果"
 
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     session_node = resolver.resolve_session_node(source["sessionId"])
     samples = facts["forkTiming"]["warmCreates"]
     assert len(samples) == 20
@@ -267,7 +267,7 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
     (artifacts / "fork-storage-bytes.json").write_text(json.dumps(storage_sizes, indent=2) + "\n", encoding="utf-8")
     indexes = {owner["threadId"]: resolver.resolve_thread_node(owner["sessionId"], owner["threadId"]) / "rollout/index.sqlite"
                for owner in (source, child)}
-    storage = RolloutCheckpointSaver(workspace / ".boxteam/sessions")._storage.storage
+    storage = RolloutCheckpointSaver(workspace / ".bkyd/sessions")._storage.storage
     reports = {thread: audit_sealed_requests(
         index, (resolver.resolve_session_node(source["sessionId"]) / "logs/llm_requests").glob("*.json"), captures,
         read_inherited_items=storage.read_shared_fork_items,

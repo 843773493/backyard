@@ -27,7 +27,7 @@ async def test_real_retirement_failure_keeps_committed_config_and_reports_cleanu
     case = recovery_case
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
         new.definitions.write_text(json.dumps({"probe": {"type": "object"}, "new_connection": {"type": "object"}}))
-        path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
+        path = case.mount.workspace_root / ".bkyd/workspace.jsonc"
         payload = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
             "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}},
         }}}
@@ -93,7 +93,7 @@ async def test_real_process_exit_recovers_commit_boundary_and_replays_http_event
     case = recovery_case
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
         new.definitions.write_text(json.dumps({"probe": {"type": "object"}, "new_connection": {"type": "object"}}))
-        path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
+        path = case.mount.workspace_root / ".bkyd/workspace.jsonc"
         payload = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
             "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}},
         }}}
@@ -132,7 +132,7 @@ async def test_real_process_exit_recovers_commit_boundary_and_replays_http_event
                 assert restored["url"] == old.url and restored["state"] == "applying" and not restored["healthy"]
             else:
                 assert restored["url"] == new.url and restored["state"] == "active" and restored["healthy"]
-            async with httpx.AsyncClient(base_url=base_url, headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": case.mount.workspace_id}) as client:
+            async with httpx.AsyncClient(base_url=base_url, headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": case.mount.workspace_id}) as client:
                 async with asyncio.timeout(40):
                     while True:
                         response = await client.get("/api/v1/config/reload-status")

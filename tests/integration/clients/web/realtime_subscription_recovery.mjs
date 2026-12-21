@@ -6,7 +6,7 @@ import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 
-const input = JSON.parse(process.env.BOXTEAM_REALTIME_RECOVERY_INPUT ?? "null");
+const input = JSON.parse(process.env.BACKYARD_REALTIME_RECOVERY_INPUT ?? "null");
 if (!input?.baseUrl || !input?.resultPath || !input?.chromium) {
   throw new Error("实时订阅恢复验收缺少 baseUrl、resultPath 或 Chromium");
 }
@@ -289,17 +289,17 @@ async function command(page, id, ...args) {
 
 async function api(page, path, { method = "GET", body, owner, expectedStatus = 200 } = {}) {
   const response = await page.evaluate(async ({ path, method, body, owner }) => {
-    globalThis.__boxteamRealtimeRecoveryToken ??= await (async () => {
+    globalThis.__backyardRealtimeRecoveryToken ??= await (async () => {
       const credential = await fetch("/api/gateway/auth/local-credential");
       if (!credential.ok) throw new Error(`本机凭据读取失败: ${credential.status}`);
       return (await credential.json()).data.token;
     })();
     const headers = {
-      "X-Local-Token": globalThis.__boxteamRealtimeRecoveryToken,
+      "X-Local-Token": globalThis.__backyardRealtimeRecoveryToken,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(owner ? {
-        "X-BoxTeam-Target-Gateway-Id": owner.gatewayId,
-        "X-BoxTeam-Workspace-Id": owner.workspaceId,
+        "X-Backyard-Target-Gateway-Id": owner.gatewayId,
+        "X-Backyard-Workspace-Id": owner.workspaceId,
       } : {}),
     };
     const started = performance.now();
@@ -494,7 +494,7 @@ try {
   const cancellation = await perf.stage("realtime.cancel-during-backoff", { client: "B" }, async fields => {
     const started = performance.now();
     const shared = clientB.proxy.activeManagement();
-    await command(clientB.page, "boxteam.gateway.connections");
+    await command(clientB.page, "backyard.gateway.connections");
     await expect(panelB).toBeVisible({ timeout: 3_000 });
     const first = clientB.proxy.breakManagement("cancel");
     assert.equal(first, shared, "打开面板应复用窗口已有的连接目录订阅");
@@ -521,7 +521,7 @@ try {
   clientB.monitor.setPhase("permanent-error");
   const permanent = await perf.stage("realtime.permanent-error", { client: "B", status: 403 }, async fields => {
     const started = performance.now();
-    await command(clientB.page, "boxteam.gateway.connections");
+    await command(clientB.page, "backyard.gateway.connections");
     await expect(panelB).toBeVisible({ timeout: 2_000 });
     const record = clientB.proxy.breakManagement("permanent");
     const alert = panelB.getByRole("alert");
@@ -561,7 +561,7 @@ try {
   const panelA = clientA.page.locator('[data-management-page="connections"]');
   const exhaustionPending = perf.stage("realtime.budget-exhaustion", { client: "A", expected_attempts: 7 }, async fields => {
     const started = performance.now();
-    await command(clientA.page, "boxteam.gateway.connections");
+    await command(clientA.page, "backyard.gateway.connections");
     await expect(panelA).toBeVisible({ timeout: 3_000 });
     const first = clientA.proxy.breakManagement("exhaust");
     await expect(panelA.getByRole("alert")).toContainText("实时订阅连续重连失败，已停止重试", { timeout: 85_000 });

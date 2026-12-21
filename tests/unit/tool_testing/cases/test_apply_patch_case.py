@@ -19,7 +19,7 @@ def test_prepare_creates_each_distinct_apply_patch_scenario(
     tmp_path: Path,
     case: ApplyPatchScenarioCase,
 ) -> None:
-    attempt_root = tmp_path / ".boxteam" / "tool_tests" / case.case_id
+    attempt_root = tmp_path / ".bkyd" / "tool_tests" / case.case_id
 
     prepared = case.prepare(
         workspace_root=tmp_path,
@@ -28,8 +28,8 @@ def test_prepare_creates_each_distinct_apply_patch_scenario(
     )
 
     assert prepared.tool.name == "apply_patch"
-    assert "/.boxteam" not in prepared.prompt
-    assert ".boxteam/tool_tests" not in prepared.prompt
+    assert "/.bkyd" not in prepared.prompt
+    assert ".bkyd/tool_tests" not in prepared.prompt
 
 
 def test_evaluate_accepts_expected_state(

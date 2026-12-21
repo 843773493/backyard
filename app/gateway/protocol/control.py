@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from boxteam.common.v1 import service_lifecycle_pb2
-from boxteam.gateway.v2 import health_pb2
+from backyard.common.v1 import service_lifecycle_pb2
+from backyard.gateway.v2 import health_pb2
 
 from app.schemas.gateway.diagnostics import GatewayHealthDTO
 

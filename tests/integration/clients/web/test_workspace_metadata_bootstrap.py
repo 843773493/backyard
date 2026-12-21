@@ -102,8 +102,8 @@ async def test_workspace_metadata_without_root_initializes_real_web(
     active = next(item for item in workspaces["items"]
                   if item["gateway_id"] == owner["gateway_id"] and item["workspace_id"] == owner["workspace_id"])
     assert owner["gateway_id"] == health["gateway_id"]
-    client.headers.update({"X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                           "X-BoxTeam-Workspace-Id": owner["workspace_id"]})
+    client.headers.update({"X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                           "X-Backyard-Workspace-Id": owner["workspace_id"]})
     external = workspace.with_name("未注册目录 Ω")
     external.mkdir()
     external_file = external / "未注册 %.txt"
@@ -117,7 +117,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
                                  json={"path": str(external), "label": "未注册目录"})
     assert shortcut.status_code == 200, shortcut.text
     root_uri = shortcut.json()["data"]["session_shortcuts"][0]["path"]
-    assert root_uri.startswith("boxteam://gateway/")
+    assert root_uri.startswith("backyard://gateway/")
     assert str(external) not in shortcut.text
     responses = {}
     for endpoint in ("/api/v1/workspace", "/api/v1/workspace/context"):
@@ -126,7 +126,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
         assert "root_path" not in data and "root" not in data["git"]
         locations_removed = dict(data)
         if endpoint == "/api/v1/workspace":
-            assert locations_removed.pop("data_directory") == str(workspace / ".boxteam")
+            assert locations_removed.pop("data_directory") == str(workspace / ".bkyd")
         assert str(workspace) not in json.dumps(locations_removed, ensure_ascii=False)
         responses[endpoint] = data
     (context.artifacts_dir / "metadata-http.json").write_text(json.dumps(responses, ensure_ascii=False, indent=2) + "\n")
@@ -135,13 +135,13 @@ async def test_workspace_metadata_without_root_initializes_real_web(
     result_path = context.artifacts_dir / "workspace-metadata-browser.json"
     environment = {
         **os.environ,
-        "BOXTEAM_BROWSER_BASE_URL": metadata_frontend,
-        "BOXTEAM_BROWSER_FIXTURE": json.dumps({"workspaceId": active["workspace_id"], "gatewayId": active["gateway_id"],
+        "BACKYARD_BROWSER_BASE_URL": metadata_frontend,
+        "BACKYARD_BROWSER_FIXTURE": json.dumps({"workspaceId": active["workspace_id"], "gatewayId": active["gateway_id"],
             "workspaceName": active["name"],
             "nativeDirectory": {"sessionId": session_id, "threadId": thread_id, "rootUri": root_uri, "fileName": external_file.name,
                                 "content": "未注册目录原正文\n", "edited": "浏览器修改后的未注册目录正文 Ω\n"}}),
-        "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-        "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "workspace-metadata-browser.png"),
+        "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+        "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "workspace-metadata-browser.png"),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     temporary = context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"
@@ -175,7 +175,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
     assert result["controlled_shutdown"]["after"] > result["controlled_shutdown"]["before"]
     assert result["controlled_shutdown"]["keys"]
     assert external_file.read_text(encoding="utf-8") == "浏览器修改后的未注册目录正文 Ω\n"
-    assert not (external / ".boxteam").exists()
+    assert not (external / ".bkyd").exists()
     after = await metadata_data(client, "/api/gateway/workspaces")
     assert [(item["gateway_id"], item["workspace_id"]) for item in after["items"]] == [
         (item["gateway_id"], item["workspace_id"]) for item in workspaces["items"]]

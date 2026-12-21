@@ -161,9 +161,9 @@ class SessionCatalogStore(
 
     SCHEMA_VERSION: Annotated[
         int,
-        "boxteam.version:session.catalog.sqlite",
-        "boxteam.contract-files:_schema.py",
-        "boxteam.contract-files:migrations/*.sql",
+        "backyard.version:session.catalog.sqlite",
+        "backyard.contract-files:_schema.py",
+        "backyard.contract-files:migrations/*.sql",
     ] = 17
 
     def __init__(self, database_path: Path, sessions_root: Path, *, read_only: bool = False) -> None:

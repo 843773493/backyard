@@ -130,7 +130,7 @@ def test_node_package_installs_offline_with_prebuilt_node_modules(
     if node is None:
         pytest.skip("测试主机没有 Node")
     target = native_plugin_target("node")
-    monkeypatch.setenv("BOXTEAM_NODE_BIN", str(Path(node).resolve(strict=True)))
+    monkeypatch.setenv("BACKYARD_NODE_BIN", str(Path(node).resolve(strict=True)))
     monkeypatch.setattr(dependencies, "_node_runtime", lambda _path: target["node"])
     archive = tmp_path / "node.zip"
     _node_archive(archive)
@@ -149,7 +149,7 @@ def test_missing_node_transitive_dependency_rejects_before_publish(
     if node is None:
         pytest.skip("测试主机没有 Node")
     target = native_plugin_target("node")
-    monkeypatch.setenv("BOXTEAM_NODE_BIN", str(Path(node).resolve(strict=True)))
+    monkeypatch.setenv("BACKYARD_NODE_BIN", str(Path(node).resolve(strict=True)))
     monkeypatch.setattr(dependencies, "_node_runtime", lambda _path: target["node"])
     complete = tmp_path / "complete.zip"
     _node_archive(complete)
@@ -173,7 +173,7 @@ def test_node_package_name_must_match_the_locked_dependency_identity_before_publ
     if node is None:
         pytest.skip("测试主机没有 Node")
     target = native_plugin_target("node")
-    monkeypatch.setenv("BOXTEAM_NODE_BIN", str(Path(node).resolve(strict=True)))
+    monkeypatch.setenv("BACKYARD_NODE_BIN", str(Path(node).resolve(strict=True)))
     monkeypatch.setattr(dependencies, "_node_runtime", lambda _path: target["node"])
     complete = tmp_path / "complete.zip"
     _node_archive(complete)
@@ -200,7 +200,7 @@ def test_node_alias_uses_locked_package_identity_and_remains_installable(
     if node is None:
         pytest.skip("测试主机没有 Node")
     target = native_plugin_target("node")
-    monkeypatch.setenv("BOXTEAM_NODE_BIN", str(Path(node).resolve(strict=True)))
+    monkeypatch.setenv("BACKYARD_NODE_BIN", str(Path(node).resolve(strict=True)))
     monkeypatch.setattr(dependencies, "_node_runtime", lambda _path: target["node"])
     complete = tmp_path / "complete.zip"
     _node_archive(complete)
@@ -293,7 +293,7 @@ def test_windows_python_pth_comments_and_relative_paths_are_relocatable(
 
 def test_lock_mismatch_rejects_before_publish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = native_plugin_target("node")
-    monkeypatch.setenv("BOXTEAM_NODE_BIN", str(Path(shutil.which("node") or "node").resolve(strict=True)))
+    monkeypatch.setenv("BACKYARD_NODE_BIN", str(Path(shutil.which("node") or "node").resolve(strict=True)))
     monkeypatch.setattr(dependencies, "_node_runtime", lambda _path: target["node"])
     archive = tmp_path / "conflict.zip"
     _node_archive(archive)

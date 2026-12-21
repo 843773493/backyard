@@ -37,7 +37,7 @@ def node_debug_asgi_client(
             TestClient(
                 app,
                 raise_server_exceptions=False,
-                headers={"X-BoxTeam-Workspace-Id": workspace_id},
+                headers={"X-Backyard-Workspace-Id": workspace_id},
             ),
             node_debug_service,
         )

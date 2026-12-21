@@ -41,18 +41,18 @@ from tests.support.workspaces import (
 )
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
-# autouse 装具随后会改写 BOXTEAM_HOME；在收集阶段冻结真实验收来源。
-LIVE_SOURCE_HOME = Path(os.getenv("BOXTEAM_HOME", str(Path.home() / ".boxteams"))).expanduser()
+# autouse 装具随后会改写 BACKYARD_HOME；在收集阶段冻结真实验收来源。
+LIVE_SOURCE_HOME = Path(os.getenv("BACKYARD_HOME", str(Path.home() / ".backyard"))).expanduser()
 
 
 @pytest.fixture
 def live_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_CONFIGURATION_LIVE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_CONFIGURATION_LIVE_WEB_ASSETS")
     return source_workbench_assets(request, prepared)
 
 
-@pytest.mark.skipif(os.getenv("BOXTEAM_CONFIGURATION_LIVE") != "1",
-    reason="真实模型请求须显式设置 BOXTEAM_CONFIGURATION_LIVE=1")
+@pytest.mark.skipif(os.getenv("BACKYARD_CONFIGURATION_LIVE") != "1",
+    reason="真实模型请求须显式设置 BACKYARD_CONFIGURATION_LIVE=1")
 async def test_configuration_live_proxy_pty_and_formal_model_entry(
     request: pytest.FixtureRequest,
     prepared_developer_tools_package: Path,
@@ -62,8 +62,8 @@ async def test_configuration_live_proxy_pty_and_formal_model_entry(
     await _run_configuration_live_proxy(request, prepared_developer_tools_package, monkeypatch, assets=live_web_assets, scenario="live")
 
 
-@pytest.mark.skipif(os.getenv("BOXTEAM_CONFIGURATION_SHELL") != "1",
-    reason="真实启动环境验收须显式设置 BOXTEAM_CONFIGURATION_SHELL=1")
+@pytest.mark.skipif(os.getenv("BACKYARD_CONFIGURATION_SHELL") != "1",
+    reason="真实启动环境验收须显式设置 BACKYARD_CONFIGURATION_SHELL=1")
 async def test_configuration_jsonc_preserves_pty_environment(
     request: pytest.FixtureRequest,
     prepared_developer_tools_package: Path,
@@ -83,19 +83,19 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     assert executable, "真实产品验收需要 Chromium"
     strace = shutil.which("strace")
     assert strace, "本验收使用 connect-only strace 核验产品后代出网目标"
-    source_env = Path(os.getenv("BOXTEAM_CONFIGURATION_LIVE_ENV_SOURCE", str(LIVE_SOURCE_HOME / "config/.env"))).expanduser()
+    source_env = Path(os.getenv("BACKYARD_CONFIGURATION_LIVE_ENV_SOURCE", str(LIVE_SOURCE_HOME / "config/.env"))).expanduser()
     if not source_env.is_file():
         # 当前验收明确授权根 .env；常规测试不会隐式采用这个来源。
         source_env = project / ".env"
     values = dotenv_values(source_env, interpolate=False)
     proxy = values.get("HTTPS_PROXY") or values.get("https_proxy")
     assert proxy, "验收来源必须显式提供标准 HTTPS 代理"
-    secret_name = os.getenv("BOXTEAM_CONFIGURATION_LIVE_SECRET", "OPENCODE_ZEN_API_KEY")
+    secret_name = os.getenv("BACKYARD_CONFIGURATION_LIVE_SECRET", "OPENCODE_ZEN_API_KEY")
     if not shell_only:
         assert values.get(secret_name), "真实模型所需凭据在已授权来源中缺失"
     environment_digest = hashlib.sha256(json.dumps([[name, values.get(name)] for name in PROXY_VARIABLES],
         ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     prepare_test_home(home)
     copied_env = home / "config/.env"
     shutil.copy2(source_env, copied_env)
@@ -109,7 +109,7 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     workspace = prepare_test_workspace(
         workspace_root=context.workspace_root,
         template_root=project / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
     source = install_test_workspace_config(workspace_root=workspace,
         config_path=project / "configs/tests/workspace/default.jsonc", schema_path=project / "configs/workspace_schema.jsonc")
@@ -120,7 +120,7 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     document = commentjson.loads(source.read_text(encoding="utf-8"))
     business = document["settings"]["workspace"]
     business.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = base_url
-    business.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{"package_id": "boxteam.developer-tools",
+    business.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{"package_id": "backyard.developer-tools",
         "package_version": prepared_developer_tools_package.name, "plugin_id": "terminal", "enabled": True}]
     business["llm"]["model_plans"]["default"]["fallbacks"] = []
     document["settings"]["network"] = {"proxy": {"mode": "environment"}}
@@ -147,9 +147,9 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     # 只包住既有 Gateway helper 的启动动作；产品代码与所有网络响应保持真实。
     with patch("tests.support.processes.gateway.subprocess.Popen", traced_popen):
         gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace,
-            default_backend_url=None, port=gateway_port, boxteam_home=home,
-            artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BOXTEAM_WEB_ASSETS": str(assets),
-                "BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
+            default_backend_url=None, port=gateway_port, backyard_home=home,
+            artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BACKYARD_WEB_ASSETS": str(assets),
+                "BACKYARD_DEFAULT_BACKEND_PORT": str(backend_port), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     try:
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, trust_env=False, timeout=90) as client:
             response = await client.get("/api/gateway/workspaces")
@@ -157,8 +157,8 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
             owner = response.json()["data"]["active_workspace"]
         fixture = {"baseUrl": base_url, "gatewayId": owner["gateway_id"], "workspaceId": owner["workspace_id"],
             "scenario": scenario, "environmentDigest": environment_digest,
-            "endpoint": os.getenv("BOXTEAM_CONFIGURATION_LIVE_ENDPOINT", "https://opencode.ai/zen/v1"),
-            "model": os.getenv("BOXTEAM_CONFIGURATION_LIVE_MODEL", "big-pickle"), "secretName": secret_name,
+            "endpoint": os.getenv("BACKYARD_CONFIGURATION_LIVE_ENDPOINT", "https://opencode.ai/zen/v1"),
+            "model": os.getenv("BACKYARD_CONFIGURATION_LIVE_MODEL", "big-pickle"), "secretName": secret_name,
             "failureProxy": f"http://127.0.0.1:{failure_port}"}
         command = ["timeout", "480s", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
             "bun", "tests/e2e/clients/web/configuration_live_proxy.mjs"]
@@ -166,7 +166,7 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
             completed = await asyncio.to_thread(subprocess.run, command, cwd=project, capture_output=True,
                 text=True, check=False, timeout=495, start_new_session=True,
                 env=os.environ | temporary | {"PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                    "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir), "BOXTEAM_LIVE_FIXTURE": json.dumps(fixture)})
+                    "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir), "BACKYARD_LIVE_FIXTURE": json.dumps(fixture)})
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
         (context.artifacts_dir / "browser.stderr.raw").write_text(completed.stderr, encoding="utf-8")
         evidence.update(phase="browser-finished", browser_command=command, browser_exit=completed.returncode)

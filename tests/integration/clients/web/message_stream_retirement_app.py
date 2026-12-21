@@ -5,7 +5,7 @@ from dataclasses import asdict
 from threading import Event
 from typing import Annotated
 
-from boxteam_plugin_sdk.maintenance import MaintenanceTask
+from backyard_plugin_sdk.maintenance import MaintenanceTask
 from fastapi import Depends, Header
 
 import app.workspace_lifecycle as lifecycle
@@ -47,7 +47,7 @@ MessageStreamStore._remove_process_files = _pause_one_deletion
 )
 async def run_retirement(
     turn_stream_id: str,
-    workspace_id: Annotated[str, Header(alias="X-BoxTeam-Workspace-Id")],
+    workspace_id: Annotated[str, Header(alias="X-Backyard-Workspace-Id")],
 ):
     global _target
     _target = turn_stream_id

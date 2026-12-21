@@ -155,10 +155,10 @@ class SessionControlStore(
 
     SCHEMA_VERSION: Annotated[
         int,
-        "boxteam.version:session.control.sqlite",
-        "boxteam.contract-files:_schema.py",
-        "boxteam.contract-files:migrations/*.sql",
-        "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
+        "backyard.version:session.control.sqlite",
+        "backyard.contract-files:_schema.py",
+        "backyard.contract-files:migrations/*.sql",
+        "backyard.contract-files:/app/core/session_control_*/migrations/*.sql",
     ] = 33
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:

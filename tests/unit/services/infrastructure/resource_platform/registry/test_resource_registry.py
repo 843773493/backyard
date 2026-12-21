@@ -79,7 +79,7 @@ def registry_catalog_snapshot() -> ResourceSnapshot:
         "./skills/demo",
         "skills/demo",
         r"C:\work\demo",
-        "boxteam://workspace/test/resources/skills/demo/SKILL.md",
+        "backyard://workspace/test/resources/skills/demo/SKILL.md",
         "https://example.com/resource",
         "owner@resource",
         "encoded%2Fpath",

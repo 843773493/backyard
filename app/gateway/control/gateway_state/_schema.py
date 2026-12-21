@@ -117,7 +117,7 @@ assert __package__ is not None
 
 _GATEWAY_MIGRATIONS: Annotated[
     tuple[Migration, ...],
-    "boxteam.version:gateway.state.sqlite", "boxteam.contract-files:migrations/*.sql",
+    "backyard.version:gateway.state.sqlite", "backyard.contract-files:migrations/*.sql",
 ] = (
     load_sql(__package__, "migrations/001.sql"),
     load_sql(__package__, "migrations/002.sql"),

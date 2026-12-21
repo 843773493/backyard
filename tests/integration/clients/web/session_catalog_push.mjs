@@ -5,8 +5,8 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
-const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
+const resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
 if (!baseUrl || !resultPath) throw new Error('目录推送验收缺少参数');
 const scope = TestRunContext.fromTestFile('tests/integration/clients/web/test_session_catalog_push.py');
 const result = { phase: 'prepare', pageErrors: [], initialization: [], idleNavigationGets: [], retiredUserRequests: [],
@@ -45,7 +45,7 @@ try {
   });
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
-  const cookie = (await context.cookies()).find(item => item.name === 'boxteam_local_token');
+  const cookie = (await context.cookies()).find(item => item.name === 'backyard_local_token');
   expect(cookie).toBeDefined();
   expect(cookie.httpOnly).toBe(true);
   expect(cookie.sameSite).toBe('Strict');
@@ -68,8 +68,8 @@ try {
   const workspaces = await api('/api/gateway/workspaces');
   const target = workspaces.data.active_workspace;
   expect(target.gateway_id).toBe(health.data.gateway_id);
-  headers['X-BoxTeam-Target-Gateway-Id'] = target.gateway_id;
-  headers['X-BoxTeam-Workspace-Id'] = target.workspace_id;
+  headers['X-Backyard-Target-Gateway-Id'] = target.gateway_id;
+  headers['X-Backyard-Workspace-Id'] = target.workspace_id;
   const workspace = await api('/api/v1/workspace');
   expect(workspace.data.workspace_id).toBe(target.workspace_id);
   result.initialization = [health, workspaces, workspace].map(body => body.request_id);
@@ -211,7 +211,7 @@ try {
       archiveReads.push(request.url());
     }
   });
-  await observer.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.archivedSessions.focus'));
+  await observer.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.archivedSessions.focus'));
   await expect(observer.getByText('没有归档会话', { exact: true })).toBeVisible();
   const archiveStart = archiveReads.length;
   const activeSession = await api('/api/v1/sessions', { method: 'POST', data: { title: '不会刷新归档的会话' } });

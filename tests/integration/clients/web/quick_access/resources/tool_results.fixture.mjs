@@ -38,7 +38,7 @@ export async function toolResultsContract(mode = 'browse') {
   installSessionApiFetchMock(async ({ path, url, init, method }) => {
     const parsed = new URL(url, 'http://127.0.0.1'), query = parsed.searchParams;
     const headers = new Headers(init?.headers);
-    const gatewayId = headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId = headers.get('X-BoxTeam-Workspace-Id');
+    const gatewayId = headers.get('X-Backyard-Target-Gateway-Id'), workspaceId = headers.get('X-Backyard-Workspace-Id');
     requests.push({ path, query: parsed.search, method, gatewayId, workspaceId });
     if (path === '/api/gateway/workspaces') return ok({ items: targets });
     if (path.endsWith('/config/sources')) return ok({ sources: [] });

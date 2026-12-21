@@ -39,7 +39,7 @@ function pendingPointer(key: string): SessionCopyPointer | undefined {
 
 export default function SessionCopyDialog({ apiPort, source, workspaces, onClose, onReveal }: Props) {
   const sourceKey = gatewayWorkspaceKey(source);
-  const storageKey = `boxteam.workspace-migration:${sourceKey}`;
+  const storageKey = `backyard.workspace-migration:${sourceKey}`;
   // 只保留回查指针；目录和发布状态始终从目标 Backend 读取。
   const [initial] = useState(() => pendingPointer(storageKey));
   const [batch, setBatch] = useState(initial);
@@ -154,7 +154,7 @@ export default function SessionCopyDialog({ apiPort, source, workspaces, onClose
 
   return <ModalDialog className="compact-dialog session-copy-dialog" labelledBy={id}
     busy={busy === 'cancelling'} onClose={close} initialFocus={batch || !targetItems.length
-      ? 'button:not(:disabled)' : '.session-name-field .boxteam-search-trigger'}>
+      ? 'button:not(:disabled)' : '.session-name-field .backyard-search-trigger'}>
     <div className="session-name-header">
       <h2 id={id}>{t('navigation.sessionCopy.title')}</h2>
       {(error || (observing && progressError)) && <PanelFeedback kind={error ? 'error' : 'warning'}

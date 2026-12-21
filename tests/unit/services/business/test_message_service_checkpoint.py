@@ -58,7 +58,7 @@ async def test_message_skill_is_frozen_after_attachments_without_changing_visibl
     session = "ses_019c1bb705d872778f7f2b8e56394a96"
     saver = _build_message_checkpoint_saver(tmp_path, session_bundle_factory, session)
     workspace = tmp_path / "workspace"
-    skill = workspace / ".boxteam/skills/review/SKILL.md"
+    skill = workspace / ".bkyd/skills/review/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: review\ndescription: Review changes\n---\noriginal skill body", encoding="utf-8")
     (workspace / "report.txt").write_text("attachment", encoding="utf-8")
@@ -518,7 +518,7 @@ async def test_visible_history_omits_inline_media_payload_from_metadata(
                                 attachments=[
                                     {
                                         "file_id": (
-                                            "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_019c3567da377a6f855e1bddac8f1f76/"
+                                            "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_019c3567da377a6f855e1bddac8f1f76/"
                                             "attachments/att_0123456789abcdef0123456789abcdef"
                                         ),
                                         "name": "a.png",
@@ -1092,7 +1092,7 @@ async def test_message_service_preserves_image_blocks_in_agent_state(
         "type": "image_url",
         "image_url": {"url": "data:image/jpeg;base64,abc123"},
     }
-    file_uri = "boxteam://workspace/fixture-workspace/resources/files/root/assets/test.jpg"
+    file_uri = "backyard://workspace/fixture-workspace/resources/files/root/assets/test.jpg"
     user_message = HumanMessage(
         content=[
             {"type": "text", "text": "请描述图片"},
@@ -1165,7 +1165,7 @@ async def test_message_service_uses_user_content_blocks_for_user_message_text(
             "checkpoint_ns": "",
         }
     }
-    file_uri = "boxteam://workspace/fixture-workspace/resources/files/root/assets/demo.mp4"
+    file_uri = "backyard://workspace/fixture-workspace/resources/files/root/assets/demo.mp4"
     user_message = HumanMessage(
         content=[
             {"type": "text", "text": "请按时间顺序说明这个视频。"},

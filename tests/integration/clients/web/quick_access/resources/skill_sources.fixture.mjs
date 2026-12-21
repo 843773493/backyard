@@ -13,8 +13,8 @@ import { copySourceDiagnostic } from './source_diagnostic.fixture.mjs';
 
 // 固定 HTTP 回执只证明客户端合同；公开 URI 的真实生成和语法由后端及页面另核。
 const owners = ['a', 'b', 'c', 'd'].map(letter => ({ gatewayId: `gateway_${letter.repeat(32)}`, workspaceId: '019a0000-0000-7000-8000-000000000001' }));
-const agentsUri = `boxteam://workspace/${owners[0].workspaceId}/resources/agent-spec/root/AGENTS.md`;
-const skillUri = id => `boxteam://workspace/${owners[0].workspaceId}/resources/skills/http_${id}/SKILL.md`;
+const agentsUri = `backyard://workspace/${owners[0].workspaceId}/resources/agent-spec/root/AGENTS.md`;
+const skillUri = id => `backyard://workspace/${owners[0].workspaceId}/resources/skills/http_${id}/SKILL.md`;
 
 export async function skillSourcesContract(mode) {
   const previous = workspaceContext.getSnapshot(), changes = new Emitter(), accepts = new Emitter(), buttons = new Emitter(), itemButtons = new Emitter();
@@ -26,15 +26,15 @@ export async function skillSourcesContract(mode) {
   let provider, lifetime, picker, round = 0, active = 0, maximum = 0, aborted = 0, released = 0, releaseRead, releaseParse, parallelReleased = false;
   const parallel = [], ok = data => Response.json({ code: 0, request_id: 'skill-source-contract', data }, { headers: { 'X-Request-ID': 'skill-source-contract' } });
   installSessionApiFetchMock(({ path, method, init }) => {
-    const headers = new Headers(init?.headers), gateway = headers.get('X-BoxTeam-Target-Gateway-Id');
+    const headers = new Headers(init?.headers), gateway = headers.get('X-Backyard-Target-Gateway-Id');
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ path, method, gateway, body, round });
     if (path === '/api/gateway/workspaces') { round++; return ok({ items: targets, active_workspace: targets[0] }); }
     if (path === '/api/gateway/resource-addresses/parse') {
       const owner = mode === 'gateway-skill-owner-mismatch' ? owners[0] : owners.find(item => item.gatewayId === body.resource_gateway_id) ?? owners[1];
-      const gatewayScope = body.uri.startsWith('boxteam://gateway/');
+      const gatewayScope = body.uri.startsWith('backyard://gateway/');
       const result = () => ok({ gateway_id: owner.gatewayId, scope: gatewayScope ? 'gateway' : 'workspace', scope_id: gatewayScope ? owner.gatewayId : owner.workspaceId,
-        kind: mode === 'gateway-skill-copy-wrong-kind' ? 'config' : 'skills', uri: body.uri, reference_uri: body.uri.replace('boxteam://', `boxteam://${owner.gatewayId}/`) });
+        kind: mode === 'gateway-skill-copy-wrong-kind' ? 'config' : 'skills', uri: body.uri, reference_uri: body.uri.replace('backyard://', `backyard://${owner.gatewayId}/`) });
       if (mode === 'gateway-skill-copy-wrong-owner') return ok({ gateway_id: owners[0].gatewayId, scope: 'gateway', scope_id: owners[0].gatewayId, kind: 'skills' });
       if (mode === 'freeze') return new Promise(resolve => { releaseParse = () => resolve(result()); });
       return result();
@@ -62,7 +62,7 @@ export async function skillSourcesContract(mode) {
           workspace_id: owners[0].workspaceId, revision: `revision-${currentRound}`, available: !(mode === 'gateway-skill-publication-unavailable' && first),
           error_code: mode === 'gateway-skill-publication-unavailable' && first ? 'source-unavailable' : null,
           entries: mode.startsWith('gateway-skill') ? [false, true].map(plugin => ({
-            name: `Gateway 同名 ${currentRound}`, display_uri: `boxteam://gateway/${gateway}/resources/skills/${plugin ? 'plugin' : 'gateway'}/SKILL.md`,
+            name: `Gateway 同名 ${currentRound}`, display_uri: `backyard://gateway/${gateway}/resources/skills/${plugin ? 'plugin' : 'gateway'}/SKILL.md`,
             available: !(mode === 'gateway-skill-unavailable' && first && plugin),
             error_code: mode === 'gateway-skill-unavailable' && first && plugin ? 'source-unavailable' : null,
             priority: plugin ? 3 : 0, layer: 'gateway',
@@ -167,13 +167,13 @@ export async function skillSourcesContract(mode) {
       buttons.fire(picker.buttons[0]); await until(() => shows.length && !picker.busy); snapshots.push(rows());
     }
     if (mode.startsWith('gateway-skill-copy')) {
-      const uri = `boxteam://gateway/${owners[1].gatewayId}/resources/skills/plugin/SKILL.md`;
+      const uri = `backyard://gateway/${owners[1].gatewayId}/resources/skills/plugin/SKILL.md`;
       try { documents.push({ reference: await resourceReference(sourceDocumentUri(owners[1], uri)) }); }
       catch (cause) { errors.push(String(cause)); }
     }
     if (mode === 'gateway-skill-no-owner' || mode === 'gateway-skill-owner-mismatch') {
-      const uri = `boxteam://gateway/${owners[1].gatewayId}/resources/skills/plugin/SKILL.md`;
-      try { await opener.open(uri, mode.endsWith('no-owner') ? {} : { boxteamResourceOwner: owners[1] }); }
+      const uri = `backyard://gateway/${owners[1].gatewayId}/resources/skills/plugin/SKILL.md`;
+      try { await opener.open(uri, mode.endsWith('no-owner') ? {} : { backyardResourceOwner: owners[1] }); }
       catch (cause) { errors.push(String(cause)); }
     }
     if (['open', 'side', 'pinned', 'background', 'freeze', 'local-open', 'gateway-skill-open', 'gateway-skill-relay-open'].includes(mode)) {

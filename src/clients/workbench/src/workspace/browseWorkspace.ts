@@ -20,14 +20,14 @@ import { gatewayWorkspaceKey, gatewayWorkspaceOwner, workspaceRequestKey } from 
 import { streamWorkspaceFileEvents } from '../../../web/src/api/stream/workspaceFileEvents.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
-import type { WorkspaceGitRepositoryDTO, WorkspaceGitStatusDTO, WorkspaceGitUnsafeRepositoryDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceGitRepositoryDTO, WorkspaceGitStatusDTO, WorkspaceGitUnsafeRepositoryDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { workspaceContext } from './workspaceContext.js';
 import { setWorkspaceFileConnection, workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';
 import { gitRepositoryForFile } from './gitDecorations.js';
 import { gateway } from './agentApi.js';
 
-export const IWorkspaceBrowser = createDecorator<IWorkspaceBrowser>('boxteam.workspaceBrowser');
+export const IWorkspaceBrowser = createDecorator<IWorkspaceBrowser>('backyard.workspaceBrowser');
 export type IWorkspaceBrowser = WorkspaceBrowser;
 const discoverySettings = ['git.openRepositoryInParentFolders', 'git.autoRepositoryDetection',
   'git.repositoryScanMaxDepth', 'git.repositoryScanIgnoredFolders', 'git.scanRepositories',
@@ -148,16 +148,16 @@ class WorkspaceBrowser extends Disposable {
     this.selected = key;
     this.gatewayConnectionId = connectionId;
     setWorkspaceFileConnection(gatewayWorkspaceOwner(target), connectionId);
-    this.storage.store('boxteam.files.target:' + entry, key, StorageScope.PROFILE, StorageTarget.MACHINE);
+    this.storage.store('backyard.files.target:' + entry, key, StorageScope.PROFILE, StorageTarget.MACHINE);
     this.updateTarget();
   }
 
   expanded(key: string): string[] {
-    return this.storage.getObject<string[]>('boxteam.files.expanded:' + key, StorageScope.PROFILE, []);
+    return this.storage.getObject<string[]>('backyard.files.expanded:' + key, StorageScope.PROFILE, []);
   }
 
   storeExpanded(key: string, paths: string[]): void {
-    this.storage.store('boxteam.files.expanded:' + key, paths, StorageScope.PROFILE, StorageTarget.MACHINE);
+    this.storage.store('backyard.files.expanded:' + key, paths, StorageScope.PROFILE, StorageTarget.MACHINE);
   }
 
   observe() {
@@ -304,7 +304,7 @@ class WorkspaceBrowser extends Disposable {
     if (this.entry !== entry) {
       this.entry = entry;
       this.gatewayConnectionId = undefined;
-      this.selected = entry ? this.storage.get('boxteam.files.target:' + entry, StorageScope.PROFILE) : undefined;
+      this.selected = entry ? this.storage.get('backyard.files.target:' + entry, StorageScope.PROFILE) : undefined;
     }
     if (!this.selected) {
       const ready = context.workspaces.filter(item => item.status === 'ready');
@@ -335,7 +335,7 @@ class WorkspaceBrowser extends Disposable {
     const before = this.editorDirectories.size;
     for (const editor of this.editors.visibleEditors) {
       const uri = EditorResourceAccessor.getCanonicalUri(editor, { supportSideBySide: SideBySideEditor.PRIMARY });
-      if (uri?.scheme !== 'boxteam-file') continue;
+      if (uri?.scheme !== 'backyard-file') continue;
       const file = workspaceFileSource(uri);
       if (file.gatewayId !== target.gateway_id || file.workspaceId !== target.workspace_id
         || !file.root.endsWith('/resources/files/root') || gitRepositoryForFile(status?.repositories ?? [], file.path)) continue;

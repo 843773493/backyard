@@ -5,7 +5,7 @@
 ## Requirements
 ### Requirement: 工作区自身 UUID 是唯一 workspace_id
 
-系统 SHALL 使用工作区 `.boxteam/workspace-identity.json` 中既有的标准 UUID 作为唯一 `workspace_id`。Gateway 登记、Backend mount、公开协议、HTTP 请求与响应、资源 URI、持久引用和客户端恢复 MUST 使用同一值。有效既有 UUID MUST 保留；只允许既有身份初始化入口通过统一 ID 工厂为尚无身份的新工作区创建一次 UUIDv7，不得根据路径、连接、端口、Backend 进程或 Gateway 登记重新分配身份。
+系统 SHALL 使用工作区 `.bkyd/workspace-identity.json` 中既有的标准 UUID 作为唯一 `workspace_id`。Gateway 登记、Backend mount、公开协议、HTTP 请求与响应、资源 URI、持久引用和客户端恢复 MUST 使用同一值。有效既有 UUID MUST 保留；只允许既有身份初始化入口通过统一 ID 工厂为尚无身份的新工作区创建一次 UUIDv7，不得根据路径、连接、端口、Backend 进程或 Gateway 登记重新分配身份。
 
 系统 MUST 移除 `gw_...` 工作区别名、`backend_workspace_id`、重复的 `remote_workspace_id` 及其运行时换算链，不得通过改名为 `target_id` 等字段继续保留第二个工作区身份。连接、进程和导航文件夹的独立标识不受该删除要求影响。注册尚未完成时 MUST 使用明确的连接或注册操作状态，不得生成临时 `workspace_id` 冒充已登记工作区。
 
@@ -41,7 +41,7 @@
 
 ### Requirement: 代理必须传递目标身份且保持原授权边界
 
-Gateway SHALL 将选定目标的原生 Gateway 归属和工作区 UUID 显式传递给路由层，并将同一个 UUID 转发到 Backend。现有 HTTP 工作区路径段与等价工作区头 MUST 保持一致；多个载体冲突、目标缺失、归属不符、UUID 无效或无权访问时 MUST 明确拒绝，不得回退到当前激活工作区。Gateway 归属的表达 MUST 与发送方身份和认证凭据分离，不得改变 `X-BoxTeam-Gateway-Id` 的发送方身份语义来选择目标。
+Gateway SHALL 将选定目标的原生 Gateway 归属和工作区 UUID 显式传递给路由层，并将同一个 UUID 转发到 Backend。现有 HTTP 工作区路径段与等价工作区头 MUST 保持一致；多个载体冲突、目标缺失、归属不符、UUID 无效或无权访问时 MUST 明确拒绝，不得回退到当前激活工作区。Gateway 归属的表达 MUST 与发送方身份和认证凭据分离，不得改变 `X-Backyard-Gateway-Id` 的发送方身份语义来选择目标。
 
 原生根登记、替换和移除 MUST 继续由目标 Gateway 按既有管理授权决定。UUID 相同、连接成功、资源可读或持有旧别名 MUST NOT 推导管理权限。中继不得持久保存第二份工作区根绑定。
 
@@ -73,9 +73,9 @@ Gateway SHALL 将选定目标的原生 Gateway 归属和工作区 UUID 显式传
 
 ### Requirement: 身份统一必须保留工作区独占与业务存储边界
 
-工作区业务数据 SHALL 继续位于其物理根的 `.boxteam/`，Gateway 全局控制面继续位于其 home；身份统一不得移动会话、检查点或日志到全局目录，不得改变 Session／Thread 归属和现有物理布局。
+工作区业务数据 SHALL 继续位于其物理根的 `.bkyd/`，Gateway 全局控制面继续位于其 home；身份统一不得移动会话、检查点或日志到全局目录，不得改变 Session／Thread 归属和现有物理布局。
 
-同一物理工作区的正式 Backend 启动 MUST 继续受工作区内现有跨进程独占机制保护，切换 `BOXTEAM_HOME` 不得绕过正在运行的占用者。原进程退出并释放锁后，其他合法 Backend MAY 按既有授权接管；系统 MUST NOT 新增永久 home 绑定、第二套占用账本或仅以 UUID 命名的全局锁替代物理工作区锁。
+同一物理工作区的正式 Backend 启动 MUST 继续受工作区内现有跨进程独占机制保护，切换 `BACKYARD_HOME` 不得绕过正在运行的占用者。原进程退出并释放锁后，其他合法 Backend MAY 按既有授权接管；系统 MUST NOT 新增永久 home 绑定、第二套占用账本或仅以 UUID 命名的全局锁替代物理工作区锁。
 
 #### Scenario: 换 home 启动第二个 Backend
 - **WHEN** Backend A 已挂载某个物理工作区，Backend B 使用另一 home 尝试挂载同一根

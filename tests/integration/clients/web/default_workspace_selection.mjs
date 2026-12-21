@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { gatewayWorkspaceKey } from "../../../../src/clients/web/src/api/workspaceIdentity.ts";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
 const browser = await chromium.launch({
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   headless: true,
@@ -32,7 +32,7 @@ try {
     await row(page, workspace).click({ button: "right", timeout: 30_000 });
     return page.getByRole("menu").filter({ hasText: "工作区详情" });
   };
-  await Promise.all([first, second].map(page => page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, {
+  await Promise.all([first, second].map(page => page.goto(process.env.BACKYARD_BROWSER_BASE_URL, {
     waitUntil: "domcontentloaded",
   })));
   if (fixture.migration) {
@@ -56,7 +56,7 @@ try {
     await expect(dialog).toBeVisible();
     await expect(target).toBeFocused();
     await target.click();
-    await dialog.locator(".boxteam-search-dropdown").getByText(fixture.target.name, { exact: true }).click();
+    await dialog.locator(".backyard-search-dropdown").getByText(fixture.target.name, { exact: true }).click();
     await dialog.getByRole("button", { name: "预览范围" }).click();
     await expect(dialog.getByText("3 个会话（3 个已归档），1 个文件夹")).toBeVisible();
     // 让真实 Gateway 拒绝过期预览；没有回执的首次拒绝不能把目标锁死。
@@ -130,7 +130,7 @@ try {
     expect(errors).toEqual([]);
     expect(firstSockets).toBe(1);
     expect(progress.some(event => event.operation_id === payload.data.operation_id && event.total_sessions === 3)).toBe(true);
-    await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify({ ...payload, requests, idleStarts, progress, firstSockets }));
+    await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify({ ...payload, requests, idleStarts, progress, firstSockets }));
   } else {
     const option = "设为默认工作区";
     const remove = "移除工作区登记";
@@ -180,11 +180,11 @@ try {
     const menu = await openMenu(second, fixture.original);
     await expect(menu.getByRole("menuitem", { name: remove })).toBeEnabled();
     expect(errors).toEqual([]);
-    await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(payload));
+    await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify(payload));
   }
 } catch (error) {
   if (first && !first.isClosed()) {
-    await first.screenshot({ path: process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH, timeout: 5000 });
+    await first.screenshot({ path: process.env.BACKYARD_BROWSER_SCREENSHOT_PATH, timeout: 5000 });
   }
   throw error;
 } finally {

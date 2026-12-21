@@ -28,15 +28,15 @@ from configs.maintenance.runtime_logging_migration import (
     without_retired_defaults,
 )
 from configs.migrations.gateway.v5_jsonc_to_v6_jsonc import (
-    # boxteam.migrations:gateway.config:5:6
-    # boxteam.plan:runtime-config
-    # boxteam.artifact:jsonc
+    # backyard.migrations:gateway.config:5:6
+    # backyard.plan:runtime-config
+    # backyard.artifact:jsonc
     migrate_v5_jsonc_to_v6_jsonc,
 )
 from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import (
-    # boxteam.migrations:gateway.config:5:6
-    # boxteam.plan:runtime-config
-    # boxteam.artifact:sqlite-snapshot
+    # backyard.migrations:gateway.config:5:6
+    # backyard.plan:runtime-config
+    # backyard.artifact:sqlite-snapshot
     prepare_v6_snapshot,
 )
 from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
@@ -50,39 +50,39 @@ from configs.migrations.gateway.v6_sqlite_to_v6_sqlite import (
     migrate_gateway_v6_snapshot_payload,
 )
 from configs.migrations.workspace.v3_jsonc_to_v4_jsonc import (
-    # boxteam.migrations:workspace.config:3:4
-    # boxteam.plan:runtime-config
-    # boxteam.artifact:jsonc
+    # backyard.migrations:workspace.config:3:4
+    # backyard.plan:runtime-config
+    # backyard.artifact:jsonc
     migrate_v3_jsonc_to_v4_jsonc,
 )
 from configs.migrations.workspace.v3_sqlite_to_v4_sqlite import (
-    # boxteam.migrations:workspace.config:3:4
-    # boxteam.plan:runtime-config
-    # boxteam.artifact:sqlite-snapshot
+    # backyard.migrations:workspace.config:3:4
+    # backyard.plan:runtime-config
+    # backyard.artifact:sqlite-snapshot
     migrate_v3_sqlite_to_v4_sqlite,
 )
 from configs.migrations.workspace.v6_jsonc_to_v7_jsonc import (
-    # boxteam.migrations:workspace.config:6:7
-    # boxteam.plan:runtime-config
-    # boxteam.source:_CONFIG_0_0_76_SOURCE
-    # boxteam.artifact:jsonc
+    # backyard.migrations:workspace.config:6:7
+    # backyard.plan:runtime-config
+    # backyard.source:_CONFIG_0_0_76_SOURCE
+    # backyard.artifact:jsonc
     migrate_v6_jsonc_to_v7_jsonc,
     transfer_bundled_skill_source,
 )
 from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
-    # boxteam.migrations:workspace.config:6:7
-    # boxteam.plan:runtime-config
-    # boxteam.source:_CONFIG_0_0_76_SOURCE
-    # boxteam.artifact:sqlite-snapshot
+    # backyard.migrations:workspace.config:6:7
+    # backyard.plan:runtime-config
+    # backyard.source:_CONFIG_0_0_76_SOURCE
+    # backyard.artifact:sqlite-snapshot
     migrate_v6_sqlite_to_v7_sqlite,
 )
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import without_legacy_team
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     has_dev_request_log_snapshot,
     has_legacy_team_snapshot,
-    # boxteam.migrations:workspace.config:7:7
-    # boxteam.plan:runtime-config
-    # boxteam.artifact:sqlite-snapshot
+    # backyard.migrations:workspace.config:7:7
+    # backyard.plan:runtime-config
+    # backyard.artifact:sqlite-snapshot
     migrate_v7_request_log_snapshot,
     migrate_v7_team_snapshot,
 )

@@ -27,7 +27,7 @@ from tests.support.processes.gateway import (
 
 @pytest.fixture
 def wallpaper_sample(request: pytest.FixtureRequest) -> tuple[Path, bool]:
-    supplied = os.getenv("BOXTEAM_TEST_WALLPAPER_SCENE")
+    supplied = os.getenv("BACKYARD_TEST_WALLPAPER_SCENE")
     if supplied:
         path = Path(supplied).resolve(strict=True)
         assert all((path / filename).is_file() for filename in ("project.json", "scene.pkg", "preview.jpg"))
@@ -82,8 +82,8 @@ def test_scene_wallpaper_background_settings(
     write_scene_theme(archive, version="1.0.0", scene_dir=scene)
     write_scene_theme(replacement, version="2.0.0", scene_dir=None)
     server = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url, port=port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(theme_workbench_assets), **source_environment})
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(theme_workbench_assets), **source_environment})
     try:
         url = f"http://127.0.0.1:{port}"
         with httpx.Client(base_url=url, headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
@@ -96,7 +96,7 @@ def test_scene_wallpaper_background_settings(
             result = subprocess.run(driver, cwd=context.project_root, check=False,
                 capture_output=True, text=True, timeout=120, env={**os.environ, **temporary,
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                    "BOXTEAM_SCENE_UI_FIXTURE": json.dumps({
+                    "BACKYARD_SCENE_UI_FIXTURE": json.dumps({
                         "baseUrl": url, "artifacts": str(context.artifacts_dir), "gatewayId": gateway_id,
                         "replacement": str(replacement), "playable": playable,
                         "manualDirectory": str(manual), "expectSteam": bool(source_environment),

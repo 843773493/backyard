@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-STREAM_SESSION_ID_METADATA_KEY = "boxteam_session_id"
-STREAM_JOB_ID_METADATA_KEY = "boxteam_job_id"
+STREAM_SESSION_ID_METADATA_KEY = "backyard_session_id"
+STREAM_JOB_ID_METADATA_KEY = "backyard_job_id"
 
 
 def event_run_id(event: dict[str, Any]) -> str:

@@ -213,7 +213,7 @@ def _resolve_workspace_container(request: HTTPConnection, *, allow_starting: boo
     """从显式 path UUID 或 Gateway 内部头取得唯一 workspace 服务图。"""
 
     path_workspace_id = request.path_params.get("workspace_id")
-    header_workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
+    header_workspace_id = request.headers.get("X-Backyard-Workspace-Id")
     workspace_id = path_workspace_id or header_workspace_id
     if not isinstance(workspace_id, str) or not workspace_id:
         raise HTTPException(status_code=400, detail="缺少显式 workspace_id")
@@ -233,7 +233,7 @@ def _resolve_workspace_container(request: HTTPConnection, *, allow_starting: boo
         raise HTTPException(
             status_code=400,
             detail=(
-                "workspace path UUID 与 X-BoxTeam-Workspace-Id 不一致: "
+                "workspace path UUID 与 X-Backyard-Workspace-Id 不一致: "
                 f"path={path_workspace_id!r}, header={header_workspace_id!r}"
             ),
         )

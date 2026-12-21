@@ -1,7 +1,7 @@
 """自有服务插件的跨语言结构由 Gateway descriptor 核对。"""
 
 import pytest
-from boxteam.gateway.v2 import (
+from backyard.gateway.v2 import (
     plugin_commands_pb2,
     service_plugin_pb2,
 )

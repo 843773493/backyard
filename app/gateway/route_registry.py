@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from boxteam_plugin_sdk.logging import runtime_logging_router
+from backyard_plugin_sdk.logging import runtime_logging_router
 from fastapi import FastAPI
 
 from app.gateway.auth import verify_gateway_token

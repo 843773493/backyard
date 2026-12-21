@@ -13,7 +13,7 @@ from typing import Literal
 
 import httpx
 import psutil
-from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
+from backyard_plugin_sdk.failures import bounded_failure_text, failure_message
 
 from app.core.async_channel import run_channel
 from app.gateway.control.gateway_state import GatewayStateStore

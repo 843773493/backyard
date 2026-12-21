@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.paths import chromium_temporary_environment
@@ -84,14 +84,14 @@ async def test_packaged_electron_quick_access_scoped_search_and_command_center(
         node, "tests/integration/clients/electron/native_quick_access.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
         environment = {**os.environ, **temporary,
-            "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-            "BOXTEAM_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
-            "BOXTEAM_ELECTRON_PROXY_PORT": str(electron_service_ports.port(21)),
-            "BOXTEAM_ELECTRON_RUNTIME": str(runtime),
-            "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-            "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-            "BOXTEAM_NATIVE_SEARCH_OWNER": json.dumps(owner),
-            "BOXTEAM_NATIVE_SEARCH_OTHER_OWNER": json.dumps(other_owner),
+            "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+            "BACKYARD_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
+            "BACKYARD_ELECTRON_PROXY_PORT": str(electron_service_ports.port(21)),
+            "BACKYARD_ELECTRON_RUNTIME": str(runtime),
+            "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+            "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+            "BACKYARD_NATIVE_SEARCH_OWNER": json.dumps(owner),
+            "BACKYARD_NATIVE_SEARCH_OTHER_OWNER": json.dumps(other_owner),
         }
         exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "native-quick-access-driver.log", timeout=195, environment=environment)

@@ -1,4 +1,4 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -2799,7 +2799,7 @@ export class BrowserSession extends EventEmitter {
       await this.sendResourceCommand(entry, "Network.setBypassServiceWorker", { bypass: true });
       const navigationUrl = targetUrl === "about:blank" ? targetUrl : (() => {
         const url = new URL(targetUrl);
-        url.searchParams.set("__boxteam_device_profile",
+        url.searchParams.set("__backyard_device_profile",
           `${this.record.device_profile}-${this.record.device_orientation}-${Date.now()}`);
         return url.toString();
       })();

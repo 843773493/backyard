@@ -6,7 +6,7 @@ import json
 import re
 from types import MappingProxyType
 
-from boxteam_plugin_sdk.http import verify_local_control_request
+from backyard_plugin_sdk.http import verify_local_control_request
 from fastapi import HTTPException
 from starlette.requests import HTTPConnection, Request
 
@@ -32,9 +32,9 @@ def _native_owner(connection: HTTPConnection, auth: GatewayAuthContext, name: st
     if auth.kind != "local" or not isinstance(connection, Request):
         raise PermissionError(f"{name} 管理必须经过原工作区资源 owner")
     verify_local_control_request(connection)
-    if connection.headers.get("X-BoxTeam-Resource-Owner") != owner:
+    if connection.headers.get("X-Backyard-Resource-Owner") != owner:
         raise PermissionError(f"{name} 管理缺少工作区资源 owner 身份")
-    return {"X-BoxTeam-Resource-Owner": owner}
+    return {"X-Backyard-Resource-Owner": owner}
 
 
 def _terminal_headers(connection: HTTPConnection, auth: GatewayAuthContext) -> dict[str, str]:
@@ -43,13 +43,13 @@ def _terminal_headers(connection: HTTPConnection, auth: GatewayAuthContext) -> d
 
 def _browser_headers(connection: HTTPConnection, auth: GatewayAuthContext) -> dict[str, str]:
     headers = _native_owner(connection, auth, "Browser", "workspace-browser")
-    actor = connection.headers.get("X-BoxTeam-Actor")
+    actor = connection.headers.get("X-Backyard-Actor")
     if actor is not None:
         if actor not in {"agent", "user:http"}:
             raise PermissionError("Browser 操作 actor 无效")
-        headers["X-BoxTeam-Actor"] = actor
-    if actor == "agent" and (source := connection.headers.get("X-BoxTeam-Browser-Activity")):
-        headers["X-BoxTeam-Browser-Activity"] = source
+        headers["X-Backyard-Actor"] = actor
+    if actor == "agent" and (source := connection.headers.get("X-Backyard-Browser-Activity")):
+        headers["X-Backyard-Browser-Activity"] = source
     return headers
 
 
@@ -70,6 +70,6 @@ def _browser_policy(service_id: str, method: str, path: str) -> PluginServicePro
 
 
 DEVELOPER_TOOLS_PROXY_POLICIES = MappingProxyType({
-    ("boxteam.developer-tools", "terminal"): _terminal_policy,
-    ("boxteam.developer-tools", "browser"): _browser_policy,
+    ("backyard.developer-tools", "terminal"): _terminal_policy,
+    ("backyard.developer-tools", "browser"): _browser_policy,
 })

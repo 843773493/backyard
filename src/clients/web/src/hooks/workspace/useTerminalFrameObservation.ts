@@ -29,7 +29,7 @@ export function observeTerminalFrame(node: HTMLIFrameElement, source: string): (
     const observing = new AbortController();
     controller = observing;
     const post = (error?: string) => target.postMessage({
-      type: "boxteam.terminal.resources", terminalId, subscriptionId: id, error,
+      type: "backyard.terminal.resources", terminalId, subscriptionId: id, error,
     }, url.origin);
     void observeWorkspaceResources(0, route, ids => {
       if (!observing.signal.aborted && (ids === null || ids.includes(terminalId))) post();
@@ -45,11 +45,11 @@ export function observeTerminalFrame(node: HTMLIFrameElement, source: string): (
       || !event.data || typeof event.data !== "object") return;
     const message = event.data as { type?: string; terminalId?: string; subscriptionId?: string };
     if (message.terminalId !== terminalId || !message.subscriptionId) return;
-    if (message.type === "boxteam.terminal.observe") {
+    if (message.type === "backyard.terminal.observe") {
       if (subscriptionId === message.subscriptionId && controller) return;
       stop(); subscriptionId = message.subscriptionId;
       start(subscriptionId, node.contentWindow!);
-    } else if (message.type === "boxteam.terminal.unobserve" && message.subscriptionId === subscriptionId) {
+    } else if (message.type === "backyard.terminal.unobserve" && message.subscriptionId === subscriptionId) {
       stop(); subscriptionId = undefined;
     }
   };

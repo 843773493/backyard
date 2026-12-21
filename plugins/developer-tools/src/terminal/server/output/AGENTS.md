@@ -42,7 +42,7 @@ Multiplexer的`clientFlowStates`按attach连接保存`TerminalClientFlowState`�
 
 - 不管理PTY、worker、进程退出或Terminal生命周期。
 - 不解释命令标记；命令协议语义由服务内命令状态及 SDK 公共标记过滤独占。
-- 不复制协议编码；统一引用`@boxteam/plugin-sdk/terminal-protocol`。
+- 不复制协议编码；统一引用`@backyard/plugin-sdk/terminal-protocol`。
 - 不写磁盘或维护第二份持久输出、输出序号或业务状态。
 
 ## 规范

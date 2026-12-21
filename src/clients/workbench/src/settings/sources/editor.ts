@@ -21,8 +21,8 @@ import { createValidator } from '../../../upstream/src/vs/workbench/services/pre
 import { ITextFileService, type ITextFileEditorModel, type ITextFileEditorModelManager } from '../../../upstream/src/vs/workbench/services/textfile/common/textfiles.js';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
-import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
-import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { managementGateway, type ManagementTarget } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { configSourceFiles, configSourceEditorUri } from './sourceEditor.js';

@@ -16,7 +16,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.protocol.gateway_http import GATEWAY_ID_HEADER
@@ -78,7 +78,7 @@ def _build_test_skill_catalog(
     gateway_id = get_current_gateway_id()
     if gateway_sources is None and gateway_id is not None:
         gateway_sources = accepted_gateway_skill_sources(
-            skills_root=get_boxteam_home() / "skills",
+            skills_root=get_backyard_home() / "skills",
             gateway_id=gateway_id,
             workspace_id=load_or_create_workspace_id(workspace),
             observation_channel=source_owner.observation_channel,
@@ -107,7 +107,7 @@ def test_build_workspace_skill_catalog_empty_layers_publishes_empty_revision(
     tmp_path,
     monkeypatch,
 ):
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
 
     registry = ResourceRegistry()
     catalog = _build_test_skill_catalog(tmp_path, registry=registry)
@@ -122,14 +122,14 @@ def test_build_workspace_skill_catalog_resolves_gateway_layer(
     monkeypatch,
     gateway_identity,
 ):
-    boxteam_home = tmp_path / "boxteam-home"
-    gateway_skill = boxteam_home / "skills" / "shared"
+    backyard_home = tmp_path / "backyard-home"
+    gateway_skill = backyard_home / "skills" / "shared"
     gateway_skill.mkdir(parents=True)
     (gateway_skill / "SKILL.md").write_text(
         "---\nname: shared\ndescription: Gateway skill\n---\n# shared\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
     catalog = _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
 
@@ -138,12 +138,12 @@ def test_build_workspace_skill_catalog_resolves_gateway_layer(
     assert entry.name == "shared"
     assert entry.layer == "gateway"
     assert entry.description == "Gateway skill"
-    # gateway 的 scope_id 是请求级注入的真实 gateway_id（X-BoxTeam-Gateway-Id），
+    # gateway 的 scope_id 是请求级注入的真实 gateway_id（X-Backyard-Gateway-Id），
     # 不再是字面量 "local"，故此处是精确断言而非弱 startswith。
     assert entry.display_uri == (
-        f"boxteam://gateway/{FAKE_GATEWAY_ID}/resources/skills/shared/SKILL.md"
+        f"backyard://gateway/{FAKE_GATEWAY_ID}/resources/skills/shared/SKILL.md"
     )
-    assert "/.boxteam/" not in entry.display_uri
+    assert "/.bkyd/" not in entry.display_uri
     # 模型可见 metadata 不含 path/locator。
     assert entry.metadata_view() == {
         "name": "shared",
@@ -151,7 +151,7 @@ def test_build_workspace_skill_catalog_resolves_gateway_layer(
     }
     # 模型可见挂载已移除:backend 不再暴露 gateway skill 路由。
     backend = build_workspace_backend(tmp_path)
-    assert backend.read("/.boxteam/gateway-skills/shared/SKILL.md").error is not None
+    assert backend.read("/.bkyd/gateway-skills/shared/SKILL.md").error is not None
 
 
 def test_gateway_scope_uri_passes_binding_with_injected_identity(
@@ -159,20 +159,20 @@ def test_gateway_scope_uri_passes_binding_with_injected_identity(
     monkeypatch,
     gateway_identity,
 ):
-    """带 X-BoxTeam-Gateway-Id 的请求在 gateway scope 解析出真实 gateway_id 并通过绑定校验。
+    """带 X-Backyard-Gateway-Id 的请求在 gateway scope 解析出真实 gateway_id 并通过绑定校验。
 
     硬门槛：注入存在时，固定目录 owner 的 scope_id 必须等于注入值
     （而非 `local`），且 `ResolutionContext(gateway_id=...)` 能通过真实的
     ``require_scope_binding``。注入缺失时同一 URI 必然 scope_mismatch。
     """
-    boxteam_home = tmp_path / "boxteam-home"
-    gateway_skill = boxteam_home / "skills" / "shared"
+    backyard_home = tmp_path / "backyard-home"
+    gateway_skill = backyard_home / "skills" / "shared"
     gateway_skill.mkdir(parents=True)
     (gateway_skill / "SKILL.md").write_text(
         "---\nname: shared\ndescription: Gateway skill\n---\n# shared\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
     catalog = _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
     entry = catalog.entries[0]
@@ -199,18 +199,18 @@ def test_build_workspace_skill_catalog_fails_closed_without_gateway_identity(
     tmp_path,
     monkeypatch,
 ):
-    """缺失 X-BoxTeam-Gateway-Id 的请求在 gateway 层有条目时 fail-closed。
+    """缺失 X-Backyard-Gateway-Id 的请求在 gateway 层有条目时 fail-closed。
 
     硬门槛：MUST NOT 回退字面量 `local`，MUST NOT 用进程级单例补齐。
     """
-    boxteam_home = tmp_path / "boxteam-home"
-    gateway_skill = boxteam_home / "skills" / "shared"
+    backyard_home = tmp_path / "backyard-home"
+    gateway_skill = backyard_home / "skills" / "shared"
     gateway_skill.mkdir(parents=True)
     (gateway_skill / "SKILL.md").write_text(
         "---\nname: shared\ndescription: Gateway skill\n---\n# shared\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
     assert get_current_gateway_id() is None
     channel = WorkspaceFileResourceRegistry(
@@ -218,7 +218,7 @@ def test_build_workspace_skill_catalog_fails_closed_without_gateway_identity(
         watch_service=WorkspaceFileWatchService(workspace_root=tmp_path),
     ).observation_channel
     remote = accepted_gateway_skill_sources(
-        skills_root=boxteam_home / "skills",
+        skills_root=backyard_home / "skills",
         gateway_id=FAKE_GATEWAY_ID,
         workspace_id=load_or_create_workspace_id(tmp_path),
         observation_channel=channel,
@@ -233,27 +233,27 @@ def test_gateway_identity_flows_from_request_header_into_catalog(
     tmp_path,
     monkeypatch,
 ):
-    """硬门槛：Gateway 注入的 X-BoxTeam-Gateway-Id 经 TraceMiddleware 进入请求上下文。
+    """硬门槛：Gateway 注入的 X-Backyard-Gateway-Id 经 TraceMiddleware 进入请求上下文。
 
     端到端断言请求级注入通道真实连通（而非测试内手工 set_current_gateway_id）：
     未带头 → 端点读到未绑定身份、gateway 层 fail-closed；带真头 → 端点读到该真实
     gateway_id，gateway 层条目解析出同一 scope_id 并通过 require_scope_binding。
     """
-    boxteam_home = tmp_path / "boxteam-home"
-    gateway_skill = boxteam_home / "skills" / "shared"
+    backyard_home = tmp_path / "backyard-home"
+    gateway_skill = backyard_home / "skills" / "shared"
     gateway_skill.mkdir(parents=True)
     (gateway_skill / "SKILL.md").write_text(
         "---\nname: shared\ndescription: Gateway skill\n---\n# shared\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
     file_owner = WorkspaceFileResourceRegistry(
         workspace_root=tmp_path,
         watch_service=WorkspaceFileWatchService(workspace_root=tmp_path),
     )
     remote = accepted_gateway_skill_sources(
-        skills_root=boxteam_home / "skills",
+        skills_root=backyard_home / "skills",
         gateway_id=FAKE_GATEWAY_ID,
         workspace_id=load_or_create_workspace_id(tmp_path),
         observation_channel=file_owner.observation_channel,
@@ -296,17 +296,17 @@ def test_build_workspace_skill_catalog_prefers_workspace_over_gateway(
     monkeypatch,
     gateway_identity,
 ):
-    boxteam_home = tmp_path / "boxteam-home"
+    backyard_home = tmp_path / "backyard-home"
     for layer_root, description in (
-        (boxteam_home / "skills" / "demo", "Gateway 版本"),
-        (tmp_path / ".boxteam" / "skills" / "demo", "Workspace 版本"),
+        (backyard_home / "skills" / "demo", "Gateway 版本"),
+        (tmp_path / ".bkyd" / "skills" / "demo", "Workspace 版本"),
     ):
         layer_root.mkdir(parents=True)
         (layer_root / "SKILL.md").write_text(
             f"---\nname: demo\ndescription: {description}\n---\n# demo\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
     catalog = _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
 
@@ -314,7 +314,7 @@ def test_build_workspace_skill_catalog_prefers_workspace_over_gateway(
     entry = catalog.entries[0]
     assert entry.layer == "workspace"
     assert entry.description == "Workspace 版本"
-    assert entry.display_uri.startswith("boxteam://workspace/")
+    assert entry.display_uri.startswith("backyard://workspace/")
 
 
 def test_gateway_layer_build_writes_nothing_into_workspace_storage(
@@ -329,17 +329,17 @@ def test_gateway_layer_build_writes_nothing_into_workspace_storage(
     （workspace-identity.json）是允许的工作区初始化副作用，不属于
     Session 存储。
     """
-    boxteam_home = tmp_path / "boxteam-home"
-    gateway_skill = boxteam_home / "skills" / "shared"
+    backyard_home = tmp_path / "backyard-home"
+    gateway_skill = backyard_home / "skills" / "shared"
     gateway_skill.mkdir(parents=True)
     (gateway_skill / "SKILL.md").write_text(
         "---\nname: shared\ndescription: Gateway skill\n---\n# shared\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
     def workspace_storage_tree():
-        root = tmp_path / ".boxteam"
+        root = tmp_path / ".bkyd"
         if not root.exists():
             return None
         return {
@@ -348,8 +348,8 @@ def test_gateway_layer_build_writes_nothing_into_workspace_storage(
         }
 
     session_storage_paths = (
-        tmp_path / ".boxteam" / "sessions",
-        tmp_path / ".boxteam" / "navigation",
+        tmp_path / ".bkyd" / "sessions",
+        tmp_path / ".bkyd" / "navigation",
     )
 
     def session_storage_snapshot():
@@ -357,7 +357,7 @@ def test_gateway_layer_build_writes_nothing_into_workspace_storage(
             str(path.relative_to(tmp_path)): (
                 path.read_bytes() if path.is_file() else None
             )
-            for path in sorted(tmp_path.glob(".boxteam/**/*.sqlite"))
+            for path in sorted(tmp_path.glob(".bkyd/**/*.sqlite"))
         }
 
     before_sqlite = session_storage_snapshot()
@@ -373,12 +373,12 @@ def test_gateway_layer_build_writes_nothing_into_workspace_storage(
     created = workspace_storage_tree()
     assert created is not None
     assert set(created) == {"workspace-identity.json"}
-    assert not (tmp_path / ".boxteam" / "sessions").exists()
+    assert not (tmp_path / ".bkyd" / "sessions").exists()
 
 
 def test_build_workspace_skill_catalog_uses_inline_manifest(tmp_path, monkeypatch):
     monkeypatch.setenv(
-        "BOXTEAM_RUNTIME_MANIFEST", str(_write_runtime_manifest(tmp_path))
+        "BACKYARD_RUNTIME_MANIFEST", str(_write_runtime_manifest(tmp_path))
     )
 
     catalog = _build_test_skill_catalog(
@@ -392,7 +392,7 @@ def test_build_workspace_skill_catalog_uses_inline_manifest(tmp_path, monkeypatc
     assert inline_entry.layer == "inline"
     # scope_id 由 manifest 的 distribution + version 真实推导（非硬编码 local）。
     assert inline_entry.display_uri == (
-        "boxteam://inline/source-development-0_0_2/resources/skills/"
+        "backyard://inline/source-development-0_0_2/resources/skills/"
         "gateway-context/SKILL.md"
     )
     activation = catalog.source_path(inline_entry.name)
@@ -403,9 +403,9 @@ def test_build_workspace_skill_catalog_fails_closed_without_manifest(
     tmp_path, monkeypatch
 ):
     # 缺失 runtime manifest 时 MUST fail-closed，绝不回退 local 虚假默认值。
-    monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
+    monkeypatch.delenv("BACKYARD_RUNTIME_MANIFEST", raising=False)
 
-    with pytest.raises(RuntimeError, match="BOXTEAM_RUNTIME_MANIFEST"):
+    with pytest.raises(RuntimeError, match="BACKYARD_RUNTIME_MANIFEST"):
         _build_test_skill_catalog(
             tmp_path,
             registry=ResourceRegistry(),
@@ -415,12 +415,12 @@ def test_build_workspace_skill_catalog_fails_closed_without_manifest(
 
 
 def test_build_workspace_skill_catalog_rejects_symlink_entry(tmp_path, monkeypatch):
-    skills_root = tmp_path / ".boxteam" / "skills"
+    skills_root = tmp_path / ".bkyd" / "skills"
     skills_root.mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
     (skills_root / "evil").symlink_to(outside)
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
 
     with pytest.raises(RuntimeError, match="symlink") as caught:
         _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
@@ -434,11 +434,11 @@ def test_skill_catalog_failure_preserves_source_identity_and_known_io_reason(
     monkeypatch,
     failure,
 ):
-    skill_dir = tmp_path / ".boxteam" / "skills" / "demo"
+    skill_dir = tmp_path / ".bkyd" / "skills" / "demo"
     skill_dir.mkdir(parents=True)
     skill = skill_dir / "SKILL.md"
     skill.write_bytes(b"\xff")
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
     if failure == "skill_symlink":
         skill.unlink()
         target = tmp_path / "private-target.md"
@@ -472,13 +472,13 @@ def test_build_workspace_skill_catalog_rejects_name_dir_mismatch(
     tmp_path,
     monkeypatch,
 ):
-    skill_dir = tmp_path / ".boxteam" / "skills" / "demo"
+    skill_dir = tmp_path / ".bkyd" / "skills" / "demo"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
         "---\nname: other\ndescription: 不匹配\n---\n# body\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
 
     with pytest.raises(RuntimeError, match="目录名一致"):
         _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
@@ -488,8 +488,8 @@ def test_build_workspace_skill_catalog_revision_is_immutable_hash(
     tmp_path,
     monkeypatch,
 ):
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    skill_dir = tmp_path / ".boxteam" / "skills" / "demo"
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
+    skill_dir = tmp_path / ".bkyd" / "skills" / "demo"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
         "---\nname: demo\ndescription: v1\n---\n# body\n",

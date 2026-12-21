@@ -13,7 +13,7 @@ const buildId = 'a'.repeat(64), manifestPath = `/out/nls-assets-${buildId}.json`
 // 只替换业务 main 的求值接缝；被测 bootstrap、语言入口、词典及浏览器模块加载均使用实际实现。
 const bundle = await build({ entryPoints: [entry], outdir: output, bundle: true, splitting: true,
   format: 'esm', platform: 'browser', target: 'es2024', metafile: true, logLevel: 'silent',
-  define: { __BOXTEAM_NLS_MANIFEST__: JSON.stringify(manifestPath) }, plugins: [{
+  define: { __BACKYARD_NLS_MANIFEST__: JSON.stringify(manifestPath) }, plugins: [{
     name: 'bootstrap-main-observer', setup(build) {
       build.onResolve({ filter: /^\.\/main\.js$/ }, args => args.importer === entry ? { path: 'business-main', namespace: 'observer' } : undefined);
       build.onLoad({ filter: /.*/, namespace: 'observer' }, () => ({ loader: 'js', resolveDir: root,

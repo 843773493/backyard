@@ -57,7 +57,7 @@ export default function WorkspaceRuntimePreviewArea({
     if (!browserId || !tab || !frame.current) return;
     const target = new URL(tab.attachUrl, frame.current.ownerDocument.baseURI);
     frame.current.contentWindow?.postMessage({
-      type: "boxteam.browser.presentation",
+      type: "backyard.browser.presentation",
       browserId,
       maximized: view?.maximized,
       resourceMenu: view ? { label: t("thread.host.toggleResources"), tabs: view.resourceTabs } : undefined,
@@ -77,11 +77,11 @@ export default function WorkspaceRuntimePreviewArea({
     const receive = (event: MessageEvent) => {
       if (event.source !== node.contentWindow || event.origin !== origin || frame.current !== node) return;
       const { type, browserId: targetId, action, resourceTab } = event.data ?? {};
-      if (type !== "boxteam.browser.presentation.action" || targetId !== browserId) return;
+      if (type !== "backyard.browser.presentation.action" || targetId !== browserId) return;
       if (action === "chooseHtml" && hostActions.current.onChooseBrowserHtml) {
         const reply = (data: { uri?: string; error?: string }) => {
           if (frame.current === node && node.isConnected) node.contentWindow?.postMessage({
-            type: "boxteam.browser.html.selection", browserId, ...data,
+            type: "backyard.browser.html.selection", browserId, ...data,
           }, origin);
         };
         void hostActions.current.onChooseBrowserHtml().then(uri => reply({ uri }), (error: unknown) => reply({ error: String(error) }));

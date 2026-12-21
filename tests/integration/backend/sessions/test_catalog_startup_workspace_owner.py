@@ -120,7 +120,7 @@ async def test_container_rejects_retained_record_from_another_workspace(
         _build_owned_container(container.workspace_root, monkeypatch, request)
     assert table in str(error.value) and key in str(error.value)
     assert _catalog_dump(path) == before
-    root = container.workspace_root / ".boxteam"
+    root = container.workspace_root / ".bkyd"
     assert {str(p.relative_to(root)): p.read_bytes() for directory in ("sessions", "orphaned")
             for p in (root / directory).rglob("*") if p.is_file()} == files
 
@@ -144,6 +144,6 @@ async def test_container_keeps_original_workspace_history_after_source_deleted(
     with pytest.raises(KeyError):
         cold_store.get_node(claim.source_session_id)
     assert _catalog_dump(path) == before
-    root = container.workspace_root / ".boxteam"
+    root = container.workspace_root / ".bkyd"
     assert {str(p.relative_to(root)): p.read_bytes() for directory in ("sessions", "orphaned")
             for p in (root / directory).rglob("*") if p.is_file()} == files

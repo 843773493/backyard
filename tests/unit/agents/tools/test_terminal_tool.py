@@ -81,22 +81,22 @@ def test_windows_cmd_wrapper_uses_cmd_syntax(
     monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
 
     terminal_input = _build_terminal_input(
-        command_text="echo BOXTEAM_CMD_OK",
+        command_text="echo BACKYARD_CMD_OK",
         working_directory=r"C:\workspace\demo",
         shell_executable=None,
         login=True,
-        start_marker="__BOXTEAM_CMD_START_test__",
-        done_marker="__BOXTEAM_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_test__",
+        done_marker="__BACKYARD_CMD_DONE_test__",
     )
 
     assert "${SHELL" not in terminal_input
     assert "printf" not in terminal_input
     assert 'cd /d "C:\\workspace\\demo"' in terminal_input
-    assert "echo __BOXTEAM_CMD_START_test__" in terminal_input
-    assert 'call echo __BOXTEAM_CMD_DONE_test__:%%ERRORLEVEL%%' in terminal_input
-    assert 'echo __BOXTEAM_CMD_DONE_test__:%__BOXTEAM_RC%' not in terminal_input
-    assert "echo BOXTEAM_CMD_OK & call echo" in terminal_input
-    assert "\r\ncall echo __BOXTEAM_CMD_DONE_test__" not in terminal_input
+    assert "echo __BACKYARD_CMD_START_test__" in terminal_input
+    assert 'call echo __BACKYARD_CMD_DONE_test__:%%ERRORLEVEL%%' in terminal_input
+    assert 'echo __BACKYARD_CMD_DONE_test__:%__BACKYARD_RC%' not in terminal_input
+    assert "echo BACKYARD_CMD_OK & call echo" in terminal_input
+    assert "\r\ncall echo __BACKYARD_CMD_DONE_test__" not in terminal_input
 
 
 def test_windows_cmd_interactive_command_has_no_queued_completion_input(
@@ -110,13 +110,13 @@ def test_windows_cmd_interactive_command_has_no_queued_completion_input(
         working_directory=None,
         shell_executable=None,
         login=True,
-        start_marker="__BOXTEAM_CMD_START_test__",
-        done_marker="__BOXTEAM_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_test__",
+        done_marker="__BACKYARD_CMD_DONE_test__",
     )
 
     assert terminal_input == (
-        "echo __BOXTEAM_CMD_START_test__\r\n"
-        "date & call echo __BOXTEAM_CMD_DONE_test__:%%ERRORLEVEL%%\r"
+        "echo __BACKYARD_CMD_START_test__\r\n"
+        "date & call echo __BACKYARD_CMD_DONE_test__:%%ERRORLEVEL%%\r"
     )
 
 
@@ -129,8 +129,8 @@ def test_windows_powershell_wrapper_preserves_command_and_markers(
         working_directory=r"C:\workspace\demo",
         shell_executable=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
         login=True,
-        start_marker="__BOXTEAM_CMD_START_test__",
-        done_marker="__BOXTEAM_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_test__",
+        done_marker="__BACKYARD_CMD_DONE_test__",
     )
 
     encoded_script = terminal_input.rstrip("\r").split()[-1]
@@ -138,10 +138,10 @@ def test_windows_powershell_wrapper_preserves_command_and_markers(
     assert "${SHELL" not in terminal_input
     assert "-EncodedCommand" in terminal_input
     assert "Set-Location -LiteralPath 'C:\\workspace\\demo'" in script
-    assert "Write-Output '__BOXTEAM_CMD_START_test__'" in script
+    assert "Write-Output '__BACKYARD_CMD_START_test__'" in script
     encoded_command = base64.b64encode('Write-Output "中文"'.encode()).decode()
     assert encoded_command in script
-    assert "__BOXTEAM_CMD_DONE_test__:" in script
+    assert "__BACKYARD_CMD_DONE_test__:" in script
 
 
 def test_posix_wrapper_quotes_working_directory() -> None:
@@ -150,8 +150,8 @@ def test_posix_wrapper_quotes_working_directory() -> None:
         working_directory="/workspace with spaces",
         shell_executable="/bin/sh",
         login=False,
-        start_marker="__BOXTEAM_CMD_START_test__",
-        done_marker="__BOXTEAM_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_test__",
+        done_marker="__BACKYARD_CMD_DONE_test__",
     )
 
     assert terminal_input == (
@@ -275,8 +275,8 @@ class _FakeTerminalClient:
             terminal["buffer"] = f"{terminal['buffer']}{data}"
             self.pending_output[terminal_id] += data
             return dict(terminal)
-        start_marker = re.search(r"(__BOXTEAM_CMD_START_[a-f0-9]+__)", data)
-        done_marker = re.search(r"(__BOXTEAM_CMD_DONE_[a-f0-9]+__)", data)
+        start_marker = re.search(r"(__BACKYARD_CMD_START_[a-f0-9]+__)", data)
+        done_marker = re.search(r"(__BACKYARD_CMD_DONE_[a-f0-9]+__)", data)
         assert start_marker is not None
         assert done_marker is not None
         terminal["last_command"] = command
@@ -439,7 +439,7 @@ async def test_exec_command_requires_trusted_thread_binding_before_create(termin
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("workdir", ["parry_arena", "..", ".boxteam", ""])
+@pytest.mark.parametrize("workdir", ["parry_arena", "..", ".bkyd", ""])
 async def test_exec_command_keeps_shell_native_relative_workdirs(
     terminal_env: TerminalEnvironment, workdir: str,
 ) -> None:
@@ -481,7 +481,7 @@ async def test_exec_command_resolves_directory_uri_in_bound_workspace(
         tail_segments=("root", directory.name),
         gateway_authority=gateway_id if qualified else None,
     )
-    command = "printf boxteam://literal-command-text"
+    command = "printf backyard://literal-command-text"
     try:
         execute = create_exec_command_tool(
             SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
@@ -833,7 +833,7 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(
     rid = str(owned["terminal_id"])
     long_command = "printf " + "x" * 30_000
     client.terminals[rid].update(last_command=long_command, last_command_status="running")
-    mark = "__BOXTEAM_CMD_DONE_abc__"
+    mark = "__BACKYARD_CMD_DONE_abc__"
     client.terminals[rid]["last_command_done_marker"] = mark
     client.pending_output[rid] = f"last line\n{mark}:0\n"
     listed = await call("list_terminal_sessions", {})
@@ -883,7 +883,7 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
         transport = TerminalPluginClient(
             workspace_id=WORKSPACE_ID, gateway_url="http://terminal.test",
             binding=PluginBinding(
-                workspace_id=WORKSPACE_ID, package_id="boxteam.developer-tools",
+                workspace_id=WORKSPACE_ID, package_id="backyard.developer-tools",
                 package_version="0.1.1", plugin_id="terminal", enabled=False,
             ),
         )

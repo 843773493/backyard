@@ -24,8 +24,8 @@ async def test_two_roots_resume_subset_with_new_page_budget(federated_search_net
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{federated_search_network.gateway_port}", headers=LOCAL_TOKEN_HEADERS,
                                      timeout=25, trust_env=False) as client:
             workspace_id = workspace_backend_id_for_root(federated_search_network.workspace)
-            client.headers.update({"X-BoxTeam-Target-Gateway-Id": federated_search_network.gateway_id,
-                                   "X-BoxTeam-Workspace-Id": workspace_id})
+            client.headers.update({"X-Backyard-Target-Gateway-Id": federated_search_network.gateway_id,
+                                   "X-Backyard-Workspace-Id": workspace_id})
             roots = await client.get("/api/v1/workspace/files/roots")
             roots.raise_for_status()
             root = roots.json()["data"]["workspace_uri"]
@@ -55,7 +55,7 @@ async def test_two_roots_resume_subset_with_new_page_budget(federated_search_net
                     (selected / name).write_text("ignore-proof " + ("relay-a" if workspace == federated_search_network.workspace else "target-b"), encoding="utf-8")
             remote_id = workspace_backend_id_for_root(federated_search_network.secondary)
             remote_owner = {"gateway_id": federated_search_network.gateway_id, "workspace_id": remote_id}
-            remote_roots = await client.get("/api/v1/workspace/files/roots", headers={"X-BoxTeam-Workspace-Id": remote_id})
+            remote_roots = await client.get("/api/v1/workspace/files/roots", headers={"X-Backyard-Workspace-Id": remote_id})
             remote_roots.raise_for_status()
             remote_root = remote_roots.json()["data"]["workspace_uri"] + "/ignore-owner"
             for selected_owner, selected_root, ignore_mode, expected in (

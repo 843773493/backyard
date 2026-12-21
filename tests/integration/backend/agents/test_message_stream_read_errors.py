@@ -183,7 +183,7 @@ async def test_product_startup_rejects_corrupt_recovery_then_reopens_history(
     node = await case.session_node(session)
     state_path = node / "message_streams" / f"{stream_id}.state.json"
     applied_path = node / "message_streams" / f"{stream_id}.applied-event-ids.json"
-    stderr = case.workspace / ".boxteam/logs/communication-restarted.stderr.log"
+    stderr = case.workspace / ".bkyd/logs/communication-restarted.stderr.log"
     receipts = []
     for fault in ("state_identity", "state_sequence", "applied_owner"):
         target = applied_path if fault == "applied_owner" else state_path

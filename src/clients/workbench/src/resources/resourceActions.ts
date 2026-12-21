@@ -8,7 +8,7 @@ import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiat
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import type { GatewayResourceAddressDTO, GatewayThreadAddressRequest } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
+import type { GatewayResourceAddressDTO, GatewayThreadAddressRequest } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
 import { gateway } from '../workspace/agentApi.js';
 import { sourceDocumentSource } from './sourceDocuments.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -17,23 +17,23 @@ import { ThreadInput } from '../sessions/threadInput.js';
 import { configSourceScheme, sourceLocation } from '../settings/sources/sourceEditor.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
 
-export const COPY_RESOURCE_URI = 'boxteam.resource.copyUri';
-export const ATTACH_RESOURCE_URI = 'boxteam.resource.attachToChat';
-export const PASTE_SELECTED_CONTENT = 'boxteam.resource.pasteSelectionToChat';
-export const ATTACH_SOURCE_URIS = 'boxteam.resource.selectSourcesForChat';
+export const COPY_RESOURCE_URI = 'backyard.resource.copyUri';
+export const ATTACH_RESOURCE_URI = 'backyard.resource.attachToChat';
+export const PASTE_SELECTED_CONTENT = 'backyard.resource.pasteSelectionToChat';
+export const ATTACH_SOURCE_URIS = 'backyard.resource.selectSourcesForChat';
 export type ResourceReferenceOwner = { gatewayId: string; workspaceId?: string };
 
 export function supportsResourceReference(resource: URI): boolean {
-  return resource.scheme === 'boxteam-file' || resource.scheme === 'boxteam-source' || resource.scheme === 'boxteam-thread' || resource.scheme === configSourceScheme;
+  return resource.scheme === 'backyard-file' || resource.scheme === 'backyard-source' || resource.scheme === 'backyard-thread' || resource.scheme === configSourceScheme;
 }
 
 /** 只反转内部编辑器投影；公开引用由统一寻址 owner 生成，不读取正文或打开资源。 */
 export async function resourceReference(resource: URI, resourceOwner?: ResourceReferenceOwner, itemId?: string): Promise<string> {
   const configuration = resource.scheme === configSourceScheme ? sourceLocation(resource) : undefined;
-  const thread = resource.scheme === 'boxteam-thread' ? ThreadInput.ownerFromResource(resource) : undefined;
-  const source = resource.scheme === 'boxteam' && resourceOwner ? { ...resourceOwner, uri: resource.toString() }
-    : resource.scheme === 'boxteam-file' ? workspaceFileSource(resource)
-    : resource.scheme === 'boxteam-source' ? sourceDocumentSource(resource) : undefined;
+  const thread = resource.scheme === 'backyard-thread' ? ThreadInput.ownerFromResource(resource) : undefined;
+  const source = resource.scheme === 'backyard' && resourceOwner ? { ...resourceOwner, uri: resource.toString() }
+    : resource.scheme === 'backyard-file' ? workspaceFileSource(resource)
+    : resource.scheme === 'backyard-source' ? sourceDocumentSource(resource) : undefined;
   const owner = thread ?? source ?? (configuration && { gatewayId: configuration.target.gateway_id, workspaceId: configuration.target.workspace_id });
   if (!owner) throw new Error(t('workbench.resource.referenceUnavailable'));
   if (itemId && !thread) throw new Error(t('workbench.resource.referenceThreadMismatch'));
@@ -67,10 +67,10 @@ export async function resourceReference(resource: URI, resourceOwner?: ResourceR
     });
     assertAccess();
     const sameScope = address.scope === 'workspace' ? address.scope_id === owner.workspaceId
-      : resource.scheme === 'boxteam-file' && address.scope === 'gateway' && address.kind === 'files' && address.scope_id === owner.gatewayId
-        || (configuration || resource.scheme === 'boxteam') && address.kind === 'config'
+      : resource.scheme === 'backyard-file' && address.scope === 'gateway' && address.kind === 'files' && address.scope_id === owner.gatewayId
+        || (configuration || resource.scheme === 'backyard') && address.kind === 'config'
         && (address.scope === 'inline' || address.scope === 'user' || address.scope === 'gateway' && address.scope_id === owner.gatewayId)
-        || resource.scheme === 'boxteam-source' && address.scope === 'gateway' && address.kind === 'skills' && address.scope_id === owner.gatewayId;
+        || resource.scheme === 'backyard-source' && address.scope === 'gateway' && address.kind === 'skills' && address.scope_id === owner.gatewayId;
     if (address.gateway_id !== owner.gatewayId || !sameScope) {
       throw new Error(t('workbench.resource.referenceOwnerMismatch'));
     }
@@ -82,7 +82,7 @@ export async function resourceReference(resource: URI, resourceOwner?: ResourceR
   } finally { releaseToken(); releaseGateway(); }
 }
 
-const referenceContext = ContextKeyExpr.or(...['boxteam-file', 'boxteam-source', 'boxteam-thread', configSourceScheme].map(scheme => ContextKeyExpr.equals('resourceScheme', scheme)));
+const referenceContext = ContextKeyExpr.or(...['backyard-file', 'backyard-source', 'backyard-thread', configSourceScheme].map(scheme => ContextKeyExpr.equals('resourceScheme', scheme)));
 
 registerAction2(class CopyResourceUri extends Action2 {
   constructor() {

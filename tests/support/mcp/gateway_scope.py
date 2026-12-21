@@ -35,9 +35,9 @@ async def bind_gateway_mcp(case: McpPluginCase, *, enabled: bool = True) -> dict
     source = commentjson.loads(document["jsonc"])
     artifacts = case.context.artifacts_dir
     source.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {}).update({
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+        "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "enabled": enabled}]},
-        "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+        "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
             key: str(artifacts / f"shared-{key}.jsonl") for key in ("definitions", "receipts", "calls")}}}},
     })
     response = await case.client.put(path, json={"gateway_id": case.gateway_id,
@@ -49,7 +49,7 @@ async def bind_gateway_mcp(case: McpPluginCase, *, enabled: bool = True) -> dict
     assert response.json()["data"]["edit"]["state"] == "active", response.text
     status = (await case.client.post("/api/gateway/service-plugins/status",
         json={"gateway_id": case.gateway_id})).raise_for_status().json()["data"]
-    slot, = [item for item in status["plugins"] if item["binding"]["package_id"] == "boxteam.mcp-stdio"]
+    slot, = [item for item in status["plugins"] if item["binding"]["package_id"] == "backyard.mcp-stdio"]
     assert slot["binding"].get("workspace_id") is None
     assert slot["state"] == ("ready" if enabled else "stopped"), slot
     return slot

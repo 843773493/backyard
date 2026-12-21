@@ -45,7 +45,7 @@ Agent 通过现有配置和工具策略启用记忆能力，扩展工具沿统�
 
 ### 2. 一个 Home 的共享数据和 CSM 视图
 
-Workspace 侧记忆 owner 提供同一 BoxTeam Home 下的一份版本化 SQLite。共享数据是用户直接记忆、派生记忆及其来源、发布范围和成功输入回执。Session/Thread 的 Rollout、检查点、日志及原始对话仍留在来源工作区。使用同一 Home 的 Workspace 通过该 owner 的操作访问存储。跨端读取复用 Gateway 的路由、鉴权和代理入口，远端 Workspace 仍负责历史读取，远端数据库文件留在来源端。
+Workspace 侧记忆 owner 提供同一 Backyard Home 下的一份版本化 SQLite。共享数据是用户直接记忆、派生记忆及其来源、发布范围和成功输入回执。Session/Thread 的 Rollout、检查点、日志及原始对话仍留在来源工作区。使用同一 Home 的 Workspace 通过该 owner 的操作访问存储。跨端读取复用 Gateway 的路由、鉴权和代理入口，远端 Workspace 仍负责历史读取，远端数据库文件留在来源端。
 
 来源主键使用 `(gateway_id, workspace_id, session_id, thread_id)`。跨端取材使用 Gateway 现有的 `read` 授权，Session 和 Thread ID 用于定位来源。用户显式选择写入长期记忆后，任务可提交本地和远端有效来源的派生结果。模型工具只提交候选正文和已核验的来源引用，后端判断引用是否在本次取材范围内。普通 Thread 消费所属 Home 内按有效受众过滤的记忆视图。显式读远端记忆随该工具结果交付，不把该 Home 的记忆变成发起 Thread 的自动 CSM 来源。围绕同一记忆身份的用户更正与撤回沿记忆 owner 的显式编辑状态生效，提取重试不重置该状态。
 

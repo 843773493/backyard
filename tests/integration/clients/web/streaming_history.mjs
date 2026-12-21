@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
-const { base, logFile, artifacts } = JSON.parse(process.env.BOXTEAM_STREAMING_HISTORY_TEST);
+const { base, logFile, artifacts } = JSON.parse(process.env.BACKYARD_STREAMING_HISTORY_TEST);
 const result = { phase: 'initialization', pageErrors: [] };
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
@@ -73,9 +73,9 @@ try {
   const open = target => expect(async () => {
     let pending = false;
     try {
-      await target.evaluate(source => globalThis.workbench.commands.executeCommand('boxteam.output.openLog', source), source);
+      await target.evaluate(source => globalThis.workbench.commands.executeCommand('backyard.output.openLog', source), source);
     } catch (error) {
-      if (!error.message.includes("command 'boxteam.output.openLog' not found")) throw error;
+      if (!error.message.includes("command 'backyard.output.openLog' not found")) throw error;
       pending = true;
     }
     expect(pending).toBe(false);
@@ -94,7 +94,7 @@ try {
   const historyResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/diagnostics/logs/history');
   await expect(older).toBeVisible();
   result.initialDiagnosticsHttp = diagnosticsRequests.length;
-  await command('boxteam.output.focus');
+  await command('backyard.output.focus');
   await page.keyboard.press('ControlOrMeta+Home');
   const loaded = await (await historyResponse).json();
   expect(loaded.data.range.end_offset).toBe(latest.start_offset);
@@ -116,7 +116,7 @@ try {
   await secondContext.close();
   const forwardResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/diagnostics/logs/history'
     && response.request().postDataJSON()?.direction === 'after');
-  await command('boxteam.output.history.after');
+  await command('backyard.output.history.after');
   const forward = await (await forwardResponse).json();
   expect(forward.data.range.start_cursor).toBe(latest.end_cursor);
   expect(forward.data.text).toContain(`${tag}_LIVE`);
@@ -202,7 +202,7 @@ try {
   result.rotation = true;
 
   result.phase = 'follow-unchanged-tail-after-reconnect';
-  await command('boxteam.output.focus');
+  await command('backyard.output.focus');
   await page.keyboard.press('ControlOrMeta+Home');
   await expect(outputLog(page)).toContainText('轮转记录 0');
   const beforeReconnect = snapshots.at(-1).position;
@@ -239,7 +239,7 @@ try {
   result.phase = 'local-workspace-log-history';
   const localWorkspace = { gateway_id: source.gateway_id, workspace_id: workspace.data.workspace_id,
     log_id: `workspace:${workspace.data.workspace_id}:workspace_api` };
-  await command('boxteam.output.openLog', localWorkspace);
+  await command('backyard.output.openLog', localWorkspace);
   await expect.poll(() => snapshotsFor(localWorkspace.log_id).at(-1)?.workspace_id).toBe(localWorkspace.workspace_id);
   const workspaceCursor = snapshotsFor(localWorkspace.log_id).at(-1).position.range.start_cursor;
   const workspacePage = await api('/api/gateway/diagnostics/logs/history', { log_id: localWorkspace.log_id,

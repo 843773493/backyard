@@ -21,8 +21,8 @@ const execute = promisify(execFile);
 
 const size = new Intl.NumberFormat();
 
-/** @param {{ installRoot: string, boxteamHome: string, userInstall: boolean, tray: import('electron').Tray, dialog: import('electron').Dialog, getWindow: () => import('electron').BrowserWindow | null, executeInstaller?: typeof execute }} options */
-export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, dialog, getWindow, executeInstaller = execute }) {
+/** @param {{ installRoot: string, backyardHome: string, userInstall: boolean, tray: import('electron').Tray, dialog: import('electron').Dialog, getWindow: () => import('electron').BrowserWindow | null, executeInstaller?: typeof execute }} options */
+export function installedUpdates({ installRoot, backyardHome, userInstall, tray, dialog, getWindow, executeInstaller = execute }) {
   const changes = new EventEmitter();
   /** @type {InstalledUpdateState} */
   let state = { phase: "idle" };
@@ -36,7 +36,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
 
   async function readSource() {
     const defaultUrl = await readWindowsDefaultUpdateSource(installRoot);
-    const source = await readComponentUpdateSource(boxteamHome);
+    const source = await readComponentUpdateSource(backyardHome);
     return { defaultUrl, sourceUrl: source?.href ?? null };
   }
 
@@ -48,7 +48,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     changingSource = true;
     try {
       const { defaultUrl, sourceUrl } = await readSource();
-      const saved = await writeComponentUpdateSource(boxteamHome, value);
+      const saved = await writeComponentUpdateSource(backyardHome, value);
       if (saved !== sourceUrl) {
         plan = undefined;
         staged = undefined;
@@ -63,10 +63,10 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
   function publish(next) {
     state = next;
     if (!tray.isDestroyed()) {
-      const label = next.phase === 'preparing' ? 'BoxTeam · 正在准备更新' :
-        next.phase === 'ready' ? 'BoxTeam · 更新已准备好' : 'BoxTeam';
+      const label = next.phase === 'preparing' ? 'Backyard · 正在准备更新' :
+        next.phase === 'ready' ? 'Backyard · 更新已准备好' : 'Backyard';
       tray.setToolTip(next.phase === 'downloading' && next.progress?.planned
-        ? `BoxTeam ${next.release.version} 下载中（${Math.floor(next.progress.received * 100 / next.progress.planned)}%）` : label);
+        ? `Backyard ${next.release.version} 下载中（${Math.floor(next.progress.received * 100 / next.progress.planned)}%）` : label);
     }
     changes.emit("state", next);
   }
@@ -84,7 +84,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     publish({ phase: "checking" });
     try {
       readWindowsTrial(installRoot);
-      const source = await readComponentUpdateSource(boxteamHome);
+      const source = await readComponentUpdateSource(backyardHome);
       const result = await checkWindowsUpdate(installRoot, { signal: controller.signal, source });
       controller.signal.throwIfAborted();
       if (result.status === "available") {
@@ -125,8 +125,8 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
   async function runInstaller(candidate, mode) {
     const runRoot = path.join(path.dirname(windowsTrialPath(installRoot)), candidate.id);
     try {
-      await executeInstaller(path.join(installRoot, "BoxTeam.exe"), ["--request-component-update", candidate.descriptor, mode],
-        { cwd: installRoot, windowsHide: true, env: { ...process.env, BOXTEAM_HOME: boxteamHome, BOXTEAM_NO_PAUSE: "1" } });
+      await executeInstaller(path.join(installRoot, "Backyard.exe"), ["--request-component-update", candidate.descriptor, mode],
+        { cwd: installRoot, windowsHide: true, env: { ...process.env, BACKYARD_HOME: backyardHome, BACKYARD_NO_PAUSE: "1" } });
     } catch (error) {
       throw new Error(await installerError(runRoot), { cause: error });
     }
@@ -153,7 +153,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     let nextProgressAt = 0;
     publish({ phase: "downloading", release, started });
     try {
-      const candidate = await stageWindowsUpdate(plan, path.join(boxteamHome, "installations", "windows-update"), {
+      const candidate = await stageWindowsUpdate(plan, path.join(backyardHome, "installations", "windows-update"), {
         signal: controller.signal,
         onProgress(progress) {
           const now = performance.now();
@@ -219,14 +219,14 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
       const window = getWindow();
       /** @type {import('electron').MessageBoxOptions} */
       const prompt = {
-        type: 'info', title: 'BoxTeam 更新', message: `BoxTeam ${version} 更新已准备好`,
+        type: 'info', title: 'Backyard 更新', message: `Backyard ${version} 更新已准备好`,
         detail: '立即重启将保存并关闭工作台，然后启用新版。',
         buttons: ['立即重启', '稍后'], cancelId: 1, defaultId: 1,
       };
       const result = await (window ? dialog.showMessageBox(window, prompt) : dialog.showMessageBox(prompt));
       if (result.response === 0 && state.phase === 'ready' && staged === candidate && !await restart()) {
         const current = /** @type {InstalledUpdateState} */ (state);
-        if ('error' in current && current.error) dialog.showErrorBox('BoxTeam 未能重启', current.error);
+        if ('error' in current && current.error) dialog.showErrorBox('Backyard 未能重启', current.error);
       }
     } finally {
       showingReady = false;
@@ -240,7 +240,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
   }
 
   function startAutomaticChecks() {
-    if (process.env.BOXTEAM_AUTO_UPDATE === "0") return () => {};
+    if (process.env.BACKYARD_AUTO_UPDATE === "0") return () => {};
     const stop = scheduleComponentUpdate(async () => {
       await check(true);
       if (state.phase === "available") await download(true);
@@ -257,28 +257,28 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     if (current.phase === "checking" || current.phase === "downloading") {
       const running = operation;
       const action = await dialog.showMessageBox({
-        type: "info", title: "BoxTeam 更新", message: "正在准备更新。",
+        type: "info", title: "Backyard 更新", message: "正在准备更新。",
         buttons: ["继续", "取消更新"], cancelId: 0,
       });
       if (action.response === 1 && operation === running) cancel();
     } else if (current.phase === 'preparing' || current.phase === 'restarting') {
-      await dialog.showMessageBox({ type: 'info', title: 'BoxTeam 更新', message: current.phase === 'preparing' ? '正在校验并准备更新。' : '正在重启以启用更新。' });
+      await dialog.showMessageBox({ type: 'info', title: 'Backyard 更新', message: current.phase === 'preparing' ? '正在校验并准备更新。' : '正在重启以启用更新。' });
     } else if (current.phase === "available") {
       const action = await dialog.showMessageBox({
-        type: "info", title: "BoxTeam 更新", message: `发现 BoxTeam ${current.release.version}`,
+        type: "info", title: "Backyard 更新", message: `发现 Backyard ${current.release.version}`,
         detail: `最多下载 ${size.format(current.release.bytes)} 字节。下载时可继续使用工作台。`,
         buttons: ["更新", "稍后"], cancelId: 1,
       });
       if (action.response === 0 && state === current) {
         await download();
         const settled = /** @type {InstalledUpdateState} */ (state);
-        if (settled.phase === 'idle' && settled.error) dialog.showErrorBox('BoxTeam 更新失败', settled.error);
+        if (settled.phase === 'idle' && settled.error) dialog.showErrorBox('Backyard 更新失败', settled.error);
       }
     } else if (current.phase === "ready") {
       await showReady();
     } else if (current.phase === "idle" && (current.error || noUpdate)) {
       await dialog.showMessageBox({
-        type: current.error ? "error" : "info", title: "BoxTeam 更新", message: current.error ?? "当前没有可用更新。",
+        type: current.error ? "error" : "info", title: "Backyard 更新", message: current.error ?? "当前没有可用更新。",
       });
     }
   }
@@ -286,7 +286,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
   return {
     get state() { return state; },
     check, download, restart, cancel, readSource, setSource, startAutomaticChecks,
-    installOnQuit: () => process.env.BOXTEAM_AUTO_UPDATE === "0" ? false : restart(true),
+    installOnQuit: () => process.env.BACKYARD_AUTO_UPDATE === "0" ? false : restart(true),
     /** @param {(state: InstalledUpdateState) => void} listener */
     observe(listener) {
       changes.on("state", listener);
@@ -294,7 +294,7 @@ export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, 
     },
     /** @type {import('electron').MenuItemConstructorOptions} */
     menu: { label: "检查更新…", click: () => {
-      void fromTray().catch(error => dialog.showErrorBox("BoxTeam 更新失败", String(error)));
+      void fromTray().catch(error => dialog.showErrorBox("Backyard 更新失败", String(error)));
     } },
   };
 }

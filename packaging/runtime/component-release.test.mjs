@@ -26,9 +26,9 @@ test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => 
     .toBe(DEFAULT_COMPONENT_ORIGIN + "channels--stable.json");
   const version = pinnedComponentOrigin(latest, "0.0.81");
   expect(componentAssetUrl(version, `manifests/windows-x64/0.0.81/${"a".repeat(64)}.json`).href)
-    .toBe(`https://github.com/843773493/vscode-graph-agent-opencode/releases/download/v0.0.81/manifests--windows-x64--0.0.81--${"a".repeat(64)}.json`);
+    .toBe(`https://github.com/843773493/backyard/releases/download/v0.0.81/manifests--windows-x64--0.0.81--${"a".repeat(64)}.json`);
   expect(componentAssetUrl(version, componentObject("b".repeat(64))).pathname)
-    .toBe(`/843773493/vscode-graph-agent-opencode/releases/download/v0.0.81/components--${"b".repeat(64)}.tar.gz`);
+    .toBe(`/843773493/backyard/releases/download/v0.0.81/components--${"b".repeat(64)}.tar.gz`);
 });
 
 test.each(["GitHub", "本地签名目录", "Insiders"])("内网镜像从 %s 发布原签名和完整包", async (input) => {
@@ -56,7 +56,7 @@ test.each(["GitHub", "本地签名目录", "Insiders"])("内网镜像从 %s 发�
     const root = path.join(workspace, "build", version);
     const runtime = path.join(root, "runtime");
     for (const item of ["node/node.exe", "python/python.exe", "python/Lib/site-packages/package.py",
-      "chromium/chromium-1273/chrome", "web/index.html", "desktop/boxteam.exe", "desktop/resources/app.asar"]) {
+      "chromium/chromium-1273/chrome", "web/index.html", "desktop/backyard.exe", "desktop/resources/app.asar"]) {
       const file = path.join(runtime, item);
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, item);
@@ -260,10 +260,10 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
     const release = { ...JSON.parse(await readFile(path.join(directory, "component-release.json"), "utf8")), directory };
     expect(release).toMatchObject({ target, channel: channel.name, version: first, manifest_sha256: original.signed.digest });
     expect(release).not.toHaveProperty("base_url");
-    const boxteamHome = path.join(workspace, "home");
+    const backyardHome = path.join(workspace, "home");
     const entry = path.join(directory, "package.json");
     requests.length = 0;
-    const older = await prepareRuntimeGeneration({ boxteamHome, release });
+    const older = await prepareRuntimeGeneration({ backyardHome, release });
     expect(requests).toEqual([]);
 
     latest = second;
@@ -271,13 +271,13 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
     await mkdir(updateRoot);
     const registry = npmRegistry({ node, directory: updateRoot, environment });
     const candidate = await registry.candidate(release, release);
-    const parameters = { boxteamHome, entry, release, current: release, candidate: candidate.release };
+    const parameters = { backyardHome, entry, release, current: release, candidate: candidate.release };
     const update = await acceptNpmUpdate({ ...parameters, indexBytes: candidate.indexBytes });
     await expect(acceptNpmUpdate({ ...parameters, indexBytes: candidate.indexBytes.subarray(0, -2) })).rejects.toThrow();
     await expect(acceptNpmUpdate({ ...parameters, candidate: release,
       indexBytes: await readFile(path.join(release.directory, "channel.signed.json")) })).rejects.toThrow("渠道序号已被替代");
     const newer = await prepareRuntimeGeneration({
-      boxteamHome, release: candidate.release, readArchive: component => registry.component(target, component, edition.id),
+      backyardHome, release: candidate.release, readArchive: component => registry.component(target, component, edition.id),
     });
     const workbench = next.signed.manifest.components.find(component => component.id === "workbench");
     const [{ name, version }] = npmComponentPackages(target, workbench, edition.id);
@@ -286,11 +286,11 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
       `packages/${name.slice(1).replace("/", "-")}-${version}.tgz`,
     ]);
     expect(await readFile(path.join(older, "web/index.html"), "utf8")).toBe("web/index.html");
-    expect(await enabledNpmRelease(boxteamHome, entry, release)).toBeNull();
+    expect(await enabledNpmRelease(backyardHome, entry, release)).toBeNull();
     await update.assertCurrent();
-    await enableNpmRelease(boxteamHome, entry, release, candidate.release);
-    await cleanRuntimeInstallations(boxteamHome);
-    const enabled = await enabledNpmRelease(boxteamHome, entry, release);
+    await enableNpmRelease(backyardHome, entry, release, candidate.release);
+    await cleanRuntimeInstallations(backyardHome);
+    const enabled = await enabledNpmRelease(backyardHome, entry, release);
     expect(enabled.manifest_sha256).toBe(next.signed.digest);
     expect(await readFile(path.join(newer, "web/index.html"), "utf8")).toBe("新版工作台");
     await expect(access(older)).rejects.toHaveProperty("code", "ENOENT");
@@ -316,7 +316,7 @@ test("锁定输入命中时直接验证和复用完整归档", async () => {
   };
   for (const file of [`${source}/package.py`, "runtime/python/python.exe", "runtime/node/node.exe",
     "runtime/chromium/chromium-1273/chrome", "runtime/web/index.html",
-    "runtime/desktop/boxteam.exe", "runtime/desktop/resources/app.asar"]) await write(file, file);
+    "runtime/desktop/backyard.exe", "runtime/desktop/resources/app.asar"]) await write(file, file);
   await write("runtime/runtime-manifest.json", JSON.stringify({ chromium_executable: "chromium/chromium-1273/chrome" }));
   await write("runtime/THIRD_PARTY_LICENSES.json", JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
   const buildInputs = { [id]: sha256("wheel lock") };
@@ -353,7 +353,7 @@ test("锁定输入命中时直接验证和复用完整归档", async () => {
   const next = { root, output: destination, target, version: "0.0.59", commit: "c".repeat(40), reuseFrom: cache };
   await expect(buildComponentRelease({ ...next, buildInputs: changedInputs })).rejects.toThrow(/组装结果缺少组件/);
   await write(`${source}/package.py`, "updated dependency");
-  await write("runtime/desktop/boxteam.exe", "新版 Electron 二进制");
+  await write("runtime/desktop/backyard.exe", "新版 Electron 二进制");
   const changed = await buildComponentRelease({ ...next, buildInputs: changedInputs });
   expect(changed.components.find(component => component.id === id).archive).not.toBe(oldComponent.archive);
   expect(changed.components.find(component => component.id === electron.id).archive).not.toBe(electron.archive);
@@ -407,8 +407,8 @@ test.each([
   ["workbench", "runtime/web/index.html", "new UI"],
   ["node", "runtime/node/node.exe", "Node"],
   ["chromium", "runtime/chromium/chromium-1273/chrome-win64/chrome.exe", "Chromium"],
-  ["desktop-app", "runtime/desktop/resources/app.asar", "BoxTeam app"],
-  ["electron-runtime", "runtime/desktop/boxteam.exe", "Electron"],
+  ["desktop-app", "runtime/desktop/resources/app.asar", "Backyard app"],
+  ["electron-runtime", "runtime/desktop/backyard.exe", "Electron"],
 ])("Windows 增量渠道只传输变更的 %s 组件及执行器", async (updatedRuntime, runtimeEntry, previousContents) => {
   const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
   const root = path.join(workspace, "staging");
@@ -419,12 +419,12 @@ test.each([
   const commit = "b".repeat(40);
   const manifestPath = path.join(previous, "manifest.unsigned.json");
   for (const [entry, content] of [
-    ["BoxTeam.exe", "launcher"], ["runtime/python/python.exe", "Python"], ["runtime/python/Lib/site-packages/package.py", "Dependency"],
+    ["Backyard.exe", "launcher"], ["runtime/python/python.exe", "Python"], ["runtime/python/Lib/site-packages/package.py", "Dependency"],
     ["runtime/node/node.exe", "Node"], ["runtime/chromium/chromium-1273/chrome-win64/chrome.exe", "Chromium"],
     ["runtime/runtime-manifest.json", JSON.stringify({ chromium_executable: "chromium\\chromium-1273\\chrome-win64\\chrome.exe" })],
     ["runtime/THIRD_PARTY_LICENSES.json", JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } })],
-    ["runtime/web/index.html", "old UI"], ["runtime/desktop/boxteam.exe", "Electron"],
-    ["runtime/desktop/resources/app.asar", "BoxTeam app"],
+    ["runtime/web/index.html", "old UI"], ["runtime/desktop/backyard.exe", "Electron"],
+    ["runtime/desktop/resources/app.asar", "Backyard app"],
     ["runtime/desktop/resources/runtime.pak", "Electron resource"],
   ]) {
     const file = path.join(root, entry);
@@ -537,8 +537,8 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     },
   });
   try {
-    const trustFile = path.join(root, "runtime/.boxteam-update-trust.json");
-    const record = path.join(root, "runtime/.boxteam-components.ini");
+    const trustFile = path.join(root, "runtime/.backyard-update-trust.json");
+    const record = path.join(root, "runtime/.backyard-components.ini");
     const installation = [
       "[installation]", "target=windows-x64", "protocol=1", `version=${newer.version}`, `commit=${newer.commit}`,
       `generation={${randomUUID()}}`, "[sha256-v1]",
@@ -618,8 +618,8 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     expect(requests.filter(file => file.startsWith("components/"))).toEqual([changed.archive, changed.archive]);
 
     if (updatedRuntime === 'workbench' && process.platform === 'linux') {
-      const boxteamHome = path.join(workspace, 'prepare-home');
-      const prepareCache = path.join(boxteamHome, 'installations', 'windows-update');
+      const backyardHome = path.join(workspace, 'prepare-home');
+      const prepareCache = path.join(backyardHome, 'installations', 'windows-update');
       const node = path.join(root, 'runtime', 'node', 'prepare-node');
       const systemRoot = path.join(workspace, 'system');
       const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -628,29 +628,29 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
       const application = path.join(root, 'runtime', 'application');
       await mkdir(application, { recursive: true });
       await mkdir(path.dirname(powershell), { recursive: true });
-      await writeFile(powershell, '#!/bin/sh\nprintf "%s" "$BOXTEAM_TEST_REGISTRATION"\n', { mode: 0o700 });
-      await writeFile(path.join(root, 'runtime', '.boxteam-install-home'), boxteamHome, 'utf16le');
+      await writeFile(powershell, '#!/bin/sh\nprintf "%s" "$BACKYARD_TEST_REGISTRATION"\n', { mode: 0o700 });
+      await writeFile(path.join(root, 'runtime', '.backyard-install-home'), backyardHome, 'utf16le');
       await copyFile(Bun.which('node'), node);
       const entry = path.resolve('packaging/installers/windows-apply-update.mjs');
       const execute = promisify(execFile);
       const env = { ...process.env, SystemRoot: systemRoot,
-        BOXTEAM_TEST_REGISTRATION: JSON.stringify({ location: root, version: newer.version }) };
+        BACKYARD_TEST_REGISTRATION: JSON.stringify({ location: root, version: newer.version }) };
       try {
         await rm(python);
         await writeFile(python, '#!/bin/sh\necho "来源版本未知" >&2\nexit 1\n', { mode: 0o700 });
         const rejected = await stageWindowsUpdate(plan, prepareCache);
-        const rejectedRoot = path.join(root, '.boxteam-updates', rejected.id);
+        const rejectedRoot = path.join(root, '.backyard-updates', rejected.id);
         await expect(execute(node, [entry, rejected.descriptor, '--prepare'], { env })).rejects.toThrow();
         expect(await readFile(path.join(rejectedRoot, 'error.txt'), 'utf8')).toContain('来源版本未知');
         await expect(access(path.join(rejectedRoot, 'receipt-plan.json'))).rejects.toHaveProperty('code', 'ENOENT');
 
         await writeFile(python, '#!/bin/sh\necho \'{"read_only":true,"upgrade_required":false}\'\n');
         const prepared = await stageWindowsUpdate(plan, prepareCache);
-        const runRoot = path.join(root, '.boxteam-updates', prepared.id);
+        const runRoot = path.join(root, '.backyard-updates', prepared.id);
         await execute(node, [entry, prepared.descriptor, '--prepare'], { env });
         await expect(access(rejectedRoot)).rejects.toHaveProperty('code', 'ENOENT');
         expect(JSON.parse(await readFile(path.join(runRoot, 'receipt-plan.json'), 'utf8')))
-          .toMatchObject({ id: prepared.id, boxteamHome, to: rebuilt.version });
+          .toMatchObject({ id: prepared.id, backyardHome, to: rebuilt.version });
         expect(await readFile(path.join(runRoot, 'payload', runtimeEntry), 'utf8')).toBe(rebuiltContents);
         expect(await readFile(path.join(root, runtimeEntry), 'utf8')).toBe(previousContents);
         await expect(access(path.join(runRoot, 'transaction.ini'))).rejects.toHaveProperty('code', 'ENOENT');
@@ -671,7 +671,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     const allowPreparation = Promise.withResolvers();
     let rejectPreparation = false;
     const legacy = installedUpdates({
-      installRoot: root, boxteamHome: path.join(workspace, "desktop-home"), userInstall: false,
+      installRoot: root, backyardHome: path.join(workspace, "desktop-home"), userInstall: false,
       getWindow: () => null, tray: { isDestroyed: () => true }, dialog: {},
     });
     const beforeLegacyCheck = requests.length;
@@ -680,12 +680,12 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     expect(legacy.state).toMatchObject({ phase: "idle", error: expect.stringContaining("当前用户的安装登记") });
     expect(requests).toHaveLength(beforeLegacyCheck);
     const updates = installedUpdates({
-      installRoot: root, boxteamHome: path.join(workspace, "desktop-home"), userInstall: true,
+      installRoot: root, backyardHome: path.join(workspace, "desktop-home"), userInstall: true,
       getWindow: () => null,
       tray: { isDestroyed: () => false, setToolTip: message => tooltips.push(message) },
       dialog: { showMessageBox: async prompt => { prompts.push(prompt); return { response: 1 }; } },
       executeInstaller: async (executable, [command, descriptor, mode]) => {
-        expect(executable).toBe(path.join(root, 'BoxTeam.exe'));
+        expect(executable).toBe(path.join(root, 'Backyard.exe'));
         expect(command).toBe('--request-component-update');
         expect(JSON.parse(await readFile(descriptor, 'utf8')).manifest).toBeTruthy();
         actions.push(mode);
@@ -694,7 +694,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
           await allowPreparation.promise;
           return { stdout: '', stderr: '' };
         }
-        const runRoot = path.join(root, '.boxteam-updates', path.basename(descriptor).slice(5, -5));
+        const runRoot = path.join(root, '.backyard-updates', path.basename(descriptor).slice(5, -5));
         await mkdir(runRoot, { recursive: true });
         await writeFile(path.join(runRoot, 'error.txt'),
           mode === '--prepare' ? '只读升级预检失败' : '准备后原安装已变化');
@@ -739,14 +739,14 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     allowPreparation.resolve();
     await preparingDownload;
     expect(updates.state.phase).toBe("ready");
-    expect(tooltips.at(-1)).toBe("BoxTeam · 更新已准备好");
+    expect(tooltips.at(-1)).toBe("Backyard · 更新已准备好");
     expect(prompts).toHaveLength(0);
     updates.menu.click();
-    expect(prompts[0]).toMatchObject({ message: `BoxTeam ${rebuilt.version} 更新已准备好`, buttons: ['立即重启', '稍后'] });
+    expect(prompts[0]).toMatchObject({ message: `Backyard ${rebuilt.version} 更新已准备好`, buttons: ['立即重启', '稍后'] });
     const progressStates = mainStates.filter(state => state.phase === "downloading" && state.progress);
     const bytes = changed.archive_bytes + plan.manifest.executor.archive_bytes;
     expect(progressStates.at(-1)?.progress).toEqual({ received: bytes, planned: bytes, reused: 0 });
-    expect(tooltips).toContain(`BoxTeam ${rebuilt.version} 下载中（100%）`);
+    expect(tooltips).toContain(`Backyard ${rebuilt.version} 下载中（100%）`);
     const beforeRefresh = requests.length;
     await updates.check(true);
     expect(updates.state.phase).toBe("ready");
@@ -764,8 +764,8 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     expect(actions).toEqual(['--prepare', '--prepare', '--restart']);
     expect(updates.state).toEqual({ phase: 'idle', error: '准备后原安装已变化' });
     const accepted = { sequence: plan.index.sequence, digest: plan.index.digest };
-    await mkdir(path.join(root, ".boxteam-updates"), { recursive: true });
-    const acceptedFile = path.join(root, ".boxteam-updates", "accepted.json");
+    await mkdir(path.join(root, ".backyard-updates"), { recursive: true });
+    const acceptedFile = path.join(root, ".backyard-updates", "accepted.json");
     await writeFile(acceptedFile, JSON.stringify(accepted));
     expect(await updates.setSource(new URL("mirror", server.url).href))
       .toEqual({ defaultUrl: server.url.href, sourceUrl: new URL("mirror/", server.url).href });

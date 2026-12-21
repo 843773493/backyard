@@ -464,7 +464,7 @@ def test_browser_resource_projection_excludes_checkpoint_real_path():
         "updated_at": "2026-07-05T01:02:04+00:00",
         "checkpoint": {
             "version": 1,
-            "path": "/home/user/secret-workspace/.boxteam/browser-manager/checkpoints/browser_checkpoint_path.json",
+            "path": "/home/user/secret-workspace/.bkyd/browser-manager/checkpoints/browser_checkpoint_path.json",
         },
     }
     resource = browser_to_session_resource(
@@ -645,7 +645,7 @@ async def test_list_includes_closed_background_task_history(
     session_bundle_factory,
 ):
     session_id = "ses_019c7618ac207a1e89d845aa0622881f"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     registry = build_background_registry(sessions_dir)
 
@@ -674,7 +674,7 @@ async def test_list_excludes_deleted_background_task_history(
     session_bundle_factory,
 ):
     session_id = "ses_019beb2ad93f78668af7471f0ac9538c"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     registry = build_background_registry(sessions_dir)
 
@@ -700,7 +700,7 @@ async def test_cleanup_session_cleans_jobs_background_tasks_and_terminals(
     session_bundle_factory,
 ):
     session_id = "ses_019b7fe1fe727dcf8650ad9c92cb293e"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     registry = build_background_registry(sessions_dir)
 
@@ -749,7 +749,7 @@ async def test_cancel_background_task_does_not_inject_monitor_reminder(
     session_bundle_factory,
 ):
     session_id = "ses_019c74e9583b7f338610345dcba9c87a"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     saver = RolloutCheckpointSaver(sessions_dir=sessions_dir)
     owner = saver.forks.source.resolve_main_thread_owner(session_id)

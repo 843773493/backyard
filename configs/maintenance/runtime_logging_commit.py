@@ -455,11 +455,11 @@ def _publish(
 
 
 def commit_runtime_logging_migration(
-    *, boxteam_home: Path, workspaces: tuple[Path, ...] = (), level: str | None = None,
+    *, backyard_home: Path, workspaces: tuple[Path, ...] = (), level: str | None = None,
     pretty: bool | None = None, project_root: Path | None = None, gateway_sqlite_path: Path | None = None,
     restore: bool = False,
 ) -> dict[str, object]:
-    home = boxteam_home.expanduser().resolve()
+    home = backyard_home.expanduser().resolve()
     workspaces = tuple(dict.fromkeys(path.expanduser().resolve() for path in workspaces))
     config_root = home / "config"
     config_root.mkdir(parents=True, exist_ok=True)
@@ -492,7 +492,7 @@ def commit_runtime_logging_migration(
                 connections[source_owner] = shared_connection
         else:
             plan = preview_runtime_logging_migration(
-                boxteam_home=home, workspaces=workspaces, level=level, pretty=pretty,
+                backyard_home=home, workspaces=workspaces, level=level, pretty=pretty,
                 project_root=project_root, gateway_sqlite_path=gateway_sqlite_path,
             )
             if plan.conflicts or plan.blockers:
@@ -501,7 +501,7 @@ def commit_runtime_logging_migration(
             connections = _lock_databases(paths, stack)
             # 锁后重新核对候选、claim、来源层和 active，不能沿用锁外的预览。
             locked = preview_runtime_logging_migration(
-                boxteam_home=home, workspaces=workspaces, level=level, pretty=pretty,
+                backyard_home=home, workspaces=workspaces, level=level, pretty=pretty,
                 project_root=project_root, gateway_sqlite_path=gateway_sqlite_path,
             )
             if locked != plan:

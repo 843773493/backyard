@@ -37,47 +37,47 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
   const execute = (id: string) => () => commands.executeCommand(id);
   const icon = (name: string) => $('span.codicon.codicon-' + name, { 'aria-hidden': 'true' });
   const button = (label: string, symbol: string, action: () => unknown, style = '', store = disposables) => {
-    const element = $('button.boxteam-welcome-button' + style, { type: 'button' }, icon(symbol), $('span', {}, label));
+    const element = $('button.backyard-welcome-button' + style, { type: 'button' }, icon(symbol), $('span', {}, label));
     store.add(addDisposableListener(element, 'click', () => {
       Promise.resolve().then(action).catch(error => notifications.error(error));
     }));
     return element;
   };
 
-  const selectWorkspace = execute('boxteam.quickAccess.workspaces');
+  const selectWorkspace = execute('backyard.quickAccess.workspaces');
   const workspaceName = $('strong');
-  const workspaceStatus = $('span.boxteam-welcome-status', { role: 'status' });
+  const workspaceStatus = $('span.backyard-welcome-status', { role: 'status' });
   const switchWorkspace = button(t('welcome.switchWorkspace'), 'arrow-swap', selectWorkspace);
-  const create = { label: t('navigation.sessions.new'), icon: 'add', run: execute('boxteam.sessions.createSession') };
+  const create = { label: t('navigation.sessions.new'), icon: 'add', run: execute('backyard.sessions.createSession') };
   const choose = { label: t('welcome.selectWorkspace'), icon: 'folder', run: selectWorkspace };
-  const connections = { label: t('welcome.manageConnections'), icon: 'remote', run: execute('boxteam.gateway.connections') };
-  const models = { label: t('welcome.configureModels'), icon: 'settings-gear', run: execute('boxteam.settings.modelsProviders') };
+  const connections = { label: t('welcome.manageConnections'), icon: 'remote', run: execute('backyard.gateway.connections') };
+  const models = { label: t('welcome.configureModels'), icon: 'settings-gear', run: execute('backyard.settings.modelsProviders') };
   let primaryAction = create;
   const primary = button(create.label, create.icon, () => {
     if (primary.getAttribute('aria-disabled') !== 'true') return primaryAction.run();
   }, '.primary');
-  const search = button(t('navigation.search.sessions'), 'search', execute('boxteam.quickAccess.sessions'));
+  const search = button(t('navigation.search.sessions'), 'search', execute('backyard.quickAccess.sessions'));
   const fileOptions: SearchInvocationOptions & IAnythingQuickAccessProviderRunOptions = { filesOnly: true, searchGroup: group.id };
   const files = button(t('welcome.openFile'), 'go-to-file', () => services.quickInput.quickAccess.show('', { providerOptions: fileOptions }));
   const recentList = $('ul');
-  const recent = $('section.boxteam-welcome-recent', {}, $('h2', {}, t('welcome.recentSessions')), recentList);
-  const actions = $('section.boxteam-welcome-start', {},
+  const recent = $('section.backyard-welcome-recent', {}, $('h2', {}, t('welcome.recentSessions')), recentList);
+  const actions = $('section.backyard-welcome-start', {},
     $('h2', {}, t('welcome.start')),
-    $('.boxteam-welcome-actions', {}, primary, search, files));
-  const settings = $('section.boxteam-welcome-resources', {},
+    $('.backyard-welcome-actions', {}, primary, search, files));
+  const settings = $('section.backyard-welcome-resources', {},
     $('h2', {}, t('welcome.settingsAndHelp')),
-    $('.boxteam-welcome-settings', {},
+    $('.backyard-welcome-settings', {},
       button(t('workbench.settings.modelsProviders'), 'settings-gear', models.run),
-      button(t('welcome.agents'), 'organization', execute('boxteam.settings.agents')),
+      button(t('welcome.agents'), 'organization', execute('backyard.settings.agents')),
       button('Gateway', 'remote', connections.run),
       button(t('welcome.guide'), 'book', () => services.openGuide())));
-  const footer = $('footer.boxteam-welcome-footer', {}, startup);
-  const page = $('article.boxteam-welcome', {},
-    $('header.boxteam-welcome-header', {},
-      $('h1', {}, 'BoxTeam'),
-      $('.boxteam-welcome-workspace', {},
-        icon('folder'), $('.boxteam-welcome-workspace-name', {}, workspaceName, workspaceStatus), switchWorkspace)),
-    $('.boxteam-welcome-content', {}, actions, recent),
+  const footer = $('footer.backyard-welcome-footer', {}, startup);
+  const page = $('article.backyard-welcome', {},
+    $('header.backyard-welcome-header', {},
+      $('h1', {}, 'Backyard'),
+      $('.backyard-welcome-workspace', {},
+        icon('folder'), $('.backyard-welcome-workspace-name', {}, workspaceName, workspaceStatus), switchWorkspace)),
+    $('.backyard-welcome-content', {}, actions, recent),
     settings, footer);
   reset(container, page);
 
@@ -114,7 +114,7 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
     const sessions = new Set<string>();
     if (workspace && !state.loading && !state.error && !offline) {
       for (const input of history.getHistory()) {
-        if (input.resource?.scheme !== 'boxteam-thread') continue;
+        if (input.resource?.scheme !== 'backyard-thread') continue;
         if (!(input instanceof ThreadInput) && !isResourceEditorInput(input)) continue;
         if (input instanceof ThreadInput && (input.isDisposed() || !input.restorable)) continue;
         const { gatewayId, workspaceId, sessionId, threadId } = ThreadInput.ownerFromResource(input.resource);
@@ -151,7 +151,7 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
   // 侧栏在恢复后仍隐藏时，由现有工作区镜像完成一次初始化。
   void lifecycle.when(LifecyclePhase.Restored).then(() => {
     const { loading } = workspaceContext.getSnapshot();
-    if (!disposables.isDisposed && loading && !views.isViewVisible('boxteam.sessions')) return workspaceContext.refresh();
+    if (!disposables.isDisposed && loading && !views.isViewVisible('backyard.sessions')) return workspaceContext.refresh();
   }).catch(error => notifications.error(error));
   return { footer, dispose: () => disposables.dispose() };
 }

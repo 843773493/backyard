@@ -16,8 +16,8 @@ from app.services.infrastructure.resource_platform.virtual_resources.values impo
     RuntimeResourceTargetFacts,
 )
 
-_SOURCE_URI = "boxteam://workspace/ws-source/resources/files/root/missing.txt"
-_TARGET_URI = "boxteam://gw-target/workspace/ws-target/resources/files/root/missing.txt"
+_SOURCE_URI = "backyard://workspace/ws-source/resources/files/root/missing.txt"
+_TARGET_URI = "backyard://gw-target/workspace/ws-target/resources/files/root/missing.txt"
 _INVALID_REFERENCES = [
     ("", "empty_uri"),
     ("/work/private/file.txt", "unknown_scheme"),
@@ -74,7 +74,7 @@ def test_decision_rejects_invalid_reference_even_when_omitted(
 
 @pytest.mark.parametrize("uri", [
     _SOURCE_URI, _TARGET_URI,
-    "boxteam://workspace/ws-source/resources/files/root/encoded%20name.txt",
+    "backyard://workspace/ws-source/resources/files/root/encoded%20name.txt",
 ])
 def test_logical_references_preserve_original_bytes_and_independent_revision(
     source: ResourceTargetFacts, decision: ResourceTargetDecision, uri: str,

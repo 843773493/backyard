@@ -44,7 +44,7 @@ test.each([
 
 test("接纳只清理已发送的默认草稿版本，保留列表中的待编辑项和附件引用", async () => {
   const key = "composer-draft-accept-version";
-  const attachment = { slotId: "image-1", file_id: "boxteam://gateway/image", mediaKind: "image" as const };
+  const attachment = { slotId: "image-1", file_id: "backyard://gateway/image", mediaKind: "image" as const };
   await updateComposerDraft(key, draft => ({
     ...draft, revision: "new-version", content: "等待回执期间的新文字", attachments: [attachment], caret: [2, 2],
   }));
@@ -72,7 +72,7 @@ test("接纳只清理已发送的默认草稿版本，保留列表中的待编�
 test("旧默认草稿一次性合并正文、附件和技能，清空后不会复活", async () => {
   const key = "legacy-composer-draft";
   await updateBrowserView(`draft:${key}`, () => "旧正文");
-  const attachment = { file_id: "boxteam://gateway/attachment", mediaKind: "file" };
+  const attachment = { file_id: "backyard://gateway/attachment", mediaKind: "file" };
   await updateBrowserView(`attachments:${key}`, () => [attachment]);
   await updateBrowserView(`draft-skills:${key}`, () => [{ id: "old-skill", name: "旧技能" }]);
   expect(await readComposerDraft(key)).toMatchObject({ content: "旧正文", attachments: [{ ...attachment, slotId: "draft:0" }],

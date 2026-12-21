@@ -55,7 +55,7 @@ def test_search_tools_keep_runtime_annotations_for_graph_assembly(search_case):
 async def test_glob_and_grep_three_inputs_keep_fixed_owner_and_reopen_uris(search_case, tmp_path, monkeypatch, synchronous):
     workspace, owner, tools = search_case
     file = workspace / "src/deep/中文 %.txt"
-    file.write_text("needle boxteam://literal\n", encoding="utf-8")
+    file.write_text("needle backyard://literal\n", encoding="utf-8")
     relay = tmp_path / "relay"
     (relay / "src/deep").mkdir(parents=True)
     (relay / "src/deep" / file.name).write_text("RELAY DECOY")
@@ -68,9 +68,9 @@ async def test_glob_and_grep_three_inputs_keep_fixed_owner_and_reopen_uris(searc
         entry, = payload["entries"]
         assert entry["uri"] == owner.input_uri("src/deep/中文 %.txt")
         read = await tools["read_file"].coroutine(path=entry["uri"], runtime=SimpleNamespace(tool_call_id="call_read_search"))
-        assert read.status == "success" and "needle boxteam://literal" in read.content
-        grep = await _search(tools, "grep", target, "boxteam://literal", synchronous, output_mode="content")
-        assert grep.status == "success" and "needle boxteam://literal" in grep.content and entry["uri"] in grep.content
+        assert read.status == "success" and "needle backyard://literal" in read.content
+        grep = await _search(tools, "grep", target, "backyard://literal", synchronous, output_mode="content")
+        assert grep.status == "success" and "needle backyard://literal" in grep.content and entry["uri"] in grep.content
         assert str(workspace) not in grep.model_dump_json() and "RELAY DECOY" not in grep.content
         results.append((glob.content, grep.content))
     assert results[0] == results[1] == results[2]
@@ -110,7 +110,7 @@ async def test_grep_pages_inside_one_file_bind_query_and_detect_changed_prefix(s
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_skill_search_is_encoded_bounded_and_does_not_write_sources(search_case, synchronous):
     workspace, _, tools = search_case
-    directory = workspace / ".boxteam/skills/demo/references"
+    directory = workspace / ".bkyd/skills/demo/references"
     directory.mkdir(parents=True)
     names = ("中文 %.txt", "%2e%2e.txt", ".hidden.txt")
     for name in names:
@@ -133,7 +133,7 @@ async def test_skill_search_is_encoded_bounded_and_does_not_write_sources(search
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_search_limits_and_runtime_media_exclusions_are_explicit(search_case, synchronous):
     workspace, _, tools = search_case
-    for directory in (".git", "node_modules", ".boxteam"):
+    for directory in (".git", "node_modules", ".bkyd"):
         (workspace / "src" / directory).mkdir()
         (workspace / "src" / directory / "hidden.txt").write_text("needle HIDDEN")
     (workspace / "src/.ignore").write_text(".git/\nnode_modules/\n")

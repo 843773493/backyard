@@ -16,7 +16,7 @@ session_control_store 约定：KeyError 目标行缺失、RuntimeError 库被外
 语义冲突、ValueError 输入形态非法、TypeError 输入类型错误。
 
 注意：会话位置与父子组织的唯一权威来源是工作区级
-.boxteam/navigation/session-catalog.sqlite（session_catalog_store），本模块只保存
+.bkyd/navigation/session-catalog.sqlite（session_catalog_store），本模块只保存
 与其匹配的 per-session main thread 指针，不维护第二套会话层级。
 """
 

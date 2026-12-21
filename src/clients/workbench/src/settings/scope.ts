@@ -10,7 +10,7 @@ export interface TargetSettingsLocation extends GatewayRequestTarget {
 }
 
 /** 每个原 SettingsEditor 只消费自己的来源投影，不修改窗口配置 registry。 */
-export const ITargetSettingsContext = createDecorator<ITargetSettingsContext>('boxteamTargetSettingsContext');
+export const ITargetSettingsContext = createDecorator<ITargetSettingsContext>('backyardTargetSettingsContext');
 export interface ITargetSettingsContext {
   readonly _serviceBrand: undefined;
   target: SourceSettings | undefined;

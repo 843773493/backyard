@@ -40,7 +40,7 @@ async def child_case(request: pytest.FixtureRequest, integration_workspace_root_
     try:
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{port}", timeout=30,
-            headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": backend.workspace_id},
+            headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": backend.workspace_id},
         ) as client:
             listing = await client.get("/api/v1/workspace/files", params={"path": target.name})
             assert listing.status_code == 200, listing.text
@@ -115,7 +115,7 @@ async def test_successor_preserves_spaces_in_original_output_directory(child_cas
 @pytest.mark.asyncio
 async def test_successor_rejects_nonrelative_inputs_without_accepting_or_echoing_them(child_case):
     case = child_case
-    database = case.workspace / ".boxteam/navigation/workspace-files.sqlite"
+    database = case.workspace / ".bkyd/navigation/workspace-files.sqlite"
 
     def rows():
         with closing(sqlite3.connect(database)) as db:
@@ -148,7 +148,7 @@ async def test_successor_rejects_nonrelative_inputs_without_accepting_or_echoing
         assert [path.name for path in case.root.iterdir()] == [case.spaced_name]
         assert (case.root / case.spaced_name / "seed.txt").read_text(encoding="utf-8") == "original"
         evidence.append(body)
-    logs = (case.workspace / ".boxteam/logs/child-backend.stderr.log").read_text()
+    logs = (case.workspace / ".bkyd/logs/child-backend.stderr.log").read_text()
     assert "private-child" in logs
     (case.artifacts / "invalid-successors.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
 

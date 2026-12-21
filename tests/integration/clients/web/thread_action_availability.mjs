@@ -97,7 +97,7 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   await composer.press("Control+Enter");
   await expect(composer).toHaveValue(draft);
 
-  const localHeaders = { "X-BoxTeam-Target-Gateway-Id": local.gatewayId, "X-BoxTeam-Workspace-Id": local.workspaceId };
+  const localHeaders = { "X-Backyard-Target-Gateway-Id": local.gatewayId, "X-Backyard-Workspace-Id": local.workspaceId };
   assert.equal((await api(page, "/api/gateway/health", { headers: localHeaders })).body.data.gateway_id, local.gatewayId);
   const independent = await api(page, "/api/v1/sessions", {
     method: "POST",
@@ -160,18 +160,18 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   const delayIdentity = async route => {
     const request = route.request();
     const headers = request.headers();
-    if (request.method() === "GET" && headers["x-boxteam-target-gateway-id"] === local.gatewayId
-      && headers["x-boxteam-workspace-id"] === local.workspaceId) {
+    if (request.method() === "GET" && headers["x-backyard-target-gateway-id"] === local.gatewayId
+      && headers["x-backyard-workspace-id"] === local.workspaceId) {
       heldLocal = true;
       await localRead.promise;
     }
     await route.continue();
   };
   await page.route(localPath, delayIdentity);
-  const localPane = page.locator(`section.boxteam-thread[data-workspace-id="${local.workspaceId}"][data-session-id="${localSession}"][data-thread-id="${localThread}"]`);
+  const localPane = page.locator(`section.backyard-thread[data-workspace-id="${local.workspaceId}"][data-session-id="${localSession}"][data-thread-id="${localThread}"]`);
   try {
     await page.evaluate(resource => globalThis.workbench.commands.executeCommand("_workbench.open", resource),
-      `boxteam://${local.gatewayId}/workspace/${local.workspaceId}/resources/session/${localSession}/threads/${localThread}`);
+      `backyard://${local.gatewayId}/workspace/${local.workspaceId}/resources/session/${localSession}/threads/${localThread}`);
     await expect.poll(() => heldLocal).toBe(true);
     const status = localPane.locator('[data-status-section="availability"]');
     await expect(status).toHaveText("会话状态");

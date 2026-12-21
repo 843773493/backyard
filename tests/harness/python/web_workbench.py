@@ -11,7 +11,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.performance.record import stage
 from tests.harness.python.run_context import TestRunContext

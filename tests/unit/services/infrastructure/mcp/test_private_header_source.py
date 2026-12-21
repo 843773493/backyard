@@ -40,7 +40,7 @@ def private_source(empty_workspace_scope: tuple[str, Path], tmp_path: Path, monk
     inline.write_bytes(Path("configs/workspace_inline.jsonc").read_bytes())
     install_user_configuration(config_root=directory, profile="default", workspace_root=root)
     monkeypatch.setattr(source_layers, "get_user_workspace_schema_path", lambda: directory / "absent.jsonc")
-    path = root / ".boxteam/workspace.jsonc"
+    path = root / ".bkyd/workspace.jsonc"
     initial = path.read_text(encoding="utf-8")
     kwargs = SourceConfigPaths(config_dir=directory, inline_config_path=inline, config_path=directory / "workspace.jsonc", workspace_root=root)
     with WorkspaceStateStore(workspace_root=root) as store:
@@ -80,7 +80,7 @@ async def test_reference_survives_source_candidate_cas_save_and_cold_snapshot(pr
     saved = await service.save_source_edit(source_key=SOURCE, gateway_id=GATEWAY, request=request)
     assert saved.jsonc == text and saved.edit is not None and saved.edit.source_saved and saved.edit.layer_imported
     assert saved.edit.state == "active" and path.read_text() == text
-    assert SECRET not in saved.model_dump_json() and "boxteam-redacted:" not in saved.jsonc
+    assert SECRET not in saved.model_dump_json() and "backyard-redacted:" not in saved.jsonc
     restarted = ConfigService(**kwargs, workspace_state_store=store)
     assert restarted.get_mcp_config()["servers"]["secure"]["headers"]["Authorization"] == reference.model_dump(mode="json")
     cold_private_store = McpPrivateInputStore(workspace_root=kwargs["workspace_root"])

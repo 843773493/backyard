@@ -1,8 +1,8 @@
 {
   "manifest_version": 1,
-  "package_id": "boxteam.gateway-channels",
+  "package_id": "backyard.gateway-channels",
   "version": "0.1.3",
-  "name": "BoxTeam Gateway Channels",
+  "name": "Backyard Gateway Channels",
   "description": "通过 Gateway 管理 QQ 与飞书聊天通道。",
   "extension_contract_version": 1,
   "plugins": [

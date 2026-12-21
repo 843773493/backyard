@@ -25,12 +25,12 @@ Linux x64 GNU 启用渠道更新时，npm 平台包 SHALL 携带渠道名称、�
 
 #### Scenario: npm 包版本保持不变时发布渠道新版
 
-- **WHEN** npm registry 的 `boxteam@latest` 指向本目标适用的新版，且相同 Node、Python 和 Chromium 的组件已在本地
+- **WHEN** npm registry 的 `backyard@latest` 指向本目标适用的新版，且相同 Node、Python 和 Chromium 的组件已在本地
 - **THEN** Launcher 使用签名索引确认精确目标，只传输变化组件并在既有安装范围发布完整运行时代，npm 包文件不参与自动更新
 
 ### Requirement: npm 只准备所选精确版本的缺失组件
 
-Windows x64 和 Linux x64 GNU 的 npm 平台包 SHALL 携带固定的签名清单、摘要、公钥和精确组件包依赖。组件包版本 SHALL 绑定归档 SHA-256，超过 64 MiB 的归档分成多个精确依赖，完整归档仍以原签名清单验证。npm SHALL 使用其 registry 与缓存发现和获取包。运行时准备 MUST 核对该清单的签名、摘要、平台、版本、协议及本次使用的组件，并限制归档写入其声明的运行时范围。准备 SHALL 复用已验证且身份匹配的本地组件，在目标完整后原子发布。准备失败 SHALL 报告原因并保持已发布运行时代有效。npm 安装或更新 MUST NOT 停止运行中的 BoxTeam 实例或选择 npm 所选版本以外的版本。
+Windows x64 和 Linux x64 GNU 的 npm 平台包 SHALL 携带固定的签名清单、摘要、公钥和精确组件包依赖。组件包版本 SHALL 绑定归档 SHA-256，超过 64 MiB 的归档分成多个精确依赖，完整归档仍以原签名清单验证。npm SHALL 使用其 registry 与缓存发现和获取包。运行时准备 MUST 核对该清单的签名、摘要、平台、版本、协议及本次使用的组件，并限制归档写入其声明的运行时范围。准备 SHALL 复用已验证且身份匹配的本地组件，在目标完整后原子发布。准备失败 SHALL 报告原因并保持已发布运行时代有效。npm 安装或更新 MUST NOT 停止运行中的 Backyard 实例或选择 npm 所选版本以外的版本。
 
 #### Scenario: npm 更新只改了工作台
 
@@ -60,7 +60,7 @@ Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存�
 
 正式公开发布 SHALL 由操作者从 `main` 手动触发。工作流 MUST 核对固定候选 SHA、版本、摘要及对应原生验收，为该提交创建 `release/v<版本>`。两个原生构建、发布分支和正式 Git 标签 MUST 绑定同一提交。同一 GitHub Release SHALL 提供 Windows 桌面完整安装包、SHA-256、正式签名索引、固定清单、执行器和组件归档。只有附件和 npm 发行就绪后才设为 Latest。npm 组件包、平台包及主包 SHALL 使用 npm registry 的发布身份，组件和平台包齐备后再公布主包。隔离候选 MUST NOT 推进正式 GitHub Release、正式 npm 包或稳定更新渠道。
 
-本地受管 release checkout SHALL 能通过同一入口构建本机目标并签发独立 BoxTeam Insiders。另一目标 SHALL 提供同一候选的原生产物，重试可复用两个目标的产物。Insiders 的 Windows 程序目录、安装登记、快捷方式、默认 Home、默认运行端口和更新渠道 MUST 与正式版隔离。Windows 组件从明确指定的 Insiders 测试源获取并按该渠道与发行类别验签，npm 组件从 registry 的 `boxteam-insiders` 和 `@boxteam/insiders-runtime-*` 取得。
+本地受管 release checkout SHALL 能通过同一入口构建本机目标并签发独立 Backyard Insiders。另一目标 SHALL 提供同一候选的原生产物，重试可复用两个目标的产物。Insiders 的 Windows 程序目录、安装登记、快捷方式、默认 Home、默认运行端口和更新渠道 MUST 与正式版隔离。Windows 组件从明确指定的 Insiders 测试源获取并按该渠道与发行类别验签，npm 组件从 registry 的 `backyard-insiders` 和 `@backyard/insiders-runtime-*` 取得。
 
 #### Scenario: 打包完成后签发失败
 
@@ -102,12 +102,12 @@ Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存�
 
 ### Requirement: 自包含 Linux Python runtime
 
-Linux x64 GNU 的 npm 发行运行时 SHALL 提供可重定位的 Python 3.12、锁定的 Python 依赖、BoxTeam 应用代码、Gateway/Workspace 普通 JSONC 模板和对应 schema。准备完成后启动 MUST NOT 调用系统 Python、uv 或在线安装 Python 依赖。
+Linux x64 GNU 的 npm 发行运行时 SHALL 提供可重定位的 Python 3.12、锁定的 Python 依赖、Backyard 应用代码、Gateway/Workspace 普通 JSONC 模板和对应 schema。准备完成后启动 MUST NOT 调用系统 Python、uv 或在线安装 Python 依赖。
 
 #### Scenario: 隐藏系统 Python
 
 - **WHEN** 在 PATH 中没有 Python 或 uv 的受支持平台完成 npm 安装和运行时准备
-- **THEN** `boxteam` 使用 manifest 声明的 Python 和静态配置资源初始化双配置并启动 Gateway
+- **THEN** `backyard` 使用 manifest 声明的 Python 和静态配置资源初始化双配置并启动 Gateway
 
 ### Requirement: 打包 Chromium
 
@@ -120,17 +120,17 @@ Linux x64 GNU 的 npm 运行时 SHALL 提供与对应平台及 Playwright 兼容
 
 ### Requirement: 平台包选择
 
-每个正式版本 SHALL 只发布一个 `boxteam` 主包。Insiders 使用独立的 `boxteam-insiders` 主包。两者均在匹配的平台包可获得后公布，首批公开发行 SHALL 只声明 Linux x64 GNU 和 Windows x64。主包 SHALL 通过 npm 平台元数据从同版本、同发行类别的依赖中选择对应平台包。两平台的 npm 包 SHALL 依照本规范的组件准备合同提供后台运行时。Launcher MUST 核对实际 OS、CPU 和适用的 ABI，对不支持目标、匹配平台包缺失和运行时准备失败给出可区分的错误。
+每个正式版本 SHALL 只发布一个 `backyard` 主包。Insiders 使用独立的 `backyard-insiders` 主包。两者均在匹配的平台包可获得后公布，首批公开发行 SHALL 只声明 Linux x64 GNU 和 Windows x64。主包 SHALL 通过 npm 平台元数据从同版本、同发行类别的依赖中选择对应平台包。两平台的 npm 包 SHALL 依照本规范的组件准备合同提供后台运行时。Launcher MUST 核对实际 OS、CPU 和适用的 ABI，对不支持目标、匹配平台包缺失和运行时准备失败给出可区分的错误。
 
 #### Scenario: 安装已发布的平台包
 
-- **WHEN** npm 在 Linux x64 GNU 或 Windows x64 上安装一个精确版本的 `boxteam`
+- **WHEN** npm 在 Linux x64 GNU 或 Windows x64 上安装一个精确版本的 `backyard`
 - **THEN** Launcher 解析本次安装选中的同版本平台包，并按对应发行合同取得运行时
 
 #### Scenario: 运行环境或平台包不匹配
 
 - **WHEN** 当前平台不受支持或匹配的平台依赖被跳过
-- **THEN** `boxteam` 报告平台或缺包原因后退出，不搜索系统 Python
+- **THEN** `backyard` 报告平台或缺包原因后退出，不搜索系统 Python
 
 #### Scenario: macOS 发行暂缓
 
@@ -161,7 +161,7 @@ Linux x64 GNU 的 npm 运行时 SHALL 提供与对应平台及 Playwright 兼容
 
 #### Scenario: 启动 npm 安装的服务
 
-- **WHEN** 用户通过由 npm 安装的 CLI 启动 BoxTeam
+- **WHEN** 用户通过由 npm 安装的 CLI 启动 Backyard
 - **THEN** CLI 使用目标运行时代提供的 Node 启动 Node 服务，Linux 常驻 Launcher 同样使用该代的 Node，诊断显示该代 Node 版本
 
 #### Scenario: 独立安装程序组装运行时

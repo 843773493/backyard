@@ -62,7 +62,7 @@ Gateway SHALL 仅处理授权、路由及托管，不解释 Agent 工具策略�
 
 插件 SHALL 固定声明 gateway 或 workspace instance_scope。gateway 插件在原生 Gateway 绑定下单实例，workspace 插件按精确工作区独立运行；package_id／plugin_id／原生 Gateway／必要 workspace_id 组合 SHALL 只有一个生命周期槽位，确切包版本是该槽位属性及注册调用核验值，不得按版本并行创建第二槽位。每绑定持有确切包版本，service_id 仅为插件内协议路由，不另有启用开关。共享包或 Gateway 实例不共享业务权限／凭据。纯声明插件使用相同范围和开关但无进程实例。
 
-已启用 Gateway 插件 SHALL 随 Gateway 生命周期恢复，已启用 workspace 插件随所属工作区运行时恢复／完整停止；新启动所需的已提交非秘密绑定 SHALL 由 Workspace 配置 owner 重新认证交付，尚未交付则等待，不读 .boxteam 或从旧进程／库存推断 enabled。Backend 单独重启或 Gateway 正常换代时，已核实原实例沿原接管合同保留，不因暂待交接而停止、改绑或重复启动；Backend 单独重启、页面关闭、Tab／导航切换不得改变 enabled 或停止插件。普通工具、命令、Skill 访问及管理读取 MUST NOT 启动任何插件；新建工作区默认值不是第三种运行范围。
+已启用 Gateway 插件 SHALL 随 Gateway 生命周期恢复，已启用 workspace 插件随所属工作区运行时恢复／完整停止；新启动所需的已提交非秘密绑定 SHALL 由 Workspace 配置 owner 重新认证交付，尚未交付则等待，不读 .bkyd 或从旧进程／库存推断 enabled。Backend 单独重启或 Gateway 正常换代时，已核实原实例沿原接管合同保留，不因暂待交接而停止、改绑或重复启动；Backend 单独重启、页面关闭、Tab／导航切换不得改变 enabled 或停止插件。普通工具、命令、Skill 访问及管理读取 MUST NOT 启动任何插件；新建工作区默认值不是第三种运行范围。
 
 #### Scenario: 工作区配置 owner 尚未交付恢复绑定
 - **WHEN** Gateway 完整重启，而目标 Workspace owner 尚未就绪，或只是 Backend 单独重启

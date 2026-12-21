@@ -100,7 +100,7 @@ async def test_tool_catalog_selection_and_real_apply_patch_model_test(
 
     result_file = (
         Path(e2e_workspace_root_path)
-        / ".boxteam"
+        / ".bkyd"
         / "tool_tests"
         / "apply_patch"
         / "run.json"
@@ -108,7 +108,7 @@ async def test_tool_catalog_selection_and_real_apply_patch_model_test(
     assert result_file.is_file()
     response_file = (
         Path(e2e_workspace_root_path)
-        / ".boxteam"
+        / ".bkyd"
         / "tool_tests"
         / "apply_patch"
         / "backup_3"

@@ -159,7 +159,7 @@ class NoticeCase:
 @pytest.fixture
 def notice_case(request, session_bundle_factory, frozen_provider_wire, frozen_provider_activation):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = context.workspace_root / ".boxteam" / "sessions"
+    sessions = context.workspace_root / ".bkyd" / "sessions"
     session = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session)
     saver = RolloutCheckpointSaver(sessions)

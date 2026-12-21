@@ -21,7 +21,7 @@ from tests.support.paths import chromium_temporary_environment
 @pytest.fixture(scope="module", autouse=True)
 def settings_workbench(web_workbench_assets: Path):
     with pytest.MonkeyPatch.context() as environment:
-        environment.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+        environment.setenv("BACKYARD_WEB_ASSETS", str(web_workbench_assets))
         yield
 
 
@@ -87,7 +87,7 @@ async def test_saved_bindings_refresh_only_their_settings_schema(
         packages.append(str(path))
     result_path = context.artifacts_dir / "settings-schema-versions.json"
     environment = os.environ | {
-        "BOXTEAM_SETTINGS_SCHEMA_FIXTURE": json.dumps(
+        "BACKYARD_SETTINGS_SCHEMA_FIXTURE": json.dumps(
             {
                 "baseUrl": str(client.base_url).rstrip("/"),
                 "workspacePaths": [str(path) for path in workspaces],

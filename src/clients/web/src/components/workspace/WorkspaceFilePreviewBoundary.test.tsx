@@ -23,7 +23,7 @@ import type { WorkspacePreviewTab } from "./WorkspaceFilePreviewArea";
 
 const originalFetch = globalThis.fetch;
 const PORT = 49_502;
-const ROOT_URI = "boxteam://workspace/preview-boundary/resources/files/root";
+const ROOT_URI = "backyard://workspace/preview-boundary/resources/files/root";
 
 afterEach(() => {
   globalThis.fetch = originalFetch;

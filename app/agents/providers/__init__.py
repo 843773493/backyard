@@ -8,16 +8,16 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["BoxteamLiteLLMChatModel", "BoxteamOpenAIResponsesModel"]
+__all__ = ["BackyardLiteLLMChatModel", "BackyardOpenAIResponsesModel"]
 
 
 def __getattr__(name: str) -> Any:
-    if name == "BoxteamLiteLLMChatModel":
-        from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+    if name == "BackyardLiteLLMChatModel":
+        from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 
-        return BoxteamLiteLLMChatModel
-    if name == "BoxteamOpenAIResponsesModel":
-        from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+        return BackyardLiteLLMChatModel
+    if name == "BackyardOpenAIResponsesModel":
+        from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 
-        return BoxteamOpenAIResponsesModel
+        return BackyardOpenAIResponsesModel
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

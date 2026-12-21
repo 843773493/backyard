@@ -18,9 +18,9 @@ from tests.harness.python.run_context import TestRunContext
 def sdk_import_process(request: pytest.FixtureRequest):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith(("BOXTEAM_", "PYTHON"))}
+                   if not key.startswith(("BACKYARD_", "PYTHON"))}
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    sdk = distribution("boxteam-plugin-sdk")
+    sdk = distribution("backyard-plugin-sdk")
     direct_url = sdk.read_text("direct_url.json")
     assert direct_url is not None
     editable = json.loads(direct_url).get("dir_info", {}).get("editable", False)
@@ -41,14 +41,14 @@ def sdk_import_process(request: pytest.FixtureRequest):
 def test_light_sdk_imports_ignore_invalid_runtime_configuration(sdk_import_process, in_event_loop: bool) -> None:
     probe = '''
 import importlib, os, sys
-os.environ["BOXTEAM_PLUGIN_INSTANCE"] = "invalid-json"
-os.environ["BOXTEAM_RUNTIME_LOG_SINK"] = "invalid-json"
-os.environ["BOXTEAM_RUNTIME_LOGGING"] = "invalid-json"
-for name in ("boxteam_plugin_sdk", "boxteam_plugin_sdk.lifecycle", "boxteam_plugin_sdk.maintenance"):
+os.environ["BACKYARD_PLUGIN_INSTANCE"] = "invalid-json"
+os.environ["BACKYARD_RUNTIME_LOG_SINK"] = "invalid-json"
+os.environ["BACKYARD_RUNTIME_LOGGING"] = "invalid-json"
+for name in ("backyard_plugin_sdk", "backyard_plugin_sdk.lifecycle", "backyard_plugin_sdk.maintenance"):
     module = importlib.import_module(name)
     assert Path(module.__file__).resolve().is_relative_to(sdk_root), module.__file__
-assert not any(name in sys.modules for name in ("fastapi", "psutil", "boxteam_plugin_sdk.commands", "boxteam_plugin_sdk.observation"))
-from boxteam_plugin_sdk.commands import plugin_command_router
+assert not any(name in sys.modules for name in ("fastapi", "psutil", "backyard_plugin_sdk.commands", "backyard_plugin_sdk.observation"))
+from backyard_plugin_sdk.commands import plugin_command_router
 async def shutdown():
     pass
 try:
@@ -65,12 +65,12 @@ else:
 
 @pytest.mark.parametrize("sdk_first", [False, True])
 def test_product_and_sdk_share_installed_wire_in_either_import_order(sdk_import_process, sdk_first: bool) -> None:
-    sdk = "import boxteam_plugin_sdk.commands\nfrom boxteam.browser.v1 import browser_pb2 as sdk_wire\n"
+    sdk = "import backyard_plugin_sdk.commands\nfrom backyard.browser.v1 import browser_pb2 as sdk_wire\n"
     product = "from app.protocol.codecs.browser import browser_pb2 as product_wire\n"
     sdk_import_process((sdk + product if sdk_first else product + sdk) + '''
 from google.protobuf import descriptor_pool
 assert sdk_wire is product_wire
-assert sdk_wire.DESCRIPTOR is descriptor_pool.Default().FindFileByName("boxteam/browser/v1/browser.proto")
+assert sdk_wire.DESCRIPTOR is descriptor_pool.Default().FindFileByName("backyard/browser/v1/browser.proto")
 assert Path(sdk_wire.__file__).resolve().is_relative_to(sdk_root), sdk_wire.__file__
 page = product_wire.BrowserPage(browser_id="browser-probe", page_id="page-probe", workspace_id="workspace-probe")
 assert sdk_wire.BrowserPage.FromString(page.SerializeToString()) == page

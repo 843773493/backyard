@@ -72,7 +72,7 @@ Integration 与 E2E 的共享资源生命周期 SHALL 复用 `tests/harness/` �
 
 #### Scenario: 并行运行不同测试进程
 - **WHEN** 多个 pytest 进程或 xdist worker 同时运行正式测试
-- **THEN** 临时目录与 `BOXTEAM_HOME` 同时按测试运行和测试节点隔离到各自的 `out/tests/.../runtime/`，不得竞争共享系统临时目录
+- **THEN** 临时目录与 `BACKYARD_HOME` 同时按测试运行和测试节点隔离到各自的 `out/tests/.../runtime/`，不得竞争共享系统临时目录
 
 #### Scenario: 已选依赖模式不可用
 - **WHEN** E2E 已选模式所需的模型凭据、回放资产、服务或平台运行时不可用

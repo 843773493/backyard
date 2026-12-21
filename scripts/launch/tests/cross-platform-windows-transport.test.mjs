@@ -47,7 +47,7 @@ test("Windows 动作使用单帧 UTF-8 脚本，参数不经过远端命令行�
   expect(bootstrap).toContain("exit 1");
   expect(transport.input.trim().split("\n")).toHaveLength(1);
   const script = Buffer.from(transport.input.trim(), "base64").toString("utf8");
-  const encodedArguments = script.match(/BOXTEAM_TARGET_ARGUMENTS_BASE64='([^']+)'/)[1];
+  const encodedArguments = script.match(/BACKYARD_TARGET_ARGUMENTS_BASE64='([^']+)'/)[1];
   expect(JSON.parse(Buffer.from(encodedArguments, "base64").toString("utf8"))).toEqual(["hash-file", ...args]);
   expect(script.slice(script.indexOf("\n") + 1)).toBe(readFileSync(scriptPath, "utf8"));
 });

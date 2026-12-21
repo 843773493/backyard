@@ -8,7 +8,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -46,30 +46,30 @@ def test_six_generating_sessions_keep_reading_and_following_responsive(
     runtime = context.runtime_root_for_node(request.node.nodeid)
     artifacts = context.artifacts_dir
     ports = integration_ports_for_file(Path(request.node.path))
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     with model_stream_replay(artifacts, runtime_root=runtime,
             business_assertion="six-generating-sessions-two-reading-four-following") as replay:
         backend = start_backend_process(
-            workspace_root=str(streaming_workspace), port=ports.port(0), boxteam_home=home,
+            workspace_root=str(streaming_workspace), port=ports.port(0), backyard_home=home,
             artifacts_dir=artifacts, log_name="six-session-backend",
             asgi_app="tests.support.e2e_control.backend_app:app",
-            env_overrides={**replay.environment, "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{ports.port(20)}",
+            env_overrides={**replay.environment, "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{ports.port(20)}",
                 # 仅满足 SDK 请求字段构造；所有 HTTP 响应由精确 transport 回放，不进行模型鉴权。
                 "OPENCODE_ZEN_API_KEY": "test-key-placeholder"},
         )
         try:
             gateway = start_gateway_process(workspace_root=streaming_workspace,
                 default_backend_url=f"http://127.0.0.1:{backend.port}", port=ports.port(20),
-                boxteam_home=home, artifacts_dir=artifacts,
-                extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
+                backyard_home=home, artifacts_dir=artifacts,
+                extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)})
             try:
-                browser_timeout = 600 + 60 * int(os.getenv("BOXTEAM_MEMORY_REPEAT_ROUNDS", "0"))
+                browser_timeout = 600 + 60 * int(os.getenv("BACKYARD_MEMORY_REPEAT_ROUNDS", "0"))
                 command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                     "--timeout-seconds", str(browser_timeout), "--", "bun",
                     "tests/integration/clients/web/multisession_stream_memory.mjs"]
                 environment = os.environ | replay.environment | {
-                    "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                    "BOXTEAM_MEMORY_ARTIFACTS": str(artifacts), "BOXTEAM_MEMORY_BASELINE": "0"}
+                    "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                    "BACKYARD_MEMORY_ARTIFACTS": str(artifacts), "BACKYARD_MEMORY_BASELINE": "0"}
                 with chromium_temporary_environment(runtime / "chromium") as temporary:
                     process = subprocess.run(command, cwd=context.project_root, env=environment | temporary,
                         capture_output=True, timeout=browser_timeout + 20, check=False)

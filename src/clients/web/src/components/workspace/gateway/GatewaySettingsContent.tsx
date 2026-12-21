@@ -5,7 +5,7 @@ import type { GatewayRequestTarget } from '../../../api/workspaceIdentity';
 import { getGatewayHealth } from '../../../gatewayApi';
 import { errorSummary } from '../../../utils/errorMessage';
 import type { GatewayHealth, GatewayWorkspace, GatewayWorkspaceList } from '../../../types/backend';
-import type { ChannelBindingTarget } from '../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
+import type { ChannelBindingTarget } from '../../../types/protocol_generated/backyard/gateway/v2/channels.js';
 import type { ConnectionMenuAction } from './GatewayConnectionsPanel';
 const Connections = lazy(() => import('./GatewayConnectionsPanel'));
 const Devices = lazy(() => import('./GatewayInboundAccessPanel'));

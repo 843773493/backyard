@@ -63,7 +63,7 @@ async def persistent_terminal_gateway(
     prepared_developer_tools_package: Path,
 ) -> AsyncIterator[PluginServiceEndpoint]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     installation = seed_developer_tools_package(prepared_developer_tools_package, home)
     port = e2e_service_ports.port(48)
     base_url = f"http://127.0.0.1:{port}"
@@ -79,9 +79,9 @@ async def persistent_terminal_gateway(
         workspace_root=Path(e2e_workspace_root_path),
         default_backend_url=None,
         port=port,
-        boxteam_home=home,
+        backyard_home=home,
         artifacts_dir=context.run_root / "artifacts",
-        extra_env={"BOXTEAM_DEFAULT_BACKEND_PORT": str(e2e_service_ports.port(0))},
+        extra_env={"BACKYARD_DEFAULT_BACKEND_PORT": str(e2e_service_ports.port(0))},
     )
     try:
         async with httpx.AsyncClient(
@@ -93,8 +93,8 @@ async def persistent_terminal_gateway(
             gateway_id, workspace_id = active["gateway_id"], active["workspace_id"]
             headers = {
                 **LOCAL_TOKEN_HEADERS,
-                "X-BoxTeam-Workspace-Id": workspace_id,
-                "X-BoxTeam-Target-Gateway-Id": gateway_id,
+                "X-Backyard-Workspace-Id": workspace_id,
+                "X-Backyard-Target-Gateway-Id": gateway_id,
             }
             response = await gateway_client.get("/api/v1/workspace", headers=headers)
             assert workspace_id_from_response(response) == workspace_id
@@ -223,7 +223,7 @@ async def test_workspace_owner_resource_grant_attach_and_exact_detach_delete(
             "owner_revision",
         }.intersection(attached["snapshot"])
         await websocket.send(
-            json.dumps({"type": "input", "data": "printf 'BOXTEAM_TERMINAL_OK\\n'\r"})
+            json.dumps({"type": "input", "data": "printf 'BACKYARD_TERMINAL_OK\\n'\r"})
         )
         await _recv_ws_type(websocket, "input")
         deadline = time.monotonic() + 5
@@ -231,7 +231,7 @@ async def test_workspace_owner_resource_grant_attach_and_exact_detach_delete(
             output = (await client.get(f"/api/v1/resources/{terminal_id}")).json()[
                 "data"
             ]
-            if "BOXTEAM_TERMINAL_OK" in output["metadata"]["display_buffer"]:
+            if "BACKYARD_TERMINAL_OK" in output["metadata"]["display_buffer"]:
                 break
             await asyncio.sleep(0.05)
         else:
@@ -301,7 +301,7 @@ async def test_terminal_resize_does_not_create_fake_newlines_or_input(
     terminal_id = resource["resource_id"]
     async with httpx.AsyncClient(
         base_url=gateway.gateway_url,
-        headers={**gateway.workspace_headers, "X-BoxTeam-Resource-Owner": "workspace-terminal"},
+        headers={**gateway.workspace_headers, "X-Backyard-Resource-Owner": "workspace-terminal"},
         timeout=5,
     ) as transport:
         deadline = time.monotonic() + 5

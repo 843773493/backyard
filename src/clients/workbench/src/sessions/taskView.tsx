@@ -31,7 +31,7 @@ export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, 
 
   const openThread = async ({ session_id, thread_id, uri }: TaskThreadTargetDTO) => {
     const path = `workspace/${encodeURIComponent(owner.workspaceId)}/resources/session/${encodeURIComponent(session_id)}/threads/${encodeURIComponent(thread_id)}`;
-    if (!target || (uri !== `boxteam://${path}` && uri !== `boxteam://${encodeURIComponent(target.gatewayId)}/${path}`)) throw new Error(t('workbench.persistentTasks.threadUriMismatch'));
+    if (!target || (uri !== `backyard://${path}` && uri !== `backyard://${encodeURIComponent(target.gatewayId)}/${path}`)) throw new Error(t('workbench.persistentTasks.threadUriMismatch'));
     await gateway.assertWorkspace(owner, target.route);
     await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId: session_id, threadId: thread_id, title: thread_id, gatewayConnectionId: target.route.gateway_connection_id }), threadOpenOptions(target.route.gateway_connection_id, { pinned: true }));
   };

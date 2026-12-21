@@ -65,7 +65,7 @@ class ObservedHttp:
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.path = Path(os.environ["BOXTEAM_TEST_TARGET_HTTP_LOG"])
+        self.path = Path(os.environ["BACKYARD_TEST_TARGET_HTTP_LOG"])
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         async def observe(message: Message) -> None:
@@ -76,9 +76,9 @@ class ObservedHttp:
                 observation: HttpObservation = {
                     "method": scope["method"], "path": scope["path"],
                     "request_id": incoming.get("X-Request-ID"),
-                    "sender_gateway_id": incoming.get("X-BoxTeam-Gateway-Id"),
+                    "sender_gateway_id": incoming.get("X-Backyard-Gateway-Id"),
                     "target_gateway_id": incoming.get(TARGET_GATEWAY_ID_HEADER),
-                    "workspace_id": incoming.get("X-BoxTeam-Workspace-Id"),
+                    "workspace_id": incoming.get("X-Backyard-Workspace-Id"),
                     "status": message["status"],
                     "response_request_id": outgoing.get("X-Request-ID"),
                     "server_port": server[1] if server is not None else None,
@@ -98,7 +98,7 @@ import shlex
 import sys
 
 command = shlex.split(sys.argv[1])
-if command[:3] != ["boxteam", "gateway", "issue-federation-token"]:
+if command[:3] != ["backyard", "gateway", "issue-federation-token"]:
     raise ValueError(f"非预期的配对命令: {command[:3]}")
 sys.argv[1:] = command[3:]
 runpy.run_module("app.gateway.federation_pairing", run_name="__main__", alter_sys=True)
@@ -125,13 +125,13 @@ async def _loopback_lifespan(application: FastAPI) -> AsyncIterator[dict[str, Ca
 def create_gateway_app() -> ASGIApp:
     from app.gateway.main import app
 
-    advertised_version = os.environ.get("BOXTEAM_TEST_TARGET_FEDERATION_PROTOCOL_VERSION")
+    advertised_version = os.environ.get("BACKYARD_TEST_TARGET_FEDERATION_PROTOCOL_VERSION")
     if advertised_version is not None:
         from app.gateway.routes import federation as federation_routes
 
         # 仅改变目标进程正式发现端点声明的版本；响应与 DTO 仍由原生产路由生成。
         federation_routes.FEDERATION_PROTOCOL_VERSION = int(advertised_version)
-    if os.environ.get("BOXTEAM_TEST_TARGET_LOOPBACK_SSH") == "1":
+    if os.environ.get("BACKYARD_TEST_TARGET_LOOPBACK_SSH") == "1":
         app.router.lifespan_context = _loopback_lifespan
     return ObservedHttp(app)
 
@@ -173,8 +173,8 @@ def target_gateway_network(
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
     install_test_workspace_config(
-        workspace_root=workspace_b, config_path=workspace_a / ".boxteam/workspace.jsonc",
-        schema_path=workspace_a / ".boxteam/workspace_schema.jsonc",
+        workspace_root=workspace_b, config_path=workspace_a / ".bkyd/workspace.jsonc",
+        schema_path=workspace_a / ".bkyd/workspace_schema.jsonc",
     )
     workspace_id = load_or_create_workspace_id(workspace_a)
     # 显式克隆 UUID，两个原生 Gateway 各有独立目录与 catalog，不共享运行进程。
@@ -188,7 +188,7 @@ def target_gateway_network(
     for path in observations.values():
         path.parent.mkdir(parents=True, exist_ok=True)
     private_key = runtime / "pairing-key"
-    shutil.copyfile(Path.cwd() / "asset/gateway_ssh/boxteam_gateway_e2e_ed25519", private_key)
+    shutil.copyfile(Path.cwd() / "asset/gateway_ssh/backyard_gateway_e2e_ed25519", private_key)
     private_key.chmod(0o600)
     with ExitStack() as cleanup:
         service_ports = tuple(target_gateway_port(key) for key in (0, 1, 20, 21, 22, 2))
@@ -197,11 +197,11 @@ def target_gateway_network(
             role = "backend-a" if index == 0 else "backend-b"
             backend = start_backend_process(
                 workspace_root=str(workspace), port=target_gateway_port(offset), log_name=role,
-                boxteam_home=home, artifacts_dir=observations[role].parent,
-                asgi_app=f"{__name__}:create_backend_app", env_unset=("BOXTEAM_GATEWAY_ROOT",),
+                backyard_home=home, artifacts_dir=observations[role].parent,
+                asgi_app=f"{__name__}:create_backend_app", env_unset=("BACKYARD_GATEWAY_ROOT",),
                 env_overrides={
-                    "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{target_gateway_port(offset + 1)}",
-                    "BOXTEAM_TEST_TARGET_HTTP_LOG": str(observations[role]),
+                    "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{target_gateway_port(offset + 1)}",
+                    "BACKYARD_TEST_TARGET_HTTP_LOG": str(observations[role]),
                 },
             )
             cleanup.callback(close_backend_process, backend)
@@ -275,19 +275,19 @@ def target_gateway_network(
             role = "gateway-b" if index else "gateway-a"
             stderr_path = observations[role].parent / "gateway.stderr.log"
             stderr_offset = stderr_path.stat().st_size if stderr_path.exists() else 0
-            environment = {"BOXTEAM_TEST_TARGET_HTTP_LOG": str(observations[role])}
+            environment = {"BACKYARD_TEST_TARGET_HTTP_LOG": str(observations[role])}
             if index == 0:
-                environment["BOXTEAM_TEST_TARGET_LOOPBACK_SSH"] = "1"
+                environment["BACKYARD_TEST_TARGET_LOOPBACK_SSH"] = "1"
             environment.update(extra_env)
             gateway_history.append({
                 "action": "starting", "index": index, "port": gateway_ports[index],
-                "advertised_protocol_version": int(environment.get("BOXTEAM_TEST_TARGET_FEDERATION_PROTOCOL_VERSION", "2")),
-                "candidate_startup": "BOXTEAM_CONFIG_CANDIDATE_REF" in environment,
+                "advertised_protocol_version": int(environment.get("BACKYARD_TEST_TARGET_FEDERATION_PROTOCOL_VERSION", "2")),
+                "candidate_startup": "BACKYARD_CONFIG_CANDIDATE_REF" in environment,
             })
             gateway = start_gateway_process(
                 workspace_root=(workspace_a, workspace_b)[index],
                 default_backend_url=f"http://127.0.0.1:{backends[index].port}", port=gateway_ports[index],
-                boxteam_home=homes[index], artifacts_dir=observations[role].parent,
+                backyard_home=homes[index], artifacts_dir=observations[role].parent,
                 asgi_app=f"{__name__}:create_gateway_app", extra_env=environment,
             )
             gateways[index] = gateway
@@ -295,8 +295,8 @@ def target_gateway_network(
             gateway_history.append({
                 "action": "started", "index": index, "port": gateway.port,
                 "pid": gateway.process.pid,
-                "advertised_protocol_version": int(environment.get("BOXTEAM_TEST_TARGET_FEDERATION_PROTOCOL_VERSION", "2")),
-                "candidate_startup": "BOXTEAM_CONFIG_CANDIDATE_REF" in environment,
+                "advertised_protocol_version": int(environment.get("BACKYARD_TEST_TARGET_FEDERATION_PROTOCOL_VERSION", "2")),
+                "candidate_startup": "BACKYARD_CONFIG_CANDIDATE_REF" in environment,
             })
             client = cleanup.enter_context(httpx.Client(
                 base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,

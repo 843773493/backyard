@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -34,10 +34,10 @@ from tests.support.workbench.metadata import (
 
 @pytest.fixture(autouse=True)
 def management_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_NATIVE_MANAGEMENT_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_NATIVE_MANAGEMENT_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def test_packaged_electron_management_save_and_restart(
@@ -62,12 +62,12 @@ async def test_packaged_electron_management_save_and_restart(
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
         status = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "native-management-driver.log", timeout=255, environment={**os.environ, **temporary,
-                "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-                "BOXTEAM_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
-                "BOXTEAM_ELECTRON_OWNER": json.dumps(owner),
-                "BOXTEAM_ELECTRON_TOKEN": credential.json()["data"]["token"],
-                "BOXTEAM_ELECTRON_RUNTIME": str(runtime), "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-                "BOXTEAM_NATIVE_MANAGEMENT_WORKSPACE": str(workspace),
+                "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+                "BACKYARD_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
+                "BACKYARD_ELECTRON_OWNER": json.dumps(owner),
+                "BACKYARD_ELECTRON_TOKEN": credential.json()["data"]["token"],
+                "BACKYARD_ELECTRON_RUNTIME": str(runtime), "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+                "BACKYARD_NATIVE_MANAGEMENT_WORKSPACE": str(workspace),
             })
     assert status == 0, f"原生管理保存／重启失败：{artifacts}"
     result = json.loads((artifacts / "native-management.json").read_text())

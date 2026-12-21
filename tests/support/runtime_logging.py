@@ -4,7 +4,7 @@ import logging
 from collections.abc import Iterator
 
 import pytest
-from boxteam_plugin_sdk.logging import APPLICATION_LOG_HANDLER_NAME
+from backyard_plugin_sdk.logging import APPLICATION_LOG_HANDLER_NAME
 
 
 @pytest.fixture

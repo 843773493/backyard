@@ -131,8 +131,8 @@ test.each(['bootstrap', 'history', 'supplied-bootstrap'] as const)(
       if (path === '/api/gateway/auth/local-credential') return Response.json({ data: { token: 'cached-retry' } });
       paths.push(path);
       const headers = new Headers(args[1]?.headers);
-      expect(headers.get('X-BoxTeam-Target-Gateway-Id')).toBe(WORKSPACE_OWNER.gateway_id);
-      expect(headers.get('X-BoxTeam-Workspace-Id')).toBe(WORKSPACE_OWNER.workspace_id);
+      expect(headers.get('X-Backyard-Target-Gateway-Id')).toBe(WORKSPACE_OWNER.gateway_id);
+      expect(headers.get('X-Backyard-Workspace-Id')).toBe(WORKSPACE_OWNER.workspace_id);
       if (!recovering && path.endsWith('/' + (failureStage === 'supplied-bootstrap' ? 'bootstrap' : failureStage))) {
         return Response.json({ detail: '历史来源暂不可用，请保留原镜像' }, { status: 503 });
       }

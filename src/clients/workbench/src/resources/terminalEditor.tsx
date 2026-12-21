@@ -36,9 +36,9 @@ import { productStyles } from '../react/productStyles.js';
 import { getTerminalTheme } from '../theme/terminalColors.js';
 import panelStyle from '../../../web/src/styles/workspace/terminalPanel.css?text';
 
-export const terminalScheme = 'boxteam-terminal';
-export const workspaceTerminalViewId = 'boxteam.workspace.terminal';
-export const terminalDragType = 'application/vnd.boxteam.terminal';
+export const terminalScheme = 'backyard-terminal';
+export const workspaceTerminalViewId = 'backyard.workspace.terminal';
+export const terminalDragType = 'application/vnd.backyard.terminal';
 
 export function terminalUri(route: GatewayWorkspaceRequestTarget, id: string): URI {
   return URI.from({ scheme: terminalScheme, authority: route.gateway_id, path: `/${route.workspace_id}/${id}` });
@@ -69,7 +69,7 @@ export interface TerminalEditorOptions extends IEditorOptions {
 }
 
 export class TerminalEditorInput extends EditorInput {
-  static readonly ID = 'boxteam.editor.terminal';
+  static readonly ID = 'backyard.editor.terminal';
   readonly resource: URI;
   private name = t('workbench.view.workspaceTerminal');
   private icon = 'terminal';
@@ -266,7 +266,7 @@ function TerminalEditorView({ input, viewer, refresh, onFrameReady }: {
 }
 
 export class TerminalEditorPane extends EditorPane {
-  static readonly ID = 'boxteam.editor.terminalPane';
+  static readonly ID = 'backyard.editor.terminalPane';
   private container!: HTMLElement;
   private surface?: ReactSurface;
   readonly viewer = createRef<TerminalViewerHandle>();
@@ -281,7 +281,7 @@ export class TerminalEditorPane extends EditorPane {
 
   protected override createEditor(parent: HTMLElement): void {
     this.container = parent.ownerDocument.createElement('div');
-    this.container.className = 'boxteam-terminal-editor';
+    this.container.className = 'backyard-terminal-editor';
     this.container.tabIndex = -1;
     this.container.style.cssText = 'height:100%;min-height:0;overflow:hidden';
     parent.append(this.container);
@@ -341,4 +341,4 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
   EditorPaneDescriptor.create(TerminalEditorPane, TerminalEditorPane.ID, t('workbench.view.workspaceTerminal')), [new SyncDescriptor(TerminalEditorInput)],
 );
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(TerminalEditorInput.ID, TerminalEditorSerializer);
-registerWorkbenchContribution2('boxteam.terminalEditor', TerminalEditorResolver, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.terminalEditor', TerminalEditorResolver, WorkbenchPhase.BlockRestore);

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote_to_bytes
 
 import portalocker
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.resource_file_content import ResourceFileContent
 from app.core.exceptions import ForbiddenError
@@ -119,8 +119,8 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         self._leases = leases
         self._file_operations: WorkspaceFileOperations | None = None
         self._message_reader: AttachmentMessageReader | None = None
-        self._sessions_root = self._workspace_root / ".boxteam/sessions"
-        self._attachments_root = self._workspace_root / ".boxteam/attachments"
+        self._sessions_root = self._workspace_root / ".bkyd/sessions"
+        self._attachments_root = self._workspace_root / ".bkyd/attachments"
         self._catalog = AttachmentBlobCatalog(self._attachments_root / CATALOG_DATABASE_NAME, workspace_id=self.workspace_id)
         self._path_resolver = path_resolver or get_session_path_resolver(self._sessions_root)
         self._gate = SessionLifecycleGate(self._sessions_root)
@@ -245,7 +245,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
 
     async def _pin_reference(self, session_id: str, thread_id: str, message_id: str, ordinal: int, attachment: AttachmentRef) -> None:
         """既有 URI 输入也先取得原消息 pin，覆盖读正文到 canonical 接受的窗口。"""
-        if not attachment.file_id.startswith("boxteam://"):
+        if not attachment.file_id.startswith("backyard://"):
             return
         parsed = parse_resource_uri(attachment.file_id, local_gateway_id=get_current_gateway_id())
         if parsed.kind != "attachments" and parsed.session_artifact_kind != "attachments":

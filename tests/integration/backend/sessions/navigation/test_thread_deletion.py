@@ -185,7 +185,7 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     assert replayed.status_code == 200
     assert replayed.json()["data"] == refused
     assert (await read_receipt(child, refused["operation_id"])).status_code == 409
-    hidden = await read_receipt(main, refused["operation_id"], headers={"X-BoxTeam-Navigation-Actor": "user:peer"})
+    hidden = await read_receipt(main, refused["operation_id"], headers={"X-Backyard-Navigation-Actor": "user:peer"})
     assert hidden.status_code == 200 and hidden.json()["data"] is None
     unknown = await read_receipt(main, create_prefixed_id("op"))
     assert unknown.status_code == 200 and unknown.json()["data"] is None
@@ -809,7 +809,7 @@ async def test_startup_settles_persisted_input_before_removing_child_history(del
             if parent_committed:
                 assert not directory.exists() and not sibling_started.is_set()
             else:
-                identity = (client.headers["X-BoxTeam-Gateway-Id"], client.headers["X-BoxTeam-Navigation-Actor"], deletion)
+                identity = (client.headers["X-Backyard-Gateway-Id"], client.headers["X-Backyard-Navigation-Actor"], deletion)
                 async with asyncio.timeout(5):
                     while True:
                         recovered = await resumed.thread_deletion.read(session, child, identity)

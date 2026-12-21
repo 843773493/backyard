@@ -12,7 +12,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.core.workspace_identity import read_workspace_id, workspace_identity_path
 from tests.harness.python.web_workbench import (
@@ -31,9 +31,9 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def workspace_details_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_WORKSPACE_DETAILS_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_WORKSPACE_DETAILS_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_network: TargetGatewayNetwork) -> None:
@@ -69,13 +69,13 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     )
     workspace_identity_path(workspace_root).unlink(missing_ok=True)
     install_test_workspace_config(workspace_root=workspace_root,
-        config_path=network.workspace_roots[0] / ".boxteam/workspace.jsonc",
-        schema_path=network.workspace_roots[0] / ".boxteam/workspace_schema.jsonc")
+        config_path=network.workspace_roots[0] / ".bkyd/workspace.jsonc",
+        schema_path=network.workspace_roots[0] / ".bkyd/workspace_schema.jsonc")
     marker = workspace_root / "details-kept.txt"
     marker.write_text("注销登记保留文件和会话\n")
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "工作区详情验收需要 Chromium"
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
@@ -84,8 +84,8 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         process = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,
             timeout=315, env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
-                "BOXTEAM_WORKSPACE_DETAILS_FIXTURE": json.dumps({
+                "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+                "BACKYARD_WORKSPACE_DETAILS_FIXTURE": json.dumps({
                     "baseUrl": str(local.base_url), "gatewayA": gateway_a, "gatewayB": gateway_b,
                     "workspaceId": network.workspace_id, "connectionId": connection_id,
                     "workspaceRoot": str(workspace_root), "remoteRoot": str(network.workspace_roots[1]),

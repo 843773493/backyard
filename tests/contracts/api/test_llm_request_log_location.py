@@ -56,7 +56,7 @@ def log_endpoint(tmp_path: Path, session_bundle_factory, monkeypatch) -> Iterato
 def test_log_http_response_preserves_content_without_physical_location(log_endpoint) -> None:
     client, session_id, session_root = log_endpoint
     response = client.get(
-        f"/api/v1/sessions/{session_id}/llm-request-logs", headers={"X-Request-ID": "log-location-contract", "X-BoxTeam-Gateway-Id": "gateway_0123456789abcdef0123456789abcdef"},
+        f"/api/v1/sessions/{session_id}/llm-request-logs", headers={"X-Request-ID": "log-location-contract", "X-Backyard-Gateway-Id": "gateway_0123456789abcdef0123456789abcdef"},
     )
     assert response.status_code == 200, response.text
     payload = response.json()

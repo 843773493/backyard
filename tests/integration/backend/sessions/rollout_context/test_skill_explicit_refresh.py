@@ -64,7 +64,7 @@ async def test_skill_body_edit_refreshes_frozen_binding_without_resending_catalo
     skill_catalog_owner, seal_skill_context,
 ):
     _saver, _session, _thread, _accepted, registry, files, manager = skill_catalog_owner
-    skill_root = files.workspace_root / ".boxteam" / "skills"
+    skill_root = files.workspace_root / ".bkyd" / "skills"
     catalog_id = "skill-entry:workspace:catalog:catalog"
     tools = (convert_to_openai_tool(SKILL_LOAD_TOOL),)
 
@@ -121,7 +121,7 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owne
 
     catalog_id = "skill-entry:workspace:catalog:catalog"
     old_catalog = registry.snapshot(catalog_id).revision
-    _write_shared_skill(files.workspace_root / ".boxteam" / "skills", "显式刷新来源", WORKSPACE_BODY)
+    _write_shared_skill(files.workspace_root / ".bkyd" / "skills", "显式刷新来源", WORKSPACE_BODY)
     async with asyncio.timeout(5):
         while registry.snapshot(catalog_id).revision == old_catalog:
             await asyncio.sleep(0.01)
@@ -158,7 +158,7 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owne
     assert canonical_json_bytes(before.to_dict()) == old_bytes
     assert json.loads(await tool.ainvoke({"name": "shared", "mode": "untrack"}))["tracked"] is False
     old_catalog = registry.snapshot(catalog_id).revision
-    (files.workspace_root / ".boxteam" / "skills" / "shared" / "SKILL.md").unlink()
+    (files.workspace_root / ".bkyd" / "skills" / "shared" / "SKILL.md").unlink()
     async with asyncio.timeout(5):
         while registry.snapshot(catalog_id).revision == old_catalog:
             await asyncio.sleep(0.01)

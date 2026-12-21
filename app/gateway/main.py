@@ -1,4 +1,4 @@
-"""BoxTeam Workspace Gateway 应用装配（路由实现见 app/gateway/routes/）。"""
+"""Backyard Workspace Gateway 应用装配（路由实现见 app/gateway/routes/）。"""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import logging
 import os
 from pathlib import Path
 
-from boxteam_plugin_sdk.commands import PluginCommandEventDTO
-from boxteam_plugin_sdk.http import get_request_id
-from boxteam_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import PluginCommandEventDTO
+from backyard_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.logging import configure_application_logging
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 
 app = FastAPI(
-    title="BoxTeam Workspace Gateway",
+    title="Backyard Workspace Gateway",
     version="1.0.0",
     docs_url="/api/gateway/docs",
     openapi_url="/api/gateway/openapi.json",
@@ -61,7 +61,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_windows_trial_file = os.environ.get("BOXTEAM_WINDOWS_INSTALLATION_TRIAL")
+_windows_trial_file = os.environ.get("BACKYARD_WINDOWS_INSTALLATION_TRIAL")
 if _windows_trial_file:
     _trial_marker: Path | None = Path(_windows_trial_file)
     _workspace_plugin_refresh, _, _ = compile_path(WORKSPACE_PLUGIN_REFRESH_PATH)
@@ -130,5 +130,5 @@ install_sse_openapi_components(app, models={"FederatedSearchEventDTO": Federated
                                            "PluginConfigurationSchemasDTO": PluginConfigurationSchemasDTO})
 
 # 静态 UI 必须最后挂载，确保 Gateway API、工作区代理、SSE 和 WebSocket
-# 路由优先匹配；源码开发未声明 BOXTEAM_WEB_ASSETS 时由 Vite 提供页面。
+# 路由优先匹配；源码开发未声明 BACKYARD_WEB_ASSETS 时由 Vite 提供页面。
 install_static_web_ui(app)

@@ -57,7 +57,7 @@ async function exercise(mode) {
         }
         return storageWrite.call(this, name, value);
       };
-      globalThis.boxteamWorkbenchLifecycle = { async prepareToClose() {
+      globalThis.backyardWorkbenchLifecycle = { async prepareToClose() {
         calls.push(['prepare']); throw new Error('draft commit failed /home/alice {0}');
       } };
       const host = { async restart() {
@@ -70,7 +70,7 @@ async function exercise(mode) {
         }
       } };
       const dialogs = { async confirm(options) { calls.push(['confirm', options.detail]); return { confirmed: mode !== 'cancel-reload' }; } };
-      const service = new WebLocaleService(dialogs, host, { nameLong: 'BoxTeam' });
+      const service = new WebLocaleService(dialogs, host, { nameLong: 'Backyard' });
       let error;
       try {
         if (mode === 'clear') await service.clearLocalePreference();

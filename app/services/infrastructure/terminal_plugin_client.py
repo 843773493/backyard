@@ -52,11 +52,11 @@ class TerminalPluginClient:
         gateway_url: str | None = None, binding: PluginBinding | None = None,
     ) -> None:
         self._workspace_id = validate_workspace_id(workspace_id)
-        if binding is not None and (binding.package_id, binding.plugin_id) != ("boxteam.developer-tools", "terminal"):
-            raise ValueError("Terminal 客户端只能消费 boxteam.developer-tools/terminal 插件绑定")
+        if binding is not None and (binding.package_id, binding.plugin_id) != ("backyard.developer-tools", "terminal"):
+            raise ValueError("Terminal 客户端只能消费 backyard.developer-tools/terminal 插件绑定")
         self._config_service = config_service
         self._connection = GatewayTransportConnection(
-            gateway_url=gateway_url or os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service,
+            gateway_url=gateway_url or os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service,
         )
         self._explicit_binding = binding
         self._binding: PluginBinding | None = None
@@ -81,7 +81,7 @@ class TerminalPluginClient:
             snapshot = self._config_service.get_snapshot()
             if self._revision != snapshot.revision:
                 bindings = workspace_plugin_bindings(snapshot.to_dict(), workspace_id=self._workspace_id)
-                self._binding = next((item for item in bindings if item.package_id == "boxteam.developer-tools"
+                self._binding = next((item for item in bindings if item.package_id == "backyard.developer-tools"
                     and item.plugin_id == "terminal"), None)
                 self._revision = snapshot.revision
             binding = self._binding

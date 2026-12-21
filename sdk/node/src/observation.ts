@@ -23,7 +23,7 @@ export interface RuntimeObservation {
   close(): void;
 }
 import { fromJson, toJson } from "@bufbuild/protobuf";
-import { RuntimeObservationApplyRequestSchema } from "./generated/boxteam/gateway/v2/public_pb.js";
+import { RuntimeObservationApplyRequestSchema } from "./generated/backyard/gateway/v2/public_pb.js";
 
 /** 仅记录固定 HTTP 指标及本进程资源；关闭时不保留缓冲、计数或定时任务。 */
 export function createRuntimeObservation(instanceId: string, service: string, initial: RuntimeObservationApplyRequest): RuntimeObservation {

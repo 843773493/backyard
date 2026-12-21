@@ -11,14 +11,14 @@ import { createEditorOpenError, EditorInputCapabilities, type IResourceDiffEdito
 import { TextResourceEditorInput } from '../../upstream/src/vs/workbench/common/editor/textResourceEditorInput.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
-import type { WorkspaceGitComparisonDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceGitComparisonDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { withWorkspaceFileConnection, workspaceComparisonResources, workspaceFileRequestKey } from '../workspace/workspaceFiles.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 
-export const gitComparisonScheme = 'boxteam-git-comparison';
+export const gitComparisonScheme = 'backyard-git-comparison';
 export type GitGroup = 'staged' | 'unstaged' | 'untracked' | 'conflict';
 export interface GitComparison extends WorkspaceRouteOwner {
   repositoryId: string;
@@ -69,7 +69,7 @@ export function gitComparisonSource(resource: URI): GitComparison & { side: Side
   const mergeSide = side === 'base' || side === 'current' || side === 'incoming';
   if (resource.scheme !== gitComparisonScheme || !resource.authority || !workspaceId || !/^[a-f0-9]{64}$/.test(repositoryId)
     || !(group === 'staged' || group === 'unstaged' || group === 'untracked' || group === 'conflict' || group === 'history' || group === 'baseline')
-    || (!diffSide && !mergeSide) || (group === 'conflict' ? !mergeSide : !diffSide) || !path || !path.startsWith('boxteam:')
+    || (!diffSide && !mergeSide) || (group === 'conflict' ? !mergeSide : !diffSide) || !path || !path.startsWith('backyard:')
     || (worktreeFile && (side !== 'original' || (group !== 'unstaged' && group !== 'untracked')))
     || !repositoryRoot || !resourceFileRootUri(repositoryRoot) || !path.startsWith(repositoryRoot + '/')
     || (group === 'history' ? !commit || !objectId.test(commit) || !!baseCommit && !objectId.test(baseCommit) : !!commit || !!baseCommit)
@@ -95,7 +95,7 @@ export function gitDiffResources(spec: GitComparison, file?: URI) {
 
 /** 两侧和并发分屏共用同一次查询；完成后存活正文只由原生编辑器引用。 */
 export class GitComparisonDocuments extends Disposable implements ITextModelContentProvider {
-  static readonly ID = 'boxteam.gitComparisonDocuments';
+  static readonly ID = 'backyard.gitComparisonDocuments';
   private readonly pending = new Map<string, Promise<WorkspaceGitComparisonDTO>>();
   private readonly revisions = new WeakMap<ITextModel, string>();
 

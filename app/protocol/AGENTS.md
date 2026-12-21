@@ -45,7 +45,7 @@ Gateway 与 Backend 共用 HTTP 目标头、联邦错误码、NDJSON 分帧与�
 ## 不可修改内容
 
 - 不要把 Agent 业务规则或 Workspace 内部事件总线实现放到这里。
-- 不要手工修改 `sdk/python/src/boxteam/` 下的生成文件；本目录只消费正常安装的 `boxteam.*`，不保留生成副本或模块别名。
+- 不要手工修改 `sdk/python/src/backyard/` 下的生成文件；本目录只消费正常安装的 `backyard.*`，不保留生成副本或模块别名。
 
 ## 规范
 

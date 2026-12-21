@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@boxteam/electron",
+      "name": "@backyard/electron",
       "devDependencies": {
         "electron": "45.1.0",
       },

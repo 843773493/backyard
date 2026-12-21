@@ -1,25 +1,25 @@
 ## Context
 
-`src/clients/workbench` 是 Web／Electron 共用的实际入口。当前从固定 `upstream/` 编译 Code OSS；Vite 对业务源码热更新并预构建上游脚本，发布把同一启动链编进 `dist/out`。产品并不加载一个远端 VS Code 页面。上游编辑器、布局和设置控件，一端接 BoxTeam 的资源与设置，一端接现有主题服务。既有 `unify-workbench-theme-surfaces` 的产品主题语义和渲染契约继续适用；其最终替换宿主的远期方向不纳入本次交付。
+`src/clients/workbench` 是 Web／Electron 共用的实际入口。当前从固定 `upstream/` 编译 Code OSS；Vite 对业务源码热更新并预构建上游脚本，发布把同一启动链编进 `dist/out`。产品并不加载一个远端 VS Code 页面。上游编辑器、布局和设置控件，一端接 Backyard 的资源与设置，一端接现有主题服务。既有 `unify-workbench-theme-surfaces` 的产品主题语义和渲染契约继续适用；其最终替换宿主的远期方向不纳入本次交付。
 
 原生项目目前并非只是一个菜单：`startWorkbench.ts` 会解析项目参数并默认使用 `workbench:/Workspace`；扩展挂接命令可以先写入 untitled workspace 再跳转；搜索符号使用原生窗口根，旧搜索另存和工作副本恢复也存在更隐蔽的依赖。
 
 ## Goals / Non-Goals
 
-- **Goals**：让产品只能经 BoxTeam 选择和管理业务工作区；让原生控件、窗口状态和主题继续可用，且不能再反向改变产品的配置、路由和资源归属。把本次涉及的宿主接口和产品规则分开放置，让后续 Agent 能从代码和目录规则判断应改哪一层。
+- **Goals**：让产品只能经 Backyard 选择和管理业务工作区；让原生控件、窗口状态和主题继续可用，且不能再反向改变产品的配置、路由和资源归属。把本次涉及的宿主接口和产品规则分开放置，让后续 Agent 能从代码和目录规则判断应改哪一层。
 - **Non-Goals**：不拆除固定源码子模块，不替换编辑器、Grid、命令、快捷键或主题引擎，不重写业务 UI、不实现 LSP／跨文件符号索引、不重做插件 SDK；不清理真实用户目录，不安排发布或迁移真实 dev 数据。
 
 ## Decisions
 
 ### 1. 一个私有源码包，一个 Workbench 实例
 
-在现有 `@boxteam/workbench` 内建立私有源码包 `src/host/code-oss/`，不是独立 npm 发行物或第二个可启动应用。固定上游和既有构建转换暂留原址；内部包收纳本变更触及的启动、窗口项目限制与原生主题投影。保留现有外部启动入口；具体功能可经已使用的注册、挂载和调用点接入，不造一个透出上游全部服务的入口。相同实例的服务和上游模块在开发与发布分别沿现有构建入口去重，不加载两份 Code OSS。
+在现有 `@backyard/workbench` 内建立私有源码包 `src/host/code-oss/`，不是独立 npm 发行物或第二个可启动应用。固定上游和既有构建转换暂留原址；内部包收纳本变更触及的启动、窗口项目限制与原生主题投影。保留现有外部启动入口；具体功能可经已使用的注册、挂载和调用点接入，不造一个透出上游全部服务的入口。相同实例的服务和上游模块在开发与发布分别沿现有构建入口去重，不加载两份 Code OSS。
 
 | 归属 | 保留或交接 |
 | --- | --- |
 | 宿主包与既有明确接线 | 控件、页签、分屏、焦点、打开单文件、原生内部服务及其样式；只接受已确定的动作或资源。构建转换和对应的固定上游约束仍以现有脚本为准。 |
-| BoxTeam 工作台和业务模块 | 业务工作区导航、资源身份与打开请求、设置目标与 owner、搜索范围、会话与插件。可复用宿主的控件与单次接线，不把宿主类型或 URI 作为业务真相。 |
-| 产品组件与公共 UI | 消费产品资源和 `--bt-*`。不导入原生配置、布局或主题服务，不依赖宿主 DOM 选择器来决定行为。 |
+| Backyard 工作台和业务模块 | 业务工作区导航、资源身份与打开请求、设置目标与 owner、搜索范围、会话与插件。可复用宿主的控件与单次接线，不把宿主类型或 URI 作为业务真相。 |
+| 产品组件与公共 UI | 消费产品资源和 `--bkyd-*`。不导入原生配置、布局或主题服务，不依赖宿主 DOM 选择器来决定行为。 |
 
 导入边界使用一次静态检查，优先接入已有脚本或测试矩阵：保护 `src/clients/web/src`、`src/clients/shared`、`packages/ui` 的运行代码及这次拆出的产品模块，检查实际解析目标（含 re-export 和已知别名），不是按名称搜 `vscode`。允许宿主使用明确上游接线，允许独立依赖如 Codicons。本次触及的启动、项目和主题接线按此归位；其它既有宿主集成不全量搬迁或包装，不以它们为新增直接依赖的范例。不做全仓旧 import 逐条 allowlist、不在运行时扫描。
 
@@ -28,27 +28,27 @@
 ### 2. 原生空窗口：在创建和打开之前退出旧能力
 
 - 启动只构造空窗口，不传 folder/workspace URI。剥离历史 `folder`／`workspace` 参数而不触发整页重载，不吃掉合法业务定位参数。仍使用真正能开窗口的宿主回调；不能依赖上游默认的空 `open()` 假成功。
-- 退出旧能力同时处理**宣告**和**执行**。清理打开文件夹／项目、增删根、保存／复制／关闭项目、最近项目、设置项目等命令菜单与快捷键，并核对拖放、旧链接、公开命令（如 `vscode.openFolder`）和原生空页引导。共享打开及项目编辑入口在写入 untitled workspace、profile 绑定或保存前拒绝；仅限制项目分支，不拦截普通文件、Save As、diff 或空窗口。业务入口 `boxteam.extensions.attachWorkspaceViews`、文案、键绑定和测试全量下线，不把它改名保留。业务文件 `.code-workspace` 仍可作为文本打开。
-- 检查空窗口上下文条件（如 `WorkbenchStateContext`、根目录数量）影响的业务命令和面板：需要业务工作区时使用 BoxTeam 已有的明确目标条件，不伪造原生 `FOLDER` 状态来让界面显示。
-- 移除 `workspace/filesystem.ts` 的虚拟根、读写 Provider 和仅为假根存在的 scope／缓存／扩展激活特判，不删除文件及缓存原件。保留真实 `boxteam-file:` Provider、正常客户端配置缓存和 IndexedDB 关闭时的原保障。不要把接口名称相近的 `SearchWorkspaceContext` 一起删掉：它是仅在搜索实例局部使用的只读业务范围投影，不向窗口登记根。
+- 退出旧能力同时处理**宣告**和**执行**。清理打开文件夹／项目、增删根、保存／复制／关闭项目、最近项目、设置项目等命令菜单与快捷键，并核对拖放、旧链接、公开命令（如 `vscode.openFolder`）和原生空页引导。共享打开及项目编辑入口在写入 untitled workspace、profile 绑定或保存前拒绝；仅限制项目分支，不拦截普通文件、Save As、diff 或空窗口。业务入口 `backyard.extensions.attachWorkspaceViews`、文案、键绑定和测试全量下线，不把它改名保留。业务文件 `.code-workspace` 仍可作为文本打开。
+- 检查空窗口上下文条件（如 `WorkbenchStateContext`、根目录数量）影响的业务命令和面板：需要业务工作区时使用 Backyard 已有的明确目标条件，不伪造原生 `FOLDER` 状态来让界面显示。
+- 移除 `workspace/filesystem.ts` 的虚拟根、读写 Provider 和仅为假根存在的 scope／缓存／扩展激活特判，不删除文件及缓存原件。保留真实 `backyard-file:` Provider、正常客户端配置缓存和 IndexedDB 关闭时的原保障。不要把接口名称相近的 `SearchWorkspaceContext` 一起删掉：它是仅在搜索实例局部使用的只读业务范围投影，不向窗口登记根。
 
 ### 3. 产品设置和主题各归原 owner
 
 设置按用户动作分开：客户端展示、外观和编辑偏好沿原 Profile 服务；Gateway／Workspace／插件继续走现有显式业务目标、来源、schema、CAS、结算和权限。精简针对假根的 user/workspace 切换与未支持的原生项目设置命令，保留业务来源选择器；不得因显示用的上游设置 target 枚举改变实际提交 owner。打开工作区内 `.vscode/settings.json` 仅是文件操作。
 
-`appearance.contribution.ts` 当前从 `boxteam.appearance`、已安装主题和用户覆盖得到有效配置。保留解析和素材获取规则，`IWorkbenchThemeService.registerColorThemeOverlay`、`.monaco-workbench` 材质及 `--vscode-*` 到 `--bt-*` 的映射属私有包接线。产品 CSS 和 UI 不必认识上游路径。继续向实际渲染根发布：Shadow DOM 沿挂载点继承产品变量，扩展窗口和产品 iframe 沿现有窗口／资源通知更新，不新建主题服务或同步通道。切换导航不写客户端外观设置且不另选 Profile；跨 Gateway 时主题素材仍按显式来源和原授权规则解析，不能为避免变化跨授权读取。同一入口正常换肤保留高对比、覆盖先后及现有资源生命周期。
+`appearance.contribution.ts` 当前从 `backyard.appearance`、已安装主题和用户覆盖得到有效配置。保留解析和素材获取规则，`IWorkbenchThemeService.registerColorThemeOverlay`、`.monaco-workbench` 材质及 `--vscode-*` 到 `--bkyd-*` 的映射属私有包接线。产品 CSS 和 UI 不必认识上游路径。继续向实际渲染根发布：Shadow DOM 沿挂载点继承产品变量，扩展窗口和产品 iframe 沿现有窗口／资源通知更新，不新建主题服务或同步通道。切换导航不写客户端外观设置且不另选 Profile；跨 Gateway 时主题素材仍按显式来源和原授权规则解析，不能为避免变化跨授权读取。同一入口正常换肤保留高对比、覆盖先后及现有资源生命周期。
 
 ### 4. 搜索不能跟着原生窗口根一起消失
 
 文件名、正文、未保存模型覆盖、单文件符号及 Thread 大纲走原 owner。原生 `#` 工作区符号依赖 `getWorkspace().folders` 与全窗口 Provider；撤掉 Provider、帮助、快捷键、默认附加符号分支和孤立的项目挂接。已有前缀／命令分派仅负责拒绝显式旧调用，不能让撤掉的 `#` 落回默认文件查询；不保留旧查询实现、不为此加一个 Provider。没有原生根的 `workspaceContains` 不应被伪造满足；按已打开文件激活的语法、语言功能和文档符号须实测，不能把移除全根符号等同于移除所有语言能力。
 
-Search Editor 的查询依然固定在自己的版本化范围。另存沿原文件对话框／`boxteam-file:` writer 通过明确的目标和位置完成；决定保存目标后沿原打开／保存身份执行，不重新取当前导航目标。查询范围可为 A、用户显式存到 B；保存不是授权搜索 B，原格式也无需因此改版。取消或失败保留结果；禁止落入浏览器默认系统保存、旧 IndexedDB 占位目录或绕过业务写入 owner。旧已存在于业务文件系统的可解析 `.code-search` 正常打开；旧虚拟盘或不可解析的历史引用不静默改投，原件保留且不恢复旧写入口。
+Search Editor 的查询依然固定在自己的版本化范围。另存沿原文件对话框／`backyard-file:` writer 通过明确的目标和位置完成；决定保存目标后沿原打开／保存身份执行，不重新取当前导航目标。查询范围可为 A、用户显式存到 B；保存不是授权搜索 B，原格式也无需因此改版。取消或失败保留结果；禁止落入浏览器默认系统保存、旧 IndexedDB 占位目录或绕过业务写入 owner。旧已存在于业务文件系统的可解析 `.code-search` 正常打开；旧虚拟盘或不可解析的历史引用不静默改投，原件保留且不恢复旧写入口。
 
 ### 5. 本机窗口身份不等于原生项目，也不等于 Gateway
 
 原生 storage 的 IndexedDB workspace bucket 及 WorkingCopy 备份路径使用 `workspace.id`；`sourceEditor.ts` 的提交确认、`secrets.ts` 的创建确认、面板选择及部分偏好也在同一 window bucket。默认改成 `empty-window` 会让原数据看似丢失。对原默认产品窗口，在上游的空窗口标识解析处复用可核验的同一存储 ID（旧固定 URI 的派生值），只交付 `{ id }`，不交付 `uri/configPath`；不修改上游通用 hash 算法，不为标识重新注册假根。沿各现有 owner 接入，不拷贝数据库或创建新恢复服务；状态 ID 不成为业务寻址输入。核实扩展窗口原有存储归属，不能把互相独立的窗口合并到一个新 bucket。只有能在真实入口复用时才声称原数据连续。
 
-Profile 文件归用户；上游 Profile 关联从旧工作区 URI 与空窗口 ID 分开查找。保留可选的已有 Profile，验证在空窗口显式选中、刷新后仍使用原 Profile；不凭旧项目关联猜选用户，也不静默改写别的项目关联。若开发构造的旧关联、假根文件等不能直接使用，报告未恢复范围。不存在可核验的已验收发布基线（本地 `refs/boxteam/releases/` 未登记，且项目规则注明尚未发布），故本次不新增自动历史格式转换或隐式导出。如果实施时发现已验收来源且无法沿用同一身份，按版本约定先明确来源、owner 与所需转换再处理，不用清缓存取绿。前端改动不触碰 Gateway／Backend 数据。
+Profile 文件归用户；上游 Profile 关联从旧工作区 URI 与空窗口 ID 分开查找。保留可选的已有 Profile，验证在空窗口显式选中、刷新后仍使用原 Profile；不凭旧项目关联猜选用户，也不静默改写别的项目关联。若开发构造的旧关联、假根文件等不能直接使用，报告未恢复范围。不存在可核验的已验收发布基线（本地 `refs/backyard/releases/` 未登记，且项目规则注明尚未发布），故本次不新增自动历史格式转换或隐式导出。如果实施时发现已验收来源且无法沿用同一身份，按版本约定先明确来源、owner 与所需转换再处理，不用清缓存取绿。前端改动不触碰 Gateway／Backend 数据。
 
 ## Risks / Trade-offs
 

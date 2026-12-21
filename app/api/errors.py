@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
+from backyard_plugin_sdk.failures import bounded_failure_text, failure_message
 from fastapi import HTTPException
 
 from app.abstractions.session_context import (

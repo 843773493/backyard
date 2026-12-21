@@ -8,7 +8,7 @@ export function readThreadViews(page) {
     const read = request => new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
     });
-    const db = await read(indexedDB.open('boxteam-browser-views'));
+    const db = await read(indexedDB.open('backyard-browser-views'));
     try {
       const store = db.transaction('views').objectStore('views');
       const [keys, values] = await Promise.all([read(store.getAllKeys()), read(store.getAll())]);

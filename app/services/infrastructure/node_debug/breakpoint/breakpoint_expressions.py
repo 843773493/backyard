@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 
-_LOGPOINT_OUTPUT_PREFIX = "__BOXTEAM_NODE_LOGPOINT__"
-_LOGPOINT_ERROR_PREFIX = "__BOXTEAM_NODE_LOGPOINT_ERROR__"
-_HIT_COUNT_SYMBOL = "boxteam.nodeDebug.hitCounts"
+_LOGPOINT_OUTPUT_PREFIX = "__BACKYARD_NODE_LOGPOINT__"
+_LOGPOINT_ERROR_PREFIX = "__BACKYARD_NODE_LOGPOINT_ERROR__"
+_HIT_COUNT_SYMBOL = "backyard.nodeDebug.hitCounts"
 
 
 def inspector_breakpoint_condition(

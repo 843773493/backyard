@@ -53,13 +53,13 @@ BACKEND_ID = str(uuid4())
 async def observe_catalog_upstream(request: Request, call_next):
     if request_id := request.headers.get("X-Request-ID"):
         row = {
-            "workspace_id": request.headers.get("X-BoxTeam-Workspace-Id"),
+            "workspace_id": request.headers.get("X-Backyard-Workspace-Id"),
             "request_id": request_id,
             "path": request.url.path,
         }
 
         def record() -> None:
-            control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
+            control = json.loads(Path(os.environ["BACKYARD_TEST_CATALOG_CONTROL"]).read_text())
             with Path(control["requests_path"]).open("a") as output:
                 output.write(json.dumps(row) + "\n")
 
@@ -73,16 +73,16 @@ def create_catalog_diagnostic_failure_app() -> FastAPI:
 
     install_failing_diagnostic_sink(
         logger_names=("app.gateway.control.resource_catalog",),
-        control=Path(os.environ["BOXTEAM_TEST_CATALOG_SINK_CONTROL"]),
-        destination=Path(os.environ["BOXTEAM_TEST_CATALOG_SINK_DESTINATION"]),
-        audit=Path(os.environ["BOXTEAM_TEST_CATALOG_SINK_AUDIT"]),
+        control=Path(os.environ["BACKYARD_TEST_CATALOG_SINK_CONTROL"]),
+        destination=Path(os.environ["BACKYARD_TEST_CATALOG_SINK_DESTINATION"]),
+        audit=Path(os.environ["BACKYARD_TEST_CATALOG_SINK_AUDIT"]),
     )
     return app
 
 
 @resource_stub_app.post("/api/v1/context/read")
 def stub_context_read(request: Request, query: dict[str, object]) -> JSONResponse:
-    control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
+    control = json.loads(Path(os.environ["BACKYARD_TEST_CATALOG_CONTROL"]).read_text())
     request_id = request.headers["X-Request-ID"]
     if control["mode"] == "read_error":
         return JSONResponse({"request_id": request_id, "detail": control["detail"]},
@@ -109,10 +109,10 @@ def stub_context_read(request: Request, query: dict[str, object]) -> JSONRespons
 
 
 @resource_stub_app.get("/api/v1/health")
-async def stub_health(workspace_id: str | None = Header(default=None, alias="X-BoxTeam-Workspace-Id")) -> object:
+async def stub_health(workspace_id: str | None = Header(default=None, alias="X-Backyard-Workspace-Id")) -> object:
     return {
         "status": "ok",
-        "workspace_id": workspace_id or os.environ["BOXTEAM_TEST_CATALOG_OWNER"],
+        "workspace_id": workspace_id or os.environ["BACKYARD_TEST_CATALOG_OWNER"],
         "backend_id": BACKEND_ID,
         "process_id": os.getpid(),
     }
@@ -130,12 +130,12 @@ async def stub_catalog() -> object:
 
 @resource_stub_app.post("/api/v1/search")
 def stub_context_search(request: Request, query: dict[str, object]) -> JSONResponse:
-    control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
-    owner = request.headers["X-BoxTeam-Workspace-Id"]
+    control = json.loads(Path(os.environ["BACKYARD_TEST_CATALOG_CONTROL"]).read_text())
+    owner = request.headers["X-Backyard-Workspace-Id"]
     request_id = request.headers["X-Request-ID"]
     result = {
         "resource_identity": str(workspace_session_inventory_identity(owner)),
-        "uri": workspace_session_inventory_uri(owner, gateway_authority=request.headers["X-BoxTeam-Gateway-Id"]),
+        "uri": workspace_session_inventory_uri(owner, gateway_authority=request.headers["X-Backyard-Gateway-Id"]),
         "scope": "workspace", "query": query["query"], "match_mode": query["match_mode"],
         "revision": "query-fixture-1", "total_matches": 1,
         "matches": [{
@@ -145,7 +145,7 @@ def stub_context_search(request: Request, query: dict[str, object]) -> JSONRespo
             "record_index": 0, "match_start": 0, "match_end": 20,
         }],
     }
-    if owner == os.environ["BOXTEAM_TEST_CATALOG_OWNER"]:
+    if owner == os.environ["BACKYARD_TEST_CATALOG_OWNER"]:
         if control["mode"] == "validation":
             result["total_matches"] = control["native_path"]
         elif control["mode"] == "search_uri":
@@ -169,8 +169,8 @@ def stub_context_search(request: Request, query: dict[str, object]) -> JSONRespo
 
 @resource_stub_app.get("/api/v1/resources")
 def stub_resources(request: Request) -> JSONResponse:
-    control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
-    owner = request.headers["X-BoxTeam-Workspace-Id"]
+    control = json.loads(Path(os.environ["BACKYARD_TEST_CATALOG_CONTROL"]).read_text())
+    owner = request.headers["X-Backyard-Workspace-Id"]
     resource = {
         "resource_id": f"browser-{owner}", "workspace_id": owner, "kind": "browser", "retention_scope": "workspace",
         "source_thread": {"session_id": SESSION_A, "thread_id": THREAD_A}, "thread_associations": [],
@@ -179,7 +179,7 @@ def stub_resources(request: Request) -> JSONResponse:
         "metadata": {"title": "查询用浏览器"}, "created_at": "2026-10-05T00:00:00Z",
         "updated_at": "2026-10-05T00:00:00Z", "error": None,
     }
-    if owner == os.environ["BOXTEAM_TEST_CATALOG_OWNER"] and control["mode"] != "ready":
+    if owner == os.environ["BACKYARD_TEST_CATALOG_OWNER"] and control["mode"] != "ready":
         if control["mode"] == "validation":
             return JSONResponse({"data": {"workspace_id": owner, "items": control["native_path"]}})
         if control["mode"] == "owner-envelope":
@@ -210,7 +210,7 @@ def catalog_upstream(
         process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", f"{__name__}:resource_stub_app", "--host", "127.0.0.1",
              "--port", str(ports.port(0)), "--log-level", "warning"],
-            env={**os.environ, "BOXTEAM_TEST_CATALOG_OWNER": owner, "BOXTEAM_TEST_CATALOG_CONTROL": str(control)},
+            env={**os.environ, "BACKYARD_TEST_CATALOG_OWNER": owner, "BACKYARD_TEST_CATALOG_CONTROL": str(control)},
             stdout=log, stderr=log, text=True,
         )
         lifetime.callback(terminate_process, process)
@@ -238,9 +238,9 @@ async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
             workspace_root=context.workspace_root, default_backend_url=f"http://127.0.0.1:{upstream_port}",
             port=gateway_port, artifacts_dir=context.artifacts_dir,
             asgi_app=f"{__name__}:create_catalog_diagnostic_failure_app",
-            extra_env={"BOXTEAM_TEST_CATALOG_SINK_CONTROL": str(sink_control),
-                       "BOXTEAM_TEST_CATALOG_SINK_DESTINATION": str(sink_blocker / "service.log"),
-                       "BOXTEAM_TEST_CATALOG_SINK_AUDIT": str(audit)},
+            extra_env={"BACKYARD_TEST_CATALOG_SINK_CONTROL": str(sink_control),
+                       "BACKYARD_TEST_CATALOG_SINK_DESTINATION": str(sink_blocker / "service.log"),
+                       "BACKYARD_TEST_CATALOG_SINK_AUDIT": str(audit)},
         )
         lifetime.callback(close_gateway_process, gateway)
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
@@ -479,7 +479,7 @@ async def test_context_read_rejects_invalid_addresses_and_preserves_null_and_dan
                 assert "context-marker" not in failed.text and "input_value" not in failed.text
                 evidence.append(body)
             # 地址只核 grammar，不解析当前文件或补造内部聚合地址；合法历史字节原样保留。
-            dangling = "boxteam://gateway_remote/workspace/ws_missing/resources/files/root/%7eabsent%2520file"
+            dangling = "backyard://gateway_remote/workspace/ws_missing/resources/files/root/%7eabsent%2520file"
             for uri in (None, dangling):
                 state.update(mode="ready", display_uri=uri, item_uri=uri)
                 control.write_text(json.dumps(state))

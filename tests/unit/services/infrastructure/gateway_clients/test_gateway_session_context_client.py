@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -411,7 +411,7 @@ async def test_gateway_pool_keeps_concurrent_relay_request_identities(
         "req_gateway_pool_0", "req_gateway_pool_1",
     ]
     assert all(request.headers["X-Local-Token"] == "gateway-pool-token" for request in requests)
-    assert all("X-BoxTeam-Workspace-Id" not in request.headers for request in requests)
+    assert all("X-Backyard-Workspace-Id" not in request.headers for request in requests)
     assert not http_clients[0].is_closed
 
 

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.checkpoint.base import empty_checkpoint
@@ -309,16 +309,16 @@ async def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncItera
 async def readonly_compaction(
     harness: _Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> AsyncIterator[tuple[ConfigService, RolloutCheckpointSaver, BackgroundTaskRegistry]]:
-    source = harness.workspace.workspace_root / ".boxteam/workspace.jsonc"
+    source = harness.workspace.workspace_root / ".bkyd/workspace.jsonc"
     document = read_jsonc_object(source)
     plan = document["settings"]["workspace"]["llm"]["model_plans"]["default"]
     plan["fallbacks"] = [{"provider_id": "backup_1", "model_id": "default"}]
     primary = document["profiles"]["provider.primary"]["settings"]["model_options"]
     primary["api_key"] = "secret:sec_11111111111111111111111111111111"
     primary["api_mode"]["model_info"]["max_input_tokens"] = 1000
-    document["profiles"]["provider.backup_1"]["settings"]["model_options"]["api_key"] = "${BOXTEAM_TEST_COMPACTION_UNRESOLVED_KEY}"
+    document["profiles"]["provider.backup_1"]["settings"]["model_options"]["api_key"] = "${BACKYARD_TEST_COMPACTION_UNRESOLVED_KEY}"
     source.write_text(json.dumps(document), encoding="utf-8")
-    monkeypatch.delenv("BOXTEAM_TEST_COMPACTION_UNRESOLVED_KEY", raising=False)
+    monkeypatch.delenv("BACKYARD_TEST_COMPACTION_UNRESOLVED_KEY", raising=False)
 
     async def reject_credentials(*_args, **_kwargs):
         pytest.fail("手动压缩只读检查不得解析所选模型或fallback凭据")
@@ -828,7 +828,7 @@ async def test_deleting_session_rejects_all_new_short_write_endpoints(
 @pytest.fixture
 def node_debug(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> NodeDebugService:
     # 调试服务读取显式配置入口；空工作区不再隐式回退到用户配置。
-    (harness.workspace.workspace_root / ".boxteam/workspace.jsonc").write_text(
+    (harness.workspace.workspace_root / ".bkyd/workspace.jsonc").write_text(
         json.dumps({"config_version": 7, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8",
     )
     service = NodeDebugService(

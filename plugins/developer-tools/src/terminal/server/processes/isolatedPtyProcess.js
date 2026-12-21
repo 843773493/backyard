@@ -1,6 +1,6 @@
 import { finished } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { readProcessStat } from "@boxteam/plugin-sdk/process-lifecycle";
+import { readProcessStat } from "@backyard/plugin-sdk/process-lifecycle";
 import { loadPluginProcessRuntime } from "../../../processRuntime.js";
 
 export class IsolatedPtyProcess {

@@ -7,12 +7,12 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import cast
 
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     get_request_id,
     verify_local_control_request,
     verify_runtime_control_token,
 )
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
 from app.backend_lifecycle import (
@@ -61,7 +61,7 @@ async def shutdown(
 
 
 def _require_process(payload: RuntimeShutdownRequest) -> None:
-    if payload.process_id != os.getpid() or payload.backend_generation != os.environ.get("BOXTEAM_BACKEND_GENERATION"):
+    if payload.process_id != os.getpid() or payload.backend_generation != os.environ.get("BACKYARD_BACKEND_GENERATION"):
         raise HTTPException(status_code=409, detail="请求的 Backend 进程或 generation 已变化")
 
 

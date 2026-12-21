@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import commentjson
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -100,11 +100,11 @@ def _prepare_workspace(path: Path, name: str) -> Path:
 
 
 def _copy_workspace_config(source_workspace: Path, target_workspace: Path) -> None:
-    target_config = target_workspace / ".boxteam" / "workspace.jsonc"
+    target_config = target_workspace / ".bkyd" / "workspace.jsonc"
     target_config.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source_workspace / ".boxteam" / "workspace.jsonc", target_config)
+    shutil.copy2(source_workspace / ".bkyd" / "workspace.jsonc", target_config)
     shutil.copy2(
-        source_workspace / ".boxteam" / "workspace_schema.jsonc",
+        source_workspace / ".bkyd" / "workspace_schema.jsonc",
         target_config.parent / "workspace_schema.jsonc",
     )
 
@@ -141,7 +141,7 @@ def isolated_gateway_state(
 
     workspace_root = Path(integration_workspace_root_path)
     # 本测试文件同时使用主工作区与 remote-gateway-host 下的远程工作区，两者各自
-    # 带一份跨运行持久的 BOXTEAM_HOME，都要从干净状态开始。
+    # 带一份跨运行持久的 BACKYARD_HOME，都要从干净状态开始。
     for root in (
         workspace_root,
         workspace_root.parent / "remote-gateway-host" / "workspace",
@@ -158,7 +158,7 @@ async def _write_session_context_checkpoint(
     checkpoint_id: str = "ckpt-cross-workspace-context",
 ) -> str:
     saver = RolloutCheckpointSaver(
-        sessions_dir=workspace_root / ".boxteam" / "sessions"
+        sessions_dir=workspace_root / ".bkyd" / "sessions"
     )
 
 
@@ -252,7 +252,7 @@ def local_context_session_service(
     session_catalog_owner: FixtureCatalogOwner,
 ) -> SessionService:
     workspace_root = Path(integration_workspace_root_path).resolve()
-    sessions_root = workspace_root / ".boxteam" / "sessions"
+    sessions_root = workspace_root / ".bkyd" / "sessions"
     workspace_id = load_or_create_workspace_id(workspace_root)
     catalog = session_catalog_owner.get_catalog_components(sessions_root, workspace_id)
     return SessionService(
@@ -415,7 +415,7 @@ async def test_gateway_routes_sessions_between_local_workspaces(
 
             routed_create_response = await client.post(
                 "/api/v1/sessions",
-                headers={"X-BoxTeam-Workspace-Id": secondary_workspace_id},
+                headers={"X-Backyard-Workspace-Id": secondary_workspace_id},
                 json={"title": "Gateway Routed Session"},
             )
             assert routed_create_response.status_code == 200, routed_create_response.text
@@ -424,7 +424,7 @@ async def test_gateway_routes_sessions_between_local_workspaces(
 
             secondary_sessions_response = await client.get(
                 "/api/v1/sessions",
-                headers={"X-BoxTeam-Workspace-Id": secondary_workspace_id},
+                headers={"X-Backyard-Workspace-Id": secondary_workspace_id},
             )
             assert secondary_sessions_response.status_code == 200
             secondary_titles = [
@@ -444,7 +444,7 @@ async def test_gateway_routes_sessions_between_local_workspaces(
 
             async def assert_tool_capability_protocol(workspace_id: str | None) -> None:
                 headers = (
-                    {"X-BoxTeam-Workspace-Id": workspace_id}
+                    {"X-Backyard-Workspace-Id": workspace_id}
                     if workspace_id is not None
                     else {}
                 )
@@ -587,7 +587,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
 
             create_response = await client.post(
                 "/api/v1/sessions",
-                headers={"X-BoxTeam-Workspace-Id": secondary_workspace_id},
+                headers={"X-Backyard-Workspace-Id": secondary_workspace_id},
                 json={"title": "Cross Workspace Context Source"},
             )
             assert create_response.status_code == 200, create_response.text
@@ -628,7 +628,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
             invocation_context=invocation,
             session_communication_service=SessionCommunicationService(
                 sessions=local_sessions,
-                saver=RolloutCheckpointSaver(primary_workspace / ".boxteam" / "sessions"),
+                saver=RolloutCheckpointSaver(primary_workspace / ".bkyd" / "sessions"),
                 dispatcher=local_query,
                 transport=GatewayCommunicationClient(gateway_url=gateway_url),
                 query_service=local_query,
@@ -666,7 +666,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
         async with httpx.AsyncClient(base_url=gateway_url, timeout=30) as client:
             unauthenticated_response = await client.post(
                 "/api/v1/context/read",
-                headers={"X-BoxTeam-Workspace-Id": secondary_workspace_id},
+                headers={"X-Backyard-Workspace-Id": secondary_workspace_id},
                 json=resource_ref,
             )
         assert unauthenticated_response.status_code == 401, (
@@ -935,11 +935,11 @@ async def test_gateway_pending_restart_is_loaded_by_new_gateway_process(
         port=port_block.port(11),
     )
     gateway_config_path = (
-        primary_workspace.parent / "boxteam-home" / "config" / "gateway.jsonc"
+        primary_workspace.parent / "backyard-home" / "config" / "gateway.jsonc"
     )
     gateway_state_path = (
         primary_workspace.parent
-        / "boxteam-home"
+        / "backyard-home"
         / "state"
         / "gateway"
         / "gateway.sqlite"
@@ -980,9 +980,9 @@ async def test_gateway_pending_restart_is_loaded_by_new_gateway_process(
             default_backend_url=f"http://127.0.0.1:{primary_backend.port}",
             port=port_block.port(11),
             extra_env={
-                "BOXTEAM_CONFIG_CANDIDATE_REF": intent.candidate_ref,
-                "BOXTEAM_CONFIG_GENERATION": intent.target_generation,
-                "BOXTEAM_CONFIG_FENCING_TOKEN": intent.fencing_token,
+                "BACKYARD_CONFIG_CANDIDATE_REF": intent.candidate_ref,
+                "BACKYARD_CONFIG_GENERATION": intent.target_generation,
+                "BACKYARD_CONFIG_FENCING_TOKEN": intent.fencing_token,
             },
         )
         async with httpx.AsyncClient(
@@ -1053,11 +1053,11 @@ async def test_gateway_expired_pending_requires_explicit_retry_before_startup(
         port=port_block.port(13),
     )
     gateway_config_path = (
-        primary_workspace.parent / "boxteam-home" / "config" / "gateway.jsonc"
+        primary_workspace.parent / "backyard-home" / "config" / "gateway.jsonc"
     )
     gateway_state_path = (
         primary_workspace.parent
-        / "boxteam-home"
+        / "backyard-home"
         / "state"
         / "gateway"
         / "gateway.sqlite"
@@ -1101,9 +1101,9 @@ async def test_gateway_expired_pending_requires_explicit_retry_before_startup(
                 default_backend_url=f"http://127.0.0.1:{primary_backend.port}",
                 port=port_block.port(13),
                 extra_env={
-                    "BOXTEAM_CONFIG_CANDIDATE_REF": intent.candidate_ref,
-                    "BOXTEAM_CONFIG_GENERATION": intent.target_generation,
-                    "BOXTEAM_CONFIG_FENCING_TOKEN": intent.fencing_token,
+                    "BACKYARD_CONFIG_CANDIDATE_REF": intent.candidate_ref,
+                    "BACKYARD_CONFIG_GENERATION": intent.target_generation,
+                    "BACKYARD_CONFIG_FENCING_TOKEN": intent.fencing_token,
                 },
             )
 
@@ -1122,9 +1122,9 @@ async def test_gateway_expired_pending_requires_explicit_retry_before_startup(
             default_backend_url=f"http://127.0.0.1:{primary_backend.port}",
             port=port_block.port(13),
             extra_env={
-                "BOXTEAM_CONFIG_CANDIDATE_REF": retried.candidate_ref,
-                "BOXTEAM_CONFIG_GENERATION": retried.target_generation,
-                "BOXTEAM_CONFIG_FENCING_TOKEN": retried.fencing_token,
+                "BACKYARD_CONFIG_CANDIDATE_REF": retried.candidate_ref,
+                "BACKYARD_CONFIG_GENERATION": retried.target_generation,
+                "BACKYARD_CONFIG_FENCING_TOKEN": retried.fencing_token,
             },
         )
         async with httpx.AsyncClient(
@@ -1165,11 +1165,11 @@ async def test_gateway_pending_startup_failure_keeps_active_snapshot_recoverable
         port=port_block.port(15),
     )
     gateway_config_path = (
-        primary_workspace.parent / "boxteam-home" / "config" / "gateway.jsonc"
+        primary_workspace.parent / "backyard-home" / "config" / "gateway.jsonc"
     )
     gateway_state_path = (
         primary_workspace.parent
-        / "boxteam-home"
+        / "backyard-home"
         / "state"
         / "gateway"
         / "gateway.sqlite"
@@ -1229,9 +1229,9 @@ async def test_gateway_pending_startup_failure_keeps_active_snapshot_recoverable
                 default_backend_url=f"http://127.0.0.1:{primary_backend.port}",
                 port=port_block.port(15),
                 extra_env={
-                    "BOXTEAM_CONFIG_CANDIDATE_REF": intent.candidate_ref,
-                    "BOXTEAM_CONFIG_GENERATION": intent.target_generation,
-                    "BOXTEAM_CONFIG_FENCING_TOKEN": intent.fencing_token,
+                    "BACKYARD_CONFIG_CANDIDATE_REF": intent.candidate_ref,
+                    "BACKYARD_CONFIG_GENERATION": intent.target_generation,
+                    "BACKYARD_CONFIG_FENCING_TOKEN": intent.fencing_token,
                 },
             )
 
@@ -1339,11 +1339,11 @@ async def test_gateway_stale_pending_startup_cannot_mutate_restart_state(
         port=port_block.port(17),
     )
     gateway_config_path = (
-        primary_workspace.parent / "boxteam-home" / "config" / "gateway.jsonc"
+        primary_workspace.parent / "backyard-home" / "config" / "gateway.jsonc"
     )
     gateway_state_path = (
         primary_workspace.parent
-        / "boxteam-home"
+        / "backyard-home"
         / "state"
         / "gateway"
         / "gateway.sqlite"
@@ -1386,11 +1386,11 @@ async def test_gateway_stale_pending_startup_cannot_mutate_restart_state(
                 default_backend_url=f"http://127.0.0.1:{primary_backend.port}",
                 port=port_block.port(17),
                 extra_env={
-                    "BOXTEAM_CONFIG_CANDIDATE_REF": intent.candidate_ref,
-                    "BOXTEAM_CONFIG_GENERATION": (
+                    "BACKYARD_CONFIG_CANDIDATE_REF": intent.candidate_ref,
+                    "BACKYARD_CONFIG_GENERATION": (
                         f"stale-{intent.target_generation}"
                     ),
-                    "BOXTEAM_CONFIG_FENCING_TOKEN": intent.fencing_token,
+                    "BACKYARD_CONFIG_FENCING_TOKEN": intent.fencing_token,
                 },
             )
 
@@ -1460,16 +1460,16 @@ async def test_gateway_federation_reconciles_pending_restart_offline_and_cursor_
         port=port_block.port(31),
     )
     local_gateway_root = (
-        local_workspace.parent / "boxteam-home" / "state" / "gateway"
+        local_workspace.parent / "backyard-home" / "state" / "gateway"
     )
     remote_gateway_root = (
-        remote_workspace.parent / "boxteam-home" / "state" / "gateway"
+        remote_workspace.parent / "backyard-home" / "state" / "gateway"
     )
     local_state = GatewayStateStore(path=local_gateway_root / "gateway.sqlite")
     local_registry: GatewayWorkspaceRegistry | None = None
     connection_id = "rgw_real_process_federation"
     try:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(local_gateway_root))
+        monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(local_gateway_root))
         remote_gateway_id = load_or_create_gateway_id(
             remote_gateway_root / "identity.json"
         )
@@ -1518,7 +1518,7 @@ async def test_gateway_federation_reconciles_pending_restart_offline_and_cursor_
         ).remote_config_event_cursor
 
         remote_config_path = (
-            remote_workspace.parent / "boxteam-home" / "config" / "gateway.jsonc"
+            remote_workspace.parent / "backyard-home" / "config" / "gateway.jsonc"
         )
         document = remote_config_path.read_text(encoding="utf-8")
         remote_config = commentjson.loads(document)
@@ -1586,9 +1586,9 @@ async def test_gateway_federation_reconciles_pending_restart_offline_and_cursor_
             default_backend_url=f"http://127.0.0.1:{remote_backend.port}",
             port=port_block.port(31),
             extra_env={
-                "BOXTEAM_CONFIG_CANDIDATE_REF": intent.candidate_ref,
-                "BOXTEAM_CONFIG_GENERATION": intent.target_generation,
-                "BOXTEAM_CONFIG_FENCING_TOKEN": intent.fencing_token,
+                "BACKYARD_CONFIG_CANDIDATE_REF": intent.candidate_ref,
+                "BACKYARD_CONFIG_GENERATION": intent.target_generation,
+                "BACKYARD_CONFIG_FENCING_TOKEN": intent.fencing_token,
             },
         )
         refreshed_active = await refresh_remote_gateway_projections(
@@ -1603,7 +1603,7 @@ async def test_gateway_federation_reconciles_pending_restart_offline_and_cursor_
         remote_managed_root = remote_workspace.parent / "managed-projection"
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{remote_gateway.port}",
-            headers={"X-BoxTeam-Federation-Token": credential.token},
+            headers={"X-Backyard-Federation-Token": credential.token},
             timeout=60,
         ) as remote_client:
             create_response = await remote_client.post(

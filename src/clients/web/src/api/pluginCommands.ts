@@ -4,8 +4,8 @@ import { ValueSchema } from '@bufbuild/protobuf/wkt';
 import { requestGatewayResponse, DEFAULT_API_REQUEST_TIMEOUT_MS } from './http.js';
 import {  defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { validatePluginCommandSnapshotDTO } from '../../../../shared/sseRuntimeValidators.js';
-import { PluginCommandSnapshotDTO, type PluginContributionTarget, type PluginCommandCallRequest } from '../types/protocol_generated/boxteam/gateway/v2/plugin_commands.js';
-import { PluginCommandEventDTOSchema } from '../types/protocol_buf_generated/boxteam/gateway/v2/plugin_commands_pb.js';
+import { PluginCommandSnapshotDTO, type PluginContributionTarget, type PluginCommandCallRequest } from '../types/protocol_generated/backyard/gateway/v2/plugin_commands.js';
+import { PluginCommandEventDTOSchema } from '../types/protocol_buf_generated/backyard/gateway/v2/plugin_commands_pb.js';
 
 const path = '/api/gateway/service-plugins/commands';
 const jsonHeaders = { 'Content-Type': 'application/json' };

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { failureMessage } from "@boxteam/plugin-sdk/failures";
+import { failureMessage } from "@backyard/plugin-sdk/failures";
 
 import { RegistrationFlows } from "./flows.mjs";
 import {

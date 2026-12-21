@@ -9,11 +9,11 @@ import { expect } from "playwright/test";
 
 import { configureChromiumTemporaryDirectory } from "./chromium-temporary-directory.mjs";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-assert.ok(output && process.env.BOXTEAM_BROWSER_BASE_URL && process.env.BOXTEAM_BROWSER_RUNTIME_PATH);
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+assert.ok(output && process.env.BACKYARD_BROWSER_BASE_URL && process.env.BACKYARD_BROWSER_RUNTIME_PATH);
 await mkdir(dirname(output), { recursive: true });
-const releaseChromiumTemporaryDirectory = await configureChromiumTemporaryDirectory(process.env.BOXTEAM_BROWSER_RUNTIME_PATH);
+const releaseChromiumTemporaryDirectory = await configureChromiumTemporaryDirectory(process.env.BACKYARD_BROWSER_RUNTIME_PATH);
 const errors = [], exchanges = [], pending = [];
 const workspaceWrites = [];
 let browser, context, page;
@@ -44,15 +44,15 @@ try {
           return;
         }
         const { data } = body;
-        assert.ok(data.path.startsWith("boxteam://gateway/"));
-        assert.ok(data.home_path.startsWith("boxteam://gateway/"));
-        assert.ok(data.parent_path === null || data.parent_path.startsWith("boxteam://gateway/"));
-        assert.ok(data.entries.every((entry) => entry.path.startsWith("boxteam://gateway/")));
+        assert.ok(data.path.startsWith("backyard://gateway/"));
+        assert.ok(data.home_path.startsWith("backyard://gateway/"));
+        assert.ok(data.parent_path === null || data.parent_path.startsWith("backyard://gateway/"));
+        assert.ok(data.entries.every((entry) => entry.path.startsWith("backyard://gateway/")));
         exchanges.push({ request: response.request().url(), body });
       })());
     }
   });
-  await page.goto(new URL("/", process.env.BOXTEAM_BROWSER_BASE_URL).href, { waitUntil: "domcontentloaded" });
+  await page.goto(new URL("/", process.env.BACKYARD_BROWSER_BASE_URL).href, { waitUntil: "domcontentloaded" });
   await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
   const tree = page.getByTestId("workspace-navigation-root-drop-target");
   const dialog = page.getByRole("dialog", { name: "选择工作区文件夹" });
@@ -161,7 +161,7 @@ try {
   const filesSection = page.getByRole("button", { name: "文件部分", exact: true });
   const files = page.locator(".browse-workspace-files");
   const workspaceButton = files.locator(".files-workspace-select");
-  const workspaceMenu = page.locator(".boxteam-search-dropdown");
+  const workspaceMenu = page.locator(".backyard-search-dropdown");
   const chooseWorkspace = name => workspaceMenu.getByRole("option", { name, exact: true });
   const searchWorkspaces = workspaceMenu.getByRole("combobox", { name: "搜索工作区", exact: true });
   const scrollList = workspaceMenu.locator(".search-dropdown-scroll");
@@ -189,7 +189,7 @@ try {
     await expect(folderTooltip).toBeVisible();
     const { stdout, stderr } = await promisify(execFile)("bun", [
       "run", "check:theme-contrast", "--", page.url(), "--cdp", `http://127.0.0.1:${fixture.cdp_port}`,
-      "--selector", ".part.sidebar .boxteam-react-surface >> .product-tooltip",
+      "--selector", ".part.sidebar .backyard-react-surface >> .product-tooltip",
     ], { timeout: 20_000 });
     await writeFile(join(dirname(output), `workspace-folder-contrast-${theme}.log`), stdout + stderr);
     await page.screenshot({ path: join(dirname(output), `workspace-folder-action-${theme}.png`) });
@@ -270,7 +270,7 @@ try {
   await searchWorkspaces.press("Escape");
   await page.setViewportSize({ width: 1500, height: 950 });
 
-  await command("boxteam.archivedSessions.focus");
+  await command("backyard.archivedSessions.focus");
   const archive = page.getByRole("button", { name: "归档会话工作区", exact: true });
   await archive.click();
   await expect(searchWorkspaces).toBeFocused();
@@ -281,8 +281,8 @@ try {
   await expect(archive).toHaveText("草稿实验");
   await expect(workspaceButton).toHaveText("子 工程%");
 
-  await command("boxteam.gateway.runtime");
-  const panelWorkspace = page.locator('.part.panel [data-scope-command="boxteam.panel.selectWorkspace"]');
+  await command("backyard.gateway.runtime");
+  const panelWorkspace = page.locator('.part.panel [data-scope-command="backyard.panel.selectWorkspace"]');
   await panelWorkspace.click();
   await expect(searchWorkspaces).toBeFocused();
   await expectScrollable();
@@ -309,7 +309,7 @@ try {
     await screenshot("workspace-dropdown-settings-" + scheme);
     const { stdout, stderr } = await promisify(execFile)("bun", [
       "run", "check:theme-contrast", "--", page.url(), "--cdp", "http://127.0.0.1:" + fixture.cdp_port,
-      "--selector", ".boxteam-search-dropdown",
+      "--selector", ".backyard-search-dropdown",
     ], { timeout: 20_000 });
     await writeFile(join(dirname(output), "workspace-menu-contrast-" + theme + ".log"), stdout + stderr);
     const fixedTop = await workspaceMenu.locator(".search-dropdown-fixed").boundingBox();

@@ -16,7 +16,7 @@ from langchain_core.outputs import ChatGenerationChunk
 
 from app.agents.providers.litellm_stream_types import _StreamPartState
 from app.agents.providers.openai_responses import (
-    BoxteamOpenAIResponsesModel,
+    BackyardOpenAIResponsesModel,
     ResponsesPayloadBuildTimeoutError,
     ResponsesStreamOpenTimeoutError,
 )
@@ -34,7 +34,7 @@ DIRECT_PROXY_ROUTES = ProxyRoutes(())
 
 @pytest.mark.parametrize("status", ["completed", "incomplete"])
 def test_responses_terminal_preserves_summary_completion_state(status):
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-test", api_key="test-key", custom_llm_provider="openai", proxy_routes=DIRECT_PROXY_ROUTES,
     )
     details = {"reason": "max_output_tokens"} if status == "incomplete" else None
@@ -98,7 +98,7 @@ async def test_responses_done_arguments_preserve_parallel_calls_in_both_entries(
 
     monkeypatch.setattr("app.agents.providers.openai_responses.litellm.responses", lambda **_payload: iter(events))
     monkeypatch.setattr("app.agents.providers.openai_responses.litellm.aresponses", open_async)
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-test", api_key="test-key", custom_llm_provider="openai", invocation_purpose="tool_test",
         proxy_routes=DIRECT_PROXY_ROUTES,
     )
@@ -132,7 +132,7 @@ async def test_responses_terminal_rejects_unconfirmed_added_arguments(
 
     monkeypatch.setattr("app.agents.providers.openai_responses.litellm.responses", lambda **_payload: iter(events))
     monkeypatch.setattr("app.agents.providers.openai_responses.litellm.aresponses", open_async)
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-test", api_key="test-key", custom_llm_provider="openai", invocation_purpose="tool_test",
         proxy_routes=DIRECT_PROXY_ROUTES,
     )
@@ -158,7 +158,7 @@ def test_responses_completion_conflicts_fail_before_dispatch(responses_function_
     else:
         events.insert(6, SimpleNamespace(type="response.function_call_arguments.delta", output_index=0,
                                          item_id="fc_0", delta=" "))
-    model = BoxteamOpenAIResponsesModel(model="gpt-test", api_key="test-key", custom_llm_provider="openai", proxy_routes=DIRECT_PROXY_ROUTES)
+    model = BackyardOpenAIResponsesModel(model="gpt-test", api_key="test-key", custom_llm_provider="openai", proxy_routes=DIRECT_PROXY_ROUTES)
     state = _StreamPartState()
     with pytest.raises(RuntimeError, match="冲突|完成后"):
         for event in events:
@@ -192,7 +192,7 @@ async def test_responses_stream_open_has_a_bounded_provider_timeout(monkeypatch)
         "app.agents.providers.openai_responses.DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS",
         0.01,
     )
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_base="https://chatgpt.com/backend-api/codex",
         api_key="",
@@ -230,7 +230,7 @@ async def test_responses_provider_open_preserves_and_marks_original_error(
         "app.agents.providers.openai_responses.litellm.aresponses",
         fail_aresponses,
     )
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_base="https://example.com/v1",
         api_key="test-key",
@@ -266,7 +266,7 @@ async def test_responses_stream_iterator_acquisition_marks_original_error(
         "app.agents.providers.openai_responses.litellm.aresponses",
         fake_aresponses,
     )
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_base="https://example.com/v1",
         api_key="test-key",
@@ -297,7 +297,7 @@ def test_sync_responses_iterator_acquisition_marks_original_error(
         "app.agents.providers.openai_responses.litellm.responses",
         lambda **_payload: InvalidStream(),
     )
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_base="https://example.com/v1",
         api_key="test-key",
@@ -329,7 +329,7 @@ async def test_responses_payload_preparation_does_not_block_event_loop(monkeypat
     async def fake_aresponses(**_payload):
         return response_events()
 
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_base="https://chatgpt.com/backend-api/codex",
         api_key="",
@@ -379,7 +379,7 @@ async def test_responses_payload_timeout_is_reported_before_provider_call(
     async def fake_aresponses(**_payload):
         raise AssertionError("payload 投影超时后不应调用 provider")
 
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_base="https://chatgpt.com/backend-api/codex",
         api_key="",
@@ -425,7 +425,7 @@ async def test_responses_payload_build_watchdog_does_not_wait_for_blocked_builde
         provider_called = True
         raise AssertionError("payload 构造超时后不应调用 provider")
 
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_base="https://chatgpt.com/backend-api/codex",
         api_key="",
@@ -505,11 +505,11 @@ async def test_responses_semantic_delta_reaches_hook_before_langchain_yield(
         fake_aresponses,
     )
     monkeypatch.setattr(
-        BoxteamOpenAIResponsesModel,
+        BackyardOpenAIResponsesModel,
         "_convert_response_event",
         fake_convert,
     )
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="gpt-test",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -568,8 +568,8 @@ async def test_failed_responses_stream_open_cannot_rebind_successor_tool_deltas(
         "api_key": "test-key", "custom_llm_provider": "openai",
         "invocation_purpose": "tool_test", "proxy_routes": DIRECT_PROXY_ROUTES,
     }
-    failed = BoxteamOpenAIResponsesModel(model="failed-first", **options)
-    successor = BoxteamOpenAIResponsesModel(model="successor", **options)
+    failed = BackyardOpenAIResponsesModel(model="failed-first", **options)
+    successor = BackyardOpenAIResponsesModel(model="successor", **options)
     sink = Sink()
     lifecycle = AgentRunLifecycleCallbackHandler(sink)
     token = set_current_model_delta_sink(sink)

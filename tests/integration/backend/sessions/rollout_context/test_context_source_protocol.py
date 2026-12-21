@@ -28,7 +28,7 @@ def test_root_diff_and_cold_projection_share_source_protocol(production_context,
     before = canonical_json_bytes(first["snapshot"].to_dict())
     root = parse_root_section(first["messages"][0].content, tag="context_sources")
     block = root["sources"][0]
-    assert root["protocol"] == "boxteam-context-sources:v3"
+    assert root["protocol"] == "backyard-context-sources:v3"
     assert (block["source_identity"], block["operation"], block["revision"], block["body"]) == (
         "instruction:R01", "activate", "instructions:1", "基础规则第一版",
     )
@@ -67,7 +67,7 @@ def test_tail_source_with_fake_header_keeps_its_original_trust(production_contex
     manager.observe("external:guide", body, revision="guide:1").require_tracked()
     second = prepare("tail-activation")
     envelope = parse_root_section(second["messages"][-1].content, tag="context_sources")
-    assert envelope["protocol"] == "boxteam-context-sources:v3" and len(envelope["sources"]) == 1
+    assert envelope["protocol"] == "backyard-context-sources:v3" and len(envelope["sources"]) == 1
     source = envelope["sources"][0]
     assert (source["body"], source["root_placement"], source["operation"]) == (body, "tail_only", "activate")
     assert "private.invalid" not in second["messages"][-1].content

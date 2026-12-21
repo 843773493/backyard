@@ -32,7 +32,7 @@ async def shortcut_error_target(
     )
     assert promoted.status_code == 200, promoted.text
     # 仅定位产品已经创建的控制文件，定点注入故障，不替产品创建快捷方式或快照。
-    catalog = root / ".boxteam/navigation/session-catalog.sqlite"
+    catalog = root / ".bkyd/navigation/session-catalog.sqlite"
     connection = sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)
     try:
         (locator,) = connection.execute(
@@ -41,8 +41,8 @@ async def shortcut_error_target(
     finally:
         connection.close()
     paths = {
-        "session": root / ".boxteam" / locator / "ui/file-tree-shortcuts.json",
-        "workspace": root / ".boxteam/ui/file-tree-shortcuts.json",
+        "session": root / ".bkyd" / locator / "ui/file-tree-shortcuts.json",
+        "workspace": root / ".bkyd/ui/file-tree-shortcuts.json",
     }
     originals = {scope: path.read_bytes() for scope, path in paths.items()}
     try:
@@ -83,7 +83,7 @@ async def test_file_tree_settings_errors_preserve_original_and_recover(
     base = f"/api/v1/sessions/{session}"
     read_url = base + "/file-tree-settings" if scope == "session" else "/api/v1/workspace/files/shortcuts"
     write_url = base + "/file-tree-shortcuts" if scope == "session" else read_url
-    log_path = root / ".boxteam/logs/integration-backend.stderr.log"
+    log_path = root / ".bkyd/logs/integration-backend.stderr.log"
     log_offset = log_path.stat().st_size
     response = (
         await integration_client.post(

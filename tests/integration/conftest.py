@@ -92,7 +92,7 @@ async def inprocess_model_replay(
             replay_patch.setenv(key, value)
         replay_patch.setattr(identifier, "_identifier_factory", identifier._identifier_factory)
         identifier.bind_identifier_factory(ControlledIdentifiers(
-            json.loads(replay.environment["BOXTEAM_E2E_TEST_CONTROL"]),
+            json.loads(replay.environment["BACKYARD_E2E_TEST_CONTROL"]),
         ))
         controller = configure_model_stream_from_environment(project_root=Path.cwd())
         assert controller is not None
@@ -128,7 +128,7 @@ def _hermetic_proxy_env():
 
 @pytest.fixture(scope="session", autouse=True)
 def integration_is_debug() -> bool:
-    return os.getenv("BOXTEAM_INTEGRATION_BACKEND_DEBUGPY") == "1"
+    return os.getenv("BACKYARD_INTEGRATION_BACKEND_DEBUGPY") == "1"
 
 
 @pytest.fixture(scope="session")
@@ -179,7 +179,7 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
         test_layer="integration",
         project_root=project_root,
     )
-    # Gateway 控制面状态位于工作区旁的 boxteam-home，与工作区一样跨运行持久；
+    # Gateway 控制面状态位于工作区旁的 backyard-home，与工作区一样跨运行持久；
     # 重建工作区前一并清掉，避免上一次运行遗留的工作区注册项把导航节点集合或
     # 跨工作区目录聚合结果多算一份。
     reset_gateway_persistent_state(workspace_root=output_root / "workspace")
@@ -250,7 +250,7 @@ def integration_backend_process(
             f"集成测试工作区配置不存在: {integration_workspace_config_path}"
         )
     debugpy_port = (
-        int(os.getenv("BOXTEAM_INTEGRATION_BACKEND_DEBUGPY_PORT"))
+        int(os.getenv("BACKYARD_INTEGRATION_BACKEND_DEBUGPY_PORT"))
         if integration_is_debug
         else None
     )
@@ -281,6 +281,6 @@ async def integration_client(
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{integration_backend_port}",
         timeout=None if integration_is_debug else 60,
-        headers=LOCAL_TOKEN_HEADERS | {"X-BoxTeam-Workspace-Id": backend_workspace_id},
+        headers=LOCAL_TOKEN_HEADERS | {"X-Backyard-Workspace-Id": backend_workspace_id},
     ) as client:
         yield client

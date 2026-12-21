@@ -15,8 +15,8 @@ export async function verifyResourceLinks({ page, command, api, result, owner })
   const observeBytes = response => {
     const request = response.request(), url = new URL(request.url());
     if (url.pathname !== '/api/v1/workspace/files/raw') return;
-    links.byteReads.push({ uri: url.searchParams.get('path'), gatewayId: request.headers()['x-boxteam-target-gateway-id'],
-      workspaceId: request.headers()['x-boxteam-workspace-id'],
+    links.byteReads.push({ uri: url.searchParams.get('path'), gatewayId: request.headers()['x-backyard-target-gateway-id'],
+      workspaceId: request.headers()['x-backyard-workspace-id'],
       range: request.headers().range ?? null, status: response.status(), requestId: response.headers()['x-request-id'] });
   };
   page.on('response', observeBytes);
@@ -35,7 +35,7 @@ export async function verifyResourceLinks({ page, command, api, result, owner })
     links.receipts.push({ uri, status: response.status(), requestId: body.request_id });
     return body.data;
   };
-  const thread = id => page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${id}"]`);
+  const thread = id => page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${id}"]`);
   try {
     result.phase = 'canonical-child-uri';
     const pageOfThreads = await api(`/api/v1/session-threads/search?query=${owner.childId}`, owner);
@@ -57,7 +57,7 @@ export async function verifyResourceLinks({ page, command, api, result, owner })
     await expect(thread(owner.childId)).toBeVisible();
     expect(await thread(owner.mainId).evaluate(element => element.closest('.editor-group-container') === null)).toBe(false);
     expect(await thread(owner.mainId).evaluate((element, id) => element.closest('.editor-group-container')
-      !== document.querySelector(`section.boxteam-thread[data-thread-id="${id}"]`)?.closest('.editor-group-container'), owner.childId)).toBe(true);
+      !== document.querySelector(`section.backyard-thread[data-thread-id="${id}"]`)?.closest('.editor-group-container'), owner.childId)).toBe(true);
     links.sessionUsesMainAndSideGroup = true;
 
     result.phase = 'canonical-file-uri';
@@ -82,8 +82,8 @@ export async function verifyResourceLinks({ page, command, api, result, owner })
       const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
       const query = new URLSearchParams({ path: uri, scope: 'workspace' });
       const response = await fetch(`/api/v1/workspace/files/raw?${query}`, {
-        headers: { 'X-Local-Token': credential.data.token, 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId,
-          'X-BoxTeam-Workspace-Id': owner.workspaceId, Range: 'bytes=1-3' },
+        headers: { 'X-Local-Token': credential.data.token, 'X-Backyard-Target-Gateway-Id': owner.gatewayId,
+          'X-Backyard-Workspace-Id': owner.workspaceId, Range: 'bytes=1-3' },
       });
       return { status: response.status, bytes: [...new Uint8Array(await response.arrayBuffer())],
         range: response.headers.get('content-range'), requestId: response.headers.get('x-request-id') };
@@ -107,7 +107,7 @@ export async function verifyResourceLinks({ page, command, api, result, owner })
       command('workbench.action.files.save'),
     ]);
     expect(saved.status()).toBe(200);
-    const savedBytes = await readFile(join(process.env.BOXTEAM_CATALOG_WORKSPACE, 'uri-bom.txt'));
+    const savedBytes = await readFile(join(process.env.BACKYARD_CATALOG_WORKSPACE, 'uri-bom.txt'));
     expect(Array.from(savedBytes.subarray(0, 3))).toEqual([239, 187, 191]);
     expect(savedBytes.subarray(3).toString()).toBe('BOM saved');
     links.textSavePreservesBom = true;

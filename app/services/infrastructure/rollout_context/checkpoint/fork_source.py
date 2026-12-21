@@ -1044,7 +1044,7 @@ class CheckpointForkSource:
                 (materialization_id, checkpoint_ns),
             ).fetchone()
             if (journal is None or metadata.get("source") != "fork"
-                    or metadata.get("boxteam_execution_binding") is not None
+                    or metadata.get("backyard_execution_binding") is not None
                     or metadata.get("fork_context_checkpoint_id") != journal[4]):
                 raise ValueError("source-mismatch: fork checkpoint 与冻结物化 journal 不一致")
             for historical_owner in (journal[:2], journal[2:4]):
@@ -1118,7 +1118,7 @@ class CheckpointForkSource:
                         "SELECT cp.checkpoint_id,execution.session_id,execution.thread_id,execution.execution_id,"
                         "execution.job_id,execution.admission_idempotency_key,execution.admission_payload_hash,cp.metadata_json "
                         "FROM checkpoints cp JOIN lineage ON lineage.view_id=cp.view_id "
-                        "JOIN executions execution ON execution.execution_id=json_extract(cp.metadata_json,'$.boxteam_execution_binding.execution_id') "
+                        "JOIN executions execution ON execution.execution_id=json_extract(cp.metadata_json,'$.backyard_execution_binding.execution_id') "
                         "WHERE cp.checkpoint_ns=? AND cp.status='active' "
                         "AND (? IS NULL OR cp.checkpoint_id=?) AND execution.execution_origin='internal' "
                         "AND execution.turn_id IS NULL AND execution.outcome IN ('completed','completed_empty') "
@@ -1134,7 +1134,7 @@ class CheckpointForkSource:
                         source_checkpoint_id = None
                     else:
                         source_checkpoint_id, historical_session, historical_thread, execution_id, job_id, admission_key, admission_hash, metadata = empty_checkpoint
-                        if json.loads(metadata).get("boxteam_execution_binding") != {
+                        if json.loads(metadata).get("backyard_execution_binding") != {
                             "execution_id": execution_id, "job_id": job_id,
                             "admission_idempotency_key": admission_key, "admission_payload_hash": admission_hash,
                         }:
@@ -1246,8 +1246,8 @@ class CheckpointForkSource:
                     "FROM lineage CROSS JOIN checkpoints cp USING(view_id) "
                     "WHERE cp.checkpoint_ns=? AND cp.status='active' "
                     "AND (? IS NULL OR cp.commit_id<=?) "
-                    "AND (json_type(cp.metadata_json,'$.boxteam_execution_binding') IS NULL OR "
-                    "json_extract(cp.metadata_json,'$.boxteam_execution_binding.execution_id') IN (SELECT execution_id FROM executions))), "
+                    "AND (json_type(cp.metadata_json,'$.backyard_execution_binding') IS NULL OR "
+                    "json_extract(cp.metadata_json,'$.backyard_execution_binding.execution_id') IN (SELECT execution_id FROM executions))), "
                     "incompatible_views AS MATERIALIZED (SELECT views.view_id FROM "
                     "(SELECT DISTINCT view_id FROM candidates) views WHERE EXISTS ("
                     "SELECT 1 FROM context_view_item_blocks refs CROSS JOIN context_membership_item_ids member USING(block_id) "

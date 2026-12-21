@@ -65,7 +65,7 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
     assert workspace_session_inventory_uri(
         target.workspace_id, gateway_authority=target.gateway_id,
     ) == (
-        f"boxteam://{target.gateway_id}/workspace/{target.workspace_id}/resources/session"
+        f"backyard://{target.gateway_id}/workspace/{target.workspace_id}/resources/session"
     )
     refs = (
         (session_resource_identity(target.workspace_id, target_session), session_uri, "workspace", "information"),
@@ -199,7 +199,7 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
         }
         assert read["cursor"] is None
         evidence.append({"durable_read": stored})
-    resolver = get_session_path_resolver(target.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
     target_thread_node = resolver.resolve_thread_node(target_session, resolver.main_thread_id(target_session))
     assert all(count == 0 for count in cold_materialization_counts(target_thread_node).values())
     serialized = json.dumps([evidence, tool_result], ensure_ascii=False)
@@ -293,8 +293,8 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
                 if (item["gateway_id"], item["workspace_id"]) == (node.gateway_id, node.workspace_id))
         assert own["connection_kind"] == "local"
         node.client.headers.update({
-            "X-BoxTeam-Target-Gateway-Id": own["gateway_id"],
-            "X-BoxTeam-Workspace-Id": own["workspace_id"],
+            "X-Backyard-Target-Gateway-Id": own["gateway_id"],
+            "X-Backyard-Workspace-Id": own["workspace_id"],
         })
     source_session = await create_session(source.client, "a06-uri-source")
     target_session = await create_session(target.client, "a06-uri-target")
@@ -310,7 +310,7 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
     cold_uri = session_resource_uri(target.workspace_id, cold_session, gateway_authority=target.gateway_id)
     cold_main = (await target.client.get(f"/api/v1/sessions/{cold_session}/main-thread")).json()["data"]["thread_id"]
     with workspace_context(target.workspace_id, target.workspace):
-        resolver = get_session_path_resolver(target.workspace / ".boxteam/sessions")
+        resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
         cold_thread_node = resolver.resolve_thread_node(cold_session, cold_main)
         assert cold_thread_node == resolver.resolve_session_node(cold_session) / "threads" / cold_main
     assert cold_thread_node.is_dir()
@@ -318,8 +318,8 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
     assert not any(before.values())
     read_request = {"resource_identity": str(session_resource_identity(target.workspace_id, cold_session)),
                     "uri": cold_uri, "scope": "workspace", "view": "information"}
-    target_headers = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-                      "X-BoxTeam-Workspace-Id": target.workspace_id}
+    target_headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id,
+                      "X-Backyard-Workspace-Id": target.workspace_id}
     read = await source.client.post("/api/v1/context/read", json=read_request, headers=target_headers)
     assert read.status_code == 200, read.text
     assert read.headers["X-Request-ID"] == read.json()["request_id"]
@@ -362,8 +362,8 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
             assert remote_b["connection_kind"] == remote_c["connection_kind"] == "remote_gateway"
             activation = await hub.client.post(
                 f"/api/gateway/workspaces/{remote_b['workspace_id']}/activate",
-                headers={"X-BoxTeam-Target-Gateway-Id": source.gateway_id,
-                         "X-BoxTeam-Workspace-Id": source.workspace_id},
+                headers={"X-Backyard-Target-Gateway-Id": source.gateway_id,
+                         "X-Backyard-Workspace-Id": source.workspace_id},
             )
             assert activation.status_code == 200, activation.text
             assert activation.json()["data"]["active_workspace"] == {
@@ -371,8 +371,8 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
             }
             reconnection = await hub.client.post(
                 f"/api/gateway/workspaces/{remote_c['workspace_id']}/reconnect",
-                headers={"X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-                         "X-BoxTeam-Workspace-Id": target.workspace_id},
+                headers={"X-Backyard-Target-Gateway-Id": target.gateway_id,
+                         "X-Backyard-Workspace-Id": target.workspace_id},
             )
             assert reconnection.status_code == 200, reconnection.text
             middle = await case.plan(source, source_session, [

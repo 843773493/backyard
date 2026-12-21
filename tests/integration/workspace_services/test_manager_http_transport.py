@@ -84,10 +84,10 @@ async def test_shared_tls_context_preserves_owner_headers_and_tcp_cancellation(
 ) -> None:
     clients = (
         TerminalPluginClient(workspace_id=WORKSPACE_ID, gateway_url=native_http.url,
-            binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
+            binding=PluginBinding(package_id="backyard.developer-tools", package_version="0.1.0",
                 plugin_id="terminal", enabled=True, workspace_id=WORKSPACE_ID)),
         BrowserPluginClient(workspace_id=WORKSPACE_ID, config_service=Mock(), gateway_url=native_http.url,
-            binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
+            binding=PluginBinding(package_id="backyard.developer-tools", package_version="0.1.0",
                 plugin_id="browser", enabled=True, workspace_id=WORKSPACE_ID)),
     )
     try:
@@ -115,25 +115,25 @@ async def test_shared_tls_context_preserves_owner_headers_and_tcp_cancellation(
         assert len(tls_loads) == 1
         assert len(native_http.requests) == 10
         for fields in native_http.requests:
-            assert fields["x-boxteam-workspace-id"] == WORKSPACE_ID
-            assert fields["x-boxteam-resource-owner"] in {"workspace-terminal", "workspace-browser"}
+            assert fields["x-backyard-workspace-id"] == WORKSPACE_ID
+            assert fields["x-backyard-resource-owner"] in {"workspace-terminal", "workspace-browser"}
     finally:
         await asyncio.gather(*(client.aclose() for client in clients))
     terminal_requests = [item for item in native_http.requests
-                         if item["x-boxteam-resource-owner"] == "workspace-terminal"]
+                         if item["x-backyard-resource-owner"] == "workspace-terminal"]
     for item in terminal_requests:
         target = urlsplit(item["request"].split(" ")[1])
         assert target.path.startswith(
-            "/api/gateway/service-plugins/boxteam.developer-tools/terminal/services/http/"
+            "/api/gateway/service-plugins/backyard.developer-tools/terminal/services/http/"
         )
         assert target.query == f"package_version=0.1.0&workspace_id={WORKSPACE_ID}"
         assert item["x-local-token"]
     browser_requests = [item for item in native_http.requests
-                        if item["x-boxteam-resource-owner"] == "workspace-browser"]
+                        if item["x-backyard-resource-owner"] == "workspace-browser"]
     for item in browser_requests:
         target = urlsplit(item["request"].split(" ")[1])
         assert target.path.startswith(
-            "/api/gateway/service-plugins/boxteam.developer-tools/browser/services/http/"
+            "/api/gateway/service-plugins/backyard.developer-tools/browser/services/http/"
         )
         assert target.query == f"package_version=0.1.0&workspace_id={WORKSPACE_ID}"
         assert item["x-local-token"]

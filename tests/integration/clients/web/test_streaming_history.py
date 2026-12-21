@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -28,7 +28,7 @@ def test_streaming_history(
     request: pytest.FixtureRequest, integration_workspace_root_path: str,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    prepared = os.getenv("BOXTEAM_STREAMING_HISTORY_UI_ASSETS")
+    prepared = os.getenv("BACKYARD_STREAMING_HISTORY_UI_ASSETS")
     assets = source_workbench_assets(request, prepared)
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "运行日志的真实浏览器验收需要 Chromium"
@@ -39,8 +39,8 @@ def test_streaming_history(
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None,
         port=integration_ports_for_file(Path(request.node.path)).port(20),
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=logs,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(assets), "BOXTEAM_SERVICE_LOG_PATH": str(log_file),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=logs,
+        extra_env={"BACKYARD_WEB_ASSETS": str(assets), "BACKYARD_SERVICE_LOG_PATH": str(log_file),
                    "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "115",
@@ -50,7 +50,7 @@ def test_streaming_history(
             completed = subprocess.run(command, cwd=context.project_root, timeout=132, check=False,
                 capture_output=True, text=True, env=os.environ | temp | {
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                    "BOXTEAM_STREAMING_HISTORY_TEST": json.dumps({
+                    "BACKYARD_STREAMING_HISTORY_TEST": json.dumps({
                         "base": f"http://127.0.0.1:{gateway.port}", "logFile": str(log_file),
                         "artifacts": str(context.artifacts_dir),
                     }),

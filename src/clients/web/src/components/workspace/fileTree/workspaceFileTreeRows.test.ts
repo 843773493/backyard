@@ -8,9 +8,9 @@ import {
   fileTreeNodeTextMatchesQuery,
 } from "./workspaceFileTreeRows";
 
-const workspaceRootUri = "boxteam://workspace/ws-1/resources/files/root";
+const workspaceRootUri = "backyard://workspace/ws-1/resources/files/root";
 const gatewayId = "gateway_0123456789abcdef0123456789abcdef";
-const filesystemRootUri = `boxteam://${gatewayId}/gateway/${gatewayId}/resources/files/0123456789ab7abc8abc012345678901`;
+const filesystemRootUri = `backyard://${gatewayId}/gateway/${gatewayId}/resources/files/0123456789ab7abc8abc012345678901`;
 
 function node(name: string, path: string): WorkspaceFileNode {
   return { name, path, kind: "file", has_children: false, size: 0, modified_at: null };

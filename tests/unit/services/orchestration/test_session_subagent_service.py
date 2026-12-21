@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -77,7 +77,7 @@ def workspace_id(tmp_path: Path) -> str:
 
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
-    return tmp_path / ".boxteam" / "sessions"
+    return tmp_path / ".bkyd" / "sessions"
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ def session_catalog_store(
     sessions_root: Path,
 ) -> SessionCatalogStore:
     store = SessionCatalogStore(
-        tmp_path / ".boxteam" / "navigation" / "session-catalog.sqlite",
+        tmp_path / ".bkyd" / "navigation" / "session-catalog.sqlite",
         sessions_root,
     )
     yield store

@@ -30,7 +30,7 @@
 
 # 规范
 
-- 安装脚本必须校验构建输入指纹、本地 tarball 的 SHA-256 和最终安装文件，失败时直接终止；不得从公共 npm registry 获取 BoxTeam 包。
+- 安装脚本必须校验构建输入指纹、本地 tarball 的 SHA-256 和最终安装文件，失败时直接终止；不得从公共 npm registry 获取 Backyard 包。
 - 脚本应从当前工作目录或显式传入路径解析安装目标，不猜测仓库根目录。
 - 发布打包入口位于 `scripts/release/`，构建实现位于 `packaging/runtime/`。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。

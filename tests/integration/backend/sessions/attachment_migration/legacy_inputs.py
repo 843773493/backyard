@@ -106,8 +106,8 @@ def legacy_schema3_inputs() -> Callable[[str], tuple[Path, dict[str, object]]]:
         receipt = target / "receipt.json"
         command = [sys.executable, "-m", "pytest", "-q", CASES_MODULE + "::test_generate_" + scenario]
         output = Path.cwd() / "out/tests/integration/backend/sessions/attachment_migration/legacy_cases"
-        environment = {**os.environ, "BOXTEAM_LEGACY_INPUT_RECEIPT": str(receipt),
-                       "BOXTEAM_LEGACY_INPUT_OUTPUT": str(output)}
+        environment = {**os.environ, "BACKYARD_LEGACY_INPUT_RECEIPT": str(receipt),
+                       "BACKYARD_LEGACY_INPUT_OUTPUT": str(output)}
         # 父套件的筛选条件不能筛掉独立旧产品进程中的输入生成节点。
         environment.pop("PYTEST_ADDOPTS", None)
         # 外层正式 runner 提供进程组硬超时与内存保护；此处限制单次旧产品生成。
@@ -147,9 +147,9 @@ def legacy_case_factory(
         source, metadata = legacy_schema3_inputs(scenario)
         container = attachment_migration_container
         workspace = container.workspace_root
-        attachments = workspace / ".boxteam/attachments"
+        attachments = workspace / ".bkyd/attachments"
         assert not attachments.exists()
-        shutil.copytree(source / ".boxteam/attachments", attachments)
+        shutil.copytree(source / ".bkyd/attachments", attachments)
         resolver = container.session_service.path_resolver
         database = attachments / "catalog.sqlite"
         sessions = {}
@@ -184,7 +184,7 @@ def legacy_case_factory(
         with closing(sqlite3.connect(index_path)) as connection:
             items = tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence"))
         if scenario in {"terminal", "browser"}:
-            locator = f".boxteam/{scenario}-resources.json"
+            locator = f".bkyd/{scenario}-resources.json"
             records = json.loads((source / locator).read_bytes())
             records["workspace_id"] = container.workspace_id
             for record in records["records"]:

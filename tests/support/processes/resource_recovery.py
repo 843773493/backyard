@@ -72,15 +72,15 @@ async def resource_processes(
         monkeypatch.setenv(name, str(temporary))
     ports = integration_ports_for_file(Path(request.node.path))
     monkeypatch.setenv("PYTHONPATH", str(project))
-    monkeypatch.setenv("BOXTEAM_PROJECT_ROOT", str(project))
-    home = TestRunContext.from_test_file(Path(request.node.path)).boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_PROJECT_ROOT", str(project))
+    home = TestRunContext.from_test_file(Path(request.node.path)).backyard_home_for_node(request.node.nodeid)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     async with developer_tools_gateway_for_workspace(
         workspace_root=workspace,
         artifacts_dir=TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir,
-        gateway_port=ports.port(40), boxteam_home=home,
+        gateway_port=ports.port(40), backyard_home=home,
         prepared_package_root=prepared_developer_tools_package,
         plugin_id="terminal", companion_plugin_ids=("browser",),
     ) as plugin:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", plugin.gateway_url)
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", plugin.gateway_url)
         yield workspace, runtime

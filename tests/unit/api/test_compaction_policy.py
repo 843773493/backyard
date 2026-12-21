@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 from pydantic import ValidationError
 

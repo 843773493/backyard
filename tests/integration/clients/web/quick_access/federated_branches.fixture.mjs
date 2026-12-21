@@ -27,7 +27,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
   const content = category === '会话消息' || category === 'LLM 请求记录' || category === 'Trace', operation = content ? 'content' : 'name';
   const owners = ['gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'gateway_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']
     .map(gatewayId => ({ gatewayId, workspaceId: '019a0000-0000-7000-8000-000000000001' }));
-  const roots = owners.map(owner => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`);
+  const roots = owners.map(owner => `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`);
   const targets = owners.map((owner, index) => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId,
     connection_kind: index === 0 ? 'local' : 'remote_gateway', remote_gateways: [], status: 'ready', name: `名称 ${index === 0 ? 'A' : 'B'}` }));
   const frozen = { version: 1, gateway_id: owners[0].gatewayId, resolved_at: '2026-11-03T00:00:00Z', mode: 'selected',
@@ -47,15 +47,15 @@ async function federatedBranchContract(mode, category, diagnostic) {
     const metadata = data => Response.json({ code: 0, message: 'ok', data, request_id: 'metadata' }, { headers: { 'X-Request-ID': 'metadata' } });
     if (mode === 'thread-recent-fork' && path === '/api/v1/sessions/same-session/thread-directory') {
       const headers = new Headers(init.headers), parameters = Object.fromEntries(new URL(String(url), location.origin).searchParams);
-      const owner = { gateway_id: headers.get('X-BoxTeam-Target-Gateway-Id'), workspace_id: headers.get('X-BoxTeam-Workspace-Id') };
+      const owner = { gateway_id: headers.get('X-Backyard-Target-Gateway-Id'), workspace_id: headers.get('X-Backyard-Workspace-Id') };
       threadReads.push({ owner, parameters });
       return metadata({ items: [], recent: [{ session_id: 'same-session', thread_id: 'same-child-2' }] });
     }
     if (file && path === '/api/gateway/health') return metadata({ gateway_id: owners[0].gatewayId });
     if (file && path === '/api/gateway/workspaces') return metadata({ items: targets, active_workspace: frozen.owners[0] });
     if (file && path === '/api/v1/workspace/files/roots') {
-      const headers = new Headers(init.headers), requested = { gateway_id: headers.get('X-BoxTeam-Target-Gateway-Id'),
-        workspace_id: headers.get('X-BoxTeam-Workspace-Id') };
+      const headers = new Headers(init.headers), requested = { gateway_id: headers.get('X-Backyard-Target-Gateway-Id'),
+        workspace_id: headers.get('X-Backyard-Workspace-Id') };
       rootRequests.push(requested);
       const index = owners.findIndex(owner => owner.gatewayId === requested.gateway_id && owner.workspaceId === requested.workspace_id);
       if (index < 0) throw new Error('文件根请求丢失完整 owner');
@@ -94,7 +94,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
         matches: [], contexts: [], view: 'live', truncated: status === 'limited', next_cursor: cursor } } : content ? { messages: { catalog_revision: 1, cursor, complete: status === 'complete', limited_reason: cursor ? 'result_limit' : null,
         scanned_sessions: 1, scanned_threads: 1, scanned_items: 1, scanned_bytes: 5,
         items: [{ thread: { workspace_id: owners[index].workspaceId, session_id: 'session', thread_id: 'thread',
-          thread_uri: `boxteam://${owners[index].gatewayId}/workspace/${owners[index].workspaceId}/resources/session/session/threads/thread`, kind: 'child', title: '同名 Thread', session_title: '同名 Session', created_at: '2026-11-03T00:00:00Z' },
+          thread_uri: `backyard://${owners[index].gatewayId}/workspace/${owners[index].workspaceId}/resources/session/session/threads/thread`, kind: 'child', title: '同名 Thread', session_title: '同名 Session', created_at: '2026-11-03T00:00:00Z' },
           match: { turn_id: 'turn', message_id: 'same-message', role: 'user', preview: '相同😀命中', preview_start_codepoint: 0,
             reference: { item_id: 'same-item', content_hash: 'same-hash', start_codepoint: start, end_codepoint: start + 2, category: 'message' } } }] } }
         : category === '会话' ? { catalog: { revision: 'r1', catalog_revision: 1, cursor, total: 2, items: [
@@ -102,14 +102,14 @@ async function federatedBranchContract(mode, category, diagnostic) {
             has_children: false, node_revision: 1, state: 'active', session: {
               created_at: '2026-11-03T00:00:00Z', updated_at: '2026-11-03T00:00:00Z',
               session_id: 'same-session', workspace_id: owners[index].workspaceId, current_agent_id: 'test-agent',
-              resource_identity: 'resource-session-test', uri: `boxteam://workspace/${owners[index].workspaceId}/resources/session/same-session`,
+              resource_identity: 'resource-session-test', uri: `backyard://workspace/${owners[index].workspaceId}/resources/session/same-session`,
               scope: 'workspace', title: `needle Session ${start}`,
             } }, breadcrumb: [], relative_path: 'needle Session' },
           { node: { node_id: 'same-folder', kind: 'folder', name: `needle Folder ${start}`, folder_id: 'same-folder',
             has_children: true, node_revision: 1, state: 'active' }, breadcrumb: [], relative_path: 'needle Folder' },
         ] } } : { threads: { catalog_revision: 1, cursor, complete: status === 'complete', limited_reason: cursor ? 'result_limit' : null,
           scanned_sessions: 1, scanned_threads: 1, items: [{ workspace_id: owners[index].workspaceId,
-            session_id: 'same-session', thread_id: `same-child-${start}`, thread_uri: `boxteam://${owners[index].gatewayId}/workspace/${owners[index].workspaceId}/resources/session/same-session/threads/same-child-${start}`,
+            session_id: 'same-session', thread_id: `same-child-${start}`, thread_uri: `backyard://${owners[index].gatewayId}/workspace/${owners[index].workspaceId}/resources/session/same-session/threads/same-child-${start}`,
             kind: 'child', title: `needle Child ${start}`, session_title: 'needle Session', created_at: '2026-11-03T00:00:00Z' }] } }),
     } });
     if (terminal) send(connection, 'branch', { branch: state(index, status) });
@@ -158,7 +158,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
         resourceSelection: mode === 'session-selection' ? 'session' : mode === 'thread-selection' ? 'thread' : undefined }));
       await until(() => connections.length === 1);
       const first = connections[0]; scope(first); page(first, 0, 2); page(first, 1, 2); end(first, [state(0), state(1)]);
-      const isCandidate = item => category === 'Thread' ? item.resource?.scheme === 'boxteam-thread' : !!item.sessionTarget;
+      const isCandidate = item => category === 'Thread' ? item.resource?.scheme === 'backyard-thread' : !!item.sessionTarget;
       await until(() => !picker.busy && picker.items.some(isCandidate));
       const candidates = picker.items.filter(isCandidate), folder = picker.items.find(item => item.id?.startsWith('folder:'));
       const target = candidates.find(item => category === 'Thread' ? item.resource.authority === owners[1].gatewayId

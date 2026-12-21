@@ -48,8 +48,8 @@ jobs:
           $gcc = (msys2 -c 'cygpath -w /mingw64/bin/gcc.exe').Trim()
           if (!(Test-Path -LiteralPath $gcc)) { throw "Missing GCC: $gcc" }
           Split-Path -Parent $gcc >> $env:GITHUB_PATH
-          "BOXTEAM_WINDOWS_CC=$gcc" >> $env:GITHUB_ENV
-          "BOXTEAM_NSIS_BIN=${env:ProgramFiles(x86)}\NSIS\makensis.exe" >> $env:GITHUB_ENV
+          "BACKYARD_WINDOWS_CC=$gcc" >> $env:GITHUB_ENV
+          "BACKYARD_NSIS_BIN=${env:ProgramFiles(x86)}\NSIS\makensis.exe" >> $env:GITHUB_ENV
 
       - run: bun scripts/plugins/prepare-product-sdk.mjs --check node python
       - run: uv sync --frozen --no-editable
@@ -65,7 +65,7 @@ jobs:
           $arguments = @('run', 'package:desktop', '--platform', 'windows-x64',
             '--with-standalone-runtime-packages', '--skip-runtime-installer')
           if ($env:CHANNEL_PUBLIC_KEY) {
-            $key = Join-Path $env:RUNNER_TEMP 'boxteam-components-public.pem'
+            $key = Join-Path $env:RUNNER_TEMP 'backyard-components-public.pem'
             [IO.File]::WriteAllText($key, $env:CHANNEL_PUBLIC_KEY)
             $arguments += @('--windows-channel-public-key', $key)
           }
@@ -76,12 +76,12 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: boxteam-windows-x64-unsigned
+          name: backyard-windows-x64-unsigned
           path: |
             out/worktrees/release/out/packaging/electron/releases/*.exe
             out/worktrees/release/out/packaging/electron/releases/*.exe.sha256
             out/worktrees/release/out/packaging/electron/component-release/
-            out/worktrees/release/out/packaging/electron/runtime/tarballs/boxteam-[0-9]*.tgz
+            out/worktrees/release/out/packaging/electron/runtime/tarballs/backyard-ai-[0-9]*.tgz
             out/worktrees/release/out/packaging/electron/runtime/component-release/
             out/worktrees/release/out/packaging/electron/runtime/standalone/*.zip
             out/worktrees/release/out/packaging/electron/release.json

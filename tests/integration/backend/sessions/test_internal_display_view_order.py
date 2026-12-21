@@ -156,7 +156,7 @@ def history_environment(
     session_bundle_factory: Callable[[Path, str], Path],
 ) -> Iterator[Callable[..., HistoryEnvironment]]:
     """使用真实 session catalog、rollout SQLite 与 canonical JSONL locator。"""
-    sessions_root = Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+    sessions_root = Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     sessions_root.mkdir(parents=True, exist_ok=True)
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions_root, session_id)

@@ -7,7 +7,7 @@ const config: PersistentTaskConfigurationDTO = {
   name: "已有规则", trigger: { type_id: "builtin.interval", version: "1", interval_seconds: 73, timezone: "Asia/Shanghai" },
   condition: { type_id: "builtin.rule", version: "1", rule: { pointer: "/trigger/payload", expected: null } },
   context: { type_id: "builtin.literal", version: "1", mode: "state", content: "必须保留的正文" },
-  action: { type_id: "builtin.runtime_source", version: "1", target_uri: "boxteam://workspace/ws/resources/session/ses/threads/thr", delivery_mode: "context_only", queue_dispatch_policy: "after_execution_interrupt" },
+  action: { type_id: "builtin.runtime_source", version: "1", target_uri: "backyard://workspace/ws/resources/session/ses/threads/thr", delivery_mode: "context_only", queue_dispatch_policy: "after_execution_interrupt" },
   policies: { completion: "continuous", misfire: "catch_up", match_mode: "rising_edge" },
 };
 
@@ -50,10 +50,10 @@ test("普通定时默认隐藏判断器，增加模型条件时保留时间、�
     expect(saved[0]).toEqual(original);
     await act(async () => { renderer.root.findByProps({ "aria-label": "启用附加条件" }).props.onChange({ target: { checked: true } }); });
     await act(async () => { renderer.root.findByProps({ "aria-label": "判断方式" }).props.onChange({ target: { value: "builtin.model" } }); });
-    await act(async () => { renderer.root.findByProps({ "aria-label": "条件判断线程链接" }).props.onChange({ target: { value: "boxteam://workspace/ws/resources/session/ses/threads/judge" } }); });
+    await act(async () => { renderer.root.findByProps({ "aria-label": "条件判断线程链接" }).props.onChange({ target: { value: "backyard://workspace/ws/resources/session/ses/threads/judge" } }); });
     await act(async () => { renderer.root.findByProps({ "aria-label": "判断说明" }).props.onChange({ target: { value: "判断是否上线" } }); });
     await act(async () => { await renderer.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
-    expect(saved[1]).toEqual({ ...original, condition: { type_id: "builtin.model", version: "1", model: { thread_uri: "boxteam://workspace/ws/resources/session/ses/threads/judge", instruction: "判断是否上线" } } });
+    expect(saved[1]).toEqual({ ...original, condition: { type_id: "builtin.model", version: "1", model: { thread_uri: "backyard://workspace/ws/resources/session/ses/threads/judge", instruction: "判断是否上线" } } });
   } finally { act(() => renderer?.unmount()); }
 });
 
@@ -69,7 +69,7 @@ test("未知组件版本明确不可编辑，不生成替代配置", async () =>
 test("会话创建预填工作目标，编辑既有任务时保持其原目标", async () => {
   let renderer!: ReactTestRenderer;
   const owner = { gateway_id: "gateway-test", workspace_id: "ws" };
-  const defaultUri = "boxteam://workspace/ws/resources/session/current/threads/main";
+  const defaultUri = "backyard://workspace/ws/resources/session/current/threads/main";
   try {
     await act(async () => { renderer = create(<TaskEditor apiPort={8014} target={owner} initialTargetUri={defaultUri} busy={false} onCancel={() => {}} onSave={async () => true} />); });
     expect(renderer.root.findByProps({ "aria-label": "任务执行线程链接" }).props.value).toBe(defaultUri);

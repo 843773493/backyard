@@ -5,7 +5,7 @@ import { Action2, MenuId, registerAction2 } from '../../../upstream/src/vs/platf
 import { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
 import type { ServicesAccessor } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
-import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { createManagementTargetLifecycle } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
@@ -97,7 +97,7 @@ export async function pickPluginTheme(configuration: IConfigurationService, quic
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.appearance.selectPluginTheme', title: { value: t('appearance.selectPluginTheme'), original: 'Select Plugin Theme' }, f1: true,
+    super({ id: 'backyard.appearance.selectPluginTheme', title: { value: t('appearance.selectPluginTheme'), original: 'Select Plugin Theme' }, f1: true,
       menu: [{ id: MenuId.MenubarPreferencesMenu, group: '2_configuration', order: 9 }] });
   }
   async run(accessor: ServicesAccessor): Promise<void> {

@@ -31,7 +31,7 @@ def _reader(workspace_root: Path) -> RolloutHistoryReader:
     return RolloutHistoryReader(
         RolloutContextReader(
             RolloutContextStore(
-                workspace_root / ".boxteam" / "sessions",
+                workspace_root / ".bkyd" / "sessions",
                 message_codec=LangChainMessageCodec(),
             )
         )

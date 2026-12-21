@@ -304,7 +304,7 @@ def get_workspace_runtime_controller(
 def resolve_workspace_key(request: Request, workspace_id: str, registry: GatewayWorkspaceRegistry) -> WorkspaceKey:
     """管理路径与业务代理采用同样的原生 UUID 与目标归属规则。"""
     try:
-        header_id = request.headers.get("X-BoxTeam-Workspace-Id")
+        header_id = request.headers.get("X-Backyard-Workspace-Id")
         if header_id is not None and header_id != workspace_id:
             raise ValueError("路径与请求头的工作区 UUID 不一致")
         return registry.resolve_request_target(workspace_id, parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER))).key

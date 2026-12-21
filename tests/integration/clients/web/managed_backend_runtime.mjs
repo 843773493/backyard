@@ -13,10 +13,10 @@ function required(name) {
 function check(value, message) {
   if (!value) throw new Error(message);
 }
-const baseUrl = required("BOXTEAM_BROWSER_BASE_URL");
-const fixture = JSON.parse(required("BOXTEAM_BROWSER_FIXTURE"));
-const resultPath = required("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = required("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const baseUrl = required("BACKYARD_BROWSER_BASE_URL");
+const fixture = JSON.parse(required("BACKYARD_BROWSER_FIXTURE"));
+const resultPath = required("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = required("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_managed_backend_runtime.py");
 const result = { classification: "Integration", provider_boundary: "model_stream", route_stubs: [],
   requests: [], errors: [], warm_api_samples: [], cancel: null, joined: null, blocked: null, forced: null, stale: null, removed: null, deleted: null };
@@ -36,8 +36,8 @@ try {
     const request = response.request();
     if (request.method() === "POST" && /\/runtime\/(start|stop|restart-safe|restart-force)$/.test(new URL(response.url()).pathname)) {
       result.requests.push({ phase, path: new URL(response.url()).pathname, status: response.status(), body: request.postDataJSON(),
-        request_id: response.headers()["x-request-id"], gateway_id: request.headers()["x-boxteam-target-gateway-id"],
-        workspace_id: request.headers()["x-boxteam-workspace-id"] });
+        request_id: response.headers()["x-request-id"], gateway_id: request.headers()["x-backyard-target-gateway-id"],
+        workspace_id: request.headers()["x-backyard-workspace-id"] });
     }
   });
   async function api(path, { method = "GET", body, expected = 200 } = {}) {
@@ -46,8 +46,8 @@ try {
       const token = (await credential.json()).data.token;
       const response = await fetch(path, {
         method, credentials: "include",
-        headers: { "X-Local-Token": token, "X-BoxTeam-Target-Gateway-Id": gatewayId,
-          "X-BoxTeam-Workspace-Id": path.match(/\/workspaces\/([^/]+)/)?.[1] ?? primaryId,
+        headers: { "X-Local-Token": token, "X-Backyard-Target-Gateway-Id": gatewayId,
+          "X-Backyard-Workspace-Id": path.match(/\/workspaces\/([^/]+)/)?.[1] ?? primaryId,
           ...(body ? { "Content-Type": "application/json" } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
@@ -65,7 +65,7 @@ try {
   async function openRuntime(workspaceId) {
     await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
     const started = performance.now();
-    await page.evaluate(({ gatewayId, workspaceId }) => globalThis.workbench.commands.executeCommand("boxteam.gateway.runtime", gatewayId, workspaceId), { gatewayId: fixture.gatewayId, workspaceId });
+    await page.evaluate(({ gatewayId, workspaceId }) => globalThis.workbench.commands.executeCommand("backyard.gateway.runtime", gatewayId, workspaceId), { gatewayId: fixture.gatewayId, workspaceId });
     await expect(panel).toBeVisible();
     await expect(panel.getByRole("button", { name: /^(复制运行时诊断|已复制)$/ })).toBeVisible();
     result.first_available_ms ??= performance.now() - started;
@@ -99,8 +99,8 @@ try {
     const payload = await response.json();
     check(response.status() === expected, `生命周期请求 ${response.status()}: ${JSON.stringify(payload)}`);
     check(response.headers()["x-request-id"] === payload.request_id, "生命周期响应请求 ID 不一致");
-    check(response.request().headers()["x-boxteam-target-gateway-id"] === fixture.gatewayId
-      && response.request().headers()["x-boxteam-workspace-id"] === workspaceId, "生命周期请求 owner 改变");
+    check(response.request().headers()["x-backyard-target-gateway-id"] === fixture.gatewayId
+      && response.request().headers()["x-backyard-workspace-id"] === workspaceId, "生命周期请求 owner 改变");
     return payload.data ?? payload;
   }
   function groupRequest(snapshot) {
@@ -206,7 +206,7 @@ try {
         const value = JSON.parse(data);
         if (value.type === "ready") socket.send(JSON.stringify({ type: "subscribe", subscription_id: 1,
           path: "/api/v1/session-catalog/snapshot/events",
-          headers: { "X-BoxTeam-Target-Gateway-Id": gatewayId, "X-BoxTeam-Workspace-Id": workspaceId } }));
+          headers: { "X-Backyard-Target-Gateway-Id": gatewayId, "X-Backyard-Workspace-Id": workspaceId } }));
         if (value.type === "event" || value.type === "heartbeat") {
           socket.send(JSON.stringify({ type: "ack", subscription_id: 1, consumed_bytes: new TextEncoder().encode(data).length }));
           if (value.event === "session_navigation") resolve();
@@ -233,7 +233,7 @@ try {
     await route.fulfill({ response });
   }, { times: 1 });
   const activate = workspaceId => page.evaluate(({ gatewayId, workspaceId }) =>
-    globalThis.workbench.commands.executeCommand("boxteam.workspace.activate", { gatewayId, workspaceId }),
+    globalThis.workbench.commands.executeCommand("backyard.workspace.activate", { gatewayId, workspaceId }),
   { gatewayId: fixture.gatewayId, workspaceId });
   const activating = activate(fixture.secondaryId);
   void activating.catch(() => {});

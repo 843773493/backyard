@@ -44,7 +44,7 @@ export async function verifyNativeOutput(page, owner, result, logs) {
     await page.locator('.quick-input-widget').getByText(label, { exact: true }).click();
     await expect(page.locator('.quick-input-widget')).toBeHidden();
   };
-  await execute('boxteam.output.focus');
+  await execute('backyard.output.focus');
   await expect(panel.locator('.output-view .monaco-editor')).toBeVisible();
   const targetPicker = panel.getByRole('button', { name: /^选择面板目标/ });
   const workspacePicker = panel.getByRole('button', { name: /^选择面板工作区/ });
@@ -68,15 +68,15 @@ export async function verifyNativeOutput(page, owner, result, logs) {
   const body = await response.json();
   expect(response.status()).toBe(200);
   expect(response.headers()['x-request-id']).toBe(body.request_id);
-  expect(response.request().headers()['x-boxteam-target-gateway-id']).toBe(owner.gatewayId);
+  expect(response.request().headers()['x-backyard-target-gateway-id']).toBe(owner.gatewayId);
   const channels = panel.locator('select[aria-label="切换输出"]').first();
   await expect(channels.locator('option').filter({ hasText: '工作区后端' })).toHaveCount(1);
   await expect(channels.locator('option').filter({ hasText: 'Launcher 日志' })).toHaveCount(1);
   await expect(channels.locator('option').filter({ hasText: /^窗口$/ })).toHaveCount(1);
   await pickChannel('工作区后端');
-  await expect(panel.locator(':scope > .title .boxteam-panel-scope:visible')).toHaveCount(2);
+  await expect(panel.locator(':scope > .title .backyard-panel-scope:visible')).toHaveCount(2);
   const logId = `workspace:${owner.workspaceId}:workspace_api`;
-  await execute('boxteam.output.refresh');
+  await execute('backyard.output.refresh');
   await expect.poll(() => logs.get(logId)?.active).toBe(true);
   const { status, requestId, log } = logs.get(logId);
   expect(status).toBe(200);
@@ -98,10 +98,10 @@ export async function verifyNativeOutput(page, owner, result, logs) {
   };
   // 原生窗口日志仍可打开；不是只恢复一个带原版外壳的工作区日志页面。
   await pickChannel('窗口');
-  await expect(panel.locator(':scope > .title .boxteam-panel-scope:visible')).toHaveCount(0);
+  await expect(panel.locator(':scope > .title .backyard-panel-scope:visible')).toHaveCount(0);
   await expect.poll(() => panel.locator('.output-view .view-lines').innerText()).toMatch(/\S/);
   await pickChannel('工作区后端');
-  await expect(panel.locator(':scope > .title .boxteam-panel-scope:visible')).toHaveCount(2);
+  await expect(panel.locator(':scope > .title .backyard-panel-scope:visible')).toHaveCount(2);
   const filter = panel.locator('.viewpane-filter input:visible');
   await filter.fill('native-output-no-match-7b2197');
   await expect.poll(() => panel.locator('.output-view .view-lines').innerText()).not.toMatch(/\S/);
@@ -118,7 +118,7 @@ export async function verifyNativeOutput(page, owner, result, logs) {
     await page.waitForTimeout(3400);
     expect(hiddenReads).toBe(0);
   } finally { page.off('request', countHidden); }
-  await execute('boxteam.output.focus');
+  await execute('backyard.output.focus');
   await expect.poll(() => logs.get(logId)?.active).toBe(true);
   await expect(panel.locator('.output-view .view-lines')).toBeVisible();
   await expect.poll(() => panel.locator('.output-view .view-lines').innerText()).toMatch(/\S/);

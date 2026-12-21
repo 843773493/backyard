@@ -52,7 +52,7 @@ class _PrivateInput(BaseModel):
 class McpPrivateInputStore:
     def __init__(self, *, workspace_root: Path) -> None:
         self._workspace_root = workspace_root
-        self._directory = native_io_path(workspace_root / ".boxteam" / "credentials")
+        self._directory = native_io_path(workspace_root / ".bkyd" / "credentials")
 
     def require_binding(
         self, reference: McpPrivateHeaderRefDTO, *, server_id: str, header_name: str, endpoint: str,

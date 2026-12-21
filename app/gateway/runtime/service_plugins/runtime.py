@@ -18,16 +18,16 @@ from uuid import uuid4
 
 import httpx
 import psutil
-from boxteam_plugin_sdk.commands import (
+from backyard_plugin_sdk.commands import (
     PluginCommandRegistration,
     PluginCommandRegistrationsDTO,
     PluginRuntimeIdentity,
     PluginServiceDescriptor,
     PluginShutdownDTO,
 )
-from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.observation import RuntimeObservationStatus
+from backyard_plugin_sdk.failures import bounded_failure_text, failure_message
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.observation import RuntimeObservationStatus
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -691,28 +691,28 @@ class GatewayPluginRuntime:
         slot.state, slot.base_url, slot.token = "starting", f"http://127.0.0.1:{port}", token
         self._publish()
         environment = _local_child_environment()
-        environment["BOXTEAM_PROJECT_ROOT"] = str(get_project_root())
+        environment["BACKYARD_PROJECT_ROOT"] = str(get_project_root())
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
-        environment["BOXTEAM_RUNTIME_CONTROL_TOKEN"] = token
-        environment["BOXTEAM_PLUGIN_PORT"] = str(port)
+        environment["BACKYARD_RUNTIME_CONTROL_TOKEN"] = token
+        environment["BACKYARD_PLUGIN_PORT"] = str(port)
         if slot.binding.workspace_id is not None:
             environment["WORKSPACE_ROOT"] = str(self.workspace_root(slot.binding.workspace_id))
-            environment["BOXTEAM_WORKSPACE_ID"] = slot.binding.workspace_id
-        environment["BOXTEAM_PLUGIN_INSTANCE"] = PluginRuntimeIdentity.model_validate({
+            environment["BACKYARD_WORKSPACE_ID"] = slot.binding.workspace_id
+        environment["BACKYARD_PLUGIN_INSTANCE"] = PluginRuntimeIdentity.model_validate({
             **slot.binding.model_dump(exclude={"enabled", "pinned"}), "gateway_id": self.gateway_id,
             "instance_scope": slot.declaration.instance_scope,
             "instance_id": instance_id, "management_protocol_version": 1, "extension_contract_version": 1,
             "services": [service.model_dump() for service in slot.declaration.contributes.services]}).model_dump_json()
         # v1 保留既有必需字段；SDK 只提取执行描述，展示与权限仍由宿主负责。
-        environment["BOXTEAM_PLUGIN_COMMANDS"] = json.dumps([
+        environment["BACKYARD_PLUGIN_COMMANDS"] = json.dumps([
             command.model_dump(mode="json") for command in slot.declaration.contributes.commands
         ])
-        environment["BOXTEAM_PLUGIN_CHANNELS"] = json.dumps([
+        environment["BACKYARD_PLUGIN_CHANNELS"] = json.dumps([
             channel.model_dump(mode="json") for channel in slot.declaration.contributes.channels
         ], ensure_ascii=False)
-        environment["BOXTEAM_PLUGIN_PARAMETERS"] = json.dumps(parameters, ensure_ascii=False)
-        environment["BOXTEAM_RUNTIME_LOGGING"] = json.dumps(self.settings()["logging"])
-        environment["BOXTEAM_RUNTIME_OBSERVATION"] = json.dumps({"instance_id": instance_id,
+        environment["BACKYARD_PLUGIN_PARAMETERS"] = json.dumps(parameters, ensure_ascii=False)
+        environment["BACKYARD_RUNTIME_LOGGING"] = json.dumps(self.settings()["logging"])
+        environment["BACKYARD_RUNTIME_OBSERVATION"] = json.dumps({"instance_id": instance_id,
             **cast(dict[str, object], self.settings()["observation"])})
         root = self.packages.package_root(slot.binding.package_id, slot.binding.package_version)
         python_executable = resolve_python_executable()
@@ -734,9 +734,9 @@ class GatewayPluginRuntime:
                 )
             environment["PYTHONNOUSERSITE"] = "1"
         else:
-            node_executable = os.environ.get("BOXTEAM_NODE_BIN")
+            node_executable = os.environ.get("BACKYARD_NODE_BIN")
             if not node_executable or not Path(node_executable).is_absolute():
-                raise ValueError("Node 插件需要已配置的绝对 BOXTEAM_NODE_BIN，不临时发现或下载")
+                raise ValueError("Node 插件需要已配置的绝对 BACKYARD_NODE_BIN，不临时发现或下载")
             executable = node_executable or ""
             environment.pop("NODE_PATH", None)
         log_file = self.logs.open("service-plugin", instance_id)
@@ -746,7 +746,7 @@ class GatewayPluginRuntime:
             script_path = Path(native_process_path(script_path))
         process = _spawn_logged_process([executable, str(script_path), *entrypoint[1:]],
             log_file=log_file, cwd=working_directory, env=environment, detached=True)
-        del environment["BOXTEAM_PLUGIN_PARAMETERS"]
+        del environment["BACKYARD_PLUGIN_PARAMETERS"]
         slot.process = ManagedProcess(process, log_file)
         slot.process_version = slot.binding.package_version
         deadline = time.monotonic() + 10

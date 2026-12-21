@@ -24,7 +24,7 @@ MessageStreamStoreCase = tuple[MessageStreamStore, SessionCatalogPathResolver, s
 @pytest.fixture
 def message_stream_store(empty_workspace_scope: tuple[str, Path]) -> MessageStreamStoreCase:
     _, workspace = empty_workspace_scope
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     resolver.initialize()
     session_id = "ses_00000000400070008000000000000011"
     seed_catalog_session_bundle(resolver.sessions_root, session_id)
@@ -316,7 +316,7 @@ async def test_startup_still_skips_logs_without_committed_events(
 
 _INVALID_STREAM_LOCATORS = [
     "absolute", "../foreign-stream", r"..\foreign-stream", r"C:\private\foreign-stream",
-    "C:foreign-stream", r"\\host\share\foreign-stream", "boxteam://invalid/stream", "",
+    "C:foreign-stream", r"\\host\share\foreign-stream", "backyard://invalid/stream", "",
     ".", "..", "stream\x00tail", "stream\ntail",
 ]
 

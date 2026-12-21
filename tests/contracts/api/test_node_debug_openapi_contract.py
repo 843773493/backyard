@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from boxteam.workspace.v2 import public_pb2
+from backyard.workspace.v2 import public_pb2
 from pydantic import ValidationError
 
 from app.main import app

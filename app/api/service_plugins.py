@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Annotated, cast
 
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     get_request_id,
     verify_local_control_request,
     verify_runtime_control_token,
@@ -55,7 +55,7 @@ def workspace_plugin_owner_identity(
 ) -> WorkspacePluginOwnerIdentity:
     require_current_gateway_id("Workspace 插件配置交付")
     backend_id = getattr(request.app.state, "backend_id", None)
-    backend_generation = os.environ.get("BOXTEAM_BACKEND_GENERATION")
+    backend_generation = os.environ.get("BACKYARD_BACKEND_GENERATION")
     if not isinstance(backend_id, str) or not backend_id or not backend_generation:
         raise HTTPException(503, "Backend 插件配置 owner 身份尚未就绪")
     return WorkspacePluginOwnerIdentity(workspace_id=container.workspace_id, backend_id=backend_id,
@@ -78,7 +78,7 @@ async def workspace_plugin_parameters(
             raise HTTPException(409, "插件参数交付的原绑定或配置 revision 已失效")
         binding = payload.binding
         values = plugin_parameters(active.to_dict()).get(binding.package_id, {}).get(binding.plugin_id, {})
-        store = PluginPrivateInputStore(directory=container.workspace_root / ".boxteam/credentials/plugins",
+        store = PluginPrivateInputStore(directory=container.workspace_root / ".bkyd/credentials/plugins",
             gateway_id=gateway_id, workspace_id=container.workspace_id)
         try:
             resolved = store.resolve(values, package_id=binding.package_id, plugin_id=binding.plugin_id,

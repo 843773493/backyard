@@ -17,7 +17,7 @@
       window.history.replaceState(null, "", window.location.pathname);
       const status = document.getElementById("status");
       if (window.opener) {
-        window.opener.postMessage({ type: "boxteam-mcp-oauth-callback:v1", code: query.get("code"), state: query.get("state") }, window.location.origin);
+        window.opener.postMessage({ type: "backyard-mcp-oauth-callback:v1", code: query.get("code"), state: query.get("state") }, window.location.origin);
         status.textContent = "已交回原窗口。请在原窗口查看实际连接与目录验证结果。";
       } else {
         status.setAttribute("role", "alert");

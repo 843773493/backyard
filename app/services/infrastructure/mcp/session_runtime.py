@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 import anyio
 import httpx
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from langchain_core.tools import BaseTool
 
 from app.core.gateway_credentials import get_gateway_local_token
@@ -67,7 +67,7 @@ class _GatewayMcpTransport(httpx.AsyncBaseTransport):
         if target_url.copy_with(query=None) == self._endpoint_url:
             headers.update(self._endpoint_headers)
         headers["X-Local-Token"] = get_gateway_local_token()
-        headers["X-BoxTeam-MCP-Endpoint"] = str(target_url.copy_with(query=None))
+        headers["X-Backyard-MCP-Endpoint"] = str(target_url.copy_with(query=None))
         proxy_request = httpx.Request(
             request.method,
             self._proxy_url.copy_merge_params(tuple(target_url.params.multi_items())),
@@ -152,7 +152,7 @@ async def production_mcp_session_factory(
         if service_ref.workspace_id is not None and service_ref.workspace_id != caller_workspace_id:
             raise ValueError("MCP 插件实例不属于当前工作区")
         url = GatewayTransportConnection(
-            gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"),
+            gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
             config_service=config_service
         ).resolve_gateway_url()
         url += (
@@ -165,14 +165,14 @@ async def production_mcp_session_factory(
         session_url = url
         headers = {
             "X-Local-Token": get_gateway_local_token(),
-            "X-BoxTeam-Workspace-Id": caller_workspace_id,
-            "X-BoxTeam-Gateway-Id": service_ref.gateway_id,
+            "X-Backyard-Workspace-Id": caller_workspace_id,
+            "X-Backyard-Gateway-Id": service_ref.gateway_id,
             TARGET_GATEWAY_ID_HEADER: service_ref.gateway_id,
         }
         async def pin_instance(request: httpx.Request) -> None:
             instance_id = route_identity.get("instance_id")
             if instance_id is not None:
-                request.headers["X-BoxTeam-Plugin-Instance-Id"] = instance_id
+                request.headers["X-Backyard-Plugin-Instance-Id"] = instance_id
 
         async def capture_instance(response: httpx.Response) -> None:
             nonlocal route_error
@@ -180,11 +180,11 @@ async def production_mcp_session_factory(
             if not response.is_success:
                 if route_identity and response.status_code in {401, 403, 404, 409}:
                     detail = f"Gateway MCP 原插件连接已失效: HTTP {response.status_code}"
-            elif response.headers.get("X-BoxTeam-Plugin-Gateway-Id") != service_ref.gateway_id:
+            elif response.headers.get("X-Backyard-Plugin-Gateway-Id") != service_ref.gateway_id:
                 detail = "Gateway MCP 插件响应来自不同目标"
             else:
-                for key, header in (("instance_id", "X-BoxTeam-Plugin-Instance-Id"),
-                                    ("package_digest", "X-BoxTeam-Plugin-Package-Digest")):
+                for key, header in (("instance_id", "X-Backyard-Plugin-Instance-Id"),
+                                    ("package_digest", "X-Backyard-Plugin-Package-Digest")):
                     value = response.headers.get(header)
                     if not value:
                         detail = f"Gateway MCP 插件响应缺少实际来源身份: {header}"
@@ -228,7 +228,7 @@ async def production_mcp_session_factory(
         if config_service is None:
             raise ValueError("外部 MCP 连接缺少 Gateway 配置 owner")
         gateway_url = GatewayTransportConnection(
-            gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"),
+            gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
             config_service=config_service,
         ).resolve_gateway_url()
         proxy_url = f"{gateway_url}/api/gateway/mcp/upstream"

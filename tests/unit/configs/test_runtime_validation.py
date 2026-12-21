@@ -33,7 +33,7 @@ def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object], profile
     workspace.mkdir()
     config_root = tmp_path / "home/config"
     install_user_configuration(config_root=config_root, profile=profile, workspace_root=workspace)
-    entry = workspace / ".boxteam/workspace.jsonc"
+    entry = workspace / ".bkyd/workspace.jsonc"
     aliases = {
         "builtin:workspace": Path.cwd() / "configs/workspace_inline.jsonc",
         "user:workspace": config_root / "workspace.jsonc",
@@ -238,8 +238,8 @@ def test_validation_rejects_without_echoing_input_or_schema(
     elif case == "schema":
         schema["type"] = native
     else:
-        schema["x-boxteam-config-domain"] = "gateway"
-        schema["x-boxteam-policy-manifest"] = [native]
+        schema["x-backyard-config-domain"] = "gateway"
+        schema["x-backyard-policy-manifest"] = [native]
     schema_path = tmp_path / "schema.jsonc"
     schema_bytes = json.dumps(schema).encode()
     schema_path.write_bytes(schema_bytes)

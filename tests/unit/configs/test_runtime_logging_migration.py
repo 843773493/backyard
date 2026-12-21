@@ -31,9 +31,9 @@ from tests.harness.python.run_context import TestRunContext
 
 @pytest.fixture
 def migration_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    home = tmp_path / "boxteam-home"
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    home = tmp_path / "backyard-home"
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
     return home
 
 
@@ -81,7 +81,7 @@ def _database_dump(path: Path) -> str:
 
 
 def _cli(monkeypatch: pytest.MonkeyPatch, *args: str) -> None:
-    monkeypatch.setattr("sys.argv", ["boxteam", "migrate-runtime-config", *args])
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate-runtime-config", *args])
     main()
 
 
@@ -93,7 +93,7 @@ def test_default_legacy_appearance_is_retired_from_file_with_original_backup(
     legacy["ui"] = {"theme": {"default_theme_id": "warm", "custom_themes": []}}
     _write(path, legacy)
     original = path.read_bytes()
-    result = commit_runtime_logging_migration(boxteam_home=migration_home)
+    result = commit_runtime_logging_migration(backyard_home=migration_home)
     document = read_jsonc_object(path)
     assert "ui" not in document["settings"]["gateway"]
     assert document["config_version"] == 6
@@ -111,7 +111,7 @@ def test_custom_legacy_appearance_requires_choice_without_writing(
     path = migration_home / "config/gateway.jsonc"
     _write(path, {"config_version": 4, "ui": {"theme": theme}})
     before = {file: file.read_bytes() for file in migration_home.rglob("*") if file.is_file()}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--preview"])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--preview"])
     with pytest.raises(ValueError, match="自定义值，需要用户决定"):
         main()
     assert {file: file.read_bytes() for file in migration_home.rglob("*") if file.is_file()} == before
@@ -124,7 +124,7 @@ def test_preflight_rejects_invalid_target_before_stop_or_backup(
     path = migration_home / "config/gateway.jsonc"
     _write(path, {"config_version": 4, "unknown_business_option": True})
     before = {file: file.read_bytes() for file in migration_home.rglob("*") if file.is_file()}
-    monkeypatch.setattr("sys.argv", ["boxteam", action, "--preview"])
+    monkeypatch.setattr("sys.argv", ["backyard", action, "--preview"])
     with pytest.raises(ValueError, match="配置验证失败: stage=config.*additionalProperties"):
         main()
     assert {file: file.read_bytes() for file in migration_home.rglob("*") if file.is_file()} == before
@@ -141,7 +141,7 @@ def test_retired_workspace_auxiliary_settings_preserve_original_without_baseline
     }}})
     original = path.read_bytes()
     for preview in (True, False):
-        monkeypatch.setattr("sys.argv", ["boxteam", "initialize", *(["--preview"] if preview else [])])
+        monkeypatch.setattr("sys.argv", ["backyard", "initialize", *(["--preview"] if preview else [])])
         with pytest.raises(ValueError, match="缺少已验收升级基线"):
             main()
         assert list(path.parent.iterdir()) == [path] and path.read_bytes() == original
@@ -173,20 +173,20 @@ def test_all_explicit_layers_are_read_without_scanning_other_workspaces(
 ) -> None:
     first, second = migration_workspaces
     paths = [migration_home / "config/workspace.jsonc", migration_home / "config/workspace_local.jsonc",
-             first / ".boxteam/workspace.jsonc"]
+             first / ".bkyd/workspace.jsonc"]
     for path in paths:
         _write(path, {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
-    _write(second / ".boxteam/workspace.jsonc", {"logger": {"level": "invalid"}})
+    _write(second / ".bkyd/workspace.jsonc", {"logger": {"level": "invalid"}})
     originals = {path: path.read_bytes() for path in paths}
 
-    plan = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(first, first))
+    plan = preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(first, first))
 
     assert plan.settings is None
     assert plan.conflicts == plan.unsettled == ()
     assert sum(item.path == paths[-1] for item in plan.inputs) == 1
     assert not any(item.path.is_relative_to(second) for item in plan.inputs)
     assert {path: path.read_bytes() for path in paths} == originals
-    assert not (first / ".boxteam/state").exists()
+    assert not (first / ".bkyd/state").exists()
 
 
 async def test_gateway_migration_preserves_the_current_workspace_graph_snapshot(
@@ -195,9 +195,9 @@ async def test_gateway_migration_preserves_the_current_workspace_graph_snapshot(
     workspace = migration_workspaces[0]
     config_root = migration_home / "config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
-    model_parent = workspace / ".boxteam/model-parent.jsonc"
+    model_parent = workspace / ".bkyd/model-parent.jsonc"
     _write(model_parent, read_jsonc_object(Path("configs/tests/workspace/default.jsonc")))
-    _write(workspace / ".boxteam/workspace.jsonc", {
+    _write(workspace / ".bkyd/workspace.jsonc", {
         "config_version": WORKSPACE_CONFIG_VERSION, "extends": "./model-parent.jsonc", "settings": {},
     })
     service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc",
@@ -212,7 +212,7 @@ async def test_gateway_migration_preserves_the_current_workspace_graph_snapshot(
     workspace_store.close()
     _write(config_root / "gateway.jsonc", {"config_version": 4, "logging": {"runtime": {"level": "debug"}}})
 
-    commit_runtime_logging_migration(boxteam_home=migration_home, workspaces=(workspace,))
+    commit_runtime_logging_migration(backyard_home=migration_home, workspaces=(workspace,))
 
     assert _database_dump(workspace_store.path) == original
     with WorkspaceStateStore(workspace_root=workspace) as store:
@@ -232,13 +232,13 @@ def test_conflicts_require_explicit_selection_per_field(
     _write(migration_home / "config/gateway.jsonc", {"logging": {"runtime": {"level": "warning", "pretty": True}}})
     _write(migration_home / "config/gateway_local.jsonc", {"config_version": 4, "logging": {"runtime": {"level": "debug", "pretty": False}}})
 
-    plan = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(first, second), pretty=True)
+    plan = preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(first, second), pretty=True)
     assert {conflict["field"] for conflict in plan.conflicts} == {"level"}
     assert plan.settings == {"pretty": True}
-    partial = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(first, second), level="ERROR")
+    partial = preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(first, second), level="ERROR")
     assert partial.settings == {"level": "error"}
     assert [conflict["field"] for conflict in partial.conflicts] == ["pretty"]
-    selected = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(first, second), level="error", pretty=True)
+    selected = preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(first, second), level="error", pretty=True)
     assert selected.settings == {"level": "error", "pretty": True}
     assert selected.conflicts == ()
 
@@ -246,7 +246,7 @@ def test_conflicts_require_explicit_selection_per_field(
 def test_new_gateway_layers_keep_their_existing_precedence(migration_home: Path) -> None:
     _write(migration_home / "config/gateway.jsonc", {"config_version": 3, "logging": {"runtime": {"level": "debug"}}})
     _write(migration_home / "config/gateway_local.jsonc", {"logging": {"runtime": {"level": "error"}}})
-    report = preview_runtime_logging_migration(boxteam_home=migration_home).report()
+    report = preview_runtime_logging_migration(backyard_home=migration_home).report()
     assert report["settings"] is None
     assert report["preserve_gateway_layers"] is True
     assert report["conflicts"] == []
@@ -254,7 +254,7 @@ def test_new_gateway_layers_keep_their_existing_precedence(migration_home: Path)
 
 def test_partial_legacy_settings_use_shared_contract_defaults(migration_home: Path) -> None:
     _write(migration_home / "config/gateway.jsonc", {"config_version": 4, "logging": {"runtime": {"pretty": False}}})
-    plan = preview_runtime_logging_migration(boxteam_home=migration_home, pretty=False)
+    plan = preview_runtime_logging_migration(backyard_home=migration_home, pretty=False)
     assert plan.settings == {"level": plan.contract.default_level, "pretty": False}
 
 
@@ -272,7 +272,7 @@ def test_invalid_workspace_logging_is_rejected_even_with_explicit_choices(
     _write(path, payload)
     original = path.read_bytes()
     with pytest.raises((ValueError, TypeError)):
-        preview_runtime_logging_migration(boxteam_home=migration_home, level="info", pretty=True)
+        preview_runtime_logging_migration(backyard_home=migration_home, level="info", pretty=True)
     assert path.read_bytes() == original
 
 
@@ -285,20 +285,20 @@ def test_invalid_workspace_logging_is_rejected_even_with_explicit_choices(
 def test_invalid_gateway_logging_is_rejected(migration_home: Path, payload: dict[str, object]) -> None:
     _write(migration_home / "config/gateway.jsonc", payload)
     with pytest.raises((ValueError, TypeError)):
-        preview_runtime_logging_migration(boxteam_home=migration_home)
+        preview_runtime_logging_migration(backyard_home=migration_home)
 
 
 def test_team_switch_retirement_keeps_active_and_pending_configuration(
     migration_home: Path, migration_workspaces: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str], team_runtime_manifest_path: Path,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
     workspace = migration_workspaces[0]
     user = migration_home / "config/workspace.jsonc"
     install_user_configuration(config_root=user.parent, profile="default", workspace_root=workspace)
-    path = workspace / ".boxteam/workspace.jsonc"
+    path = workspace / ".bkyd/workspace.jsonc"
     entry = read_jsonc_object(path)
-    binding = {"package_id": "boxteam.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False}
+    binding = {"package_id": "backyard.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False}
     with WorkspaceStateStore(workspace_root=workspace) as store:
         service = ConfigService(config_path=user, workspace_root=workspace, workspace_state_store=store)
         active = service._build_candidate_snapshot(import_sources=False)
@@ -370,7 +370,7 @@ def test_team_switch_retirement_keeps_active_and_pending_configuration(
 
 
 def _cli_startup(monkeypatch: pytest.MonkeyPatch, workspace: Path, *flags: str) -> None:
-    monkeypatch.setattr("sys.argv", ["boxteam", "migrate", "--workspace", str(workspace), *flags])
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate", "--workspace", str(workspace), *flags])
     main()
 
 
@@ -380,7 +380,7 @@ def test_startup_retains_removed_inline_models_used_by_partial_overrides(
     monkeypatch: pytest.MonkeyPatch, team_runtime_manifest_path: Path, tmp_path: Path,
     capsys: pytest.CaptureFixture[str], private_profile: bool,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
     workspace = migration_workspaces[0]
     config_root = migration_home / "config"
     user = config_root / "workspace.jsonc"
@@ -400,7 +400,7 @@ def test_startup_retains_removed_inline_models_used_by_partial_overrides(
     }
     profiles["old"] = {"extends": "context:workspace", "settings": {"model_options": {
         "endpoint": "https://example.invalid/v1", "custom_llm_provider": "openai",
-        "api_key": "${BOXTEAM_TEST_INLINE_PROVIDER}",
+        "api_key": "${BACKYARD_TEST_INLINE_PROVIDER}",
         "api_mode": {"protocol": "chat_completions"},
     }}}
     _write(legacy_inline, old)
@@ -409,7 +409,7 @@ def test_startup_retains_removed_inline_models_used_by_partial_overrides(
     if private_profile:
         provider_override["config_ref"] = "#/profiles/private"
         documents["profiles"] = {"private": {"extends": "builtin:workspace#/profiles/old", "settings": {
-            "model_options": {"api_key": "${BOXTEAM_TEST_PRIVATE_PROVIDER}"},
+            "model_options": {"api_key": "${BACKYARD_TEST_PRIVATE_PROVIDER}"},
         }}}
     documents["settings"] = {"workspace": {"llm": {
         "providers": {"old-provider": provider_override},
@@ -438,7 +438,7 @@ def test_startup_retains_removed_inline_models_used_by_partial_overrides(
         assert not (config_root / ".runtime-logging-migration.json").exists()
         local.write_bytes(original)
 
-    plan = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(workspace,))
+    plan = preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(workspace,))
     assert list(plan.retained_model_files) == [local]
     _cli_startup(monkeypatch, workspace, "--preview")
     assert local.read_bytes() == original
@@ -450,10 +450,10 @@ def test_startup_retains_removed_inline_models_used_by_partial_overrides(
         "model_plans": {"old-plan": {"name": "My plan", "primary": {"provider_id": "old-provider", "model_id": "default"}}},
     }
     assert set(saved["profiles"]) == ({"old", "private"} if private_profile else {"old"})
-    assert saved["profiles"]["old"]["settings"]["model_options"]["api_key"] == "${BOXTEAM_TEST_INLINE_PROVIDER}"
+    assert saved["profiles"]["old"]["settings"]["model_options"]["api_key"] == "${BACKYARD_TEST_INLINE_PROVIDER}"
     if private_profile:
         assert saved["profiles"]["private"]["extends"] == "#/profiles/old"
-        assert saved["profiles"]["private"]["settings"]["model_options"]["api_key"] == "${BOXTEAM_TEST_PRIVATE_PROVIDER}"
+        assert saved["profiles"]["private"]["settings"]["model_options"]["api_key"] == "${BACKYARD_TEST_PRIVATE_PROVIDER}"
     current = ConfigService(config_path=user, workspace_root=workspace)
     current.validate_workspace_config()
     assert current.get_snapshot().to_dict()["llm"]["model_plans"]["old-plan"]["name"] == "My plan"
@@ -469,11 +469,11 @@ def test_startup_migration_retires_legacy_team_in_explicit_parent(
     migration_home: Path, migration_workspaces: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch, shared: bool, team_runtime_manifest_path: Path,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
     workspace = migration_workspaces[0]
     config_root = migration_home / "config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
-    entry = config_root / "workspace_local.jsonc" if shared else workspace / ".boxteam/workspace.jsonc"
+    entry = config_root / "workspace_local.jsonc" if shared else workspace / ".bkyd/workspace.jsonc"
     original_parent = read_jsonc_object(entry)["extends"]
     parent = entry.with_name("team-parent.jsonc")
     _write(parent, {
@@ -481,7 +481,7 @@ def test_startup_migration_retires_legacy_team_in_explicit_parent(
         "settings": {"workspace": {"runtime": {"team": {"enabled": False}}}},
     })
     settings = {} if shared else {"workspace": {"plugins": {"runtime": {"entries": [{
-        "package_id": "boxteam.team", "plugin_id": "team", "package_version": "@bundled", "enabled": True,
+        "package_id": "backyard.team", "plugin_id": "team", "package_version": "@bundled", "enabled": True,
     }]}}}}
     _write(entry, {
         "config_version": WORKSPACE_CONFIG_VERSION, "extends": "./team-parent.jsonc", "settings": settings,
@@ -502,7 +502,7 @@ def test_startup_migration_keeps_unknown_team_configuration(
 ) -> None:
     workspace = migration_workspaces[0]
     install_user_configuration(config_root=migration_home / "config", profile="default", workspace_root=workspace)
-    entry = workspace / ".boxteam/workspace.jsonc"
+    entry = workspace / ".bkyd/workspace.jsonc"
     _write(entry, {**read_jsonc_object(entry), "settings": {
         "workspace": {"runtime": {"team": {"enabled": False, "unknown": True}}},
     }})
@@ -531,12 +531,12 @@ def test_unsupported_workspace_database_facts_are_preserved_without_baseline(
             effective_digest=config_revision(payload), target_generation=None, fencing_token=None, state="candidate_validated")
     before = _database_dump(workspace_store.path)
     with pytest.raises(ValueError, match="缺少已验收升级基线") as failure:
-        preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(migration_workspaces[0],))
+        preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(migration_workspaces[0],))
     assert secret not in str(failure.value)
     assert _database_dump(workspace_store.path) == before
     workspace_store.close()
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
-        commit_runtime_logging_migration(boxteam_home=migration_home, workspaces=(migration_workspaces[0],))
+        commit_runtime_logging_migration(backyard_home=migration_home, workspaces=(migration_workspaces[0],))
     assert _database_dump(workspace_store.path) == before
     assert not (migration_home / "config/.runtime-logging-migration.json").exists()
 
@@ -549,7 +549,7 @@ def test_workspace_active_format_version_cannot_be_hidden_by_a_current_payload(
         effective_digest="old-format", secret_bindings={}, schema_version=3)
     before = _database_dump(workspace_store.path)
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
-        preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(migration_workspaces[0],))
+        preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(migration_workspaces[0],))
     assert _database_dump(workspace_store.path) == before
 
 
@@ -575,7 +575,7 @@ def test_unsettled_candidates_claims_and_journals_are_reported_without_mutation(
     with closing(workspace_store.connection()) as connection, connection:
         connection.execute("UPDATE config_pending_candidate SET state = ?", (state,))
     before = _database_dump(workspace_store.path)
-    plan = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(migration_workspaces[0],))
+    plan = preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(migration_workspaces[0],))
     assert {(item["kind"], item["state"]) for item in plan.unsettled} == {
         ("candidate", state), ("apply", "applying"), ("claim", "claimed"),
     }
@@ -596,7 +596,7 @@ def test_readonly_preview_observes_committed_wal_without_checkpointing(
         wal_path = Path(f"{workspace_store.path}-wal")
         wal = wal_path.read_bytes()
         assert wal
-        plan = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(migration_workspaces[0],))
+        plan = preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(migration_workspaces[0],))
         assert plan.settings is None
         assert next(item.digest for item in plan.inputs if item.kind == "active") == "wal-effective-digest"
         assert workspace_store.path.read_bytes() == original
@@ -609,8 +609,8 @@ def test_cli_uses_selected_gateway_database_and_reports_legacy_layout(
     root = tmp_path / "selected-gateway"
     with GatewayStateStore(path=root / "gateway.sqlite") as store:
         _active(store, "gateway", {"config_version": 2, "logging": {"runtime": {"level": "error"}}})
-    _write(migration_home / "config/boxteam.jsonc", {"logger": {"level": "debug"}})
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    _write(migration_home / "config/backyard.jsonc", {"logger": {"level": "debug"}})
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     _cli(monkeypatch, "--preview")
     report = json.loads(capsys.readouterr().out)
     assert any(source["source"].startswith(str(root / "gateway.sqlite")) for source in report["sources"])
@@ -639,8 +639,8 @@ def test_cli_accepts_multiple_explicit_workspaces_and_choices(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     first, second = migration_workspaces
-    _write(first / ".boxteam/workspace.jsonc", {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
-    _write(second / ".boxteam/workspace.jsonc", {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
+    _write(first / ".bkyd/workspace.jsonc", {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
+    _write(second / ".bkyd/workspace.jsonc", {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
     _cli(monkeypatch, "--preview", "--workspace", str(first), "--migration-workspace", str(second),
          "--level", "warning", "--pretty", "false")
     report = json.loads(capsys.readouterr().out)
@@ -658,7 +658,7 @@ def test_sqlite_source_version_is_validated_even_without_payload_version(
         presence="present", payload={"logger": {"level": "info"}}, layer_digest="future-version",
     )
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
-        preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(migration_workspaces[0],))
+        preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(migration_workspaces[0],))
 
 
 @pytest.mark.parametrize("state", ["committed", "failed", "compensated", "recovery_required"])
@@ -674,7 +674,7 @@ def test_completed_journals_remain_history_and_active_recovery_is_reported(
     workspace_store.update_config_apply_journal(apply_id="historical", expected_state="applying", state=state)
     workspace_store.mark_active_config_snapshot_recovery_required(config_domain="workspace", error="requires original owner")
     before = _database_dump(workspace_store.path)
-    plan = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(migration_workspaces[0],))
+    plan = preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(migration_workspaces[0],))
     expected = {("active", "recovery_required")}
     if state == "recovery_required":
         expected.add(("apply", state))
@@ -685,7 +685,7 @@ def test_completed_journals_remain_history_and_active_recovery_is_reported(
 def test_missing_explicit_workspace_fails_without_creating_it(migration_home: Path, tmp_path: Path) -> None:
     workspace = tmp_path / "missing-workspace"
     with pytest.raises(NotADirectoryError, match="显式迁移工作区不存在"):
-        preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(workspace,))
+        preview_runtime_logging_migration(backyard_home=migration_home, workspaces=(workspace,))
     assert not workspace.exists()
     assert not migration_home.exists()
 
@@ -693,7 +693,7 @@ def test_missing_explicit_workspace_fails_without_creating_it(migration_home: Pa
 def test_migration_flags_are_not_silently_accepted_by_other_actions(
     migration_home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("sys.argv", ["boxteam", "doctor", "--preview"])
+    monkeypatch.setattr("sys.argv", ["backyard", "doctor", "--preview"])
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2
@@ -711,7 +711,7 @@ def test_legacy_workspace_source_and_active_are_not_reconstructed_from_inline_de
     legacy_model_configuration: dict[str, object],
 ) -> None:
     first = migration_workspaces[0]
-    path = first / ".boxteam/workspace.jsonc"
+    path = first / ".bkyd/workspace.jsonc"
     payload = legacy_model_configuration
     _write(path, payload)
     original = path.read_bytes()
@@ -725,7 +725,7 @@ def test_legacy_workspace_source_and_active_are_not_reconstructed_from_inline_de
     before = _database_dump(workspace_store.path)
     workspace_store.close()
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
-        commit_runtime_logging_migration(boxteam_home=migration_home, workspaces=(first,))
+        commit_runtime_logging_migration(backyard_home=migration_home, workspaces=(first,))
     assert path.read_bytes() == original
     assert _database_dump(workspace_store.path) == before
     assert not (migration_home / "config/.runtime-logging-migration.json").exists()
@@ -739,11 +739,11 @@ def test_live_owner_blocks_migration_before_publishing_any_configuration(
     migration_home: Path, migration_workspaces: tuple[Path, Path], workspace_store: WorkspaceStateStore,
 ) -> None:
     first = migration_workspaces[0]
-    path = first / ".boxteam/workspace.jsonc"
+    path = first / ".bkyd/workspace.jsonc"
     _write(path, {"config_version": WORKSPACE_CONFIG_VERSION, "settings": {}})
     before = path.read_bytes()
     with pytest.raises(RuntimeError, match="已被另一个进程占用"):
-        commit_runtime_logging_migration(boxteam_home=migration_home, workspaces=(first,))
+        commit_runtime_logging_migration(backyard_home=migration_home, workspaces=(first,))
     assert path.read_bytes() == before
     assert not (migration_home / "config/gateway.jsonc").exists()
 
@@ -753,7 +753,7 @@ def test_unmigrated_workspace_is_rejected_before_writing_legacy_source(
 ) -> None:
     from app.services.infrastructure.config_service import ConfigService
 
-    path = migration_workspaces[0] / ".boxteam/workspace.jsonc"
+    path = migration_workspaces[0] / ".bkyd/workspace.jsonc"
     _write(path, {"logger": {"level": "info"}})
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=path, workspace_root=migration_workspaces[0], workspace_state_store=workspace_store)
     with pytest.raises(ValueError, match="配置节点校验失败"):
@@ -775,14 +775,14 @@ def test_gateway_connection_ids_are_frozen_once_and_reuse_existing_identity(
             {"connection_id": "connection_original", "fingerprint": ["example.test", 22, "developer", "~/.ssh/key", None, 8014]},
         ]})
     gateway_store.close()
-    commit_runtime_logging_migration(boxteam_home=migration_home)
+    commit_runtime_logging_migration(backyard_home=migration_home)
     migrated = json.loads(path.read_text())
     identity = migrated["settings"]["gateway"]["workspaces"][0]["connection_id"]
     assert identity
     if registered:
         assert identity == "connection_original"
     assert migrated["config_version"] == 6
-    assert commit_runtime_logging_migration(boxteam_home=migration_home)["state"] == "unchanged"
+    assert commit_runtime_logging_migration(backyard_home=migration_home)["state"] == "unchanged"
     assert json.loads(path.read_text())["settings"]["gateway"]["workspaces"][0]["connection_id"] == identity
 
 
@@ -792,11 +792,11 @@ def test_shared_source_pending_fanout_blocks_explicit_migration(migration_home: 
     owner = WorkspaceSourceOwner(path=migration_home / "config/workspace-source.sqlite")
     owner.observe(uri=None, presence="present", layer_digest="old", origin="test")
     owner.prepare_fanout(workspace_id="workspace_awaiting", after_generation=0)
-    report = preview_runtime_logging_migration(boxteam_home=migration_home).report()
+    report = preview_runtime_logging_migration(backyard_home=migration_home).report()
     unsettled = cast(list[dict[str, str]], report["unsettled"])
     assert unsettled[0]["kind"] == "source_fanout"
     with pytest.raises(ValueError, match="未结算配置"):
-        commit_runtime_logging_migration(boxteam_home=migration_home)
+        commit_runtime_logging_migration(backyard_home=migration_home)
     assert not (migration_home / "config/gateway.jsonc").exists()
 
 
@@ -862,10 +862,10 @@ def test_v3_connection_ledger_can_resume_or_restore_after_database_publication(
     with monkeypatch.context() as patch:
         patch.setattr(commit, "atomic_write", interrupted)
         with pytest.raises(OSError, match="连接身份发布后中断"):
-            commit_runtime_logging_migration(boxteam_home=migration_home)
+            commit_runtime_logging_migration(backyard_home=migration_home)
     with pytest.raises(RuntimeError, match="禁止读取部分迁移状态"):
         GatewayStateStore(path=gateway_store.path)
-    report = commit_runtime_logging_migration(boxteam_home=migration_home, restore=restore)
+    report = commit_runtime_logging_migration(backyard_home=migration_home, restore=restore)
     assert report["state"] == ("restored" if restore else "completed")
     if restore:
         assert _database_dump(gateway_store.path) == before
@@ -886,9 +886,9 @@ def test_invalid_connection_ledger_is_rejected_in_preview_without_writes(
     before = _database_dump(gateway_store.path)
     gateway_store.close()
     with pytest.raises(ValueError, match="connection_id"):
-        preview_runtime_logging_migration(boxteam_home=migration_home)
+        preview_runtime_logging_migration(backyard_home=migration_home)
     with pytest.raises(ValueError, match="connection_id"):
-        commit_runtime_logging_migration(boxteam_home=migration_home)
+        commit_runtime_logging_migration(backyard_home=migration_home)
     assert _database_dump(gateway_store.path) == before
     assert not (migration_home / "config/gateway.jsonc").exists()
 
@@ -916,7 +916,7 @@ def test_unsupported_workspace_migration_preserves_shared_source_owner_history(
     history = owner.list_journal()
     workspace_store.close()
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
-        commit_runtime_logging_migration(boxteam_home=migration_home, workspaces=(first,))
+        commit_runtime_logging_migration(backyard_home=migration_home, workspaces=(first,))
     assert owner.list_journal() == history
     assert owner.list_fanout(source_generation=observed.source_generation)[0].status == "applied"
     assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
@@ -927,12 +927,12 @@ def test_gateway_v3_migration_retires_generator_config_with_backup(migration_hom
     _write(path, {"config_version": 3, "features": {"session_generators": {"poll_interval_seconds": 3}},
                   "logging": {"runtime": {"level": "debug", "pretty": False}}})
     original = path.read_bytes()
-    preview = preview_runtime_logging_migration(boxteam_home=migration_home).report()
+    preview = preview_runtime_logging_migration(backyard_home=migration_home).report()
     assert preview["target_config_versions"]["gateway"] == 6
     assert path.read_bytes() == original
-    result = commit_runtime_logging_migration(boxteam_home=migration_home)
+    result = commit_runtime_logging_migration(backyard_home=migration_home)
     migrated = json.loads(path.read_text())
     assert migrated["config_version"] == 6 and "session_generators" not in migrated["settings"]["gateway"]["features"]
     assert migrated["settings"]["gateway"]["logging"]["runtime"] == {"level": "debug", "pretty": False}
     assert result["state"] == "completed"
-    assert commit_runtime_logging_migration(boxteam_home=migration_home)["state"] == "unchanged"
+    assert commit_runtime_logging_migration(backyard_home=migration_home)["state"] == "unchanged"

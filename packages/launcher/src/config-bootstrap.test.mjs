@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import path from "node:path";
 
 import {
-  defaultBoxteamHome,
+  defaultBackyardHome,
   initializeUserConfiguration,
 } from "./config-bootstrap.mjs";
 
@@ -10,7 +10,7 @@ const fixtureRoot = path.resolve(
   "out/tests/packages/launcher/src/config-bootstrap/workspace/配置 用户目录",
 );
 const fixtureUserHome = path.join(fixtureRoot, "home");
-const fixtureBoxteamHome = path.join(fixtureRoot, "boxteams");
+const fixtureBackyardHome = path.join(fixtureRoot, "backyards");
 const fixtureApplicationRoot = path.join(fixtureRoot, "application");
 const fixturePythonExecutable = path.join(fixtureRoot, "runtime", "python");
 const fixtureSourceRoot = path.join(fixtureRoot, "source");
@@ -18,13 +18,13 @@ const fixtureSourcePython = path.join(fixtureSourceRoot, ".venv", "bin", "python
 
 describe("config bootstrap", () => {
   test("开发与正式发行使用隔离 home", () => {
-    expect(defaultBoxteamHome("source-development", fixtureUserHome)).toBe(
-      path.join(fixtureUserHome, ".boxteams-dev"),
+    expect(defaultBackyardHome("source-development", fixtureUserHome)).toBe(
+      path.join(fixtureUserHome, ".backyard-dev"),
     );
-    expect(defaultBoxteamHome("npm", fixtureUserHome)).toBe(
-      path.join(fixtureUserHome, ".boxteams"),
+    expect(defaultBackyardHome("npm", fixtureUserHome)).toBe(
+      path.join(fixtureUserHome, ".backyard"),
     );
-    expect(defaultBoxteamHome("standalone", fixtureUserHome)).toBe(defaultBoxteamHome("npm", fixtureUserHome));
+    expect(defaultBackyardHome("standalone", fixtureUserHome)).toBe(defaultBackyardHome("npm", fixtureUserHome));
   });
 
   test("使用 manifest Python 执行缺失初始化", async () => {
@@ -32,16 +32,16 @@ describe("config bootstrap", () => {
     const runtime = {
       distribution: "npm",
       pythonExecutable: fixturePythonExecutable, node: {source: "bundled", executable: "/target/node"},
-      bundledPlugins: [{package_id: "boxteam.developer-tools", package_version: "0.1.0", archive: "/target/developer-tools.zip"}],
+      bundledPlugins: [{package_id: "backyard.developer-tools", package_version: "0.1.0", archive: "/target/developer-tools.zip"}],
       applicationRoot: fixtureApplicationRoot,
     };
     const result = await initializeUserConfiguration({
       runtime,
       environment: {
-        BOXTEAM_HOME: fixtureBoxteamHome,
+        BACKYARD_HOME: fixtureBackyardHome,
         PYTHONIOENCODING: "ascii",
-        BOXTEAM_INSTALL_DEVELOPMENT_ASSETS: "1",
-        BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE: "1",
+        BACKYARD_INSTALL_DEVELOPMENT_ASSETS: "1",
+        BACKYARD_ENABLE_GATEWAY_E2E_WORKSPACE: "1",
       },
       async captureCommand([command, ...args], options) {
         calls.push({ command, args, options });
@@ -53,14 +53,14 @@ describe("config bootstrap", () => {
     });
 
     expect(calls[0].command).toBe(fixturePythonExecutable);
-    expect(calls[0].args).toEqual(["-m", "configs.boxteam", "--bundled-plugins", JSON.stringify(runtime.bundledPlugins)]);
-    expect(calls[0].options.env.BOXTEAM_NODE_BIN).toBe("/target/node");
+    expect(calls[0].args).toEqual(["-m", "configs.backyard", "--bundled-plugins", JSON.stringify(runtime.bundledPlugins)]);
+    expect(calls[0].options.env.BACKYARD_NODE_BIN).toBe("/target/node");
     expect(calls[0].options.cwd).toBe(fixtureApplicationRoot);
     expect(calls[0].options.processRuntimeRoot).toBe(fixtureApplicationRoot);
-    expect(calls[0].options.env.BOXTEAM_HOME).toBe(fixtureBoxteamHome);
+    expect(calls[0].options.env.BACKYARD_HOME).toBe(fixtureBackyardHome);
     expect(calls[0].options.env.PYTHONIOENCODING).toBe("utf-8");
-    expect(calls[0].options.env.BOXTEAM_INSTALL_DEVELOPMENT_ASSETS).toBe("1");
-    expect(calls[0].options.env.BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE).toBe("1");
+    expect(calls[0].options.env.BACKYARD_INSTALL_DEVELOPMENT_ASSETS).toBe("1");
+    expect(calls[0].options.env.BACKYARD_ENABLE_GATEWAY_E2E_WORKSPACE).toBe("1");
     expect(result.output).toContain('"created":true');
   });
 
@@ -73,8 +73,8 @@ describe("config bootstrap", () => {
         applicationRoot: fixtureSourceRoot,
       },
       environment: {
-        BOXTEAM_INSTALL_DEVELOPMENT_ASSETS: "1",
-        BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE: "1",
+        BACKYARD_INSTALL_DEVELOPMENT_ASSETS: "1",
+        BACKYARD_ENABLE_GATEWAY_E2E_WORKSPACE: "1",
       },
       async captureCommand([command, ...args], options) {
         calls.push({ command, args, options });
@@ -82,9 +82,9 @@ describe("config bootstrap", () => {
       },
     });
 
-    expect(calls[0].options.env.BOXTEAM_INSTALL_DEVELOPMENT_ASSETS).toBe("1");
-    expect(calls[0].options.env.BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE).toBe("1");
-    expect(calls[0].args).toEqual(["-m", "configs.boxteam", "--bundled-plugins", "[]"]);
+    expect(calls[0].options.env.BACKYARD_INSTALL_DEVELOPMENT_ASSETS).toBe("1");
+    expect(calls[0].options.env.BACKYARD_ENABLE_GATEWAY_E2E_WORKSPACE).toBe("1");
+    expect(calls[0].args).toEqual(["-m", "configs.backyard", "--bundled-plugins", "[]"]);
   });
 
   test("内置 Python 初始化失败不会静默继续", async () => {
@@ -114,7 +114,7 @@ describe("config bootstrap", () => {
             pythonExecutable: fixturePythonExecutable, node: {source: "launcher", executable: null}, bundledPlugins: [],
             applicationRoot: fixtureApplicationRoot,
           },
-          environment: { BOXTEAM_HOME: fixtureBoxteamHome },
+          environment: { BACKYARD_HOME: fixtureBackyardHome },
           async captureCommand() {
             throw failure;
           },
@@ -151,7 +151,7 @@ describe("config bootstrap", () => {
     expect(calls[0].options.processRuntimeRoot).toBe(fixtureApplicationRoot);
     expect(calls[0].args).toEqual([
       "-m",
-      "configs.boxteam",
+      "configs.backyard",
       "--force", "--bundled-plugins", "[]",
     ]);
   });

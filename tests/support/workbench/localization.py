@@ -20,7 +20,7 @@ def localization_execution_interaction(
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
 ) -> str:
     _, _, workspace, _ = metadata_case
-    config = json.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+    config = json.loads((workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
     llm = config["settings"]["workspace"]["llm"]
     primary = llm["model_plans"]["default"]["primary"]
     model = llm["providers"][primary["provider_id"]]["models"][primary["model_id"]]["model"]

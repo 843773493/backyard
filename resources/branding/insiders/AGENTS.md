@@ -1,6 +1,6 @@
 # 目录用途
 
-BoxTeam Insiders 的黄色树叶图标。
+Backyard Insiders 的黄色树叶图标。
 
 # 可修改内容
 

@@ -3,7 +3,7 @@ import { gitWindowParameter } from '../../workspace/gitWindow.js';
 import { isWindowFilePayloadKey } from './windowFile.js';
 import { rejectNativeProject } from './workspace.js';
 
-const fileOpenFragment = '#boxteam-open-files?';
+const fileOpenFragment = '#backyard-open-files?';
 
 export function startCodeOss(container: HTMLElement): void {
   const initialUrl = new URL(location.href);

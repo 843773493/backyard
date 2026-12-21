@@ -13,7 +13,7 @@ from zipfile import ZipFile
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -31,16 +31,16 @@ from tests.support.workspaces import clear_test_provider_api_keys
 
 _PLUGIN_SOURCE = '''
 import asyncio, hashlib, json, os, sys
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+sys.path.insert(0, os.environ['BACKYARD_PROJECT_ROOT'])
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='private-input-product-probe')
-identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
+identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])
 print('plugin-instance-log ' + identity['plugin_id'] + ' ' + identity['instance_id'], flush=True)
-parameters = json.loads(os.environ['BOXTEAM_PLUGIN_PARAMETERS'])
+parameters = json.loads(os.environ['BACKYARD_PLUGIN_PARAMETERS'])
 async def shutdown(): server.should_exit = True
 app = FastAPI()
 app.include_router(plugin_command_router({}, shutdown=shutdown))
@@ -52,7 +52,7 @@ async def echo(request: Request):
     return {'instance_id': identity['instance_id'], 'credential_digest': hashlib.sha256(value.encode()).hexdigest(),
         'nested_digest': hashlib.sha256(nested.encode()).hexdigest(), 'entry_labels': [entry['label'] for entry in entries],
         'credential_present': bool(value), 'request_id': request.headers.get('X-Request-ID')}
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BACKYARD_PLUGIN_PORT']), log_config=None))
 asyncio.run(server.serve())
 '''
 
@@ -128,9 +128,9 @@ async def test_plugin_private_inputs_gateway_and_workspace_product_flow(
         workspace_root=workspace_root,
         default_backend_url=None,
         port=port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
     )
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30, trust_env=False) as client:
@@ -145,7 +145,7 @@ async def test_plugin_private_inputs_gateway_and_workspace_product_flow(
             "resultPath": str(result_path),
         }
         environment = os.environ | {
-            "BOXTEAM_PLUGIN_PRIVATE_INPUT_FIXTURE": json.dumps(fixture),
+            "BACKYARD_PLUGIN_PRIVATE_INPUT_FIXTURE": json.dumps(fixture),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }
         command = [*bounded_command_args(Path.cwd()), "--memory-limit-kb", "4194304", "--timeout-seconds", "240",
@@ -168,10 +168,10 @@ async def test_plugin_private_inputs_gateway_and_workspace_product_flow(
         assert {item["scope"] for item in result["replacementConflicts"]} == {"gateway", "workspace"}
         assert all(item["private_writes"] == 1 and item["source_writes"] == 0
                    and item["concurrent_source_preserved"] for item in result["replacementConflicts"])
-        private_directory = context.boxteam_home_for_node(request.node.nodeid) / "credentials/plugins"
+        private_directory = context.backyard_home_for_node(request.node.nodeid) / "credentials/plugins"
         assert (private_directory / f"{result['cleared_overlay']['lower']['version']}.json").is_file()
         assert not (private_directory / f"{result['cleared_overlay']['upper']['version']}.json").exists()
-        workspace_private_directory = workspace_root / ".boxteam/credentials/plugins"
+        workspace_private_directory = workspace_root / ".bkyd/credentials/plugins"
         assert not (workspace_private_directory / f"{result['structured_reference']['version']}.json").exists()
     finally:
         close_gateway_process(gateway)

@@ -326,7 +326,7 @@ class RuntimeWakeupStorageMixin:
     @staticmethod
     def execution_tokens(connection: Connection, execution_id: str) -> int:
         """按原 canonical ModelCall 累计，同一调用的多条投影只计一次。"""
-        usage_path = '$.extensions."boxteam.checkpoint.annotations".value.model_token_usage'
+        usage_path = '$.extensions."backyard.checkpoint.annotations".value.model_token_usage'
         rows = connection.execute(
             "SELECT json_extract(projection_manifest_json,'$.projection_identity.model_call_id'),"
             "json_extract(projection_manifest_json,?),json_type(projection_manifest_json,?) "

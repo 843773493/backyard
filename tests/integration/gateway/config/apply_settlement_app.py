@@ -16,7 +16,7 @@ from app.services.infrastructure.config.apply_settlement import ConfigApplySettl
 from app.services.infrastructure.config.state import new_config_id
 from tests.support.e2e_control.gateway_app import app
 
-_scenario = os.environ["BOXTEAM_SETTLEMENT_TEST_SCENARIO"]
+_scenario = os.environ["BACKYARD_SETTLEMENT_TEST_SCENARIO"]
 if _scenario not in {"precommit", "confirmation_loss", "postcommit_cleanup", "turnover"}:
     raise ValueError(f"未知配置结算故障: {_scenario}")
 

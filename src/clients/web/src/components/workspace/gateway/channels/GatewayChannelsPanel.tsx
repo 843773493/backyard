@@ -1,7 +1,7 @@
 import PanelFeedback from '../../../feedback/PanelFeedback.js';
 import { useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
-import type { ChannelBindingTarget, ChannelGatewayTarget, ChannelProviderDTO } from '../../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
+import type { ChannelBindingTarget, ChannelGatewayTarget, ChannelProviderDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
 import type { GatewayWorkspace } from '../../../../types/backend.js';
 import type { ConnectionMenuAction } from '../GatewayConnectionsPanel.js';
 import { useChannelSnapshot } from './useChannelSnapshot.js';

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { parse } from "jsonc-parser";
 
 export async function setDeveloperPluginBinding(requestJson, { gatewayId, workspaceId, pluginId, packageVersion, enabled }) {
-  const headers = { "X-BoxTeam-Workspace-Id": workspaceId };
+  const headers = { "X-Backyard-Workspace-Id": workspaceId };
   const sourceKey = "workspace_root_mutable_override";
   const sourcePath = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/config/sources/${sourceKey}`;
   const { data: document } = await requestJson(sourcePath, { headers });
@@ -36,7 +36,7 @@ export async function setDeveloperPluginBinding(requestJson, { gatewayId, worksp
     ((workspace.agents ??= {}).default ??= {}).model_plan_id = planId;
   }
   const runtime = (workspace.plugins ??= {}).runtime ??= {};
-  const packageId = "boxteam.developer-tools";
+  const packageId = "backyard.developer-tools";
   runtime.entries = (runtime.entries ?? []).filter(
     (entry) => entry.package_id !== packageId || entry.plugin_id !== pluginId,
   );

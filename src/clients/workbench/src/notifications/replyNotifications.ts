@@ -9,12 +9,12 @@ import { Sequencer } from '../../upstream/src/vs/base/common/async.js';
 import { formatNumber, t } from '../../../shared/core/i18n/index.js';
 import { threadAttention } from '../sessions/threadAttention.js';
 
-export const replyNotificationsSetting = 'boxteam.notifications.newReply';
+export const replyNotificationsSetting = 'backyard.notifications.newReply';
 const defaults = { enabled: true, sound: true };
 type Preferences = typeof defaults;
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
-  id: 'boxteam.notifications', title: t('settings.notifications.title'),
+  id: 'backyard.notifications', title: t('settings.notifications.title'),
   properties: {
     [replyNotificationsSetting]: {
       type: 'object', scope: ConfigurationScope.MACHINE, additionalProperties: false,
@@ -48,7 +48,7 @@ interface DesktopAttentionBridge {
   setUnreadSessions(count: number, description: string): void;
   notifyUnreadSession?(title: string, body: string, sound: boolean): void;
 }
-const desktop = (mainWindow as Window & { boxteamThreadAttention?: DesktopAttentionBridge }).boxteamThreadAttention;
+const desktop = (mainWindow as Window & { backyardThreadAttention?: DesktopAttentionBridge }).backyardThreadAttention;
 
 export function replyNotificationAvailability(): 'native' | 'nativeUnavailable' | 'unavailable' | NotificationPermission {
   if (desktop) return desktop.notifyUnreadSession ? 'native' : 'nativeUnavailable';

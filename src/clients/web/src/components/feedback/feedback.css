@@ -1,22 +1,22 @@
 .feedback-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 button.panel-feedback-toggle {
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 3px;
-  min-width: 20px; height: 20px; padding: 0 2px; border: 0; border-radius: var(--bt-radius-small);
-  background: transparent; color: var(--bt-error-foreground); vertical-align: middle;
+  min-width: 20px; height: 20px; padding: 0 2px; border: 0; border-radius: var(--bkyd-radius-small);
+  background: transparent; color: var(--bkyd-error-foreground); vertical-align: middle;
 }
-button.panel-feedback-toggle[data-kind="warning"] { color: var(--bt-status-warning); }
-button.panel-feedback-toggle[data-kind="info"] { color: var(--bt-text-body); }
-button.panel-feedback-toggle:hover { background: var(--bt-toolbar-hover-background); }
+button.panel-feedback-toggle[data-kind="warning"] { color: var(--bkyd-status-warning); }
+button.panel-feedback-toggle[data-kind="info"] { color: var(--bkyd-text-body); }
+button.panel-feedback-toggle:hover { background: var(--bkyd-toolbar-hover-background); }
 .panel-feedback-details {
   width: min(360px, calc(100vw - 24px)); max-height: min(360px, 70vh); display: flex; flex-direction: column;
-  gap: 10px; padding: 12px; color: var(--bt-text-body); background: var(--bt-floating-surface);
-  border: 1px solid var(--bt-widget-border); box-shadow: var(--bt-surface-shadow); border-radius: var(--bt-radius-large);
+  gap: 10px; padding: 12px; color: var(--bkyd-text-body); background: var(--bkyd-floating-surface);
+  border: 1px solid var(--bkyd-widget-border); box-shadow: var(--bkyd-surface-shadow); border-radius: var(--bkyd-radius-large);
   white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; overflow: auto;
 }
 .panel-feedback-message { min-height: 2em; overflow: auto; user-select: text; }
 .panel-feedback-details footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.panel-feedback-details footer button { padding: 3px 8px; color: var(--bt-button-secondary-foreground); background: var(--bt-button-secondary-background); border: 0; border-radius: var(--bt-radius-small); }
-.panel-feedback-details footer button:hover { background: var(--bt-button-secondary-hover-background); }
+.panel-feedback-details footer button { padding: 3px 8px; color: var(--bkyd-button-secondary-foreground); background: var(--bkyd-button-secondary-background); border: 0; border-radius: var(--bkyd-radius-small); }
+.panel-feedback-details footer button:hover { background: var(--bkyd-button-secondary-hover-background); }
 .action-progress { position: relative; display: inline-block; }
 .action-progress > .codicon { position: absolute; inset: 0; margin: auto; width: 16px; height: 16px; }
 

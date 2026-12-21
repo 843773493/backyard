@@ -482,7 +482,7 @@ function LocatedTrace({ navigation, onClose }: { navigation: TraceNavigation; on
   return <section className="panel-view event-queue-panel" aria-label={t("inspection.event.locatedAria")}>
     <div className="panel-header"><span>Thread Trace · {navigation.match.reference?.event_id}</span>
       <button type="button" onClick={onClose}>{t("inspection.event.closeLocation")}</button></div>
-    {navigation.error ? <div className="empty-state error-state failure-summary bt-error-notice" role="alert">{failureSummary(t("inspection.event.matchFailed", navigation.error))}</div>
+    {navigation.error ? <div className="empty-state error-state failure-summary bkyd-error-notice" role="alert">{failureSummary(t("inspection.event.matchFailed", navigation.error))}</div>
       : location ? <div className="panel-list">
         {source && <section aria-label={t("inspection.event.originalAria")}><p>{t("inspection.match.original", formatNumber(location.reference!.start_codepoint), formatNumber(location.reference!.end_codepoint))}</p>
           <pre>{source.hasBefore ? "…" : ""}{source.before}<mark ref={mark}>{source.match}</mark>{source.after}{source.hasAfter ? "…" : ""}</pre></section>}

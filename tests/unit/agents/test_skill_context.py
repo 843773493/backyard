@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
@@ -36,7 +36,7 @@ SKILL_NAME = "demo"
 
 
 def _write_skill(workspace: Path, body: str) -> Path:
-    skill_path = workspace / ".boxteam" / "skills" / SKILL_NAME / "SKILL.md"
+    skill_path = workspace / ".bkyd" / "skills" / SKILL_NAME / "SKILL.md"
     skill_path.parent.mkdir(parents=True, exist_ok=True)
     skill_path.write_text(
         "---\n"
@@ -204,8 +204,8 @@ def test_workspace_skills_prompt_keeps_custom_tools_out_of_skill_list(
     monkeypatch,
     source_seal_case,
 ):
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    skill_dir = tmp_path / ".boxteam" / "skills" / "test-tool-2"
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
+    skill_dir = tmp_path / ".bkyd" / "skills" / "test-tool-2"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
         "---\n"
@@ -233,7 +233,7 @@ def test_workspace_skills_prompt_keeps_custom_tools_out_of_skill_list(
         if item.descriptor.source_id == "instruction:skill-catalog"
     ]
     assert "- **test-tool-2**: Test skill for custom validation." in source.content
-    assert "/.boxteam/skills/test-tool-2/SKILL.md" not in source.content
+    assert "/.bkyd/skills/test-tool-2/SKILL.md" not in source.content
     assert "匹配后调用" not in source.content
     assert "test_tool_2" not in source.content
     # allowed_tools 已按 4.2 从 Skill context contract 移除。

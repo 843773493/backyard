@@ -25,7 +25,7 @@ from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 SESSION_ID = "ses_019bfb6b5f3c72178c7e8393ce89e7a6"
 
 def _sessions_root(tmp_path: Path, label: str) -> Path:
-    root = tmp_path / label / ".boxteam" / "sessions"
+    root = tmp_path / label / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     return root
 

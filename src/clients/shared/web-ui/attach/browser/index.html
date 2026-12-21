@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-bt-attach>
+<html lang="zh-CN" data-bkyd-attach>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,8 +8,8 @@
     <script type="importmap">
       {
         "imports": {
-          "@boxteam/plugin-sdk/browser-protocol": "./protocol/messages.js",
-          "@boxteam/plugin-sdk/generated/": "/api/gateway/attach/protocol/generated/",
+          "@backyard/plugin-sdk/browser-protocol": "./protocol/messages.js",
+          "@backyard/plugin-sdk/generated/": "/api/gateway/attach/protocol/generated/",
           "@bufbuild/protobuf": "./@bufbuild/protobuf/",
           "@bufbuild/protobuf/": "./@bufbuild/protobuf/",
           "@bufbuild/protobuf/codegenv1": "./@bufbuild/protobuf/codegenv1/",
@@ -41,7 +41,7 @@
         });
         // 先于样式和模块装配，避免首次回车触发表单导航并丢失 owner 参数。
         document.addEventListener("submit", (event) => {
-          if (event.target.id !== "url-form" || window.BOXTEAM_BROWSER_CLIENT_READY === true) {
+          if (event.target.id !== "url-form" || window.BACKYARD_BROWSER_CLIENT_READY === true) {
             return;
           }
           event.preventDefault();
@@ -54,13 +54,13 @@
             status.classList.add("error");
             return;
           }
-          window.BOXTEAM_BROWSER_EARLY_URL = targetUrl;
+          window.BACKYARD_BROWSER_EARLY_URL = targetUrl;
           status.textContent = "浏览器正在初始化，将在连接后打开该地址";
           status.hidden = false;
           status.classList.remove("error");
         });
         window.setTimeout(() => {
-          if (window.BOXTEAM_BROWSER_CLIENT_READY === true) {
+          if (window.BACKYARD_BROWSER_CLIENT_READY === true) {
             return;
           }
           const status = document.querySelector("#status-line");
@@ -74,7 +74,7 @@
           status.classList.add("error");
           const retry = document.createElement("button");
           retry.type = "button";
-          retry.className = "screen-failure bt-error-action";
+          retry.className = "screen-failure bkyd-error-action";
           retry.textContent = "初始化失败，点击重新加载";
           overlay.replaceChildren(retry);
           overlay.style.cursor = "pointer";

@@ -9,10 +9,10 @@ import { errorDiagnostic, errorSummary } from '../../utils/errorMessage.js';
 import { failureSummary } from '../../../../shared/core/failurePresentation.js';
 import { discoverLlmModels, getConfigSourceDocument, testLlmModel } from '../../api/configSources.js';
 import { observeSecretMetadata, SecretsClient } from '../../api/secrets.js';
-import type { GatewaySecretsDTO } from '../../types/protocol_generated/boxteam/gateway/v2/secrets.js';
+import type { GatewaySecretsDTO } from '../../types/protocol_generated/backyard/gateway/v2/secrets.js';
 import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
 import { ConfigSourceBaselineDTO, type ConfigSourceDocumentDTO, type LlmDiscoverRequest, type LlmDiscoverResultDTO,
-  type LlmDiscoveredModelDTO, type LlmProbeObservationDTO, type LlmTestResultDTO, type LlmTestStartDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
+  type LlmDiscoveredModelDTO, type LlmProbeObservationDTO, type LlmTestResultDTO, type LlmTestStartDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
 
 export interface ModelProbeEditor {
   target: GatewayWorkspaceRequestTarget;
@@ -310,7 +310,7 @@ export function ModelConnectionProbe({ providerId, providerName, models, selecte
     {entry.error || entry.result?.error ? <DiagnosticDetails label={t('configuration.probe.errorDetails')}
       summary={entry.error ? errorSummary(entry.error) : failureSummary(entry.result!.error!.message)}
       text={(entry.error ? errorDiagnostic(entry.error) : formatProbeError(entry.result!.error!)) + (entry.start ? `\nrequest_id: ${entry.start.request_id}` : '')}>
-      {onOpenSource ? <button type="button" className="bt-error-action" onClick={onOpenSource}>{t('configuration.entities.openJsonc')}</button> : null}
+      {onOpenSource ? <button type="button" className="bkyd-error-action" onClick={onOpenSource}>{t('configuration.entities.openJsonc')}</button> : null}
     </DiagnosticDetails> : null}
     {entry.status === 'passed' && entry.result ? <button type="button" disabled={!document.writable || !canApplyMode(entry.modelId) || testStale(entry) || !models.some(model => model.id === entry.modelId)} onClick={() => onApplyMode(entry.modelId, entry.result!.streaming)}>{t('configuration.probe.applyMode')}</button> : null}
   </>;
@@ -421,7 +421,7 @@ export function ModelConnectionProbe({ providerId, providerName, models, selecte
       {renderTestDetails(entry)}
     </section>)}
     </details>
-    {error ? <p role="alert" className="failure-summary bt-error-notice">{errorSummary(error)}</p> : null}
+    {error ? <p role="alert" className="failure-summary bkyd-error-notice">{errorSummary(error)}</p> : null}
   </section>;
 }
 

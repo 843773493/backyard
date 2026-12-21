@@ -245,7 +245,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
     ...runtime.composerValue,
     onPickModel,
     onManageConfiguration: (kind: 'agents' | 'modelPlans', id: string, modelId?: string, revealAgentTools?: boolean) => {
-      void commands.executeCommand(`boxteam.settings.${kind}`,
+      void commands.executeCommand(`backyard.settings.${kind}`,
         { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId }, id, modelId, revealAgentTools)
         .catch(error => onError(error instanceof Error ? error.message : String(error)));
     },

@@ -23,7 +23,7 @@ async def test_three_file_inputs_keep_mount_owner_and_external_native_target(
     primary, secondary, joined = await _join_group(case)
     workspace_ids = (primary, secondary)
     assert workspace_ids == tuple(read_workspace_id(root) for root in case.roots)
-    headers = [{"X-BoxTeam-Workspace-Id": identity} for identity in workspace_ids]
+    headers = [{"X-Backyard-Workspace-Id": identity} for identity in workspace_ids]
     workspaces = await asyncio.gather(*(
         case.data("GET", "/api/v1/workspace", headers=selection)
         for selection in headers
@@ -136,7 +136,7 @@ async def test_fuzzy_files_query_exact_mount_with_bounded_continuation(
 ) -> None:
     case = shared_backend_case
     primary, secondary, _ = await _join_group(case)
-    selections = [{"X-BoxTeam-Workspace-Id": route} for route in (primary, secondary)]
+    selections = [{"X-Backyard-Workspace-Id": route} for route in (primary, secondary)]
     roots = []
     relative_names = ("z-source/MemoryComponent.ts", "z-source/MyController.ts")
     for index, (workspace, selection) in enumerate(zip(case.roots, selections, strict=True)):

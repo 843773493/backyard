@@ -6,7 +6,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/configurationDefinition.js';
 import { setWorkspaceDefaultAgent, setWorkspaceDefaultModelPlan } from '../../../../web/src/api/workspace.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
-import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { AgentDirectory } from '../../../../web/src/state/agentDirectory.js';
 import { ModelPlanDirectory } from '../../../../web/src/state/modelPlanState.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';

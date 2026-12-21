@@ -2,8 +2,8 @@
   font-family:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif;
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 * {
@@ -13,7 +13,7 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
   overflow: hidden;
 }
 
@@ -44,10 +44,10 @@ input {
 }
 
 button {
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 8px;
-  background: var(--bt-button-secondary-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-button-secondary-background);
+  color: var(--bkyd-reading-foreground);
   cursor: pointer;
 }
 
@@ -59,28 +59,28 @@ button {
   width: 34px;
   height: 34px;
   padding: 0;
-  border-color: var(--bt-widget-border);
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  border-color: var(--bkyd-widget-border);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 .icon-button:hover {
-  border-color: var(--bt-focus-border);
-  background: var(--bt-hover-background);
-  color: var(--bt-reading-foreground);
+  border-color: var(--bkyd-focus-border);
+  background: var(--bkyd-hover-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 .icon-button.danger-soft {
-  color: var(--bt-status-warning);
+  color: var(--bkyd-status-warning);
   margin-left: 14px;
 }
 
 .icon-button.danger {
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
 }
 
 .icon-button.send-button {
-  color: var(--bt-link-foreground);
+  color: var(--bkyd-link-foreground);
 }
 
 #attach-toggle .icon-disconnect,
@@ -102,11 +102,11 @@ input:disabled {
   min-width: 0;
   flex: 1;
   height: 34px;
-  border: 1px solid var(--bt-input-border);
+  border: 1px solid var(--bkyd-input-border);
   border-radius: 8px;
   outline: none;
-  background: var(--bt-input-background);
-  color: var(--bt-input-foreground);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-input-foreground);
   padding: 0 10px;
 }
 
@@ -127,7 +127,7 @@ input:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font-size: 13px;
   white-space: nowrap;
 }
@@ -135,11 +135,11 @@ input:disabled {
 .device-profile-field select {
   min-width: 148px;
   height: 34px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 8px;
   outline: none;
-  background: var(--bt-input-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-reading-foreground);
   padding: 0 28px 0 10px;
 }
 
@@ -155,7 +155,7 @@ input:disabled {
 input:focus,
 button:focus-visible,
 .screen-canvas:focus-visible {
-  outline: 1px solid var(--bt-focus-border);
+  outline: 1px solid var(--bkyd-focus-border);
   outline-offset: 1px;
 }
 
@@ -172,15 +172,15 @@ button:focus-visible,
   min-width: 120px;
   max-width: 220px;
   border: 0;
-  border-right: 1px solid var(--bt-widget-border);
+  border-right: 1px solid var(--bkyd-widget-border);
   border-radius: 0;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .browser-tab.is-active {
-  background: var(--bt-hover-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-hover-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 .browser-tab-label {
@@ -207,16 +207,16 @@ button:focus-visible,
   flex: 0 0 36px;
   width: 36px;
   border: 0;
-  border-left: 1px solid var(--bt-widget-border);
+  border-left: 1px solid var(--bkyd-widget-border);
   border-radius: 0;
   background: transparent;
 }
 
 .download-shelf {
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 8px;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
   font-size: 12px;
 }
 
@@ -257,9 +257,9 @@ button:focus-visible,
   justify-self: end;
   width: min(420px, 100%);
   padding: 4px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 8px;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
 }
 
 .find-bar[hidden] {
@@ -285,7 +285,7 @@ button:focus-visible,
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 8px;
   background: #050607;
 }
@@ -388,14 +388,14 @@ button:focus-visible,
 }
 
 #element-picker-toggle.is-active {
-  border-color: var(--bt-focus-border);
+  border-color: var(--bkyd-focus-border);
   background: #1d4ed8;
   color: #fff;
 }
 
 #element-picker-add-toggle.is-active {
   border-color: #34d399;
-  background: color-mix(in srgb, var(--bt-status-success) 15%, var(--bt-reading-background));
+  background: color-mix(in srgb, var(--bkyd-status-success) 15%, var(--bkyd-reading-background));
   color: #fff;
 }
 
@@ -422,17 +422,17 @@ button:focus-visible,
 }
 
 #agent-lock-toggle.is-locked {
-  border-color: var(--bt-status-warning);
+  border-color: var(--bkyd-status-warning);
   background: rgba(180, 83, 9, 0.42);
-  color: var(--bt-status-warning);
+  color: var(--bkyd-status-warning);
 }
 
 .ai-control-badge {
   padding: 2px 7px;
-  border: 1px solid var(--bt-status-warning);
+  border: 1px solid var(--bkyd-status-warning);
   border-radius: 999px;
   background: rgba(180, 83, 9, 0.3);
-  color: var(--bt-status-warning);
+  color: var(--bkyd-status-warning);
   font-size: 11px;
   font-weight: 700;
 }
@@ -446,8 +446,8 @@ button:focus-visible,
   inset: 0;
   display: grid;
   place-items: center;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
   font-size: 15px;
 }
 
@@ -456,8 +456,8 @@ button:focus-visible,
 }
 
 .screen-overlay > .screen-failure {
-  background-color: var(--bt-error-background);
-  color: var(--bt-error-foreground);
+  background-color: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
   border: 1px solid currentColor;
   border-radius: 5px;
   padding: 6px 9px;
@@ -466,10 +466,10 @@ button:focus-visible,
 .browser-modal {
   width: min(460px, calc(100vw - 32px));
   padding: 18px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 10px;
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
   box-shadow: 0 18px 60px rgba(0, 0, 0, 0.48);
 }
 
@@ -492,7 +492,7 @@ button:focus-visible,
 }
 
 .browser-modal p {
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   white-space: pre-wrap;
 }
 
@@ -513,9 +513,9 @@ button:focus-visible,
   display: grid;
   min-width: 180px;
   padding: 5px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 8px;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
 }
 
@@ -527,19 +527,19 @@ button:focus-visible,
   justify-content: flex-start;
   border: 0;
   background: transparent;
-  color: var(--bt-reading-foreground);
+  color: var(--bkyd-reading-foreground);
   text-align: left;
 }
 
 .browser-context-menu button:hover {
-  background: var(--bt-hover-background);
+  background: var(--bkyd-hover-background);
 }
 
 .browser-context-menu hr {
   width: 100%;
   margin: 4px 0;
   border: 0;
-  border-top: 1px solid var(--bt-widget-border);
+  border-top: 1px solid var(--bkyd-widget-border);
 }
 
 .sr-only {
@@ -592,12 +592,12 @@ button:focus-visible,
   min-height: 0;
   padding: 8px;
   overflow: hidden;
-  border-right: 1px solid var(--bt-widget-border);
-  background: var(--bt-reading-background);
+  border-right: 1px solid var(--bkyd-widget-border);
+  background: var(--bkyd-reading-background);
 }
 
 .browser-main-column .url-toolbar {
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
 }
 
 .browser-main-column .url-toolbar {
@@ -621,37 +621,37 @@ button:focus-visible,
 }
 
 .browser-main-column .url-toolbar input {
-  border-color: var(--bt-input-border);
-  background: var(--bt-input-background);
-  color: var(--bt-input-foreground);
+  border-color: var(--bkyd-input-border);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-input-foreground);
 }
 
 .browser-main-column .icon-button,
 .browser-main-column button,
 .browser-main-column select,
 .browser-main-column input {
-  color: var(--bt-reading-foreground);
+  color: var(--bkyd-reading-foreground);
 }
 
 .browser-main-column .icon-button,
 .browser-main-column button {
-  border-color: var(--bt-widget-border);
-  background: var(--bt-reading-background);
+  border-color: var(--bkyd-widget-border);
+  background: var(--bkyd-reading-background);
 }
 
 .browser-main-column .icon-button:hover,
 .browser-main-column button:hover {
-  border-color: var(--bt-focus-border);
-  background: var(--bt-hover-background);
+  border-color: var(--bkyd-focus-border);
+  background: var(--bkyd-hover-background);
 }
 
 .browser-main-column .device-toolbar {
   min-height: 38px;
   padding: 3px 6px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 7px;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
 }
 
 .device-size-field,
@@ -667,10 +667,10 @@ button:focus-visible,
   width: 72px;
   height: 28px;
   padding: 0 5px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 5px;
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
   text-align: right;
 }
 
@@ -687,10 +687,10 @@ button:focus-visible,
   height: 28px;
   min-width: 62px;
   padding: 0 6px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 5px;
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 .device-profile-field select {
@@ -707,22 +707,22 @@ button:focus-visible,
 }
 
 .device-tool-button[aria-pressed="false"] {
-  color: var(--bt-text-muted);
-  background: var(--bt-active-selection-background);
+  color: var(--bkyd-text-muted);
+  background: var(--bkyd-active-selection-background);
 }
 
 .device-menu {
   position: relative;
   flex: 0 0 auto;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .device-menu summary {
   height: 28px;
   padding: 4px 8px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 5px;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
   cursor: pointer;
   list-style: none;
   white-space: nowrap;
@@ -749,9 +749,9 @@ button:focus-visible,
   gap: 7px;
   width: 190px;
   padding: 9px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 7px;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
   box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22);
 }
 
@@ -761,16 +761,16 @@ button:focus-visible,
   width: 100%;
   min-height: 28px;
   padding: 4px 7px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 5px;
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 .device-settings-popover label {
   display: grid;
   gap: 4px;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font-size: 12px;
 }
 
@@ -787,9 +787,9 @@ button:focus-visible,
 
 .screen-stage {
   min-height: 0;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 5px;
-  background: var(--bt-active-selection-background);
+  background: var(--bkyd-active-selection-background);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.38);
 }
 
@@ -826,8 +826,8 @@ button:focus-visible,
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 .debug-info-banner {
@@ -835,9 +835,9 @@ button:focus-visible,
   align-items: flex-start;
   gap: 10px;
   padding: 12px 14px;
-  border-bottom: 1px solid var(--bt-widget-border);
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  border-bottom: 1px solid var(--bkyd-widget-border);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
   font-size: 13px;
   line-height: 19px;
 }
@@ -845,11 +845,11 @@ button:focus-visible,
 .debug-info-banner .codicon {
   flex: 0 0 auto;
   margin-top: 2px;
-  color: var(--bt-link-foreground);
+  color: var(--bkyd-link-foreground);
 }
 
 .debug-info-banner a {
-  color: var(--bt-link-foreground);
+  color: var(--bkyd-link-foreground);
   text-decoration: underline;
 }
 
@@ -858,7 +858,7 @@ button:focus-visible,
   margin-left: auto;
   border: 0;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font-size: 20px;
   line-height: 18px;
 }
@@ -868,8 +868,8 @@ button:focus-visible,
   align-items: center;
   min-width: 0;
   min-height: 42px;
-  border-bottom: 1px solid var(--bt-widget-border);
-  background: var(--bt-reading-background);
+  border-bottom: 1px solid var(--bkyd-widget-border);
+  background: var(--bkyd-reading-background);
 }
 
 .debug-tab-list {
@@ -888,16 +888,16 @@ button:focus-visible,
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font-size: 12px;
   white-space: nowrap;
 }
 
 .debug-tab:hover,
 .debug-tab.is-active {
-  border-bottom-color: var(--bt-focus-border);
-  background: var(--bt-hover-background);
-  color: var(--bt-link-foreground);
+  border-bottom-color: var(--bkyd-focus-border);
+  background: var(--bkyd-hover-background);
+  color: var(--bkyd-link-foreground);
 }
 
 .debug-add-panel {
@@ -908,14 +908,14 @@ button:focus-visible,
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font-size: 22px;
   line-height: 28px;
 }
 
 .debug-add-panel:hover {
-  background: var(--bt-hover-background);
-  color: var(--bt-link-foreground);
+  background: var(--bkyd-hover-background);
+  color: var(--bkyd-link-foreground);
 }
 
 .debug-header .icon-button {
@@ -924,7 +924,7 @@ button:focus-visible,
   margin-left: 4px;
   border: 0;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .debug-header .icon-button:last-child {
@@ -939,9 +939,9 @@ button:focus-visible,
   min-width: 0;
   min-height: 32px;
   padding: 4px 10px;
-  border-bottom: 1px solid var(--bt-widget-border);
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  border-bottom: 1px solid var(--bkyd-widget-border);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
   font-size: 11px;
 }
 
@@ -954,10 +954,10 @@ button:focus-visible,
 
 .debug-subtoolbar button {
   padding: 3px 6px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 4px;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
   font-size: 11px;
 }
 
@@ -966,7 +966,7 @@ button:focus-visible,
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
 }
 
 .debug-content.is-active {
@@ -975,13 +975,13 @@ button:focus-visible,
 
 .debug-welcome-content {
   min-height: 0;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
 }
 
 .debug-empty {
   display: block;
   padding: 18px 12px;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font-size: 12px;
 }
 
@@ -999,30 +999,30 @@ button:focus-visible,
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   text-align: left;
   white-space: nowrap;
 }
 
 .debug-element-node:hover {
-  background: var(--bt-active-selection-background);
+  background: var(--bkyd-active-selection-background);
 }
 
 .debug-element-tag {
-  color: var(--bt-link-foreground);
+  color: var(--bkyd-link-foreground);
 }
 
 .debug-element-attribute {
-  color: var(--bt-link-foreground);
+  color: var(--bkyd-link-foreground);
 }
 
 .debug-element-text {
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .debug-element-truncated {
   padding: 8px 10px;
-  color: var(--bt-status-warning);
+  color: var(--bkyd-status-warning);
   font-size: 12px;
 }
 
@@ -1043,17 +1043,17 @@ button:focus-visible,
   width: 100%;
   padding: 7px 10px;
   border: 0;
-  border-bottom: 1px solid var(--bt-widget-border);
+  border-bottom: 1px solid var(--bkyd-widget-border);
   border-radius: 0;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
   text-align: left;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
 }
 
 .debug-source-row:hover {
-  background: var(--bt-hover-background);
+  background: var(--bkyd-hover-background);
 }
 
 .debug-source-row span:last-child {
@@ -1063,7 +1063,7 @@ button:focus-visible,
 }
 
 .debug-source-type {
-  color: var(--bt-link-foreground);
+  color: var(--bkyd-link-foreground);
 }
 
 .debug-console-row {
@@ -1071,20 +1071,20 @@ button:focus-visible,
   grid-template-columns: 58px minmax(0, 1fr);
   gap: 8px;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--bt-widget-border);
+  border-bottom: 1px solid var(--bkyd-widget-border);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .debug-console-row.error {
-  background: var(--bt-error-background);
-  color: var(--bt-error-foreground);
+  background: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
   border-inline-start: 2px solid currentColor;
 }
 
 .debug-console-row.warn {
-  background: color-mix(in srgb, var(--bt-status-warning) 15%, var(--bt-reading-background));
-  color: var(--bt-status-warning);
+  background: color-mix(in srgb, var(--bkyd-status-warning) 15%, var(--bkyd-reading-background));
+  color: var(--bkyd-status-warning);
 }
 
 .debug-console-level {
@@ -1092,7 +1092,7 @@ button:focus-visible,
 }
 
 .debug-console-row:not(.error) .debug-console-level {
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .debug-network-head,
@@ -1108,15 +1108,15 @@ button:focus-visible,
   position: sticky;
   top: 0;
   z-index: 1;
-  border-bottom: 1px solid var(--bt-widget-border);
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  border-bottom: 1px solid var(--bkyd-widget-border);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
   font-size: 11px;
 }
 
 .debug-network-row {
-  border-bottom: 1px solid var(--bt-widget-border);
-  color: var(--bt-text-muted);
+  border-bottom: 1px solid var(--bkyd-widget-border);
+  color: var(--bkyd-text-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
 }
@@ -1128,11 +1128,11 @@ button:focus-visible,
 }
 
 .debug-network-row .ok {
-  color: var(--bt-status-success);
+  color: var(--bkyd-status-success);
 }
 
 .debug-network-row .failed {
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
 }
 
 .debug-console-drawer {
@@ -1141,18 +1141,18 @@ button:focus-visible,
   gap: 8px;
   min-height: 35px;
   padding: 4px 10px;
-  border-top: 1px solid var(--bt-widget-border);
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  border-top: 1px solid var(--bkyd-widget-border);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
   font-size: 11px;
 }
 
 .debug-console-drawer button {
   padding: 3px 6px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 4px;
-  background: var(--bt-reading-background);
-  color: var(--bt-text-muted);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-text-muted);
   font-size: 11px;
 }
 
@@ -1203,7 +1203,7 @@ button:focus-visible,
   min-height: 0;
   padding: 2px 4px;
   gap: 3px;
-  border-bottom: 1px solid var(--bt-widget-border);
+  border-bottom: 1px solid var(--bkyd-widget-border);
 }
 
 .url-toolbar > #address-input {
@@ -1232,7 +1232,7 @@ button:focus-visible,
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--bt-reading-foreground);
+  color: var(--bkyd-reading-foreground);
   cursor: pointer;
 }
 
@@ -1252,28 +1252,28 @@ button:focus-visible,
 .browser-control > summary:hover,
 .url-toolbar > .icon-button:hover,
 .url-toolbar > .icon-button.is-active {
-  background: var(--bt-hover-background);
+  background: var(--bkyd-hover-background);
 }
 
 .browser-control > summary.has-error {
-  background: var(--bt-error-background);
-  color: var(--bt-error-foreground);
+  background: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
   border-color: currentColor;
 }
 
 .browser-control > summary.has-error:focus-visible {
-  outline-color: var(--bt-error-foreground);
+  outline-color: var(--bkyd-error-foreground);
 }
 
 #status-line.error {
-  background: var(--bt-error-background);
-  color: var(--bt-error-foreground);
+  background: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
   border-inline-start: 2px solid currentColor;
   padding-inline-start: 6px;
 }
 
 #browser-recording[data-phase="recording"] > summary {
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
 }
 
 #browser-recording-status {
@@ -1293,11 +1293,11 @@ button:focus-visible,
   max-height: calc(100dvh - 42px);
   overflow: auto;
   padding: 4px;
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 5px;
-  background: var(--bt-menu-background, var(--bt-reading-background));
-  color: var(--bt-menu-foreground, var(--bt-reading-foreground));
-  box-shadow: 0 4px 16px var(--bt-shadow);
+  background: var(--bkyd-menu-background, var(--bkyd-reading-background));
+  color: var(--bkyd-menu-foreground, var(--bkyd-reading-foreground));
+  box-shadow: 0 4px 16px var(--bkyd-shadow);
 }
 
 #session-resource-switch .browser-popover {
@@ -1369,7 +1369,7 @@ button:focus-visible,
 }
 
 .browser-view-detail {
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   overflow-wrap: anywhere;
 }
 
@@ -1390,7 +1390,7 @@ button:focus-visible,
 
 .screen-scroll {
   overflow: auto;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
 }
 
 .screen-scroll.fit-screen {
@@ -1403,7 +1403,7 @@ button:focus-visible,
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
 }
 
 .browser-main-column > .find-bar {
@@ -1420,10 +1420,10 @@ button:focus-visible,
   inset-inline-end: 4px;
   inset-block-start: 4px;
   max-width: calc(100% - 8px);
-  border: 1px solid var(--bt-widget-border);
+  border: 1px solid var(--bkyd-widget-border);
   border-radius: 4px;
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 .element-selection > summary {
@@ -1450,7 +1450,7 @@ button:focus-visible,
   inset: 0;
   z-index: 3;
   overflow: hidden;
-  background: var(--bt-surface-canvas, var(--bt-surface-primary));
+  background: var(--bkyd-surface-canvas, var(--bkyd-surface-primary));
 }
 
 .native-window-active > :is(#back-button, #forward-button, #reload-button, #address-input, #go-button,

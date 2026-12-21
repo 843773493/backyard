@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import run_bounded_command
+from backyard_process_runtime import run_bounded_command
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32",

@@ -262,7 +262,7 @@ def test_llm_log_bounds_large_payload_and_keeps_valid_json(
     log_file = next((session_dir / "logs" / "llm_requests").glob("*.json"))
     assert log_file.stat().st_size <= 3 * 256 * 1024 + 1024
     json.loads(log_file.read_text(encoding="utf-8"))
-    assert "BoxTeam 已截断" in log_file.read_text(encoding="utf-8")
+    assert "Backyard 已截断" in log_file.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("handler_error", [None, "provider-profile-change-requires-rebuild"])

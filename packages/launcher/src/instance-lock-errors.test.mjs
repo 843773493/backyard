@@ -62,7 +62,7 @@ async function observeLockAcquisitionFailure(moduleUrl, fixtureHome, scenario) {
   syncBuiltinESMExports();
   const { acquireLauncherLock } = await import(moduleUrl);
   const options = {
-    boxteamHome: fixtureHome,
+    backyardHome: fixtureHome,
     runtime: { distribution: "npm", version: "fixture", manifestPath: "fixture-manifest" },
     processObject: { pid: 12345 }, killImpl() {},
   };

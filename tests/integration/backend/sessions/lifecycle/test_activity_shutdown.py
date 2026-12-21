@@ -56,7 +56,7 @@ async def test_activity_close_wait_preserves_owner_and_dependencies(
 
     monkeypatch.setattr(inspect.getmodule(main.BackendLifespan), "timeout", capture_deadline)
     token = secrets.token_hex(32)
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", token)
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", token)
     entered, release = Event(), Event()
     pool = None
     occupied = None
@@ -146,7 +146,7 @@ async def test_activity_close_wait_preserves_owner_and_dependencies(
         assert main.app.state.workspace_container_registry is registry and locator.is_dir()
         for container in mounted_case.containers:
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                container.workspace_root / ".boxteam/attachments", exclusive=True,
+                container.workspace_root / ".bkyd/attachments", exclusive=True,
             ):
                 pytest.fail("活动库原关闭未完成时不能归还维护锁")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://workspace.test") as client:
@@ -171,7 +171,7 @@ async def test_activity_close_wait_preserves_owner_and_dependencies(
         finally:
             cold.close()
         for container in mounted_case.containers:
-            with AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True):
+            with AttachmentMaintenanceLock(container.workspace_root / ".bkyd/attachments", exclusive=True):
                 pass
     finally:
         release.set()
@@ -358,7 +358,7 @@ async def test_failed_periodic_prune_is_reported_and_recovers_independently(
             assert record not in cold.store.read_activity_page().records
         finally:
             cold.close()
-        with AttachmentMaintenanceLock(selected.workspace_root / ".boxteam/attachments", exclusive=True):
+        with AttachmentMaintenanceLock(selected.workspace_root / ".bkyd/attachments", exclusive=True):
             pass
     finally:
         await lifetime.__aexit__(None, None, None)

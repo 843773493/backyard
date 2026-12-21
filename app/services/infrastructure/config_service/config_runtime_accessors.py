@@ -326,7 +326,7 @@ class ConfigRuntimeAccessorsMixin:
 
     def get_gateway_connection_url(self) -> str:
         # Launcher 绑定的地址属于当前实例，配置默认地址不能把回调发到另一套 Gateway。
-        value = os.environ.get("BOXTEAM_GATEWAY_URL")
+        value = os.environ.get("BACKYARD_GATEWAY_URL")
         if value is None:
             value = self._read_runtime_value(("gateway", "connection", "url"))
         if not isinstance(value, str) or not value.strip():

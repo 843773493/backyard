@@ -4,12 +4,12 @@ import { gatewayWorkspaceKey, type GatewayRequestTarget } from "./workspaceIdent
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { validateConfigEventDTO, validateGatewayConfigEventDTO } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse, ConfigSourcesDTO } from "../types/backend";
-import type { ConfigDefinitionCopyDTO } from "../types/protocol_generated/boxteam/workspace/v2/public.js";
-import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
-import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
-import type { LlmProvidersDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ConfigDefinitionCopyDTO } from "../types/protocol_generated/backyard/workspace/v2/public.js";
+import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
+import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
+import type { LlmProvidersDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
-import type { ConfigActiveOptionsInspectionDTO, ConfigPlanModelOptionsDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ConfigActiveOptionsInspectionDTO, ConfigPlanModelOptionsDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import { gatewayWorkspaceRequestHeaders, requestGatewayResponse, requestJson, unwrapApiData } from "./http";
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent, SseProtocolError } from "../sse/sseClient";
 import { validateLlmTestStartDTO, validateLlmTestDeltaDTO, validateLlmTestResultDTO } from "../../../../shared/sseRuntimeValidators.js";
@@ -300,7 +300,7 @@ async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSi
         headers: gatewayWorkspaceRequestHeaders({ ...target, workspace_id: target.workspace_id }) };
     }
     if (target.gateway_connection_id) query.set('gateway_connection_id', target.gateway_connection_id);
-    return { path: `/api/gateway/config/events/stream?${query}`, headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id } };
+    return { path: `/api/gateway/config/events/stream?${query}`, headers: { 'X-Backyard-Target-Gateway-Id': target.gateway_id } };
   }, { signal, onConnected: () => changed(), events: { config: defineRealtimeEvent((data, frame) => {
     const value = data;
     const validate = target.workspace_id ? validateConfigEventDTO : validateGatewayConfigEventDTO;

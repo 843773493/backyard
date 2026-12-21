@@ -210,9 +210,9 @@ async def test_default_workspace_starts_as_home_and_keeps_renamed_value(
     persisted.register_backend_owner(graph.owner)
     gateway_id = persisted.gateway_id
     persisted.close()
-    monkeypatch.delenv("BOXTEAM_DEFAULT_WORKSPACE_NAME", raising=False)
+    monkeypatch.delenv("BACKYARD_DEFAULT_WORKSPACE_NAME", raising=False)
     monkeypatch.setattr(bootstrap, "get_gateway_root", lambda: gateway_root)
-    monkeypatch.setenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", str(default_root))
+    monkeypatch.setenv("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT", str(default_root))
     monkeypatch.setattr(bootstrap, "load_gateway_config", lambda: GatewayConfig())
 
     async def start_default_runtime(*, owner: ManagedBackendOwner, **_: object):

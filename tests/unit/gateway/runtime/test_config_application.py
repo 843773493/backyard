@@ -15,7 +15,7 @@ from typing import cast
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.logging import (
     RuntimeLoggingApply,
     RuntimeLoggingService,
     RuntimeLoggingSink,
@@ -89,7 +89,7 @@ async def _until(predicate: Callable[[], bool]) -> None:
 async def skill_application(config_application: ConfigApplicationCase, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SkillApplicationCase]:
     case = config_application
     root = case.path.parent
-    monkeypatch.setenv("BOXTEAM_HOME", str(root))
+    monkeypatch.setenv("BACKYARD_HOME", str(root))
     skill = root / "skills/demo/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("初版正文\n")
@@ -277,7 +277,7 @@ class ConfigApplicationCase:
 @pytest.fixture
 def config_application(request: pytest.FixtureRequest, runtime_config_consumers_factory) -> Iterator[ConfigApplicationCase]:
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
-    root = context.boxteam_home_for_node(request.node.nodeid)
+    root = context.backyard_home_for_node(request.node.nodeid)
     root.mkdir(parents=True, exist_ok=True)
     path = root / "gateway.jsonc"
     path.write_text(json.dumps(_gateway_source()), encoding="utf-8")
@@ -363,8 +363,8 @@ def logging_application(
     config_application: ConfigApplicationCase, monkeypatch: pytest.MonkeyPatch, managed_backend_factory,
 ) -> Iterator[LoggingApplicationCase]:
     config = config_application
-    monkeypatch.setenv("BOXTEAM_HOME", str(config.path.parent))
-    monkeypatch.setenv("BOXTEAM_LAUNCHER_CONTROL", json.dumps({"address": "/fixture/socket", "pid": 20}))
+    monkeypatch.setenv("BACKYARD_HOME", str(config.path.parent))
+    monkeypatch.setenv("BACKYARD_LAUNCHER_CONTROL", json.dumps({"address": "/fixture/socket", "pid": 20}))
     for name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
         logger = logging.getLogger(name)
         monkeypatch.setattr(logger, "handlers", [])

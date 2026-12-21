@@ -16,7 +16,7 @@ from typing import cast
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -51,10 +51,10 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.fixture
@@ -68,13 +68,13 @@ async def attachment_media_case(
         workspace_root=context.workspace_root / "attachment-B",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True,
     )
-    install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
+    install_test_workspace_config(workspace_root=other, config_path=workspace / ".bkyd/workspace.jsonc",
                                   schema_path=context.project_root / "configs/workspace_schema.jsonc")
     # 两个真实 Backend 都显式绑定同一受控 ID port；Gateway 仍使用正式入口与目标路由。
     secondary = await asyncio.to_thread(start_backend_process, workspace_root=str(other), port=ports.port(1),
         log_name="attachment-media-B", asgi_app="tests.support.e2e_control.backend_app:app",
-        boxteam_home=workspace.parent / "boxteam-home",
-        env_overrides={**replay.environment, "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{ports.port(20)}"})
+        backyard_home=workspace.parent / "backyard-home",
+        env_overrides={**replay.environment, "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{ports.port(20)}"})
     gateway = None
     try:
         gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace, default_backend_url=backend_url,
@@ -111,13 +111,13 @@ async def test_attachment_uri_reopen_decodes_original_media_and_preserves_owner(
     client, context, workspace, replay = attachment_media_case
     registry = _data(await client.get("/api/gateway/workspaces?check_health=false"))
     second = next(item for item in registry["items"] if item["name"] == "Attachment B")
-    configuration = json.loads((workspace / ".boxteam/workspace.jsonc").read_text())
+    configuration = json.loads((workspace / ".bkyd/workspace.jsonc").read_text())
     primary = configuration["settings"]["workspace"]["llm"]["providers"]["primary"]["models"]["default"]
     endpoint = configuration["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     owners = []
     for label, item, frames in [("A", registry["active_workspace"], 4000), ("B", second, 8000)]:
         owner = {"gatewayId": item["gateway_id"], "workspaceId": item["workspace_id"]}
-        headers = {"X-BoxTeam-Target-Gateway-Id": owner["gatewayId"], "X-BoxTeam-Workspace-Id": owner["workspaceId"]}
+        headers = {"X-Backyard-Target-Gateway-Id": owner["gatewayId"], "X-Backyard-Workspace-Id": owner["workspaceId"]}
         assert _data(await client.get("/api/v1/workspace", headers=headers))["workspace_id"] == owner["workspaceId"]
         session = _data(await client.post("/api/v1/sessions", headers=headers, json={"title": f"附件媒体 {label}"}))
         session_id = session["session_id"]
@@ -155,8 +155,8 @@ async def test_attachment_uri_reopen_decodes_original_media_and_preserves_owner(
                "node", "tests/integration/clients/web/quick_access/attachment_media_reopen.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(output), "BOXTEAM_ATTACHMENT_MEDIA_FIXTURE": json.dumps(owners),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(output), "BACKYARD_ATTACHMENT_MEDIA_FIXTURE": json.dumps(owners),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=225, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

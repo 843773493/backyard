@@ -1,12 +1,12 @@
 import { fromJson, type JsonObject } from "@bufbuild/protobuf";
-import type { SseError } from "../types/protocol_buf_generated/boxteam/workspace/v2/file_events_pb";
+import type { SseError } from "../types/protocol_buf_generated/backyard/workspace/v2/file_events_pb";
 import {
   SseErrorSchema,
   WorkspaceFileChangeBatchSchema,
-} from "../types/protocol_buf_generated/boxteam/workspace/v2/file_events_pb";
-import type { TraceEvent } from "../types/protocol_buf_generated/boxteam/workspace/v2/trace_pb";
-import { TraceEventSchema } from "../types/protocol_buf_generated/boxteam/workspace/v2/trace_pb";
-import type { WorkspaceFileChangeBatch } from "../types/protocol_buf_generated/boxteam/workspace/v2/file_events_pb";
+} from "../types/protocol_buf_generated/backyard/workspace/v2/file_events_pb";
+import type { TraceEvent } from "../types/protocol_buf_generated/backyard/workspace/v2/trace_pb";
+import { TraceEventSchema } from "../types/protocol_buf_generated/backyard/workspace/v2/trace_pb";
+import type { WorkspaceFileChangeBatch } from "../types/protocol_buf_generated/backyard/workspace/v2/file_events_pb";
 import { errorMessage } from "../utils/errorMessage";
 
 type JsonRecord = Record<string, unknown>;

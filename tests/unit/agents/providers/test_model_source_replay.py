@@ -9,7 +9,7 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
 from app.agents.providers.chat_history_projection import finalize_chat_messages
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import ChatWireProfile
 from app.domain.itemized.identity.model_source import ModelSource
 from app.runtime.network_proxy import ProxyRoutes
@@ -89,7 +89,7 @@ def test_canonical_roundtrip_preserves_source_and_tool_pairing(source: ModelSour
         assert message.content == assistant.content
         assert message.tool_calls == assistant.tool_calls
         assert message.response_metadata["model_source"] == source.to_dict()
-        model = BoxteamOpenAIResponsesModel(
+        model = BackyardOpenAIResponsesModel(
             model="openai/upstream-model", api_key="fixture", model_source=source,
             reasoning_items_summary_replay=True, reasoning_items_encrypted_replay=True,
             proxy_routes=ProxyRoutes(()),

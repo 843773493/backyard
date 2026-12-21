@@ -1,15 +1,15 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 
-import { PluginChannelError } from "@boxteam/plugin-sdk/channels";
-import { verifyLocalRuntimeControlRequest, verifyRuntimeControlToken } from "@boxteam/plugin-sdk/control";
-import { createJsonRequestReader, closeHttpServer } from "@boxteam/plugin-sdk/http";
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
-import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
+import { PluginChannelError } from "@backyard/plugin-sdk/channels";
+import { verifyLocalRuntimeControlRequest, verifyRuntimeControlToken } from "@backyard/plugin-sdk/control";
+import { createJsonRequestReader, closeHttpServer } from "@backyard/plugin-sdk/http";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
+import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
 
 const logger = createRuntimeLogger("channel-fixture", "channel-fixture.entry");
 const readJson = createJsonRequestReader(logger);
-const declarations = JSON.parse(process.env.BOXTEAM_PLUGIN_CHANNELS ?? "[]");
+const declarations = JSON.parse(process.env.BACKYARD_PLUGIN_CHANNELS ?? "[]");
 if (!Array.isArray(declarations) || declarations.length !== 1 || typeof declarations[0]?.id !== "string") {
   throw new Error("Channel fixture 必须由清单注入唯一 provider");
 }

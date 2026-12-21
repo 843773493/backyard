@@ -5,29 +5,29 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ReactSurface 隔离回归</title>
     <style>
-      :root { --bt-color-scheme: light; --bt-surface-background: #fff; --bt-surface-raised: #f3f3f3; --bt-text-primary: #333; --bt-page-background: #fff; }
+      :root { --bkyd-color-scheme: light; --bkyd-surface-background: #fff; --bkyd-surface-raised: #f3f3f3; --bkyd-text-primary: #333; --bkyd-page-background: #fff; }
       body { margin: 20px; font: 14px sans-serif; }
       main {
         display: flex; gap: 20px;
-        --bt-surface-raised: rgb(40, 50, 60);
-        --bt-surface-background: white;
-        --bt-text-primary: black;
-        --bt-font-family: sans-serif;
-        --bt-reading-background: #f8fafc;
-        --bt-reading-foreground: #172033;
-        --bt-focus-border: #0959b8;
-        --bt-menu-foreground: #172033;
-        --bt-button-border: #475569;
-        --boxteam-theme-button-texture-default: linear-gradient(#d63, #e83) 1;
+        --bkyd-surface-raised: rgb(40, 50, 60);
+        --bkyd-surface-background: white;
+        --bkyd-text-primary: black;
+        --bkyd-font-family: sans-serif;
+        --bkyd-reading-background: #f8fafc;
+        --bkyd-reading-foreground: #172033;
+        --bkyd-focus-border: #0959b8;
+        --bkyd-menu-foreground: #172033;
+        --bkyd-button-border: #475569;
+        --backyard-theme-button-texture-default: linear-gradient(#d63, #e83) 1;
       }
       main > section { width: 360px; height: 320px; border: 1px solid gray; }
-      [data-bt-surface], .thread-resource-panel > .thread-resource-view-body { background: rgb(21, 31, 41); }
+      [data-bkyd-surface], .thread-resource-panel > .thread-resource-view-body { background: rgb(21, 31, 41); }
     </style>
   </head>
   <body>
     <aside id="outside">
-      <div data-bt-surface="layout">外层布局</div>
-      <div data-bt-surface="panel">外层面板</div>
+      <div data-bkyd-surface="layout">外层布局</div>
+      <div data-bkyd-surface="panel">外层面板</div>
       <div class="thread-resource-panel"><div class="thread-resource-view-body">外层辅助区</div></div>
     </aside>
     <main><section id="first"></section><section id="second"></section></main>

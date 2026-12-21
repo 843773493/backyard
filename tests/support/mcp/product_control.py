@@ -42,9 +42,9 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
 
     @asynccontextmanager
     async def start(secure, sibling, *, boundary="turn", startup_mount=None, backend_processes=None, tool_restrictions=None, confirmation_required=None, web=False, gateway_environment=None, oauth_redirect_uri=None, backend_app="tests.support.e2e_control.backend_app:app", sealed_call_timeout_seconds=None):
-        home = case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}")
+        home = case.context.backyard_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}")
         prepare_test_home(home, force=True)
-        path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
+        path = case.mount.workspace_root / ".bkyd/workspace.jsonc"
         payload = read_jsonc_object(install_workspace_configuration(workspace_root=case.mount.workspace_root))
         workspace_settings = payload["settings"].setdefault("workspace", {})
         workspace_settings["mcp"] = {"servers": {
@@ -90,7 +90,7 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
             gateway = await asyncio.to_thread(
                 start_gateway_process, workspace_root=case.mount.workspace_root,
                 default_backend_url=f"http://127.0.0.1:{backend_port}", port=gateway_port,
-                boxteam_home=home,
+                backyard_home=home,
                 artifacts_dir=case.context.artifacts_dir / "gateway",
                 extra_env=gateway_environment or {},
             )
@@ -99,8 +99,8 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
                     start_backend_process, workspace_root=str(case.mount.workspace_root), port=backend_port,
                     log_name="mcp-local-control", asgi_app=backend_app,
                     startup_mount=startup_mount,
-                    boxteam_home=home, refresh_user_configuration=False,
-                    env_overrides={**replay.environment, "BOXTEAM_GATEWAY_URL": gateway_url},
+                    backyard_home=home, refresh_user_configuration=False,
+                    env_overrides={**replay.environment, "BACKYARD_GATEWAY_URL": gateway_url},
                 )
                 owned_backends.append(backend)
                 async with httpx.AsyncClient(
@@ -112,7 +112,7 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
                 try:
                     for owned in reversed(owned_backends):
                         await asyncio.to_thread(close_backend_process, owned)
-                    shutil.copytree(case.mount.workspace_root / ".boxteam/logs", case.context.artifacts_dir / "backend-logs")
+                    shutil.copytree(case.mount.workspace_root / ".bkyd/logs", case.context.artifacts_dir / "backend-logs")
                 finally:
                     await asyncio.to_thread(close_gateway_process, gateway)
     return start

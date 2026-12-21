@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.domain.itemized.epoch.prefix_epoch import (
     EpochReason,
@@ -52,12 +52,12 @@ from tests.unit.services.infrastructure.rollout_context.conftest import (
     source_seal_case as source_seal_case,  # noqa: PLC0414 - 复用真实 Saver seal fixture
 )
 
-SKILL_URI = "boxteam://workspace/test/resources/skills/demo/SKILL.md"
-SKILL_VIRTUAL_PATH = "/.boxteam/skills/demo/SKILL.md"
+SKILL_URI = "backyard://workspace/test/resources/skills/demo/SKILL.md"
+SKILL_VIRTUAL_PATH = "/.bkyd/skills/demo/SKILL.md"
 
 
 def _write_skill(workspace: Path, content: str) -> Path:
-    skill_path = workspace / ".boxteam" / "skills" / "demo" / "SKILL.md"
+    skill_path = workspace / ".bkyd" / "skills" / "demo" / "SKILL.md"
     skill_path.parent.mkdir(parents=True, exist_ok=True)
     skill_path.write_text(content, encoding="utf-8")
     return skill_path
@@ -315,11 +315,11 @@ def _overflow_fixture(
     uris: list[str] = []
     for index in range(skill_count):
         name = f"demo{index}"
-        virtual_path = f"/.boxteam/skills/{name}/SKILL.md"
-        skill_path = workspace / ".boxteam" / "skills" / name / "SKILL.md"
+        virtual_path = f"/.bkyd/skills/{name}/SKILL.md"
+        skill_path = workspace / ".bkyd" / "skills" / name / "SKILL.md"
         skill_path.parent.mkdir(parents=True, exist_ok=True)
         skill_path.write_text(f"v{index}\n", encoding="utf-8")
-        uri = f"boxteam://workspace/test/resources/skills/{name}/SKILL.md"
+        uri = f"backyard://workspace/test/resources/skills/{name}/SKILL.md"
         registry.register_file(
             uri=uri,
             path=skill_path,
@@ -396,10 +396,10 @@ async def test_raw_watcher_overflow_reconciles_registered_sources_through_csm(
     assert len(tuple(reactor.drain())) == 3
     before = {uri: registry.snapshot(uri).revision for uri in uris}
     shared = next(iter(watcher._watchers.values()))
-    path = tmp_path / "workspace" / ".boxteam" / "skills" / "demo0" / "SKILL.md"
+    path = tmp_path / "workspace" / ".bkyd" / "skills" / "demo0" / "SKILL.md"
     batch = WorkspaceFileChangeBatch(changes=(WorkspaceFileChange("edit", str(path)),))
     for index in range(3):
-        skill = tmp_path / "workspace" / ".boxteam" / "skills" / f"demo{index}" / "SKILL.md"
+        skill = tmp_path / "workspace" / ".bkyd" / "skills" / f"demo{index}" / "SKILL.md"
         skill.write_text(f"overflow-{index}\n", encoding="utf-8")
     watcher._publish(shared.subscribers, batch)
     watcher._publish(shared.subscribers, batch)
@@ -452,7 +452,7 @@ async def test_channel_gap_marks_all_sources_and_recovers(tmp_path: Path, direct
 
         for index in range(skill_count):
             skill_path = (
-                tmp_path / "workspace" / ".boxteam" / "skills" / f"demo{index}" / "SKILL.md"
+                tmp_path / "workspace" / ".bkyd" / "skills" / f"demo{index}" / "SKILL.md"
             )
             skill_path.write_text(f"changed-{index}\n", encoding="utf-8")
             registry.refresh(uris[index])
@@ -478,7 +478,7 @@ async def test_channel_gap_marks_all_sources_and_recovers(tmp_path: Path, direct
         # ③后续事件恢复投递：gap 被消费之后，新的变化必须正常进入 CSM，
         # 而不是被永久静默丢弃（旧实现在这里会永久返回 0）。
         (
-            tmp_path / "workspace" / ".boxteam" / "skills" / "demo0" / "SKILL.md"
+            tmp_path / "workspace" / ".bkyd" / "skills" / "demo0" / "SKILL.md"
         ).write_text("after-gap-0\n", encoding="utf-8")
         staged = registry.refresh(uris[0])
         marked_after = reactor.ingest_notifications()
@@ -501,7 +501,7 @@ async def test_optional_file_reactor_and_rebuild_consume_only_published_revision
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     path = workspace / "GUIDE.md"
-    uri = "boxteam://workspace/test/resources/files/root/GUIDE.md"
+    uri = "backyard://workspace/test/resources/files/root/GUIDE.md"
     watch = WorkspaceFileWatchService(workspace_root=workspace)
     registry = WorkspaceFileResourceRegistry(
         workspace_root=workspace, watch_service=watch, project_root=tmp_path,
@@ -606,7 +606,7 @@ async def cold_file_source_case(
     descriptor = ContextSourceDescriptor(
         source_id="file:workspace-guide", source_kind="workspace_guide", name="GUIDE.md",
         description="冷启动指引", internal_locator="GUIDE.md",
-        resource_uri="boxteam://workspace/test/resources/files/root/GUIDE.md",
+        resource_uri="backyard://workspace/test/resources/files/root/GUIDE.md",
         root_placement="root_eligible",
     )
     watch = WorkspaceFileWatchService(workspace_root=workspace)

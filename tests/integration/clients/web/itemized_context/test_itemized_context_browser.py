@@ -85,7 +85,7 @@ def browser_runtime(
     ports = integration_ports_for_file(Path(request.node.path))
     ensure_local_port_available(ports.port(0), service_name="itemized Web 后端")
     ensure_local_port_available(ports.port(20), service_name="itemized Web Gateway")
-    runtime_home = context.boxteam_home_for_node(request.node.nodeid)
+    runtime_home = context.backyard_home_for_node(request.node.nodeid)
     credential = runtime_home / "state/gateway/credentials/local-token"
     credential.parent.mkdir(parents=True, exist_ok=True)
     credential.write_text("local-dev-token\n", encoding="utf-8")
@@ -94,7 +94,7 @@ def browser_runtime(
         workspace_root=str(workspace),
         port=ports.port(0),
         log_name="itemized-web-backend",
-        boxteam_home=runtime_home,
+        backyard_home=runtime_home,
         refresh_user_configuration=False,
     )
     try:
@@ -102,8 +102,8 @@ def browser_runtime(
             workspace_root=workspace,
             default_backend_url=f"http://127.0.0.1:{backend.port}",
             port=ports.port(20),
-            boxteam_home=runtime_home,
-            extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+            backyard_home=runtime_home,
+            extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
         )
         try:
             (context.artifacts_dir / "process-owner.json").write_text(
@@ -111,7 +111,7 @@ def browser_runtime(
                     {
                         "classification": "Integration",
                         "workspace": str(workspace),
-                        "boxteam_home": str(runtime_home),
+                        "backyard_home": str(runtime_home),
                         "backend_pid": backend.process.pid,
                         "backend_port": backend.port,
                         "gateway_pid": gateway.process.pid,
@@ -148,7 +148,7 @@ async def browser_model_replay(
             monkeypatch.setenv(key, value)
         monkeypatch.setattr(identifier, "_identifier_factory", identifier._identifier_factory)
         identifier.bind_identifier_factory(ControlledIdentifiers(
-            json.loads(replay.environment["BOXTEAM_E2E_TEST_CONTROL"]),
+            json.loads(replay.environment["BACKYARD_E2E_TEST_CONTROL"]),
         ))
         controller = configure_model_stream_from_environment(project_root=Path.cwd())
         assert controller is not None
@@ -197,8 +197,8 @@ async def browser_source(browser_runtime, browser_model_replay, inspection_resou
         assert workspace_response.status_code == 200, workspace_response.text
         owner = workspace_response.json()["data"]["active_workspace"]
         workspace_id = owner["workspace_id"]
-        headers = {"X-BoxTeam-Workspace-Id": workspace_id,
-                   "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"]}
+        headers = {"X-Backyard-Workspace-Id": workspace_id,
+                   "X-Backyard-Target-Gateway-Id": owner["gateway_id"]}
         created = await client.post(
             "/api/v1/sessions", headers=headers, json={"title": "冻结上下文浏览器合同"}
         )
@@ -212,7 +212,7 @@ async def browser_source(browser_runtime, browser_model_replay, inspection_resou
         assert other.status_code == 200, other.text
         other_session = other.json()["data"]
         other_id = other_session["session_id"]
-    with RolloutCheckpointSaver(context.workspace_root / ".boxteam/sessions") as saver:
+    with RolloutCheckpointSaver(context.workspace_root / ".bkyd/sessions") as saver:
         turn_id = seed_dispatch_history(saver, session_id, registry=inspection_resource_registry)
         seed_dispatch_overlay(saver, session_id)
         thread_id = saver._storage.storage.main_thread_id(session_id)
@@ -437,9 +437,9 @@ async def test_itemized_context_through_real_web_gateway_with_model_stream_repla
         pytest.fail("冻结上下文浏览器 Integration 需要 Chromium")
     env = {
         **os.environ,
-        "BOXTEAM_BROWSER_BASE_URL": base_url,
-        "BOXTEAM_BROWSER_FIXTURE": json.dumps(browser_source, ensure_ascii=False),
-        "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+        "BACKYARD_BROWSER_BASE_URL": base_url,
+        "BACKYARD_BROWSER_FIXTURE": json.dumps(browser_source, ensure_ascii=False),
+        "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
     }
     temporary = context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"

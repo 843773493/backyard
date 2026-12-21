@@ -53,9 +53,9 @@ test.each(["stable", "insiders"])("复制 %s 应用源码时仅交付所选品�
   const applicationRoot = path.join(directories.workspace, "应用 输出 space");
   const icons = ["icon.png", "favicon.png", "icon.ico", "icon.icns"];
   const files = [
-    ["LICENSE", Buffer.from("BoxTeam MIT License")],
+    ["LICENSE", Buffer.from("Backyard MIT License")],
     ["app/agent.py", Buffer.from("Agent 中文正文\n")],
-    ["packages/process-runtime/bindings/python/boxteam_process_runtime.py", Buffer.from("# 用户侧进程绑定\n")],
+    ["packages/process-runtime/bindings/python/backyard_process_runtime.py", Buffer.from("# 用户侧进程绑定\n")],
     ["packages/process-runtime/bindings/node/process-runtime.mjs", Buffer.from("// Node 进程绑定\n")],
     ["app/nested/运行逻辑 文件.py", Buffer.from([0, 1, 254, 255])],
     ["app/nested/compiled.pyc", Buffer.from("ignored app bytecode")],
@@ -126,8 +126,8 @@ test.each(["stable", "insiders"])("复制 %s 应用源码时仅交付所选品�
     )
     .concat(icons.map((name) => [`resources/branding/${name}`, Buffer.from(`${id === "insiders" ? "黄色" : "绿色"} ${name}`)]))
     .map(([relative, contents]) => ({
-      path: relative === "packages/process-runtime/bindings/python/boxteam_process_runtime.py"
-        ? "boxteam_process_runtime.py" : relative,
+      path: relative === "packages/process-runtime/bindings/python/backyard_process_runtime.py"
+        ? "backyard_process_runtime.py" : relative,
       contents: Buffer.from(contents).toString("base64"),
     }))
     .sort((left, right) => left.path.localeCompare(right.path));

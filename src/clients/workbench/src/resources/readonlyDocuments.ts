@@ -12,7 +12,7 @@ import { sourceDocumentSource } from './sourceDocuments.js';
 type TextInput = Omit<IUntypedFileEditorInput, 'forceFile'> & { forceFile?: true };
 export function normalizeReadonlyInput(input: TextInput): TextInput {
   const scheme = input.resource?.scheme;
-  return scheme === gitComparisonScheme || scheme === 'boxteam-source' ? { ...input, forceFile: undefined } : input;
+  return scheme === gitComparisonScheme || scheme === 'backyard-source' ? { ...input, forceFile: undefined } : input;
 }
 
 /** 保留无法解析的原展示记录；没有资源目标，不进行路由或正文读取。 */
@@ -27,7 +27,7 @@ export class UnavailableReadonlyDocumentInput extends EditorInput {
 export class ReadonlyDocumentSerializer implements IEditorSerializer {
   canSerialize(input: EditorInput): boolean {
     return input instanceof UnavailableReadonlyDocumentInput
-      || input instanceof TextResourceEditorInput && [gitComparisonScheme, 'boxteam-source'].includes(input.resource.scheme);
+      || input instanceof TextResourceEditorInput && [gitComparisonScheme, 'backyard-source'].includes(input.resource.scheme);
   }
   serialize(input: EditorInput): string | undefined {
     if (input instanceof UnavailableReadonlyDocumentInput) return JSON.stringify({ version: 1, unavailable: input.stored,
@@ -58,7 +58,7 @@ export class ReadonlyDocumentSerializer implements IEditorSerializer {
     let resource: URI;
     try {
       resource = URI.revive(stored.resource);
-      if (![gitComparisonScheme, 'boxteam-source'].includes(resource.scheme)) return unavailable(t('workbench.readonly.projectResourceRequired'));
+      if (![gitComparisonScheme, 'backyard-source'].includes(resource.scheme)) return unavailable(t('workbench.readonly.projectResourceRequired'));
       resource = normalizeReadonlyInput({ resource }).resource!;
       if (resource.scheme === gitComparisonScheme) gitComparisonSource(resource);
       else sourceDocumentSource(resource);

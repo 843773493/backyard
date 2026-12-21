@@ -107,7 +107,7 @@ def _save(path: Path, journal: dict[str, object], state: str) -> None:
 def install_converted_catalog(workspace: Path, backup: Path) -> dict[str, object]:
     """安装期间不启动业务 owner；发布前后的重试均不覆盖已有数据。"""
     workspace, backup = workspace.expanduser().resolve(strict=True), backup.expanduser().resolve(strict=True)
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     with offline_attachment_workspace(workspace), AttachmentMaintenanceLock(backup / "converted", exclusive=False):
         verify_converted_catalog(backup)
         plan = _plan(backup)
@@ -188,7 +188,7 @@ def install_converted_catalog(workspace: Path, backup: Path) -> dict[str, object
 def rollback_install(workspace: Path, backup: Path) -> dict[str, object]:
     """只撤销可证明未被后续写入的安装，原库和新目录均保全，不删除任一副本。"""
     workspace, backup = workspace.expanduser().resolve(strict=True), backup.expanduser().resolve(strict=True)
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     with offline_attachment_workspace(workspace), AttachmentMaintenanceLock(backup / "converted", exclusive=False):
         verify_converted_catalog(backup)
         plan = _plan(backup)

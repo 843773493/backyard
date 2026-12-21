@@ -6,7 +6,7 @@ import type {
   ToolTestModelResultDTO,
   ToolTestRunDTO,
   ToolTestRunListDTO,
-} from "./protocol_generated/boxteam/workspace/v2/public";
+} from "./protocol_generated/backyard/workspace/v2/public";
 
 export type ToolKind = "default" | "collaboration" | "extension" | "debugging";
 export type ToolOrigin = "builtin" | "custom" | "mcp";

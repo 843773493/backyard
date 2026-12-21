@@ -37,7 +37,7 @@ def terminal_service(integration_backend_port: int, integration_service_ports: T
         preload = Path.cwd() / "tests/support/terminal_runtime/terminal_exit_diagnostics.mjs"
         with monkeypatch.context() as env:
             env.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-            env.setenv("BOXTEAM_TEST_TERMINAL_EXIT_CONTROL", str(control))
+            env.setenv("BACKYARD_TEST_TERMINAL_EXIT_CONTROL", str(control))
             process = start_developer_tools_plugin(
                 plugin_id="terminal", backend_port=integration_service_ports.port(63), workspace_root=str(root), artifacts_dir=run.artifacts_dir,
                 prepared_package_root=prepared_developer_tools_package,

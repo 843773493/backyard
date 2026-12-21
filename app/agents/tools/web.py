@@ -209,7 +209,7 @@ def create_fetch_webpage_tool(context: CustomToolFactoryContext) -> BaseTool:
             mounts=routes.async_mounts(verify=verify),
             follow_redirects=True,
             timeout=httpx.Timeout(_FETCH_TIMEOUT_SECONDS),
-            headers={"User-Agent": "BoxTeam-WebFetch/1.0"},
+            headers={"User-Agent": "Backyard-WebFetch/1.0"},
         ) as client:
             tasks = [asyncio.create_task(_fetch_page(client, url)) for url in urls]
             try:

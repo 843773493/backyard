@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { parse, modify, applyEdits } from 'jsonc-parser';
 
-const input = JSON.parse(process.env.BOXTEAM_SETTINGS_SOURCE_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_SETTINGS_SOURCE_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], writes: [], preflights: [], sourceReads: [], responses: [], sourceDiscoveries: [] };
 const pendingDiscovery = new Set();
 const discoveryRequest = request => {
@@ -28,7 +28,7 @@ try {
     if (discoveryRequest(request)) pendingDiscovery.add(request);
     const url = new URL(request.url());
     if (url.pathname.endsWith('/config/sources')) result.sourceDiscoveries.push({ phase: result.phase, path: url.pathname,
-      method: request.method(), gateway: request.headers()['x-boxteam-target-gateway-id'], workspace: request.headers()['x-boxteam-workspace-id'] });
+      method: request.method(), gateway: request.headers()['x-backyard-target-gateway-id'], workspace: request.headers()['x-backyard-workspace-id'] });
     if (!url.pathname.includes('/config/sources/')) return;
     const body = request.postData() ? JSON.parse(request.postData()) : undefined;
     const record = { path: url.pathname, query: url.search, gateway_id: body?.gateway_id, workspace_id: body?.workspace_id,
@@ -58,8 +58,8 @@ try {
   const active = workspaces.active_workspace;
   assert(active?.workspace_id && active.gateway_id === health.gateway_id);
   const workspace = workspaces.items.find(item => item.workspace_id === active.workspace_id && item.gateway_id === health.gateway_id);
-  const gatewayHeaders = { 'X-BoxTeam-Target-Gateway-Id': health.gateway_id };
-  const workspaceHeaders = { ...gatewayHeaders, 'X-BoxTeam-Workspace-Id': active.workspace_id };
+  const gatewayHeaders = { 'X-Backyard-Target-Gateway-Id': health.gateway_id };
+  const workspaceHeaders = { ...gatewayHeaders, 'X-Backyard-Workspace-Id': active.workspace_id };
   result.owner = { gatewayId: health.gateway_id, workspaceId: active.workspace_id };
   const quick = page.locator('.quick-input-widget');
   const modal = page.locator('.monaco-dialog-box[role="dialog"]');
@@ -71,7 +71,7 @@ try {
     await quick.locator('.monaco-list-row').filter({ hasText: label }).first().click();
   };
   const open = async (target, source) => {
-    const opened = command('boxteam.settings.openSource');
+    const opened = command('backyard.settings.openSource');
     await pick(target); await pick(source); await opened;
     await expect(text).toBeVisible();
     await expect(tab).toContainText(source + '.jsonc');
@@ -99,7 +99,7 @@ try {
   };
   const showSources = async (source = 'workspace_root_mutable_override', gatewayScope = false) => {
     await page.mouse.move(5, 5);
-    await command('boxteam.quickAccess.resources', result.owner);
+    await command('backyard.quickAccess.resources', result.owner);
     await expect(quick.locator('input').first()).toHaveValue('resource ');
     await quick.locator('input').first().fill('resource ' + source);
     await expect(resourceSource(source, gatewayScope)).toBeVisible();
@@ -108,7 +108,7 @@ try {
     await expect(quick.locator('[role="progressbar"]')).toHaveAttribute('aria-hidden', 'true');
   };
   result.phase = 'form-draft-recovery';
-  await command('boxteam.settings.openTarget', undefined, { source_key: 'gateway_mutable_override' });
+  await command('backyard.settings.openTarget', undefined, { source_key: 'gateway_mutable_override' });
   const form = page.locator('.settings-editor:visible').last();
   await expect(form).toBeVisible();
   await command('settings.action.search');
@@ -280,7 +280,7 @@ try {
   const copiedValidation = await page.evaluate(() => navigator.clipboard.readText());
   assert(copiedValidation.includes(validationBody.request_id) && copiedValidation.includes(sourceUri), copiedValidation);
   await command('workbench.actions.view.problems');
-  const exactProblems = page.locator('.markers-panel .monaco-list-row').filter({ has: page.locator('.marker-source', { hasText: 'BoxTeam' }) });
+  const exactProblems = page.locator('.markers-panel .monaco-list-row').filter({ has: page.locator('.marker-source', { hasText: 'Backyard' }) });
   await expect(exactProblems).toHaveCount(1);
   const originalProblem = await exactProblems.innerText();
   assert(originalProblem.includes(validationIssue.message), originalProblem);
@@ -289,7 +289,7 @@ try {
   await text.click(); await page.keyboard.press('Control+Home'); await page.keyboard.press('F8');
   const markerWidget = page.locator('.editor-instance:visible .marker-widget').last();
   await expect(markerWidget).toBeVisible();
-  await expect(markerWidget).toContainText('BoxTeam');
+  await expect(markerWidget).toContainText('Backyard');
   await expect(markerWidget).toContainText(validationIssue.message);
   await page.keyboard.press('Escape');
   // 原生复制读取当前草稿；诊断动作不得改写用户正文。
@@ -364,7 +364,7 @@ try {
   await expect(tab).toHaveClass(/\bdirty\b/);
   assert((await api(workspacePath, { headers: workspaceHeaders })).jsonc.includes('另一编辑者已提交'));
   result.conflict_kept_draft = true;
-  const rebased = command('boxteam.settings.rebaseSource');
+  const rebased = command('backyard.settings.rebaseSource');
   await expect(modal).toContainText('以最新来源重新预检');
   await modal.getByRole('button', { name: '使用最新基线', exact: true }).click(); await rebased;
   await expect(text).toContainText('冲突时必须保留的草稿'); await save();
@@ -395,7 +395,7 @@ try {
   const oldHostRequests = [];
   const hostRequest = request => { if (new URL(request.url()).pathname.includes('/extension-configurations/')) oldHostRequests.push(request.url()); };
   page.on('request', hostRequest);
-  const openingForm = command('boxteam.settings.openTarget');
+  const openingForm = command('backyard.settings.openTarget');
   await pick('Gateway 配置'); await pick('gateway_mutable_override'); await openingForm;
   const settings = page.locator('.settings-editor:visible').last();
   await expect(settings).toBeVisible();
@@ -423,7 +423,7 @@ try {
   await text.click(); await page.keyboard.press('Control+A'); await page.keyboard.press('Control+C');
   const sharedDraft = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(parse(sharedDraft).settings.gateway.logging.runtime.pretty, expectedPretty);
-  const returningForm = command('boxteam.settings.openTarget');
+  const returningForm = command('backyard.settings.openTarget');
   await pick('Gateway 配置'); await pick('gateway_mutable_override'); await returningForm;
   await expect(settings).toBeVisible();
   assert.equal(result.writes.length, beforeFormWrite);
@@ -521,14 +521,14 @@ try {
     await openConfigurationUri(source.uri, source.source_key);
     const openedReads = result.sourceReads.length, openedDiscoveries = result.sourceDiscoveries.length;
     await page.evaluate(() => navigator.clipboard.writeText('等待当前配置来源引用'));
-    await command('boxteam.resource.copyUri');
+    await command('backyard.resource.copyUri');
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), parsed.reference_uri);
     assert.equal(result.sourceReads.length, openedReads, '编辑器复制只查原来源目录，不读取正文');
     assert.equal(result.sourceDiscoveries.length, openedDiscoveries + 1);
     result.configurationReferences.push({ sourceKey: source.source_key, gatewayScope, uri: parsed.reference_uri });
   }
   assert.equal(result.writes.length, readonlyBefore);
-  const status = command('boxteam.settings.sourceStatus');
+  const status = command('backyard.settings.sourceStatus');
   await expect(quick).toBeVisible(); await expect(quick).toContainText('来源层');
   await page.keyboard.press('Escape'); await status;
   assert(!result.sourceReads.some(record => /\/(gateway_schema|workspace_schema)$/.test(record.path)), 'schema 必须复用 owner 文档，不能请求虚构来源');

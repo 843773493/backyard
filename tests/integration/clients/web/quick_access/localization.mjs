@@ -6,7 +6,7 @@ await runLocalization({
   run: TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_localization.py'),
   async launch({ run, usePage }) {
     const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
-    const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
+    const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
     if (!executablePath || !baseUrl) throw new Error('显示语言验收缺少 Chromium 或 Gateway 地址');
     const browser = await chromium.launch({ executablePath, headless: true,
       args: ['--no-sandbox', '--disable-dev-shm-usage'] });

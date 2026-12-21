@@ -17,8 +17,8 @@ const workspaceSchema = {
   ...defaultSchema,
   protocols: {
     ...defaultSchema.protocols,
-    href: [...(defaultSchema.protocols?.href ?? []), "boxteam"],
-    src: [...(defaultSchema.protocols?.src ?? []), "boxteam"],
+    href: [...(defaultSchema.protocols?.href ?? []), "backyard"],
+    src: [...(defaultSchema.protocols?.src ?? []), "backyard"],
   },
 };
 
@@ -58,11 +58,11 @@ export default function WorkspaceMarkdownRenderer({
   }, [fragment, content]);
   return (
     <div ref={root} className="workspace-markdown-document">
-    {anchorError ? <div className="failure-summary bt-error-notice" role="alert">{failureSummary(anchorError)}</div> : null}
+    {anchorError ? <div className="failure-summary bkyd-error-notice" role="alert">{failureSummary(anchorError)}</div> : null}
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       rehypePlugins={[[rehypeSanitize, workspaceSchema], rehypeSlug]}
-      urlTransform={url => url.startsWith("boxteam://") ? url : defaultUrlTransform(url)}
+      urlTransform={url => url.startsWith("backyard://") ? url : defaultUrlTransform(url)}
       components={{
         a: ({ children, href, title }) => {
           if (!href) {

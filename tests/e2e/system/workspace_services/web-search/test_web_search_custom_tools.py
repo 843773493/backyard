@@ -44,7 +44,7 @@ def e2e_workspace_root_path(
     )
     shutil.copytree(
         project_root / "resources" / "skills" / WEB_SEARCH_SKILL_NAME,
-        workspace_root / ".boxteam" / "skills" / WEB_SEARCH_SKILL_NAME,
+        workspace_root / ".bkyd" / "skills" / WEB_SEARCH_SKILL_NAME,
     )
     return str(workspace_root)
 
@@ -122,7 +122,7 @@ async def test_model_searches_web_then_fetches_selected_result(
         and get_trace_payload(trace).get("tool_name") == "read_file"
     ]
     assert any(
-        path.endswith(f".boxteam/skills/{WEB_SEARCH_SKILL_NAME}/SKILL.md")
+        path.endswith(f".bkyd/skills/{WEB_SEARCH_SKILL_NAME}/SKILL.md")
         for path in read_file_paths
     )
     for tool_name in ("web_search", "fetch_webpage"):
@@ -148,5 +148,5 @@ async def test_model_searches_web_then_fetches_selected_result(
     assert fetch_ends
     fetch_result = json.loads(str(get_trace_payload(fetch_ends[-1])["result"]))
     page = fetch_result["pages"][0]
-    assert page["full_content"]["read_path"].startswith("boxteam://")
+    assert page["full_content"]["read_path"].startswith("backyard://")
     assert "python" in fetch_result["output"].lower()

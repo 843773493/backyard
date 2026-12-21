@@ -76,7 +76,7 @@ def health_http(monkeypatch: pytest.MonkeyPatch, health_payload: dict[str, objec
 
     def response(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        assert request.headers.get("X-BoxTeam-Workspace-Id") in (UUID, None)
+        assert request.headers.get("X-Backyard-Workspace-Id") in (UUID, None)
         return httpx.Response(200, json=health_payload)
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda *, timeout, trust_env: client(

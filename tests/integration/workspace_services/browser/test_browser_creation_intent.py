@@ -76,7 +76,7 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 if (path.basename(process.argv[1] || '') === 'entry.js') {
-  const control = process.env.BOXTEAM_TEST_BROWSER_CREATION_CONTROL;
+  const control = process.env.BACKYARD_TEST_BROWSER_CREATION_CONTROL;
   const server = path.dirname(process.argv[1]);
   if (!control) throw new Error('Browser创建屏障缺少显式控制目录');
   // 通过被测插件包中的模块实例打补丁；Gateway 会从安装目录启动服务。
@@ -118,10 +118,10 @@ if (path.basename(process.argv[1] || '') === 'entry.js') {
 """, encoding="utf-8")
         with monkeypatch.context() as env:
             env.setenv("NODE_OPTIONS", f"--import={preload.as_uri()}")
-            env.setenv("BOXTEAM_TEST_BROWSER_CREATION_CONTROL", str(control))
+            env.setenv("BACKYARD_TEST_BROWSER_CREATION_CONTROL", str(control))
             async with developer_tools_gateway_for_workspace(
                 root, run.artifacts_dir / "gateway", integration_service_ports.port(48),
-                run.boxteam_home_for_node(request.node.nodeid),
+                run.backyard_home_for_node(request.node.nodeid),
                 plugin_id="browser",
                 prepared_package_root=prepared_developer_tools_package,
             ) as gateway:
@@ -148,7 +148,7 @@ async def test_rejected_close_and_delete_leave_original_creation_and_interaction
     client = PluginServiceHttpClient(handle)
     browser_id = f"browser_{uuid4().hex}"
     workspace_id = load_or_create_workspace_id(root)
-    state_file = root / ".boxteam/browser-manager/browsers.json"
+    state_file = root / ".bkyd/browser-manager/browsers.json"
     async with client:
         creating = asyncio.create_task(client.post("/api/browsers", json={
             "browser_id": browser_id, "workspace_id": workspace_id, "owner_revision": 7, "url": "about:blank",
@@ -208,7 +208,7 @@ async def test_context_before_receipt_keeps_original_intent_after_hard_restart(b
     workspace_id = load_or_create_workspace_id(root)
     client = PluginServiceHttpClient(handle)
     payload = {"browser_id": browser_id, "workspace_id": workspace_id, "owner_revision": 7, "url": "about:blank"}
-    state_file = root / ".boxteam/browser-manager/browsers.json"
+    state_file = root / ".bkyd/browser-manager/browsers.json"
     async with client:
         creating = asyncio.create_task(client.post("/api/browsers", json=payload))
         try:
@@ -277,7 +277,7 @@ async def test_cancel_creation_waits_for_original_context_and_terminal_receipt(
     (control / "release").touch()
     workspace_id = load_or_create_workspace_id(root)
     target_id, peer_id = f"browser_{uuid4().hex}", f"browser_{uuid4().hex}"
-    state_file = root / ".boxteam/browser-manager/browsers.json"
+    state_file = root / ".bkyd/browser-manager/browsers.json"
     async with client:
         peer = await client.post("/api/browsers", json={
             "browser_id": peer_id, "workspace_id": workspace_id, "owner_revision": 1, "url": "about:blank",
@@ -425,7 +425,7 @@ async def _recover_pending_browser(workspace: Path, control: Path) -> None:
         assert result["status"] == "closed" and result["reconciliation_status"] == "verified"
         assert result["source_thread"] == {"session_id": identity["session_id"], "thread_id": identity["thread_id"]}
         assert not owner._leases.leases_for_resource(rid)
-        cold = ExternalResourceLeaseLedger(state_path=workspace / ".boxteam/resources.sqlite")
+        cold = ExternalResourceLeaseLedger(state_path=workspace / ".bkyd/resources.sqlite")
         settled = cold.get_lease(origin["lease_id"])
         assert settled is not None and settled.status == "settled"
         assert {key: value for key, value in asdict(settled).items() if key not in {"status", "updated_at"}} == {
@@ -450,7 +450,7 @@ async def test_python_hard_restart_cancels_the_original_native_start_and_settles
     handle, root, control, run, _native = browser_service
     (control / "stage").write_text(stage)
     monkeypatch.setenv("PYTHONPATH", str(Path.cwd()))
-    monkeypatch.setenv("BOXTEAM_PROJECT_ROOT", str(Path.cwd()))
+    monkeypatch.setenv("BACKYARD_PROJECT_ROOT", str(Path.cwd()))
     test_file = str(Path(__file__).resolve())
     with ExitStack() as cleanup:
         worker = _spawn(cleanup, [sys.executable, test_file, "create", str(root), str(control)],
@@ -458,7 +458,7 @@ async def test_python_hard_restart_cancels_the_original_native_start_and_settles
         await _wait_worker_file(control / "arrived.json", worker, control / "python-create.stderr.log")
         identity = json.loads((control / "python-created.json").read_text())
         assert identity["pid"] == worker.pid
-        paths = [root / ".boxteam" / name for name in ("browser-resources.json", "resources.sqlite")]
+        paths = [root / ".bkyd" / name for name in ("browser-resources.json", "resources.sqlite")]
         original_bytes = [path.read_bytes() for path in paths]
         worker.kill()
         await asyncio.to_thread(_assert_force_terminated, worker)
@@ -469,7 +469,7 @@ async def test_python_hard_restart_cancels_the_original_native_start_and_settles
             await _wait_worker_file(control / "python-cancelling.json", recovered, control / "python-recover.stderr.log")
             await asyncio.sleep(0.1)
             assert recovered.poll() is None and not (control / "python-recovered.json").exists()
-            pending = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite").get_lease(identity["lease"]["lease_id"])
+            pending = ExternalResourceLeaseLedger(state_path=root / ".bkyd/resources.sqlite").get_lease(identity["lease"]["lease_id"])
             assert pending is not None and pending.status == "reconcile_required"
         finally:
             (control / "release").touch()

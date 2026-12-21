@@ -3,19 +3,19 @@
 import json
 
 import pytest
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     verify_local_control_request,
     verify_runtime_control_token,
 )
-from boxteam_plugin_sdk.observation import plugin_observation_router
+from backyard_plugin_sdk.observation import plugin_observation_router
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
 @pytest.fixture
 def plugin_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", "private-token")
-    monkeypatch.setenv("BOXTEAM_RUNTIME_OBSERVATION", json.dumps({
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", "private-token")
+    monkeypatch.setenv("BACKYARD_RUNTIME_OBSERVATION", json.dumps({
         "instance_id": "original", "revision": "initial",
         "telemetry": {"enabled": False}, "statistics": {"enabled": False},
     }))

@@ -38,7 +38,7 @@ async def test_definition_write_and_log_failure_keep_pairing_and_same_session_re
     main = await case.client.get(f"/api/v1/sessions/{session}/main-thread")
     assert main.status_code == 200, main.text
     thread = main.json()["data"]["thread_id"]
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     session_root = resolver.resolve_session_node(session)
     blocker = session_root / "tool-results"
     assert not blocker.exists()

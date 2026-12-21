@@ -16,7 +16,7 @@ import { extractZipArchive } from "../archives/zip.mjs";
 import { buildWindowsDistribution } from "./windows/distribution.mjs";
 
 import {
-  BOXTEAM_VERSION,
+  BACKYARD_VERSION,
   NODE_RUNTIME_WINDOWS_X64,
   NODE_RUNTIME_DEPENDENCIES,
   PYTHON_RUNTIME_WINDOWS_X64,
@@ -46,9 +46,9 @@ import {
 } from "./runtime-build-result.mjs";
 
 const projectRoot = path.resolve(
-  process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
+  process.env.BACKYARD_PROJECT_ROOT ?? process.cwd(),
 );
-const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
+const edition = productEdition(process.env.BACKYARD_PACKAGE_EDITION);
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
   "output-root": { type: "string" }, "install-staging-dir": { type: "string" },
   "desktop-renderer": { type: "string" }, "reuse-components-from": { type: "string" },
@@ -59,14 +59,14 @@ const { values } = parseArgs({ args: process.argv.slice(2), options: {
 const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const downloadRoot = path.join(outputRoot, "downloads");
 const pythonDownloadRoot = path.resolve(
-  process.env.BOXTEAM_PYTHON_DOWNLOAD_ROOT ?? downloadRoot,
+  process.env.BACKYARD_PYTHON_DOWNLOAD_ROOT ?? downloadRoot,
 );
 const nodeDownloadRoot = path.resolve(
-  process.env.BOXTEAM_NODE_DOWNLOAD_ROOT ?? downloadRoot,
+  process.env.BACKYARD_NODE_DOWNLOAD_ROOT ?? downloadRoot,
 );
 const stageRoot = path.join(outputRoot, "stage");
 const runtimePackageRoot = values["install-staging-dir"]
-  ? path.join(values["install-staging-dir"], `${edition.npmPackage}-runtime-windows-x64-${BOXTEAM_VERSION}`, "runtime")
+  ? path.join(values["install-staging-dir"], `${edition.artifactName}-runtime-windows-x64-${BACKYARD_VERSION}`, "runtime")
   : path.join(stageRoot, "runtime-windows-x64", "package");
 const launcherPackageRoot = path.join(stageRoot, "launcher", "package");
 const tarballRoot = path.join(outputRoot, "tarballs");
@@ -110,7 +110,7 @@ function precompilePythonBytecode(pythonExecutable, applicationRoot, reusedDepen
   const sourceRoots = [
     ...(!reusedDependencies ? [path.join(runtimePackageRoot, "python", "Lib", "site-packages")] : []),
     path.join(applicationRoot, "app"),
-    path.join(applicationRoot, "boxteam_plugin_sdk"),
+    path.join(applicationRoot, "backyard_plugin_sdk"),
   ];
   if (crossBuild) {
     // 目标 Python 无法在 Linux 上执行；主次版本相同时，主机 compileall 生成的字节码可由 Windows 运行时使用。
@@ -135,7 +135,7 @@ function installNodeDependencies(applicationRoot, nodeExecutable) {
     },
   });
   if (!crossBuild) {
-    run(nodeExecutable, ["--input-type=module", "--eval", "await import('@boxteam/plugin-sdk/runtime');"], {
+    run(nodeExecutable, ["--input-type=module", "--eval", "await import('@backyard/plugin-sdk/runtime');"], {
       cwd: applicationRoot,
     });
   }
@@ -143,7 +143,7 @@ function installNodeDependencies(applicationRoot, nodeExecutable) {
 
 async function installChromium(applicationRoot, chromiumRoot, nodeExecutable, previous, buildInputs, prepareInstallPayload) {
   const configuredCacheRoot =
-    process.env.BOXTEAM_PLAYWRIGHT_BROWSERS_PATH?.trim() || null;
+    process.env.BACKYARD_PLAYWRIGHT_BROWSERS_PATH?.trim() || null;
   const ownsChromiumCache = configuredCacheRoot === null;
   const chromiumCacheRoot = ownsChromiumCache
     ? path.join(downloadRoot, "playwright-browsers")
@@ -238,7 +238,7 @@ function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
     schema_version: 1,
     distribution: "npm",
     ...(edition.id === "insiders" && { edition: edition.id }),
-    version: BOXTEAM_VERSION,
+    version: BACKYARD_VERSION,
     // npm pack 会排除包内符号链接，因此必须指向实际解释器文件。
     python_executable: "python/python.exe",
     application_root: "application",
@@ -394,7 +394,7 @@ async function main() {
   const renderer = values["desktop-renderer"];
   const workbenchStarted = performance.now();
   const rendererReceipt = path.join(outputRoot, "workbench-renderer.json");
-  const { BOXTEAM_RELEASE_COMMIT: commit, BOXTEAM_RELEASE_DATE: date } = process.env;
+  const { BACKYARD_RELEASE_COMMIT: commit, BACKYARD_RELEASE_DATE: date } = process.env;
   let workbenchInput;
   if (prepareInstallPayload && renderer && commit && date) {
     const upstreamOptions = { cwd: path.join(workbenchRoot, "upstream"), capture: true };
@@ -453,7 +453,7 @@ async function main() {
   const launcherTarball = npmPack(launcherPackageRoot, tarballRoot);
   const release = await buildComponentRelease({
     root: runtimePackageRoot, output: releaseAssetRoot, target: "windows-npm-x64",
-    version: BOXTEAM_VERSION, commit: process.env.BOXTEAM_RELEASE_COMMIT,
+    version: BACKYARD_VERSION, commit: process.env.BACKYARD_RELEASE_COMMIT,
     reuseFrom: values["reuse-components-from"], buildInputs,
   });
   const { platformTarball, npmComponents, npmTarballs } = await packLocalRuntimeNpmPackages({
@@ -497,7 +497,7 @@ async function main() {
     metadata: {
       ...(edition.id === "insiders" && { edition: edition.id }),
       platform: "windows-x64",
-      version: BOXTEAM_VERSION,
+      version: BACKYARD_VERSION,
       install_tarballs: {
         launcher: {
           filename: path.basename(launcherTarball),

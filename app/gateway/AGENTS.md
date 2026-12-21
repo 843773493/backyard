@@ -48,13 +48,13 @@ app/gateway/
 
 - 不要在 Gateway 中实现 Agent 业务逻辑。
 - 不要把具体会话、消息、工具执行规则复制到 Gateway。
-- 不要让 Gateway 直接读写被代理工作区的 `.boxteam` 业务数据。
+- 不要让 Gateway 直接读写被代理工作区的 `.bkyd` 业务数据。
 - 不要把 Gateway 注册表、激活状态、SSH 隧道日志或 Web 展示状态存入默认工作区。
 
 # 规范
 
 - Gateway 负责路由、目标生命周期、透明转发及联邦搜索的范围／跨目标查询编排；领域匹配和索引仍归工作区原 owner。
-- Gateway 自有控制面持久化数据位于 `${BOXTEAM_HOME:-~/.boxteams}/state/gateway/`；产品诊断日志按共享合同归 `${BOXTEAM_HOME:-~/.boxteams}/state/logs/`。
+- Gateway 自有控制面持久化数据位于 `${BACKYARD_HOME:-~/.backyard}/state/gateway/`；产品诊断日志按共享合同归 `${BACKYARD_HOME:-~/.backyard}/state/logs/`。
 - 诊断入口在事件循环取得工作区来源快照；目录枚举、日志元数据和选中正文读取复用 `run_sync_shielded` 交给 worker，避免旧实例文件累积时阻塞其他 Gateway 请求。
 - 旧实例日志维护由 lifespan 持有唯一后台任务，启动后及每小时从当前配置读取预算，在受保护 worker 中执行；失败立即记录，关闭等待正在执行的维护结算。空间维护不进入普通请求。
 - 运行中的 Gateway 通过 [Gateway 状态库](control/gateway_state/AGENTS.md)持久化注册表。重启后的 SSH 重连沿用登记的主机、端口、用户、远端路径和私钥路径等来源参数，临时 `backend_url` 仅用于当前代连接。私钥内容保留在原凭据文件。

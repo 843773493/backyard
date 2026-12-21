@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import aclosing
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import FiniteFloat, ValidationError
@@ -137,7 +137,7 @@ async def search_workspace_history_messages(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     search: Annotated[WorkspaceSearchService, Depends(get_workspace_search_service)],
-    deadline_at: Annotated[FiniteFloat | None, Header(alias="X-BoxTeam-Content-Search-Deadline")] = None,
+    deadline_at: Annotated[FiniteFloat | None, Header(alias="X-Backyard-Content-Search-Deadline")] = None,
 ):
     try:
         result = await search.search(WorkspaceSearchRequest(

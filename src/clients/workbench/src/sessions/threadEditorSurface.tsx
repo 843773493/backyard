@@ -1,4 +1,4 @@
-import type { TurnMessageMatchDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { TurnMessageMatchDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { OpenForkSourceContext } from "../../../web/src/components/chat/ForkOriginActions.js";
 import { TranscriptVisibilityContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
 import { t } from '../../../shared/core/i18n/index.js';
@@ -37,8 +37,8 @@ import { WorkspaceMcpService } from '../mcp/service.js';
 
 import { ThreadEditorView, type SearchNavigation, type ThreadViewportController } from './threadEditorView.js';
 
-const composerInterruptPreference = 'boxteam.composer.interruptByDefault';
-const composerSteerPreference = 'boxteam.composer.steerOnEnter';
+const composerInterruptPreference = 'backyard.composer.interruptByDefault';
+const composerSteerPreference = 'backyard.composer.steerOnEnter';
 
 export class ThreadEditorSurface {
   private readonly log: ILogService;
@@ -227,8 +227,8 @@ export class ThreadEditorSurface {
     if (!request.target) { this.itemMenu.show(request); return; }
     this.itemMenu.show({ ...request, actions: [...request.actions, ...this.itemActions.actions(request, this.input.owner, this.groupId, (result, owner) => {
       if (owner.sessionId !== this.input.owner.sessionId || owner.threadId !== this.input.owner.threadId) {
-        const options: import('./threadPane.js').ThreadEditorOptions = { boxteamLogRecord: true,
-          ...(result.request_log ? { boxteamRequestLog: result.request_log } : { boxteamTrace: result.trace }) };
+        const options: import('./threadPane.js').ThreadEditorOptions = { backyardLogRecord: true,
+          ...(result.request_log ? { backyardRequestLog: result.request_log } : { backyardTrace: result.trace }) };
         void this.editors.openEditor(new ThreadInput(owner), options, this.groupId).catch((cause: unknown) => this.onError(String(cause)));
       } else if (result.request_log) this.revealLocation({ kind: 'request', match: result.request_log, recordOnly: true });
       else if (result.trace) this.revealLocation({ kind: 'trace', match: result.trace, recordOnly: true });

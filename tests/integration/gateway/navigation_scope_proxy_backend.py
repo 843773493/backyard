@@ -74,7 +74,7 @@ def create_app() -> FastAPI:
 
     workspace_root = Path(os.environ["WORKSPACE_ROOT"]).resolve()
     catalog = build_session_catalog_components(
-        workspace_root / ".boxteam" / "sessions",
+        workspace_root / ".bkyd" / "sessions",
         load_or_create_workspace_id(workspace_root),
     )
     resolver = catalog.resolver

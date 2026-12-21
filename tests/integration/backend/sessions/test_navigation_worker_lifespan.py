@@ -70,7 +70,7 @@ def _isolate_non_navigation_services(
 ) -> dict[str, AsyncMock]:
     """只隔离 lifespan 周边 owner；真实 AppContainer 与目录 worker 保持工作。"""
     monkeypatch.setenv(
-        "BOXTEAM_MOUNTED_WORKSPACES",
+        "BACKYARD_MOUNTED_WORKSPACES",
         json.dumps([{
             "workspace_id": container.workspace_id,
             "workspace_root": str(container.workspace_root), "config_candidate_ref": None, "config_generation": None, "config_fencing_token": None}]),
@@ -139,7 +139,7 @@ def navigation_workspace(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
         schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
     )
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace_root))
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
     return context
 
 
@@ -197,7 +197,7 @@ async def test_main_lifespan_recovers_running_operation_and_cleans_up_owner_conf
     assert main.app.state.workspace_container_registry is None
 
     # 前一 lifespan 已关闭连接；重启用新 registry，外部 queue owner 独立持有连接。
-    external_resolver = get_session_path_resolver(workspace_root / ".boxteam" / "sessions")
+    external_resolver = get_session_path_resolver(workspace_root / ".bkyd" / "sessions")
     external_store = external_resolver.catalog_store
     external_executor = NavigationMutationExecutor(
         store=external_store,
@@ -249,7 +249,7 @@ async def test_rejected_retained_session_delete_does_not_block_lifespan_restart(
         datetime(2026, 6, 2, 12, 0, tzinfo=UTC)
     )
     seed_catalog_session_bundle(
-        workspace_root / ".boxteam" / "sessions",
+        workspace_root / ".bkyd" / "sessions",
         session_id,
         workspace_id=workspace_id,
         title="被 pinned fork 保留的会话",

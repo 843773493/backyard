@@ -81,7 +81,7 @@ def test_reinstalled_version_validates_retained_parameters_before_binding(plugin
             archive.writestr("plugin.jsonc", json.dumps(manifest))
             archive.writestr("entry.py", PYTHON_PLUGIN.replace(
                 "'pid': os.getpid(), 'instance_id': identity['instance_id'],",
-                "'parameters': json.loads(os.environ['BOXTEAM_PLUGIN_PARAMETERS']), 'pid': os.getpid(), 'instance_id': identity['instance_id'],"))
+                "'parameters': json.loads(os.environ['BACKYARD_PLUGIN_PARAMETERS']), 'pid': os.getpid(), 'instance_id': identity['instance_id'],"))
             archive.writestr("local_module.py", "VALUE = 1\n")
         install_plugin(lambda path, payload: exchange("POST", path, payload),
             gateway_id=gateway_id, path=str(archive_path))

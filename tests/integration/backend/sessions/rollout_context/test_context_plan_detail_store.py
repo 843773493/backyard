@@ -86,7 +86,7 @@ def _rollout_state(root: Path) -> dict[str, tuple[str, bytes | None]]:
 
 @pytest.fixture
 def foreign_detail_sessions(detail_case_root: Path, detail_sessions: Path) -> Path:
-    sessions = detail_case_root / "other-workspace" / ".boxteam/sessions"
+    sessions = detail_case_root / "other-workspace" / ".bkyd/sessions"
     seed_catalog_session_bundle(
         sessions, SESSION_ID, main_thread_id=_main_thread_id(detail_sessions, SESSION_ID),
     )
@@ -326,7 +326,7 @@ def test_detail_manifest_restore_rejects_coerced_or_unknown_values(
 
 @pytest.fixture
 def detail_sessions(detail_case_root: Path, session_bundle_factory) -> Path:
-    sessions = detail_case_root / "workspace" / ".boxteam" / "sessions"
+    sessions = detail_case_root / "workspace" / ".bkyd" / "sessions"
     session_bundle_factory(sessions, SESSION_ID)
     session_bundle_factory(sessions, OTHER_SESSION_ID)
     return sessions

@@ -8,7 +8,7 @@ import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
 import type { TurnResponseItem } from "../../../types/backend";
 import { MessageSearchLocationContext } from "../messageSearchLocation";
-import type { ThreadItemLocationDTO } from "../../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ThreadItemLocationDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public";
 
 function reasoning(id: string, ordinal: number): TurnResponseItem {
   return {id:id, kind:"reasoning", projection:"detail", status:"completed", text:`正文 ${id}`,

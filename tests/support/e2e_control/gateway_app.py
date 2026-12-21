@@ -11,10 +11,10 @@ from app.gateway.runtime import local_workspace
 from app.gateway.runtime.workspace_process import start_local_backend_process
 from tests.support.e2e_control.runtime_ports import ControlledPhases
 
-if address := os.getenv("BOXTEAM_E2E_TEST_CONTROL"):
+if address := os.getenv("BACKYARD_E2E_TEST_CONTROL"):
     phases = ControlledPhases(json.loads(address))
     bind_phase_observer(phases)
-    if os.getenv("BOXTEAM_E2E_CATALOG_MIRROR_PHASE"):
+    if os.getenv("BACKYARD_E2E_CATALOG_MIRROR_PHASE"):
         save_catalog_mirror = GatewaySessionCatalogSearchService._save_snapshot
 
         def save_catalog_mirror_at_barrier(service, snapshot):
@@ -31,7 +31,7 @@ local_workspace.start_local_backend_process = partial(
 
 from app.gateway.main import app
 
-if marker_path := os.getenv("BOXTEAM_TEST_DROP_PLUGIN_CANDIDATE_RESPONSE"):
+if marker_path := os.getenv("BACKYARD_TEST_DROP_PLUGIN_CANDIDATE_RESPONSE"):
     marker = Path(marker_path)
 
     class DropPluginCandidateResponse:

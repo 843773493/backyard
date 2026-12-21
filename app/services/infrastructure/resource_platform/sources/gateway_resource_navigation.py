@@ -9,7 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.request_context import require_current_request_id
 from pydantic import ValidationError
 
 from app.core.failures import (

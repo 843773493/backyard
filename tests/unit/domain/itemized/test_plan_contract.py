@@ -90,7 +90,7 @@ def test_contribution_alias_is_resolved_from_explicit_source_metadata(
 ) -> None:
     contribution = replace(
         prompt_contribution,
-        extensions={"boxteam.test.annotation": {"extension_version": "1", "protection": "public", "value": {}}}, source_binding=SourceBinding(source_ref='workspace:policy'),
+        extensions={"backyard.test.annotation": {"extension_version": "1", "protection": "public", "value": {}}}, source_binding=SourceBinding(source_ref='workspace:policy'),
         source_ordinal=0,
     )
     ref = ContextRef.request_only_ref(

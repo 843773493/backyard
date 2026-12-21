@@ -63,8 +63,8 @@ def maintenance_roots(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
             "workspace_id": load_or_create_workspace_id(root), "workspace_root": str(root),
             "config_candidate_ref": None, "config_generation": None, "config_fencing_token": None,
         })
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
-    monkeypatch.setenv("BOXTEAM_MOUNTED_WORKSPACES", json.dumps(mounts))
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
+    monkeypatch.setenv("BACKYARD_MOUNTED_WORKSPACES", json.dumps(mounts))
     monkeypatch.setattr(main, "_model_stream_controller", None)
     return roots
 
@@ -83,7 +83,7 @@ async def test_backend_maintenance_conflict_precedes_all_business_initialization
     monkeypatch.setattr(backend_lifecycle, "initialize_directories", unexpected_initialization)
     monkeypatch.setattr(container_module, "build_app_container", unexpected_initialization)
     with (
-        AttachmentMaintenanceLock(roots[blocked_mount] / ".boxteam/attachments", exclusive=True),
+        AttachmentMaintenanceLock(roots[blocked_mount] / ".bkyd/attachments", exclusive=True),
         pytest.raises(AttachmentMaintenanceBusyError, match="在线访问"),
     ):
         async with main.lifespan(main.app) as _main_lifespan_state:
@@ -92,10 +92,10 @@ async def test_backend_maintenance_conflict_precedes_all_business_initialization
     assert not calls
     assert main.app.state.workspace_container_registry is None
     for root in roots:
-        assert not (root / ".boxteam/sessions").exists()
-        assert not (root / ".boxteam/attachments").exists()
+        assert not (root / ".bkyd/sessions").exists()
+        assert not (root / ".bkyd/attachments").exists()
         # 后一个 mount 冲突时，先前已取得的共享锁也必须归还。
-        with AttachmentMaintenanceLock(root / ".boxteam/attachments", exclusive=True):
+        with AttachmentMaintenanceLock(root / ".bkyd/attachments", exclusive=True):
             pass
 
 
@@ -104,12 +104,12 @@ def test_direct_service_graph_construction_respects_maintenance(
 ) -> None:
     root = maintenance_roots[0]
     with (
-        AttachmentMaintenanceLock(root / ".boxteam/attachments", exclusive=True),
+        AttachmentMaintenanceLock(root / ".bkyd/attachments", exclusive=True),
         pytest.raises(AttachmentMaintenanceBusyError),
     ):
         container_module.build_app_container(workspace_root=root, project_root=Path.cwd())
-    assert not (root / ".boxteam/sessions").exists()
-    assert not (root / ".boxteam/attachments").exists()
+    assert not (root / ".bkyd/sessions").exists()
+    assert not (root / ".bkyd/attachments").exists()
 
 
 async def test_upload_refuses_maintenance_before_creating_pin_or_ingest(
@@ -123,7 +123,7 @@ async def test_upload_refuses_maintenance_before_creating_pin_or_ingest(
     try:
         before = tuple(control.connection.iterdump())
         with (
-            AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True),
+            AttachmentMaintenanceLock(container.workspace_root / ".bkyd/attachments", exclusive=True),
             pytest.raises(AttachmentMaintenanceBusyError),
         ):
             await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
@@ -133,7 +133,7 @@ async def test_upload_refuses_maintenance_before_creating_pin_or_ingest(
                 )],
             ))
         assert tuple(control.connection.iterdump()) == before
-        assert not (container.workspace_root / ".boxteam/attachments/catalog.sqlite").exists()
+        assert not (container.workspace_root / ".bkyd/attachments/catalog.sqlite").exists()
     finally:
         control.close()
 
@@ -158,13 +158,13 @@ async def test_real_double_mount_holds_access_through_writer_shutdown(
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
         for container in case.containers:
-            root = container.workspace_root / ".boxteam/attachments"
+            root = container.workspace_root / ".bkyd/attachments"
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(root, exclusive=True):
                 pytest.fail("运行中的后端不能进入离线维护")
     assert len(closed) == 2
     assert_closed(case)
     for root in case.roots.values():
-        with AttachmentMaintenanceLock(root / ".boxteam/attachments", exclusive=True):
+        with AttachmentMaintenanceLock(root / ".bkyd/attachments", exclusive=True):
             pass
 
 
@@ -190,7 +190,7 @@ async def test_maintenance_native_release_keeps_close_owner_and_diagnostics_resp
     monkeypatch.setattr(AttachmentMaintenanceLock, "acquire", capture_acquire)
     monkeypatch.setattr(inspect.getmodule(main.BackendLifespan), "timeout", capture_deadline)
     token = secrets.token_hex(32)
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", token)
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", token)
     lifetime = main.lifespan(main.app)
     _main_lifespan_state = await lifetime.__aenter__()
     await _main_lifespan_state["after_http_startup"]()
@@ -200,7 +200,7 @@ async def test_maintenance_native_release_keeps_close_owner_and_diagnostics_resp
     # Backend先取得全部维护锁，再初始化各挂载的业务owner。
     access = acquired[:len(maintenance_case.containers)]
     selected_access = next(lock for lock in access if lock.path == (
-        selected.workspace_root / ".boxteam/.attachments-maintenance.lock"
+        selected.workspace_root / ".bkyd/.attachments-maintenance.lock"
     ))
     fd = selected_access._fd
     assert fd is not None
@@ -247,7 +247,7 @@ async def test_maintenance_native_release_keeps_close_owner_and_diagnostics_resp
         # 原生unlock尚未执行，实际跨进程锁仍排斥离线维护。
         for container in maintenance_case.containers:
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                container.workspace_root / ".boxteam/attachments", exclusive=True,
+                container.workspace_root / ".bkyd/attachments", exclusive=True,
             ):
                 pytest.fail("原维护锁释放未结算时不应允许离线维护")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://workspace.test") as client:
@@ -266,7 +266,7 @@ async def test_maintenance_native_release_keeps_close_owner_and_diagnostics_resp
         assert main.app.state.workspace_lifespan is None
         assert (locator / "session.json").read_bytes() == manifest
         for container in maintenance_case.containers:
-            with AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True):
+            with AttachmentMaintenanceLock(container.workspace_root / ".bkyd/attachments", exclusive=True):
                 pass
     finally:
         release.set()

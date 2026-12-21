@@ -13,7 +13,7 @@ from app.gateway.federation.policy import Capability, FederationPolicyStore
 from app.gateway.federation.ports import principal_ref_for_gateway
 
 LOCAL_TOKEN = "local-dev-token"
-LOCAL_TOKEN_COOKIE_NAME = "boxteam_local_token"
+LOCAL_TOKEN_COOKIE_NAME = "backyard_local_token"
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,11 +30,11 @@ def verify_gateway_token(x_local_token: str | None = Header(default=None)) -> st
 
 def verify_gateway_access(
     x_local_token: str | None = Header(default=None),
-    x_boxteam_federation_token: str | None = Header(default=None),
+    x_backyard_federation_token: str | None = Header(default=None),
 ) -> GatewayAuthContext:
     if x_local_token == get_gateway_local_token():
         return GatewayAuthContext(kind="local")
-    if x_boxteam_federation_token is None:
+    if x_backyard_federation_token is None:
         if x_local_token is not None:
             raise HTTPException(status_code=401, detail="invalid local token")
         raise HTTPException(status_code=401, detail="缺少 Gateway 访问凭据")
@@ -42,7 +42,7 @@ def verify_gateway_access(
         storage_path=get_gateway_root() / "credentials" / "federation.json"
     )
     try:
-        credential = store.verify(x_boxteam_federation_token)
+        credential = store.verify(x_backyard_federation_token)
     except PermissionError as error:
         raise HTTPException(status_code=401, detail=str(error)) from error
     return GatewayAuthContext(
@@ -54,11 +54,11 @@ def verify_gateway_access(
 def verify_gateway_content_access(
     request: Request,
     x_local_token: str | None = Header(default=None),
-    x_boxteam_federation_token: str | None = Header(default=None),
+    x_backyard_federation_token: str | None = Header(default=None),
 ) -> GatewayAuthContext:
     """原生图片、脚本等同源字节读取复用本机凭据，不创建浏览器用户或租约。"""
-    if x_local_token is not None or x_boxteam_federation_token is not None:
-        return verify_gateway_access(x_local_token, x_boxteam_federation_token)
+    if x_local_token is not None or x_backyard_federation_token is not None:
+        return verify_gateway_access(x_local_token, x_backyard_federation_token)
     if request.headers.get("sec-fetch-site") != "same-origin":
         raise HTTPException(403, "资源读取只接受同源浏览器或 Gateway 访问凭据")
     verify_gateway_token(request.cookies.get(LOCAL_TOKEN_COOKIE_NAME))
@@ -68,24 +68,24 @@ def verify_gateway_content_access(
 def verify_gateway_download_access(
     request: Request,
     x_local_token: str | None = Header(default=None),
-    x_boxteam_federation_token: str | None = Header(default=None),
+    x_backyard_federation_token: str | None = Header(default=None),
 ) -> GatewayAuthContext:
     # 普通 HTTP 的浏览器下载可能省略 Fetch Metadata。此入口另核对已鉴权创建的短期绑定。
     if (request.url.scheme == "http" and "sec-fetch-site" not in request.headers
-            and x_local_token is None and x_boxteam_federation_token is None):
+            and x_local_token is None and x_backyard_federation_token is None):
         verify_gateway_token(request.cookies.get(LOCAL_TOKEN_COOKIE_NAME))
         return GatewayAuthContext(kind="local")
-    return verify_gateway_content_access(request, x_local_token, x_boxteam_federation_token)
+    return verify_gateway_content_access(request, x_local_token, x_backyard_federation_token)
 
 
 def verify_federation_token(
-    x_boxteam_federation_token: str | None = Header(default=None),
+    x_backyard_federation_token: str | None = Header(default=None),
 ) -> GatewayAuthContext:
-    if x_boxteam_federation_token is None:
+    if x_backyard_federation_token is None:
         raise HTTPException(status_code=401, detail="缺少 Gateway 联邦凭据")
     return verify_gateway_access(
         x_local_token=None,
-        x_boxteam_federation_token=x_boxteam_federation_token,
+        x_backyard_federation_token=x_backyard_federation_token,
     )
 
 

@@ -29,7 +29,7 @@ def test_build_catalog_workspace_wires_full_chain(tmp_path: pytest.TempdirFactor
         assert isinstance(workspace.resolver, SessionCatalogPathResolver)
         assert workspace.workspace_id == DEFAULT_WORKSPACE_ID
         assert workspace.sessions_root == (
-            workspace.workspace_root / ".boxteam" / "sessions"
+            workspace.workspace_root / ".bkyd" / "sessions"
         )
         assert workspace.resolver.sessions_root == workspace.sessions_root
         # 空 catalog 初始化：无节点、一致性校验通过。

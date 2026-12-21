@@ -74,7 +74,7 @@ def _descriptor() -> ContextSourceDescriptor:
         source_kind="skill",
         name="debugging",
         description="调试工作流",
-        internal_locator="/.boxteam/skills/debugging/SKILL.md",
+        internal_locator="/.bkyd/skills/debugging/SKILL.md",
     )
 
 
@@ -108,7 +108,7 @@ def _install_debugging_snapshot(
                     name="debugging",
                     resource_id="skill-entry:test:debugging:activation",
                     entry_identity="skill-entry:test:debugging",
-                    display_uri="boxteam://workspace/test/resources/skills/debugging/SKILL.md",
+                    display_uri="backyard://workspace/test/resources/skills/debugging/SKILL.md",
                     activation_revision=_revision(content),
                     body=content,
                 )
@@ -124,7 +124,7 @@ def sessions_root(tmp_path: Path) -> Path:
     R18 catalog 模式适配：节点构造经 path_utils 工厂走 SQLite catalog
     链，直连非 catalog 构造会被 fail closed，后续 RolloutContextStore 解析即被拒。
     """
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     _create_session_node(root, SESSION_ID)
     _create_session_node(root, CHILD_SESSION_ID, parent_node_id=SESSION_ID)

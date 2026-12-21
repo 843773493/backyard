@@ -1,6 +1,6 @@
 # 目录用途
 
-`docs/architecture/` 存放 BoxTeam 当前有效的系统架构、进程边界、运行时分发和跨服务协议说明。
+`docs/architecture/` 存放 Backyard 当前有效的系统架构、进程边界、运行时分发和跨服务协议说明。
 
 # 可修改内容
 

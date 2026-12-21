@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pluginSdkVersion } from "./build-sdk.mjs";
 
-const root = path.resolve(process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd());
+const root = path.resolve(process.env.BACKYARD_PROJECT_ROOT ?? process.cwd());
 const args = process.argv.slice(2);
 const check = args.includes("--check");
 for (const language of args.filter(argument => argument !== "--check")) {
@@ -13,7 +13,7 @@ for (const language of args.filter(argument => argument !== "--check")) {
     const productManifest = path.join(root, "package.json");
     const product = JSON.parse(readFileSync(productManifest, "utf8"));
     product.workspaces = [...new Set([...(product.workspaces ?? []), "sdk/node"])];
-    product.dependencies["@boxteam/plugin-sdk"] = "workspace:*";
+    product.dependencies["@backyard/plugin-sdk"] = "workspace:*";
     generated = [[productManifest, JSON.stringify(product, null, 2) + "\n"]];
   } else {
     const sdkManifest = path.join(root, "sdk/python/pyproject.toml");
@@ -21,11 +21,11 @@ for (const language of args.filter(argument => argument !== "--check")) {
     const pythonManifest = path.join(root, "pyproject.toml");
     generated = [
       [pythonManifest, readFileSync(pythonManifest, "utf8")
-        .replace(/"boxteam-plugin-sdk==[^"\n]+"/, `"boxteam-plugin-sdk==${version}"`)
-        .replace(/^boxteam-plugin-sdk = \{.*\}$/m, 'boxteam-plugin-sdk = { path = "sdk/python", editable = true }')],
+        .replace(/"backyard-plugin-sdk==[^"\n]+"/, `"backyard-plugin-sdk==${version}"`)
+        .replace(/^backyard-plugin-sdk = \{.*\}$/m, 'backyard-plugin-sdk = { path = "sdk/python", editable = true }')],
     ];
   }
-  const resource = language === "node" ? "sdk/node/src/resources/logging" : "sdk/python/src/boxteam_plugin_sdk/resources";
+  const resource = language === "node" ? "sdk/node/src/resources/logging" : "sdk/python/src/backyard_plugin_sdk/resources";
   generated.push([path.join(root, resource, "runtime-contract.json"),
     readFileSync(path.join(root, "resources/logging/runtime-contract.json"), "utf8")]);
   for (const [file, content] of generated) {

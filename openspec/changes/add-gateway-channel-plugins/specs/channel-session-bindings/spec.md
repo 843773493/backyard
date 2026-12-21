@@ -54,7 +54,7 @@
 
 ### Requirement: 通道消息复用原消息准入与执行队列
 
-已绑定新消息 SHALL 以用户输入进入原 Workspace 精确 Thread 消息入口，原 operation 身份可查询，并复用原幂等、排队、权限、工具审批、canonical item 和执行历史。来源平台／聊天／发送者是结构化来源信息，附加模型上下文须沿既有封装合同；不得伪造 system 指令或以 App 文本批准工具。目标由 Gateway 当前正式绑定决定，不接受插件接收事件或普通用户 metadata 指定的回复路由。Gateway MUST NOT 直接写 `.boxteam/` 或创建第二执行队列／会话正文库。
+已绑定新消息 SHALL 以用户输入进入原 Workspace 精确 Thread 消息入口，原 operation 身份可查询，并复用原幂等、排队、权限、工具审批、canonical item 和执行历史。来源平台／聊天／发送者是结构化来源信息，附加模型上下文须沿既有封装合同；不得伪造 system 指令或以 App 文本批准工具。目标由 Gateway 当前正式绑定决定，不接受插件接收事件或普通用户 metadata 指定的回复路由。Gateway MUST NOT 直接写 `.bkyd/` 或创建第二执行队列／会话正文库。
 
 #### Scenario: 原 Thread 正在执行
 - **WHEN** App 向该 Thread 的绑定聊天连续发送两条合法消息

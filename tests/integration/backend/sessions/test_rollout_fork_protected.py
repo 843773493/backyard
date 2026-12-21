@@ -63,7 +63,7 @@ def fork_workspace(integration_workspace_root_path, request):
 
 @pytest.fixture
 def protected_source(fork_workspace, session_bundle_factory):
-    sessions = fork_workspace / ".boxteam" / "sessions"
+    sessions = fork_workspace / ".bkyd" / "sessions"
     for session in (SOURCE_SESSION_ID, TARGET_SESSION_ID):
         session_bundle_factory(sessions, session)
     with RolloutCheckpointSaver(sessions) as saver:

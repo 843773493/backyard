@@ -52,7 +52,7 @@ def _build_windows_powershell_input(
     command_payload = base64.b64encode(command_text.encode("utf-8")).decode("ascii")
     script_lines = [
         f"Write-Output {_windows_powershell_quote(start_marker)}",
-        "$boxteamExitCode = 0",
+        "$backyardExitCode = 0",
         "try {",
     ]
     if working_directory is not None:
@@ -64,23 +64,23 @@ def _build_windows_powershell_input(
         [
             "  $global:LASTEXITCODE = 0",
             (
-                "  $boxteamCommand = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("
+                "  $backyardCommand = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("
                 f"{_windows_powershell_quote(command_payload)}))"
             ),
-            "  Invoke-Expression -Command $boxteamCommand",
-            "  $boxteamSucceeded = $?",
-            "  $boxteamExitCode = [int]$LASTEXITCODE",
-            "  if (-not $boxteamSucceeded -and $boxteamExitCode -eq 0) {",
-            "    $boxteamExitCode = 1",
+            "  Invoke-Expression -Command $backyardCommand",
+            "  $backyardSucceeded = $?",
+            "  $backyardExitCode = [int]$LASTEXITCODE",
+            "  if (-not $backyardSucceeded -and $backyardExitCode -eq 0) {",
+            "    $backyardExitCode = 1",
             "  }",
             "} catch {",
             "  Write-Error $_",
-            "  $boxteamExitCode = 1",
+            "  $backyardExitCode = 1",
             "}",
             (
                 "Write-Output ("
                 f"{_windows_powershell_quote(done_marker + ':')}"
-                " + $boxteamExitCode)"
+                " + $backyardExitCode)"
             ),
         ]
     )

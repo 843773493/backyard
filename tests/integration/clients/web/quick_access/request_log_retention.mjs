@@ -5,9 +5,9 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL;
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
-const cdpPort = process.env.BOXTEAM_BROWSER_CDP_PORT;
+const base = process.env.BACKYARD_BROWSER_BASE_URL;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
+const cdpPort = process.env.BACKYARD_BROWSER_CDP_PORT;
 const load = JSON.parse(await readFile(join(artifacts, 'request-log-load.json'), 'utf8'));
 const { gateway_id, workspace_id, sessionId, threadId } = load.owner;
 const route = `/api/v1/sessions/${sessionId}/llm-request-logs`;
@@ -33,8 +33,8 @@ const measure = async (name, path, body) => {
       const started = performance.now();
       const response = await fetch(path, {
         method: body === undefined ? 'GET' : 'POST', body: body === undefined ? undefined : JSON.stringify(body),
-        headers: { 'X-Local-Token': token, 'X-BoxTeam-Target-Gateway-Id': gateway_id,
-          'X-BoxTeam-Workspace-Id': workspace_id, 'Content-Type': 'application/json' },
+        headers: { 'X-Local-Token': token, 'X-Backyard-Target-Gateway-Id': gateway_id,
+          'X-Backyard-Workspace-Id': workspace_id, 'Content-Type': 'application/json' },
       });
       const raw = await response.text(), envelope = JSON.parse(raw);
       const ms = performance.now() - started, requestId = response.headers.get('X-Request-ID');
@@ -92,7 +92,7 @@ try {
     if (url.pathname.startsWith(route)) opened.push(url.pathname + url.search);
   });
   await page.getByRole('button', { name: '请求日志分页验收', exact: true }).click();
-  const thread = page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-session-id="${sessionId}"]`);
   await thread.locator('#viewModeButton').click();
   let started = performance.now();
   await page.getByRole('menuitemradio', { name: /请求视图/ }).click();
@@ -127,7 +127,7 @@ try {
   const observer = await browser.newPage({ viewport: { width: 1050, height: 950 } });
   observer.on('pageerror', error => result.pageErrors.push(error.message));
   await ready(observer);
-  const openSettings = target => command(target, 'boxteam.settings.openTarget', undefined,
+  const openSettings = target => command(target, 'backyard.settings.openTarget', undefined,
     { workspace_id, source_scope: 'workspace', source_key: 'workspace_root_mutable_override' },
     { settingsCategory: 'observability' });
   await Promise.all([openSettings(page), openSettings(observer)]);

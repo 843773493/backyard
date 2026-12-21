@@ -113,10 +113,10 @@ def test_manual_browser_failure_releases_resources_and_preserves_errors(
         **os.environ,
         **{name: str(tmp_path) for name in ("TMPDIR", "TMP", "TEMP")},
         # 准备边界在访问此地址前明确失败；不连接任何用户或测试业务服务。
-        "BOXTEAM_E2E_BASE_URL": "http://127.0.0.1:1",
-        "BOXTEAM_E2E_FIXTURE": json.dumps({"sessionTitle": "未进入场景", "workspaceId": "unused"}),
-        "BOXTEAM_E2E_RESULT_PATH": str(tmp_path / "result.json"),
-        "BOXTEAM_E2E_SCREENSHOT_PATH": str(tmp_path / "failure.png"),
+        "BACKYARD_E2E_BASE_URL": "http://127.0.0.1:1",
+        "BACKYARD_E2E_FIXTURE": json.dumps({"sessionTitle": "未进入场景", "workspaceId": "unused"}),
+        "BACKYARD_E2E_RESULT_PATH": str(tmp_path / "result.json"),
+        "BACKYARD_E2E_SCREENSHOT_PATH": str(tmp_path / "failure.png"),
     }
     result = subprocess.run(
         ["bun", str(manual_browser_failure_probe), failure_stage],

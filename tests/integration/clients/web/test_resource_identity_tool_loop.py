@@ -26,7 +26,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414 - request 指向本文件，资源独立隔离。
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.model_stream.config import ModelStreamReplay
@@ -42,7 +42,7 @@ from tests.support.processes.gateway import (
 async def test_rejected_identity_and_correction_survive_workbench_refresh(
     request: pytest.FixtureRequest,
     chat_backend: tuple[str, Path, ModelStreamReplay],
-    chat_backend_boxteam_home: Path,
+    chat_backend_backyard_home: Path,
     web_workbench_assets: Path,
 ) -> None:
     backend_url, workspace, replay = chat_backend
@@ -52,8 +52,8 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
     assert chromium, "Workbench 工具拒绝验收需要 Chromium"
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=backend_url, port=ports.port(20),
-        boxteam_home=chat_backend_boxteam_home,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        backyard_home=chat_backend_backyard_home,
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
     )
     try:
         base_url = f"http://127.0.0.1:{gateway.port}"
@@ -61,8 +61,8 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
             workspaces = await client.get("/api/gateway/workspaces")
             assert workspaces.status_code == 200, workspaces.text
             active_owner = workspaces.json()["data"]["active_workspace"]
-            client.headers["X-BoxTeam-Target-Gateway-Id"] = active_owner["gateway_id"]
-            client.headers["X-BoxTeam-Workspace-Id"] = active_owner["workspace_id"]
+            client.headers["X-Backyard-Target-Gateway-Id"] = active_owner["gateway_id"]
+            client.headers["X-Backyard-Workspace-Id"] = active_owner["workspace_id"]
             created = await client.post("/api/v1/sessions", json={"title": "资源身份纠正验收", "agent_id": "default"})
             assert created.status_code == 200, created.text
             session = created.json()["data"]
@@ -102,10 +102,10 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
             calls = replay.control.plan_model_calls(session_id, thread_id, interactions)
             result_path = context.artifacts_dir / "browser-result.json"
             environment = {**os.environ, **replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                           "BOXTEAM_BROWSER_BASE_URL": base_url, "BOXTEAM_BROWSER_OWNER": json.dumps(owner),
-                           "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_BROWSER_FINAL": final,
-                           "BOXTEAM_BROWSER_MODEL_CALL_IDS": json.dumps(calls),
-                           "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png")}
+                           "BACKYARD_BROWSER_BASE_URL": base_url, "BACKYARD_BROWSER_OWNER": json.dumps(owner),
+                           "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_BROWSER_FINAL": final,
+                           "BACKYARD_BROWSER_MODEL_CALL_IDS": json.dumps(calls),
+                           "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png")}
             command = ["bun", "tests/integration/clients/web/resource_identity_tool_loop.mjs"]
             with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
                 result = await asyncio.to_thread(subprocess.run, command, env={**environment, **temporary},

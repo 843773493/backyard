@@ -45,8 +45,8 @@ async def test_real_lock_permission_failure_is_visible_and_retry_preserves_histo
         registry = await client.get("/api/gateway/workspaces")
         assert registry.status_code == 200, registry.text
         active_owner = registry.json()["data"]["active_workspace"]
-        client.headers["X-BoxTeam-Target-Gateway-Id"] = active_owner["gateway_id"]
-        client.headers["X-BoxTeam-Workspace-Id"] = active_owner["workspace_id"]
+        client.headers["X-Backyard-Target-Gateway-Id"] = active_owner["gateway_id"]
+        client.headers["X-Backyard-Workspace-Id"] = active_owner["workspace_id"]
         created = await client.post("/api/v1/sessions", json={"title": "真实存储故障恢复", "agent_id": "default"})
         assert created.status_code == 200, created.text
         session = created.json()["data"]
@@ -57,7 +57,7 @@ async def test_real_lock_permission_failure_is_visible_and_retry_preserves_histo
         main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
         assert main.status_code == 200, main.text
         thread_id = main.json()["data"]["thread_id"]
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     thread_root = resolver.resolve_thread_node(session_id, thread_id)
     ports = integration_ports_for_file(Path(request.node.path))
     responses = [
@@ -73,14 +73,14 @@ async def test_real_lock_permission_failure_is_visible_and_retry_preserves_histo
             deltas=deltas, finish_reason=finish),
     ).raw for index, (deltas, finish) in enumerate(responses)]
     environment = os.environ | replay.environment | {
-        "BOXTEAM_BROWSER_BASE_URL": base_url,
-        "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts),
-        "BOXTEAM_BROWSER_TEST_OWNER": str(request.node.path),
-        "BOXTEAM_BROWSER_OWNER": json.dumps({"gatewayId": active_owner["gateway_id"], "workspaceId": session["workspace_id"],
+        "BACKYARD_BROWSER_BASE_URL": base_url,
+        "BACKYARD_BROWSER_ARTIFACT_ROOT": str(artifacts),
+        "BACKYARD_BROWSER_TEST_OWNER": str(request.node.path),
+        "BACKYARD_BROWSER_OWNER": json.dumps({"gatewayId": active_owner["gateway_id"], "workspaceId": session["workspace_id"],
             "sessionId": session_id, "threadId": thread_id}),
-        "BOXTEAM_BROWSER_LOCK_PATH": str(thread_root / ".rollout.write.lock"),
-        "BOXTEAM_BROWSER_CANONICAL_PATH": str(thread_root / "rollout/rollout.jsonl"),
-        "BOXTEAM_BROWSER_MODEL_CASSETTES": json.dumps(cassettes),
+        "BACKYARD_BROWSER_LOCK_PATH": str(thread_root / ".rollout.write.lock"),
+        "BACKYARD_BROWSER_CANONICAL_PATH": str(thread_root / "rollout/rollout.jsonl"),
+        "BACKYARD_BROWSER_MODEL_CASSETTES": json.dumps(cassettes),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     command = ["node", "tests/integration/clients/web/itemized_context/history_storage_failure.mjs"]
@@ -98,7 +98,7 @@ async def test_real_lock_permission_failure_is_visible_and_retry_preserves_histo
     assert returncode == 0, (artifacts / "browser.log").read_text()
     facts = json.loads((artifacts / "history-storage-result.json").read_text())
     assert facts["phase"] == "complete" and facts["pageErrors"] == []
-    assert facts["owner"] == json.loads(environment["BOXTEAM_BROWSER_OWNER"])
+    assert facts["owner"] == json.loads(environment["BACKYARD_BROWSER_OWNER"])
     assert facts["initialHistory"] == facts["recoveredHistory"]
     assert facts["failure"]["status"] == 500
     assert facts["failure"]["body"]["detail"]["code"] == "turn_projection_corrupted"

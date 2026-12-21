@@ -8,12 +8,12 @@ import { IModelService } from '../../upstream/src/vs/editor/common/services/mode
 import { ITextModelService, type ITextModelContentProvider } from '../../upstream/src/vs/editor/common/services/resolverService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { gateway } from '../workspace/agentApi.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 
-const scheme = 'boxteam-source';
+const scheme = 'backyard-source';
 
 /** 仅为原版编辑器投影身份；规范 URI 作为不透明引用，仍由后端唯一 grammar 解释。 */
 export function sourceDocumentUri(owner: WorkspaceOwner, uri: string): URI {
@@ -70,4 +70,4 @@ export class SourceDocuments extends Disposable implements ITextModelContentProv
   }
 }
 
-registerWorkbenchContribution2('boxteam.sourceDocuments', SourceDocuments, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.sourceDocuments', SourceDocuments, WorkbenchPhase.BlockRestore);

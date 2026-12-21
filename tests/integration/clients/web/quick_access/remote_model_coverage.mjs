@@ -6,7 +6,7 @@ import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { searchRequest, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
 import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_MODEL_COVERAGE_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_MODEL_COVERAGE_FIXTURE);
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_remote_model_coverage.py');
 const result = { classification: 'Integration', phase: 'initialize', requests: [], receipts: [], pageErrors: [], consoleErrors: [], forbiddenWrites: [],
   boundary: '真实双Gateway、独立Backend、相同workspace UUID。SSH配对执行／隧道沿既有loopback替身；retrycoverage仅A的Gateway出站读取显式失败，原匹配／调度／SSE不替换。一次firstprogress真实HTTP回执暂缓，草稿只经原编辑器修改。' };
@@ -41,7 +41,7 @@ try {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
       headers: { 'X-Local-Token': credential, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) },
+        'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
     const payload = await response.json();
     if (!payload.request_id || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(payload));
@@ -67,7 +67,7 @@ try {
     'workbench.quickOpen.closeOnFocusLost': false };
   await writeUserSettings({ page, command }, settings);
   const uri = (index, name = 'a.coverage.txt') => page.evaluate(({ target, name }) => globalThis.workbench.URI.from({
-    scheme: 'boxteam-file', authority: target.gatewayId,
+    scheme: 'backyard-file', authority: target.gatewayId,
     path: `/${target.workspaceId}/${encodeURIComponent(target.rootUri)}/${name}` }).toString(), { target: targets[index], name });
   const edit = async text => {
     await command('_workbench.open', await uri(0), [undefined, { pinned: true }]);

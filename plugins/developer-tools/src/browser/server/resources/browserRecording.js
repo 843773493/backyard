@@ -1,6 +1,6 @@
 import { withTimeout } from "../browserRuntime.js";
 
-const ENCODER_URL = "https://boxteam-recorder.invalid/";
+const ENCODER_URL = "https://backyard-recorder.invalid/";
 const FRAME_INTERVAL_MS = 80;
 const ENCODE_TIMEOUT_MS = 4_000;
 // WebM 元数据头、轨道及最终索引的固定余量；每个包另计块头/索引开销，写入再硬校验。

@@ -38,7 +38,7 @@ def factory_workspace(tmp_path: Path) -> Iterator[Path]:
 async def factory_config(
     factory_workspace: Path, request: pytest.FixtureRequest,
 ) -> AsyncIterator[ConfigService]:
-    source = factory_workspace / ".boxteam" / "workspace.jsonc"
+    source = factory_workspace / ".bkyd" / "workspace.jsonc"
     source.write_text(json.dumps({
         "config_version": WORKSPACE_CONFIG_VERSION,
         "extends": "builtin:workspace",
@@ -84,7 +84,7 @@ def test_agent_factory_keeps_empty_extension_envelope_after_tool_filter(
             agent_id="default", content="测试提示词", config_revision="config:1",
             runtime_identity_description="测试身份说明", provider_candidates=(("fixture", "model"),),
         ),
-        "tool_selection_reader": ToolSelectionStore(boxteam_root=factory_workspace / ".boxteam"),
+        "tool_selection_reader": ToolSelectionStore(backyard_root=factory_workspace / ".bkyd"),
         "checkpointer": MagicMock(),
         "session_id": "ses_empty_extension_catalog",
         "thread_id": "thr_00000000400070008000000000000002",
@@ -160,7 +160,7 @@ def local_factory_arguments(factory_workspace: Path, factory_config: ConfigServi
     thread = "thr_00000000400070008000000000000002"
     session.path_resolver.main_thread_id.return_value = thread
     return {
-        "model": None, "instruction_producers": (), "tool_selection_reader": ToolSelectionStore(boxteam_root=root / ".boxteam"),
+        "model": None, "instruction_producers": (), "tool_selection_reader": ToolSelectionStore(backyard_root=root / ".bkyd"),
         "session_id": "ses_local_factory", "thread_id": thread, "agent_id": "default", "checkpointer": MagicMock(),
         "custom_tool_specs": parse_custom_tool_specs([{"name": "dynamic", "factory": "builtins:str"}]),
         "config_service": factory_config, "session_service": session, "background_task_registry": MagicMock(),

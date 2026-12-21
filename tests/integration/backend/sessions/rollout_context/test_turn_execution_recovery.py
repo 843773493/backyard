@@ -2432,7 +2432,7 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
         template_items=(),
     )
-    sessions_dir = workspace_root / ".boxteam" / "sessions"
+    sessions_dir = workspace_root / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, SESSION_ID)
     saver = RolloutCheckpointSaver(sessions_dir)
     accepted = _accept(saver, SESSION_ID)

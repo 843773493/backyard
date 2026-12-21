@@ -9,7 +9,7 @@ import {
 import { extractComponent, verifyComponentArchive, writeVerifiedComponentArchive } from "./component-files.mjs";
 import { installedNpmComponent, npmSignedManifest } from "./npm-component-packages.mjs";
 
-const complete = ".boxteam-complete.json";
+const complete = ".backyard-complete.json";
 const digestName = /^[a-f\d]{64}$/;
 
 function optionalFile(file) {
@@ -19,13 +19,13 @@ function optionalFile(file) {
   });
 }
 
-export function generationLocation(boxteamHome, release) {
+export function generationLocation(backyardHome, release) {
   manifestObject(release.target, release.version, release.manifest_sha256);
-  return path.join(boxteamHome, "installations", "generations", release.manifest_sha256);
+  return path.join(backyardHome, "installations", "generations", release.manifest_sha256);
 }
 
-export async function preparedGeneration(boxteamHome, release) {
-  const root = generationLocation(boxteamHome, release);
+export async function preparedGeneration(backyardHome, release) {
+  const root = generationLocation(backyardHome, release);
   const bytes = await optionalFile(path.join(root, complete));
   if (bytes === null) return null;
   const expected = JSON.parse(bytes);
@@ -36,8 +36,8 @@ export async function preparedGeneration(boxteamHome, release) {
   return root;
 }
 
-function npmStatePath(boxteamHome, entry) {
-  return path.join(boxteamHome, "installations", "npm-entries", sha256(entry) + ".json");
+function npmStatePath(backyardHome, entry) {
+  return path.join(backyardHome, "installations", "npm-entries", sha256(entry) + ".json");
 }
 
 async function readNpmState(file) {
@@ -55,12 +55,12 @@ async function writeInstallationRecord(file, state) {
   }
 }
 
-function updateSourcePath(boxteamHome) {
-  return path.join(boxteamHome, "installations", "update-source.json");
+function updateSourcePath(backyardHome) {
+  return path.join(backyardHome, "installations", "update-source.json");
 }
 
-export async function readComponentUpdateSource(boxteamHome) {
-  const bytes = await optionalFile(updateSourcePath(boxteamHome));
+export async function readComponentUpdateSource(backyardHome) {
+  const bytes = await optionalFile(updateSourcePath(backyardHome));
   if (bytes === null) return null;
   const record = JSON.parse(bytes);
   if (record?.protocol !== COMPONENT_PROTOCOL || typeof record.source_url !== "string") {
@@ -69,9 +69,9 @@ export async function readComponentUpdateSource(boxteamHome) {
   return componentOrigin(record.source_url, { allowHttp: true });
 }
 
-/** @param {string} boxteamHome @param {string | null} value */
-export async function writeComponentUpdateSource(boxteamHome, value) {
-  const file = updateSourcePath(boxteamHome);
+/** @param {string} backyardHome @param {string | null} value */
+export async function writeComponentUpdateSource(backyardHome, value) {
+  const file = updateSourcePath(backyardHome);
   if (value === null) {
     await rm(file, { force: true });
     return null;
@@ -84,22 +84,22 @@ export async function writeComponentUpdateSource(boxteamHome, value) {
   return source;
 }
 
-export async function enabledNpmRelease(boxteamHome, entry, release) {
-  const { enabled } = await readNpmState(npmStatePath(boxteamHome, entry));
+export async function enabledNpmRelease(backyardHome, entry, release) {
+  const { enabled } = await readNpmState(npmStatePath(backyardHome, entry));
   if (enabled?.npm_digest !== release.manifest_sha256) return null;
   const selected = { ...release, version: enabled.version, manifest_sha256: enabled.manifest_sha256 };
-  if (!await preparedGeneration(boxteamHome, selected)) {
-    throw new Error(`已启用的 npm 运行时代缺失：${generationLocation(boxteamHome, selected)}`);
+  if (!await preparedGeneration(backyardHome, selected)) {
+    throw new Error(`已启用的 npm 运行时代缺失：${generationLocation(backyardHome, selected)}`);
   }
   return selected;
 }
 
-export async function enableNpmRelease(boxteamHome, entry, release, selected) {
-  await withInstallations(boxteamHome, async () => {
-    const file = npmStatePath(boxteamHome, entry);
+export async function enableNpmRelease(backyardHome, entry, release, selected) {
+  await withInstallations(backyardHome, async () => {
+    const file = npmStatePath(backyardHome, entry);
     const state = await readNpmState(file);
     if (selected.manifest_sha256 !== release.manifest_sha256) {
-      if (!await preparedGeneration(boxteamHome, selected)) throw new Error("不能启用未准备完成的 npm 运行时代");
+      if (!await preparedGeneration(backyardHome, selected)) throw new Error("不能启用未准备完成的 npm 运行时代");
       state.enabled = { entry, npm_digest: release.manifest_sha256, version: selected.version, manifest_sha256: selected.manifest_sha256 };
     } else {
       delete state.enabled;
@@ -108,13 +108,13 @@ export async function enableNpmRelease(boxteamHome, entry, release, selected) {
   });
 }
 
-export async function acceptNpmUpdate({ boxteamHome, entry, release, current, candidate, indexBytes }) {
+export async function acceptNpmUpdate({ backyardHome, entry, release, current, candidate, indexBytes }) {
   const object = componentChannelObject(release.target, release.channel);
-  const file = npmStatePath(boxteamHome, entry);
+  const file = npmStatePath(backyardHome, entry);
   // 已接受序号归同一个平台、渠道和发行公钥。
   const channelKey = sha256(JSON.stringify([object, release.public_key]));
-  const metadata = JSON.parse(await readFile(path.join(generationLocation(boxteamHome, current), complete), "utf8"));
-  return withInstallations(boxteamHome, async () => {
+  const metadata = JSON.parse(await readFile(path.join(generationLocation(backyardHome, current), complete), "utf8"));
+  return withInstallations(backyardHome, async () => {
     const state = await readNpmState(file);
     const channels = state.channels ?? {};
     const index = readComponentChannel(indexBytes, {
@@ -157,8 +157,8 @@ async function linkTree(source, destination) {
   }
 }
 
-async function withInstallations(boxteamHome, operation) {
-  const root = path.join(boxteamHome, "installations");
+async function withInstallations(backyardHome, operation) {
+  const root = path.join(backyardHome, "installations");
   await mkdir(root, { recursive: true, mode: 0o700 });
   const { Lock, openLock } = await import("@lickle/lock");
   const guard = await openLock(path.join(root, "prepare.lock"), Lock.Exclusive, { timeout: 20 * 60_000 });
@@ -175,7 +175,7 @@ function pidIsAlive(pid) {
   }
 }
 
-async function collect(installationRoot, boxteamHome, retain, keepRecent) {
+async function collect(installationRoot, backyardHome, retain, keepRecent) {
   const roots = path.join(installationRoot, "generations");
   const pins = path.join(installationRoot, "uses");
   const components = path.join(installationRoot, "components");
@@ -219,7 +219,7 @@ async function collect(installationRoot, boxteamHome, retain, keepRecent) {
       retained.add(path.basename(directory));
     }
   };
-  const state = path.join(boxteamHome, "state");
+  const state = path.join(backyardHome, "state");
   const switching = JSON.parse(await optionalFile(path.join(state, "npm-switch.json")));
   if (switching) {
     protectManifest(switching.from);
@@ -254,16 +254,16 @@ async function collect(installationRoot, boxteamHome, retain, keepRecent) {
   }
 }
 
-export async function cleanRuntimeInstallations(boxteamHome) {
-  await withInstallations(boxteamHome, (root) => collect(root, boxteamHome, null, 0));
+export async function cleanRuntimeInstallations(backyardHome) {
+  await withInstallations(backyardHome, (root) => collect(root, backyardHome, null, 0));
 }
 
-export async function prepareRuntimeGeneration({ boxteamHome, release, onComponent, pin = false, readArchive }) {
-  const root = generationLocation(boxteamHome, release);
-  return withInstallations(boxteamHome, async (installationRoot) => {
-    if (!await preparedGeneration(boxteamHome, release)) {
+export async function prepareRuntimeGeneration({ backyardHome, release, onComponent, pin = false, readArchive }) {
+  const root = generationLocation(backyardHome, release);
+  return withInstallations(backyardHome, async (installationRoot) => {
+    if (!await preparedGeneration(backyardHome, release)) {
       await assembleRuntimeGeneration(installationRoot, root, release, readArchive, onComponent);
-      await collect(installationRoot, boxteamHome, release.manifest_sha256, 2);
+      await collect(installationRoot, backyardHome, release.manifest_sha256, 2);
     }
     if (pin) {
       const uses = path.join(installationRoot, "uses");

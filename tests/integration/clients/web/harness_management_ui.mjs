@@ -9,8 +9,8 @@ import { webSelectors } from '../../../clients/selectors/web-selectors.mjs';
 import { pluginScopeSelector, pluginTargetSelector, selectPluginScope, selectPluginWorkspace } from '../../../support/workbench/service_plugin_controls.mjs';
 import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须设置正式测试产物目录');
 const result = { phase: 'initialization', consoleErrors: [], consoleWarnings: [], resourceRequests: [], pageErrors: [], writes: [], approvalRequests: [], pluginTargets: [], initialization: [], configurationReads: [], sessionCreates: [], messagePosts: [], activationRequests: [] };
 const isHiddenSettingsListWarning = warning => warning.startsWith('Measured item node at 0px- ensure that ListView is not display:none before measuring row height!') &&
@@ -41,9 +41,9 @@ try {
     if (request.url().includes('/tool-approvals')) result.approvalRequests.push(request.url());
     if (new URL(request.url()).pathname === '/api/v1/resources') result.resourceRequests.push(request.url());
     if (request.method() === 'PUT' && request.url().includes('/config/sources/')) result.writes.push(request.postDataJSON());
-    if (request.method() === 'GET' && request.url().includes('/config/sources/')) result.configurationReads.push({ url: request.url(), gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+    if (request.method() === 'GET' && request.url().includes('/config/sources/')) result.configurationReads.push({ url: request.url(), gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/sessions') result.sessionCreates.push(request.postDataJSON());
-    if (request.method() === 'POST' && /\/api\/v1\/sessions\/[^/]+\/threads\/[^/]+\/messages$/.test(new URL(request.url()).pathname)) result.messagePosts.push({ url: request.url(), body: request.postDataJSON(), gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+    if (request.method() === 'POST' && /\/api\/v1\/sessions\/[^/]+\/threads\/[^/]+\/messages$/.test(new URL(request.url()).pathname)) result.messagePosts.push({ url: request.url(), body: request.postDataJSON(), gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     if (request.method() === 'POST' && /\/api\/gateway\/workspaces\/[^/]+\/activate$/.test(new URL(request.url()).pathname)) result.activationRequests.push(request.url());
   });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
@@ -51,7 +51,7 @@ try {
   }, { id, args });
   const openHistoryCacheInformation = () => page.evaluate(({ id }) => {
     void globalThis.workbench.commands.executeCommand(id);
-  }, { id: 'boxteam.thread.inspectHistoryCache' });
+  }, { id: 'backyard.thread.inspectHistoryCache' });
   await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30000 });
   result.workbenchReadyMs = performance.now() - started;
@@ -59,7 +59,7 @@ try {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     return Promise.all(['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace'].map(async url => {
       const response = await fetch(url, { headers: { 'X-Local-Token': credential.data.token,
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } });
+        'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId } });
       return { status: response.status, requestId: response.headers.get('X-Request-ID'), body: await response.json() };
     }));
   }, fixture);
@@ -70,7 +70,7 @@ try {
   await checkpoint('terminal-without-plugin-binding');
   const beforeTerminal = subscriptions.length;
   const listed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/resources');
-  await command('boxteam.workspace.terminal.focus');
+  await command('backyard.workspace.terminal.focus');
   const resources = await listed;
   assert.equal(resources.status(), 200);
   assert.deepEqual((await resources.json()).data.items, []);
@@ -89,7 +89,7 @@ try {
   const targetSelector = pluginTargetSelector(page);
   const scopeSelector = pluginScopeSelector(page);
   const workspaceName = result.initialization[1].body.data.items.find(item => item.workspace_id === fixture.workspaceId).name;
-  await expect(sidebar.locator('.boxteam-search-trigger')).toHaveCount(2);
+  await expect(sidebar.locator('.backyard-search-trigger')).toHaveCount(2);
   await expect(targetSelector).toHaveText('本地');
   await expect(scopeSelector).toHaveText(workspaceName);
   const [targetBox, scopeBox] = await Promise.all([targetSelector.boundingBox(), scopeSelector.boundingBox()]);
@@ -105,10 +105,10 @@ try {
     assert.equal(selector.borderStyle, 'solid');
   }
   await scopeSelector.click();
-  await expect(page.locator('.boxteam-search-dropdown')).toBeVisible();
-  await expect(page.locator('.boxteam-search-dropdown .search-dropdown-description')).not.toBeVisible();
+  await expect(page.locator('.backyard-search-dropdown')).toBeVisible();
+  await expect(page.locator('.backyard-search-dropdown .search-dropdown-description')).not.toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.locator('.boxteam-search-dropdown')).not.toBeVisible();
+  await expect(page.locator('.backyard-search-dropdown')).not.toBeVisible();
   const rowHeight = (await row.boundingBox()).height;
   const detailStarted = performance.now();
   await row.locator('.name').click();
@@ -204,7 +204,7 @@ try {
   await checkpoint('native-manage-search-settings');
   await page.getByRole('button', { name: '管理', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: /设置/ }).first()).toBeVisible();
-  const appearanceMenuItem = page.getByRole('menuitem', { name: 'BoxTeam 外观', exact: true });
+  const appearanceMenuItem = page.getByRole('menuitem', { name: 'Backyard 外观', exact: true });
   await expect(appearanceMenuItem).toBeVisible();
   await appearanceMenuItem.click();
   const appearanceViewport = page.viewportSize();
@@ -212,7 +212,7 @@ try {
   await expect(page.locator('.appearance-settings:visible').getByText('基础配色', { exact: true })).toBeVisible();
   await page.screenshot({ path: path.join(artifacts, 'appearance-theme.png') });
   await page.setViewportSize(appearanceViewport);
-  result.appearanceManagement = { menuEntry: 'BoxTeam 外观', categoryVisible: true };
+  result.appearanceManagement = { menuEntry: 'Backyard 外观', categoryVisible: true };
   await command('workbench.action.closeActiveEditor');
   await page.keyboard.press('Escape');
   await page.keyboard.press('Control+Shift+f');
@@ -237,9 +237,9 @@ try {
   await expect(quick).not.toBeVisible();
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"]')).toBeVisible();
   await expect(page.locator('.configuration-entities').getByRole('button', { name: '添加模型服务', exact: true })).toBeVisible();
-  await command('boxteam.appearance.open');
+  await command('backyard.appearance.open');
   await expect(page.locator('.appearance-settings:visible').getByText('基础配色', { exact: true })).toBeVisible();
-  result.appearanceManagement = { ...result.appearanceManagement, command: 'boxteam.appearance.open' };
+  result.appearanceManagement = { ...result.appearanceManagement, command: 'backyard.appearance.open' };
   await command('workbench.action.closeActiveEditor');
   await command('workbench.action.openGlobalKeybindings');
   await expect(page.locator('.keybindings-editor')).toBeVisible();
@@ -269,7 +269,7 @@ try {
         const start = performance.now();
         const response = await fetch(endpoint, { method: endpoint.includes('/inventory') ? 'POST' : 'GET',
           headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential.data.token,
-            'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId },
+            'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId },
           ...(endpoint.includes('/inventory') ? { body: JSON.stringify({ gateway_id: owner.gatewayId }) } : {}) });
         const text = await response.text(), body = JSON.parse(text);
         if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(text);
@@ -283,8 +283,8 @@ try {
   // 暖样本先完整采集，性能失败不能挡住本轮后续业务行为观察；预算在全部功能断言后统一判定。
   await checkpoint('welcome-entry-and-multi-thread-management');
   const localToken = await page.evaluate(async () => (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token);
-  const ownerHeaders = { 'X-Local-Token': localToken, 'X-BoxTeam-Target-Gateway-Id': fixture.gatewayId,
-    'X-BoxTeam-Workspace-Id': fixture.workspaceId, 'Content-Type': 'application/json' };
+  const ownerHeaders = { 'X-Local-Token': localToken, 'X-Backyard-Target-Gateway-Id': fixture.gatewayId,
+    'X-Backyard-Workspace-Id': fixture.workspaceId, 'Content-Type': 'application/json' };
   const api = async (pathname, method = 'GET', body) => page.evaluate(async ({ pathname, method, body, headers }) => {
     const response = await fetch(pathname, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const text = await response.text();
@@ -301,14 +301,14 @@ try {
   const readSessionIds = async () => (await api('/api/v1/sessions?limit=200')).data.items.map(session => session.session_id);
   assert.deepEqual(await readSessionIds(), [], 'Welcome入口场景开始时必须没有Session');
   const activeBeforeWelcome = await getActiveWorkspace();
-  const welcomeEntries = page.locator('.boxteam-welcome:visible');
+  const welcomeEntries = page.locator('.backyard-welcome:visible');
   const openWelcome = async () => {
     await command('_workbench.open', 'walkThrough://vscode_getting_started_page', [undefined, { pinned: true, showWelcome: true }]);
     await expect(welcomeEntries).toBeVisible();
   };
   const managementInventoryStart = result.pluginTargets.length, approvalStart = result.approvalRequests.length;
   await openWelcome();
-  await expect(welcomeEntries.getByRole('heading', { name: 'BoxTeam', exact: true })).toBeVisible();
+  await expect(welcomeEntries.getByRole('heading', { name: 'Backyard', exact: true })).toBeVisible();
   await expect(welcomeEntries.getByText(/本地 \/ /)).toBeVisible();
   await expect(welcomeEntries.getByRole('heading', { name: '最近会话', exact: true })).toBeHidden();
   await expect(welcomeEntries.getByRole('button', { name: '新建会话', exact: true })).toBeEnabled();
@@ -355,14 +355,14 @@ try {
   await command('workbench.view.explorer');
   await expect(page.locator('.native-session-navigation')).toBeVisible();
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
-  await command('boxteam.settings.modelsProviders');
+  await command('backyard.settings.modelsProviders');
   await expect(quick).not.toBeVisible();
   await expect(page.locator('.editor-instance:visible .monaco-editor')).toBeVisible();
   const englishProviders = page.locator('.configuration-entities[data-definition-kind="providers"]');
   await expect(englishProviders.getByRole('button', { name: 'Add Model Service', exact: true })).toBeVisible();
   result.providerManagementEnglish = true;
   await command('workbench.action.closeActiveEditor');
-  await command('boxteam.appearance.open');
+  await command('backyard.appearance.open');
   await expect(page.locator('.appearance-settings:visible').getByText('Base Colors', { exact: true })).toBeVisible();
   result.appearanceManagementEnglish = true;
   await command('workbench.action.closeActiveEditor');
@@ -388,18 +388,18 @@ try {
       await command('workbench.action.focusLastEditorGroup');
       await expect(page.locator('.editor-group-container')).toHaveCount(index + 1);
     }
-    await command('_workbench.open', `boxteam-thread://${fixture.gatewayId}/${fixture.workspaceId}/${threads[index].sessionId}/${threads[index].threadId}`, [undefined, { pinned: true }]);
+    await command('_workbench.open', `backyard-thread://${fixture.gatewayId}/${fixture.workspaceId}/${threads[index].sessionId}/${threads[index].threadId}`, [undefined, { pinned: true }]);
   }
   const editorGroups = page.locator('.editor-group-container');
   await expect(editorGroups).toHaveCount(6);
-  const threadPanes = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"]`);
+  const threadPanes = page.locator(`section.backyard-thread[data-workspace-id="${fixture.workspaceId}"]`);
   await expect(threadPanes).toHaveCount(6);
   for (const thread of threads) {
-    await expect(page.locator(`section.boxteam-thread[data-session-id="${thread.sessionId}"][data-thread-id="${thread.threadId}"]`).getByTestId('composer-input')).toBeVisible();
+    await expect(page.locator(`section.backyard-thread[data-session-id="${thread.sessionId}"][data-thread-id="${thread.threadId}"]`).getByTestId('composer-input')).toBeVisible();
   }
   const activeBeforeProviderManagement = await getActiveWorkspace();
   const providerPluginInventoryStart = result.pluginTargets.length;
-  const preservedComposer = page.locator(`section.boxteam-thread[data-session-id="${threads[5].sessionId}"][data-thread-id="${threads[5].threadId}"]`).getByTestId('composer-input');
+  const preservedComposer = page.locator(`section.backyard-thread[data-session-id="${threads[5].sessionId}"][data-thread-id="${threads[5].threadId}"]`).getByTestId('composer-input');
   const unsentDraft = '管理详情打开和关闭期间保留的未发送草稿。';
   await preservedComposer.fill(unsentDraft);
   const expectThreadTabs = async () => {
@@ -407,7 +407,7 @@ try {
   };
   await expectThreadTabs();
   const providerReadStart = result.configurationReads.length;
-  await command('boxteam.settings.modelsProviders');
+  await command('backyard.settings.modelsProviders');
   await expect(quick).not.toBeVisible();
   const providerEditor = page.locator('.configuration-entities[data-definition-kind="providers"]');
   await expect(providerEditor).toBeVisible();
@@ -439,13 +439,13 @@ try {
   await expect(preservedComposer).toHaveValue(unsentDraft);
   const pluginInventoryStart = result.pluginTargets.length;
   await checkpoint('six-threads-open');
-  const composerThread = page.locator(`section.boxteam-thread[data-session-id="${threads[5].sessionId}"][data-thread-id="${threads[5].threadId}"]`);
+  const composerThread = page.locator(`section.backyard-thread[data-session-id="${threads[5].sessionId}"][data-thread-id="${threads[5].threadId}"]`);
   const responseText = '管理页关闭后，Composer仍能继续工作。';
   await planChatCalls(threads[5].sessionId, threads[5].threadId, [{ label: 'management-after-close', text: responseText }], 'mcp-plugin-model');
   await composerThread.locator(webSelectors.composer).fill('请确认Composer在管理页关闭后仍然可用。');
   await composerThread.locator(webSelectors.sendButton).click();
   await expect(composerThread.getByText(responseText, { exact: true })).toBeVisible({ timeout: 60000 });
-  const otherThread = page.locator(`section.boxteam-thread[data-session-id="${threads[4].sessionId}"][data-thread-id="${threads[4].threadId}"]`);
+  const otherThread = page.locator(`section.backyard-thread[data-session-id="${threads[4].sessionId}"][data-thread-id="${threads[4].threadId}"]`);
   const otherResponseText = '另一Thread的后端历史和展示缓存应保持独立。';
   await planChatCalls(threads[4].sessionId, threads[4].threadId, [{ label: 'management-other-thread', text: otherResponseText }], 'mcp-plugin-model');
   await otherThread.locator(webSelectors.composer).fill('请验证另一条 Thread 的状态保持独立。');
@@ -454,7 +454,7 @@ try {
   await checkpoint('six-thread-composer-replied');
   const cacheRecord = owner => page.evaluate(async ({ gatewayId, workspaceId, sessionId, threadId }) => {
     const database = await new Promise((resolve, reject) => {
-      const request = indexedDB.open('boxteam-browser-views');
+      const request = indexedDB.open('backyard-browser-views');
       request.onupgradeneeded = () => request.transaction.abort();
       request.onerror = () => reject(request.error);
       request.onsuccess = () => resolve(request.result);
@@ -498,7 +498,7 @@ try {
   await expect(confirmation).toContainText(inspectedThread.sessionId);
   await expect(confirmation).toContainText(inspectedThread.threadId);
   await command('workbench.action.focusFirstEditorGroup');
-  const firstThread = page.locator(`section.boxteam-thread[data-session-id="${threads[0].sessionId}"][data-thread-id="${threads[0].threadId}"]`);
+  const firstThread = page.locator(`section.backyard-thread[data-session-id="${threads[0].sessionId}"][data-thread-id="${threads[0].threadId}"]`);
   await expect(firstThread.getByTestId('composer-input')).toBeVisible();
   await confirmation.getByRole('button', { name: '清除展示缓存', exact: true }).click();
   await expect(confirmation).toBeHidden();
@@ -543,7 +543,7 @@ try {
   ]);
   assert.deepEqual(result.performanceBudgetFailures, [], '暖 API 样本未满足 D8 预算');
   await openWelcome();
-  const recent = welcomeEntries.locator('.boxteam-welcome-recent');
+  const recent = welcomeEntries.locator('.backyard-welcome-recent');
   await expect(recent.getByRole('button')).toHaveCount(3);
   const group = await page.locator('.editor-group-container.active').boundingBox();
   assert(group, '欢迎页必须在当前编辑器组中打开');

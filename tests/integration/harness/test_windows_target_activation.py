@@ -39,7 +39,7 @@ def activation_repository(request):
     git("add", "marker.txt")
     git("-c", "user.name=Target Probe", "-c", "user.email=probe@localhost", "commit", "-m", "snapshot")
     snapshot = git("rev-parse", "HEAD")
-    reference = "refs/boxteam/snapshots/probe"
+    reference = "refs/backyard/snapshots/probe"
     git("update-ref", reference, snapshot)
     git("reset", "--hard", previous)
     return context, repository, environment, reference, snapshot, previous

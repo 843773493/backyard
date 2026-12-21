@@ -5,7 +5,7 @@ from __future__ import annotations
 from urllib.parse import urlsplit
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
@@ -18,7 +18,7 @@ from app.gateway.proxy_upstream import (
 )
 
 router = APIRouter(dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
-MCP_ENDPOINT_HEADER = "X-BoxTeam-MCP-Endpoint"
+MCP_ENDPOINT_HEADER = "X-Backyard-MCP-Endpoint"
 
 
 @router.api_route("/api/gateway/mcp/upstream", methods=["GET", "POST", "DELETE"], include_in_schema=False)

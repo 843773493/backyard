@@ -4,8 +4,8 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const input = JSON.parse(process.env.BOXTEAM_SETTINGS_TARGET_UI_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const input = JSON.parse(process.env.BACKYARD_SETTINGS_TARGET_UI_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须设置正式测试产物目录');
 const result = { phase: 'initialization', pageErrors: [], externalRequests: [], sourceReads: [] };
 let browser, page;
@@ -19,8 +19,8 @@ try {
     if (url.origin !== new URL(input.baseUrl).origin) result.externalRequests.push(request.url());
     if (request.method() === 'GET' && url.pathname.startsWith('/api/v1/config/sources')) {
       const headers = request.headers();
-      result.sourceReads.push({ path: url.pathname, gateway_id: headers['x-boxteam-target-gateway-id'],
-        workspace_id: headers['x-boxteam-workspace-id'] });
+      result.sourceReads.push({ path: url.pathname, gateway_id: headers['x-backyard-target-gateway-id'],
+        workspace_id: headers['x-backyard-workspace-id'] });
     }
   });
   await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
@@ -47,7 +47,7 @@ try {
       await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.openSettings'); });
       await page.locator('.settings-toc-entry').filter({ hasText: /^Agent 管理$/ }).click();
     } else {
-      await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.settings.agents'));
+      await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.settings.agents'));
     }
     await expect(quick).toBeHidden();
     const form = page.locator('.editor-group-container.active .configuration-entities[data-definition-kind="agents"]');
@@ -64,7 +64,7 @@ try {
   };
   const settings = page.locator('.settings-editor:visible');
   const targetSelector = settings.getByRole('button', { name: /^运行目标 · / });
-  const dropdown = page.locator('.boxteam-search-dropdown');
+  const dropdown = page.locator('.backyard-search-dropdown');
   const targetOptions = dropdown.getByRole('listbox');
   const targetOption = name => targetOptions.getByRole('option')
     .filter({ has: page.getByText(name, { exact: true }) });

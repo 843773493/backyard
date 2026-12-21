@@ -39,14 +39,14 @@ async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(fed
                 workspace_backend_id_for_root(root) for root in (federated_search_network.workspace, federated_search_network.secondary, federated_search_network.stopped)
             )
             assert gateway_id == federated_search_network.gateway_id
-            client.headers["X-BoxTeam-Target-Gateway-Id"] = gateway_id
+            client.headers["X-Backyard-Target-Gateway-Id"] = gateway_id
             owners = {item["workspace_id"]: {"gateway_id": item["gateway_id"], "workspace_id": item["workspace_id"]}
                 for item in listing["items"]}
             assert set(owners) == {workspace_a, workspace_b, workspace_c}
             assert all(owner["gateway_id"] == gateway_id for owner in owners.values())
             sessions = {}
             for route in (workspace_a, workspace_b):
-                client.headers["X-BoxTeam-Workspace-Id"] = route
+                client.headers["X-Backyard-Workspace-Id"] = route
                 sessions[route] = [await create_session(client, f"Scope marker {index}") for index in range(2)]
 
             async def search(payload: dict, request_id: str, dispatched: list[int]) -> list[dict]:
@@ -75,16 +75,16 @@ async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(fed
 
             roots = {}
             for route in (workspace_a, workspace_b):
-                response = await client.get("/api/v1/workspace/files/roots", headers={"X-BoxTeam-Workspace-Id": route})
+                response = await client.get("/api/v1/workspace/files/roots", headers={"X-Backyard-Workspace-Id": route})
                 response.raise_for_status()
                 roots[route] = response.json()["data"]["workspace_uri"]
             target = roots[workspace_b] + "/search-two/needle-c.md"
             current = await client.get("/api/v1/workspace/files/content", params={"path": target},
-                headers={"X-BoxTeam-Workspace-Id": workspace_b})
+                headers={"X-Backyard-Workspace-Id": workspace_b})
             current.raise_for_status()
             original = current.json()["data"]
             saved = await client.put("/api/v1/workspace/files/content", params={"path": target},
-                headers={"X-BoxTeam-Workspace-Id": workspace_b},
+                headers={"X-Backyard-Workspace-Id": workspace_b},
                 json={"content": original["content"] + "scope-body-only-b", "expected_revision": original["revision"]})
             saved.raise_for_status()
             content_query = {"category": "file", "operation": "content", "query": "scope-body-only-b", "match_mode": "literal",
@@ -158,7 +158,7 @@ async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(fed
             refreshed = await search({"scope": {"mode": "all"}, "queries": [query]}, "req_scope_all_refreshed", [0])
             assert {owner["workspace_id"] for owner in refreshed[0]["scope"]["scope"]["owners"]} == {
                 owners[workspace_a]["workspace_id"], owners[workspace_c]["workspace_id"], later_owner["workspace_id"]}
-            assert not (federated_search_network.stopped / ".boxteam/sessions").exists() and not (later_root / ".boxteam/sessions").exists()
+            assert not (federated_search_network.stopped / ".bkyd/sessions").exists() and not (later_root / ".bkyd/sessions").exists()
             assert not transport._http_client.cookies
     finally:
         await transport.aclose()

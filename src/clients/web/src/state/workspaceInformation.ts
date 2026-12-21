@@ -4,7 +4,7 @@ import { isRecord, jsonCandidates } from "../utils/jsonDisplay";
 import { errorMessage } from "../utils/errorMessage";
 
 export const WORKSPACE_INFORMATION_KIND =
-  "boxteam_workspace_information" as const;
+  "backyard_workspace_information" as const;
 
 export interface WorkspaceInformationDump {
   kind: typeof WORKSPACE_INFORMATION_KIND;

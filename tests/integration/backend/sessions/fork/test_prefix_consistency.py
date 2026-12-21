@@ -91,7 +91,7 @@ async def test_fork_first_turn_pre_dispatch_failure_replay_preserves_wire_prefix
 
         monkeypatch.setattr(fork_source, "capture_prefix_artifact", capture)
     source = await create_session(case.client, "保留已派发前缀")
-    config = json.loads((case.workspace / ".boxteam/workspace.jsonc").read_text())
+    config = json.loads((case.workspace / ".bkyd/workspace.jsonc").read_text())
     api_mode = config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]
     native = api_mode["protocol"] == "responses"
     first_answer: dict[str, object] = {"content": "冻结截点回答"}

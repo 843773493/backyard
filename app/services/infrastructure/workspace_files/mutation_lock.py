@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 _workspace_locks_guard = threading.Lock()
 _workspace_locks: dict[Path, threading.Lock] = {}
-_LOCK_PATH = Path(".boxteam") / "locks" / "files.write.lock"
+_LOCK_PATH = Path(".bkyd") / "locks" / "files.write.lock"
 MUTATION_LOCK_TIMEOUT_SECONDS = 10.0
 _POLL_INTERVAL_SECONDS = 0.05
 

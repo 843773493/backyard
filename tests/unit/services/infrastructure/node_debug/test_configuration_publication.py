@@ -97,7 +97,7 @@ def test_native_write_failure_does_not_publish_unsaved_configuration(
     fixture = debug_launch_context
     registry = fixture.service._configuration_registry
     before = registry.list()
-    directory = fixture.workspace.workspace_root / ".boxteam/debug/node/configurations"
+    directory = fixture.workspace.workspace_root / ".bkyd/debug/node/configurations"
     raw = {path: path.read_bytes() for path in directory.glob("*.json")}
     native = PermissionError(errno.EACCES, "不能发布方案", str(directory))
 

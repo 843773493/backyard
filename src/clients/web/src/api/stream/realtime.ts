@@ -70,7 +70,7 @@ export async function consumeRealtimeSubscription(
               body.detail,
               subscription.path,
               response.headers.get("X-Request-ID"),
-              response.headers.get("X-BoxTeam-Error-Context"),
+              response.headers.get("X-Backyard-Error-Context"),
               { body: body.diagnostic },
             );
           }

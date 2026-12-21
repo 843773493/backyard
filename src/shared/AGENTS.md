@@ -11,7 +11,7 @@
 
 # 不可修改内容
 
-- 不放入 Node 插件管理、日志、诊断、HTTP 或进程生命周期实现；这些公共能力由 `@boxteam/plugin-sdk` 提供。
+- 不放入 Node 插件管理、日志、诊断、HTTP 或进程生命周期实现；这些公共能力由 `@backyard/plugin-sdk` 提供。
 - 不放入 Workspace 后端业务逻辑、页面组件或平台宿主代码。
 - 不重新引入已移除的 VS Code extension、Webview API 或旧客户端协议。
 

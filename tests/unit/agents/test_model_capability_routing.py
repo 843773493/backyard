@@ -261,7 +261,7 @@ async def test_provider_failures_publish_facts_and_preserve_original_errors(
             assert not exhausted and isinstance(result, ModelResponse)
             assert result.result[0].content == "fallback 正常完成"
     assert requested == [primary, backup]
-    assert [name for name, _ in events] == ["boxteam_model_failed"] * (2 if exhausted else 1)
+    assert [name for name, _ in events] == ["backyard_model_failed"] * (2 if exhausted else 1)
     for (_, payload), provider, error in zip(events, ("primary", "backup"), (first, final), strict=False):
         assert payload["provider_id"] == provider and payload["model"] == provider
         assert payload["error_type"] == type(error).__name__
@@ -536,7 +536,7 @@ async def test_text_request_falls_back_in_configured_order(monkeypatch: pytest.M
     assert requested_models == [primary_model, fallback_model]
     assert failed_events == [
         (
-            "boxteam_model_failed",
+            "backyard_model_failed",
             {
                 "provider_id": "primary",
                 "model": "primary",
@@ -590,7 +590,7 @@ async def test_reasoning_only_response_falls_back_to_next_provider(
     assert requested_models == [primary_model, fallback_model]
     assert failed_events == [
         (
-            "boxteam_model_failed",
+            "backyard_model_failed",
             {
                 "provider_id": "primary",
                 "model": "primary",
@@ -692,8 +692,8 @@ def test_sync_router_falls_back_for_provider_failure_and_preserves_final_error(
     assert raised.value.__cause__ is cause
     assert requested_models == [primary_model, fallback_model]
     assert [event for event, _data in failed_events] == [
-        "boxteam_model_failed",
-        "boxteam_model_failed",
+        "backyard_model_failed",
+        "backyard_model_failed",
     ]
     assert failed_events[-1][1] == {
         "provider_id": "fallback",

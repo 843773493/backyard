@@ -137,7 +137,7 @@ def provider_403_runtime(
             options["endpoint"] = endpoint
             provider["models"]["default"]["model"] = "provider-403-unexpected-backup_4"
             continue
-        key_name = f"BOXTEAM_TEST_PROVIDER_403_{provider_id.upper()}_KEY"
+        key_name = f"BACKYARD_TEST_PROVIDER_403_{provider_id.upper()}_KEY"
         model_environment[key_name] = PROVIDER_API_KEY if provider_id == "primary" else f"provider-403-unexpected-{provider_id}-key"
         config["profiles"][f"provider.{provider_id}"]["settings"]["model_options"] = {
             "endpoint": endpoint, "api_key": "${" + key_name + "}",
@@ -152,16 +152,16 @@ def provider_403_runtime(
         encoding="utf-8",
     )
 
-    runtime_home = context.boxteam_home_for_node(request.node.nodeid)
+    runtime_home = context.backyard_home_for_node(request.node.nodeid)
     backend = start_backend_process(
         workspace_root=str(workspace),
         port=backend_port,
         log_name="provider-http-403-backend",
-        boxteam_home=runtime_home,
+        backyard_home=runtime_home,
         refresh_user_configuration=False,
         env_overrides={
             **model_environment,
-            "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
+            "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
         },
     )
     try:
@@ -169,7 +169,7 @@ def provider_403_runtime(
             workspace_root=workspace,
             default_backend_url=f"http://127.0.0.1:{backend.port}",
             port=gateway_port,
-            boxteam_home=runtime_home,
+            backyard_home=runtime_home,
             artifacts_dir=context.artifacts_dir,
         )
         try:
@@ -178,7 +178,7 @@ def provider_403_runtime(
                     {
                         "classification": "Integration",
                         "workspace": str(workspace),
-                        "boxteam_home": str(runtime_home),
+                        "backyard_home": str(runtime_home),
                         "backend_pid": backend.process.pid,
                         "backend_port": backend_port,
                         "provider_stub_port": provider_port,
@@ -280,8 +280,8 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
         owner = workspaces["data"]["active_workspace"]
         workspace_id = owner["workspace_id"]
         assert health.json()["data"]["gateway_id"] == owner["gateway_id"]
-        workspace_headers = {"X-BoxTeam-Workspace-Id": workspace_id,
-                             "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"]}
+        workspace_headers = {"X-Backyard-Workspace-Id": workspace_id,
+                             "X-Backyard-Target-Gateway-Id": owner["gateway_id"]}
         workspace_response = _assert_request_envelope(
             await client.get("/api/v1/workspace", headers=workspace_headers)
         )
@@ -365,7 +365,7 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
         assert snapshot["stream_status"] == "failed"
         assert snapshot["failure"]["message"] == PUBLIC_PROVIDER_ERROR
 
-    diagnostics = (workspace / ".boxteam/logs/provider-http-403-backend.stderr.log").read_text(encoding="utf-8")
+    diagnostics = (workspace / ".bkyd/logs/provider-http-403-backend.stderr.log").read_text(encoding="utf-8")
     assert any(send_request_id in line and PROVIDER_ERROR_MARKER in line for line in diagnostics.splitlines())
     assert "openai.PermissionDeniedError: Error code: 403" in diagnostics
     assert PROVIDER_API_KEY not in diagnostics
@@ -385,7 +385,7 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
     provider_request = requests[0]
 
     config = commentjson.loads(
-        (workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8")
+        (workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8")
     )
     assert config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] == []
     assert list(config["settings"]["workspace"]["llm"]["providers"]) == [

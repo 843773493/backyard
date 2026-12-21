@@ -42,7 +42,7 @@ async def test_default_glob_lists_one_level_and_has_no_ls(native_case):
     assert 'ls' not in tools
     result = await call(tools, 'glob')
     assert result['effective_depth'] == 1
-    assert {entry['uri'].rsplit('/', 1)[-1] for entry in result['entries']} == {'.boxteam', 'src', 'README.md'}
+    assert {entry['uri'].rsplit('/', 1)[-1] for entry in result['entries']} == {'.bkyd', 'src', 'README.md'}
     assert result['coverage'] == 'complete'
     result = await call(tools, 'glob', pattern='**/*.txt')
     assert len(result['entries']) == 1

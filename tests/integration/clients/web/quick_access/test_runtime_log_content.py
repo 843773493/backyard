@@ -38,20 +38,20 @@ async def test_runtime_logs_use_process_sources_and_original_diagnostics(
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", template_items=()) for name in ("A", "B")]
     for workspace in workspaces:
         install_test_workspace_config(workspace_root=workspace, config_path=Path(integration_workspace_config_path),
-            schema_path=root / ".boxteam/workspace_schema.jsonc")
+            schema_path=root / ".bkyd/workspace_schema.jsonc")
     artifacts = context.artifacts_dir / "gateway"
     gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspaces[0], default_backend_url=None,
-        port=search_gateway_port, boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=artifacts,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true",
-                   "BOXTEAM_SERVICE_LOG_PATH": str(artifacts / "gateway.stderr.log")})
+        port=search_gateway_port, backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=artifacts,
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true",
+                   "BACKYARD_SERVICE_LOG_PATH": str(artifacts / "gateway.stderr.log")})
     result_path = context.artifacts_dir / "runtime-log-content.json"
     command = ["node", "tests/integration/clients/web/quick_access/runtime_log_content.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_LOG_WORKSPACE_B": str(workspaces[1]),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "runtime-log-content-failure.png"),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_LOG_WORKSPACE_B": str(workspaces[1]),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "runtime-log-content-failure.png"),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium}, capture_output=True, text=True, timeout=180, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(completed.stderr)

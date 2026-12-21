@@ -91,10 +91,10 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
         successes = [
             ("req_target_native_a", canonical, {TARGET_GATEWAY_ID_HEADER: gateway_a}, 0),
             ("req_target_native_b", canonical, {
-                TARGET_GATEWAY_ID_HEADER: gateway_b, "X-BoxTeam-Workspace-Id": native_a,
-                "X-BoxTeam-Gateway-Id": "gateway_" + "f" * 32,
+                TARGET_GATEWAY_ID_HEADER: gateway_b, "X-Backyard-Workspace-Id": native_a,
+                "X-Backyard-Gateway-Id": "gateway_" + "f" * 32,
             }, 1),
-            ("req_target_native_uuid", "/api/v1/sessions", {"X-BoxTeam-Workspace-Id": network.workspace_id}, 0),
+            ("req_target_native_uuid", "/api/v1/sessions", {"X-Backyard-Workspace-Id": network.workspace_id}, 0),
             ("req_target_active_remote", "/api/v1/sessions", {}, 1),
         ]
         for request_id, path, headers, index in successes:
@@ -121,7 +121,7 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
             ("req_target_unknown", canonical, {TARGET_GATEWAY_ID_HEADER: "gateway_" + "e" * 32}, 404),
             ("req_target_mismatch", canonical, {
                 TARGET_GATEWAY_ID_HEADER: gateway_b,
-                "X-BoxTeam-Workspace-Id": "00000000-0000-4000-8000-000000000099",
+                "X-Backyard-Workspace-Id": "00000000-0000-4000-8000-000000000099",
             }, 400),
             ("req_target_empty", canonical, {TARGET_GATEWAY_ID_HEADER: ""}, 400),
         ]
@@ -154,7 +154,7 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
         for index, connection_id in enumerate(sorted(connection_ids)):
             request_id = f"req_target_catalog_link_{index}"
             query = local.post("/api/gateway/search", headers={
-                "X-Request-ID": request_id, "X-BoxTeam-Gateway-Connection-Id": connection_id,
+                "X-Request-ID": request_id, "X-Backyard-Gateway-Connection-Id": connection_id,
             }, json={"scope": {"mode": "selected", "owners": [owner]},
                      "queries": [{"category": "catalog", "query": "原生 Gateway", "limit": 5}]})
             assert query.status_code == 200 and query.headers["X-Request-ID"] == request_id, query.text
@@ -203,7 +203,7 @@ def test_real_gateways_authorize_source_edits_at_native_owner(
     source_key = "workspace_root_mutable_override"
     source_path = f"/api/v1/workspaces/{network.workspace_id}/config/sources/{source_key}"
     target_headers = {TARGET_GATEWAY_ID_HEADER: gateway_b}
-    workspace_files = tuple(root / ".boxteam/workspace.jsonc" for root in network.workspace_roots)
+    workspace_files = tuple(root / ".bkyd/workspace.jsonc" for root in network.workspace_roots)
     originals = tuple(path.read_bytes() for path in workspace_files)
     evidence: list[dict[str, object]] = []
 
@@ -431,9 +431,9 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
         assert old_serving is not None and old_serving[:2] == ("active", "serving")
         # 真实候选先在另一租约端口健康并完成 promotion，随后才停原 PID。
         local = network.handoff_gateway({
-            "BOXTEAM_CONFIG_CANDIDATE_REF": status["candidate_ref"],
-            "BOXTEAM_CONFIG_GENERATION": new_generation_id,
-            "BOXTEAM_CONFIG_FENCING_TOKEN": intent[3],
+            "BACKYARD_CONFIG_CANDIDATE_REF": status["candidate_ref"],
+            "BACKYARD_CONFIG_GENERATION": new_generation_id,
+            "BACKYARD_CONFIG_FENCING_TOKEN": intent[3],
         })
         active = exchange(local, "GET", "/api/gateway/config/reload-status", f"{label}-active").json()["data"]
         assert active["state"] == "active" and active["restart_required"] is False
@@ -515,17 +515,17 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
         assert current_credential.peer_gateway_id == old_credential.peer_gateway_id
         assert current_credential.token != old_credential.token
         stale = exchange(native, "GET", "/api/gateway/federation/manifest", "recovery-stale-credential", headers={
-            "X-BoxTeam-Federation-Token": old_credential.token,
+            "X-Backyard-Federation-Token": old_credential.token,
         })
         assert stale.status_code == 401, stale.text
         assert "无效或已过期" in stale.json()["detail"]
         assert_remote_sessions("recovery-after-update", remote_session_id)
 
         # 仅向真实 B 的正式发现端点注入旧版本声明，不模拟旧路由或改响应正文。
-        native = network.restart_gateway(1, updated_port, {"BOXTEAM_TEST_TARGET_FEDERATION_PROTOCOL_VERSION": "1"})
+        native = network.restart_gateway(1, updated_port, {"BACKYARD_TEST_TARGET_FEDERATION_PROTOCOL_VERSION": "1"})
         for endpoint in ("manifest", "workspaces"):
             old_protocol = exchange(native, "GET", f"/api/gateway/federation/{endpoint}", f"recovery-old-{endpoint}", headers={
-                "X-BoxTeam-Federation-Token": current_credential.token,
+                "X-Backyard-Federation-Token": current_credential.token,
             })
             assert old_protocol.status_code == 200, old_protocol.text
             assert old_protocol.json()["data"]["protocol_version"] == 1

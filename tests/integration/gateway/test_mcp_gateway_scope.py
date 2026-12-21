@@ -42,17 +42,17 @@ async def test_gateway_mcp_shares_process_without_merging_workspace_sessions(
         config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
         schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
     # 两个工作区使用同一回放提供方，身份与业务存储仍由各自产品入口创建。
-    second_config.write_bytes((case.workspace_root / ".boxteam/workspace.jsonc").read_bytes())
+    second_config.write_bytes((case.workspace_root / ".bkyd/workspace.jsonc").read_bytes())
     response = await case.client.post("/api/gateway/managed-workspaces", json={
         "root_path": str(second), "name": "Shared MCP second", "create_directory": False})
     response.raise_for_status()
     second_id = next(item["workspace_id"] for item in response.json()["data"]["items"] if item["name"] == "Shared MCP second")
     headers = case.client.headers.copy()
-    headers["X-BoxTeam-Workspace-Id"] = second_id
+    headers["X-Backyard-Workspace-Id"] = second_id
     async with httpx.AsyncClient(base_url=case.client.base_url, headers=headers, cookies=case.client.cookies,
                                  timeout=90, trust_env=False) as client:
         sibling = replace(case, client=client, workspace_id=second_id, workspace_root=second)
-        service = {"gateway_id": case.gateway_id, "package_id": "boxteam.mcp-stdio",
+        service = {"gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio",
             "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp"}
         for index, owner in enumerate((case, sibling)):
             await _publish(owner, {"mcp": {"servers": {"probe": {
@@ -91,7 +91,7 @@ async def test_gateway_mcp_shares_process_without_merging_workspace_sessions(
         await _agent_call(sibling, phase="shared-survivor")
         status = (await case.client.post("/api/gateway/service-plugins/status",
             json={"gateway_id": case.gateway_id})).raise_for_status().json()["data"]
-        current, = [item for item in status["plugins"] if item["binding"]["package_id"] == "boxteam.mcp-stdio"]
+        current, = [item for item in status["plugins"] if item["binding"]["package_id"] == "backyard.mcp-stdio"]
         assert current["instance"] == slot["instance"]
         calls = [json.loads(line) for line in (artifacts / "shared-calls.jsonl").read_text().splitlines()]
         assert len(calls) == 6

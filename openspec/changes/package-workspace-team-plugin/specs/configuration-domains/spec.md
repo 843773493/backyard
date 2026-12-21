@@ -6,11 +6,11 @@
 
 Gateway 新建工作区模板 SHALL 使用 plugins.workspace_defaults.entries，默认空数组，数组沿原整体替换语义；条目只有 package_id、plugin_id、package_version 和 enabled，键组合唯一，只能引用已安装支持的 workspace 插件，不保存参数或秘密。package_version 接受原包管理合同允许的确切版本或随附制品跟随意图，运行和引用检查使用解析后的确切版本。沿 Gateway 实际单父链合法覆盖和 CAS 提交；不接受 Workspace 来源覆盖，模板编辑核原配置写权限，不产生进程副作用。模板和已冻结未结清创建 intent 的版本均为原安装 owner 的使用引用，更新清理及卸载不得删除；模板修改不解除旧 intent 引用，创建完成交接给工作区绑定，取消／失败明确结清才释放，不新建账本。安装不自动改模板；引用版本计入使用冲突，未解除引用不能卸载。
 
-工作区创建 owner SHALL 在原创建 intent 冻结当时模板 revision 与条目，经原 Workspace writer 初始化该新工作区独立配置，再向 Gateway 交付已认证非秘密绑定；Gateway 不读写 .boxteam。原创建重试复用冻结输入，模板修改只影响之后新建工作区。已有工作区重新注册／挂接／启动不应用模板，不新增动态继承或第二创建账本。
+工作区创建 owner SHALL 在原创建 intent 冻结当时模板 revision 与条目，经原 Workspace writer 初始化该新工作区独立配置，再向 Gateway 交付已认证非秘密绑定；Gateway 不读写 .bkyd。原创建重试复用冻结输入，模板修改只影响之后新建工作区。已有工作区重新注册／挂接／启动不应用模板，不新增动态继承或第二创建账本。
 
 本机目录首次初始化 Workspace 身份时 SHALL 应用创建模板，目录本身可以早已存在。原 Workspace writer 保留来源已显式声明的插件绑定，包括空数组。
 
-团队是产品预置的 Workspace 绑定，Workspace 配置 owner SHALL 在解析有效绑定时提供 `boxteam.team` / `team` 的 `@bundled` 默认启用值。相同键的显式绑定覆盖该默认值；缺少该键（包括空插件数组）继承产品默认。显式停用使用 enabled=false。数组整体替换继续适用于文件来源的其他条目，计算团队产品默认不得覆盖显式团队绑定、写回文件或读取 Gateway 模板补齐已有工作区。Gateway 创建模板的团队条目 SHALL 记录 `@bundled` 跟随意图，创建 intent 冻结当时解析的确切制品引用，首次写入仍保存跟随意图。清除显式团队覆盖时，由原配置 owner 按所在范围恢复产品默认。已有工作区的插件管理操作只写目标 Workspace 允许的来源。
+团队是产品预置的 Workspace 绑定，Workspace 配置 owner SHALL 在解析有效绑定时提供 `backyard.team` / `team` 的 `@bundled` 默认启用值。相同键的显式绑定覆盖该默认值；缺少该键（包括空插件数组）继承产品默认。显式停用使用 enabled=false。数组整体替换继续适用于文件来源的其他条目，计算团队产品默认不得覆盖显式团队绑定、写回文件或读取 Gateway 模板补齐已有工作区。Gateway 创建模板的团队条目 SHALL 记录 `@bundled` 跟随意图，创建 intent 冻结当时解析的确切制品引用，首次写入仍保存跟随意图。清除显式团队覆盖时，由原配置 owner 按所在范围恢复产品默认。已有工作区的插件管理操作只写目标 Workspace 允许的来源。
 
 插件页保存及来源文件 reload SHALL 复用同一 Workspace 配置候选校验和提交。以实际有效候选相对 active 的差异判定生效方式。仅改变团队启用期望的候选 SHALL 热提交。候选包含需重启字段时，保持原候选整体应用规则，团队期望仅随整个候选提交变更。已有待重启候选时，沿原来源修订、active CAS 和候选冲突处理规则协调后续编辑。不得为团队开关另写 active、静默覆盖待生效字段或提前应用其他字段。来源已变化时返回原冲突结果。同一提交身份重试 SHALL 返回原结果。有效团队绑定未变的修订不得换代团队。预检失败保留原 active 绑定和实例。配置提交后由原 Workspace 异步报告运行结果。
 

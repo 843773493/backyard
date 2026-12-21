@@ -123,7 +123,7 @@ from tests.support.session_catalog_owner import fixture_catalog_scope
 from tests.unit.services.business.session_service_test_support import SessionServiceConfigStub
 workspace,session,mode=sys.argv[1:]
 workspace=Path(workspace)
-root=workspace/".boxteam/sessions"
+root=workspace/".bkyd/sessions"
 with fixture_catalog_scope(),workspace_context(load_or_create_workspace_id(workspace),workspace):
     resolver=get_session_path_resolver(root)
     sessions=SessionService(config_service=SessionServiceConfigStub(),trace_event_store=TraceEventStore(sessions_dir=root),
@@ -162,7 +162,7 @@ def native_team_failure(request):
 async def team_case(request):
     context, _, workspace = prepare_session_test_workspace(test_file=Path(request.node.path), node_id=request.node.nodeid)
     workspace_id = load_or_create_workspace_id(workspace)
-    sessions_root = workspace / ".boxteam/sessions"
+    sessions_root = workspace / ".bkyd/sessions"
     bundle = seed_catalog_session_bundle(sessions_root, SESSION,
         current_model_plan_id="default")
     with workspace_context(workspace_id, workspace):

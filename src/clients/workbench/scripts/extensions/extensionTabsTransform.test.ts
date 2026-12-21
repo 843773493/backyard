@@ -313,7 +313,7 @@ test('真实 owner 到 receiver：完整编辑器窗口模型和真实 active gr
     new InteractiveEditorInput('interactive', fileOne('interactive'), fileTwo('input')),
     new MergeEditorInput('merge', fileOne('base'), { uri: fileOne('left') }, { uri: fileTwo('right') }, fileOne('result')),
     new WebviewInput('webview'), new TerminalEditorInput('terminal'), new ChatEditorInput('chat'),
-    text('outside-native', URI.file('/outside/unbound.txt')), text('other-scheme', URI.parse('boxteam://workspace/files/same.ts'))];
+    text('outside-native', URI.file('/outside/unbound.txt')), text('other-scheme', URI.parse('backyard://workspace/files/same.ts'))];
   const model = new EditorModel(runtime, [editors, [text('active.ts', fileTwo('active.ts'))], []]);
   model.groups[0].activeEditor = a1; model.activeGroup = model.groups[1];
   const connection = connect(model);

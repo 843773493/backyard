@@ -45,9 +45,9 @@ WORKSPACE = "22222222-2222-4222-8222-222222222222"
 SESSION = "ses_019b9dffc29a779e8564d196f78bb0a6"
 THREAD = "thr_01a100c4a1897a2d8d40b568d23fcbe6"
 GATEWAY = "gateway_" + "a" * 32
-FILE = f"boxteam://workspace/{WORKSPACE}/resources/files/root/%E6%96%87%20file.txt"
-DIRECTORY = f"boxteam://gateway/{GATEWAY}/resources/files/{THREAD.removeprefix('thr_')}"
-SKILL = f"boxteam://gateway/{GATEWAY}/resources/skills/fixture/SKILL.md"
+FILE = f"backyard://workspace/{WORKSPACE}/resources/files/root/%E6%96%87%20file.txt"
+DIRECTORY = f"backyard://gateway/{GATEWAY}/resources/files/{THREAD.removeprefix('thr_')}"
+SKILL = f"backyard://gateway/{GATEWAY}/resources/skills/fixture/SKILL.md"
 TARGET = thread_resource_uri(WORKSPACE, SESSION, THREAD)
 TOOL_RESULT = session_artifact_uri(WORKSPACE, SESSION, "tool-results", "tool_" + "a" * 24 + ".txt")
 NATIVE = ("/private/uri-publication", r"C:\private\uri-publication", r"\\target\private\uri-publication", "file:///private/uri-publication")
@@ -122,7 +122,7 @@ def test_valid_copied_reference_keeps_existing_wire_and_body(
 
 
 @pytest.mark.parametrize(("name", "uri"), [
-    ("task-target", f"boxteam://workspace/{WORKSPACE}/resources/session/{SESSION}"),
+    ("task-target", f"backyard://workspace/{WORKSPACE}/resources/session/{SESSION}"),
     ("directory", FILE), ("skill", FILE), ("skill", SKILL.replace("SKILL.md", "README.md")),
     ("file-edit", TARGET), ("ui-active", TARGET),
     ("tool-result", session_artifact_uri(WORKSPACE, SESSION, "attachments", "att_" + "a" * 32)),

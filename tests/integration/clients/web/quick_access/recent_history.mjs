@@ -10,9 +10,9 @@ async function launchChromium({ run, usePage }) {
   run.addCleanup('最近历史 Chromium', () => browser.close());
   const page = await browser.newPage({ viewport: { width: 1700, height: 1000 } });
   usePage(page);
-  const baseUrl = required('BOXTEAM_BROWSER_BASE_URL');
+  const baseUrl = required('BACKYARD_BROWSER_BASE_URL');
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-  const save = () => page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  const save = () => page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   return { baseUrl, beforeStorageFault: save,
     async reload() { await save(); await page.reload({ waitUntil: 'domcontentloaded' }); },
     async restoreAfterFault() { await page.goto(baseUrl, { waitUntil: 'domcontentloaded' }); },

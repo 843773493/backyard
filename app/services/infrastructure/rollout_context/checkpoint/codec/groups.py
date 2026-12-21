@@ -88,7 +88,7 @@ def expand_message(
             carrier = project_reasoning_carrier(anchor)
             payload_kind = "extension"
             payload = {
-                "extension_schema": "boxteam.checkpoint.reasoning-carrier", "extension_version": "1",
+                "extension_schema": "backyard.checkpoint.reasoning-carrier", "extension_version": "1",
                 "encoding": "json", "schema_version": "1", "wire_type": carrier["type"],
                 "value": carrier, "protection": {"visibility": "protected"},
                 "invalid_tool_calls": list(invalid_tool_calls),

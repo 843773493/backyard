@@ -44,7 +44,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
         / "fixtures"
         / "workspaces"
         / "default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
     return str(workspace)
 
@@ -78,7 +78,7 @@ async def test_copy_session_information_uses_bounded_protocol_projection(
         default_backend_url=None,
         port=port,
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(web_workbench_assets)
+            "BACKYARD_WEB_ASSETS": str(web_workbench_assets)
         },
     )
     try:
@@ -100,8 +100,8 @@ async def test_copy_session_information_uses_bounded_protocol_projection(
             targets = [item for item in workspaces["items"] if all(item[key] == value for key, value in owner.items())]
             assert len(targets) == 1 and targets[0]["connection_kind"] == "local"
             client.headers.update({
-                "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                "X-BoxTeam-Workspace-Id": owner["workspace_id"],
+                "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                "X-Backyard-Workspace-Id": owner["workspace_id"],
             })
             create_response = await client.post(
                 "/api/v1/sessions",
@@ -113,13 +113,13 @@ async def test_copy_session_information_uses_bounded_protocol_projection(
         environment = os.environ.copy()
         environment.update(
             {
-                "BOXTEAM_E2E_BASE_URL": f"http://127.0.0.1:{port}",
-                "BOXTEAM_E2E_FIXTURE": json.dumps(
+                "BACKYARD_E2E_BASE_URL": f"http://127.0.0.1:{port}",
+                "BACKYARD_E2E_FIXTURE": json.dumps(
                     {"sessionId": session_id, "workspacePath": str(workspace_root), "owner": owner},
                     ensure_ascii=False,
                 ),
-                "BOXTEAM_E2E_RESULT_PATH": str(result_path),
-                "BOXTEAM_E2E_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_E2E_RESULT_PATH": str(result_path),
+                "BACKYARD_E2E_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
             }
         )

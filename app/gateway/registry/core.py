@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 
 _REGISTRY_SCHEMA_VERSION: Annotated[
     int,
-    "boxteam.version:gateway.workspace-registry",
-    "boxteam.contract-files:/configs/maintenance/workspace_identity_*.py",
+    "backyard.version:gateway.workspace-registry",
+    "backyard.contract-files:/configs/maintenance/workspace_identity_*.py",
 ] = 14
 WorkspaceKey = tuple[str, str]
 WorkspaceSelector = str | WorkspaceKey

@@ -1,5 +1,5 @@
 import type { APIResponse } from "../types/backend";
-import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalAppearanceRequest, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalAppearanceRequest, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import type { WorkspaceRequestSelection } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";

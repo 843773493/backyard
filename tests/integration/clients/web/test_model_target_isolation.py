@@ -57,8 +57,8 @@ def model_target_configuration(
         "backup": {"name": "same-backup", "primary": {"provider_id": "primary", "model_id": "backup"}},
     }
     source.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(probe_web_assets))
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(probe_web_assets))
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     return secret_id
 
@@ -98,13 +98,13 @@ async def test_same_model_names_keep_native_target_preferences_and_credentials(
     values = [f"model-target-{index}-{uuid4().hex}" for index in range(2)]
     for gateway_id, value in zip(network.gateway_ids, values, strict=True):
         created = await asyncio.to_thread(hub.post, "/api/gateway/secrets",
-            headers={"X-BoxTeam-Target-Gateway-Id": gateway_id},
+            headers={"X-Backyard-Target-Gateway-Id": gateway_id},
             json={"id": model_target_configuration, "name": "同名共享密钥", "value": value})
         assert created.status_code == 200, created.text
         receipt = created.json()
         assert receipt["data"]["gateway_id"] == gateway_id
         assert receipt["request_id"] == created.headers["X-Request-ID"]
-    originals = [(workspace / ".boxteam/workspace.jsonc").read_bytes() for workspace in network.workspace_roots]
+    originals = [(workspace / ".bkyd/workspace.jsonc").read_bytes() for workspace in network.workspace_roots]
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "双 Gateway 模型验收需要 Chromium"
     command = ["bun", "tests/integration/clients/web/model_target_isolation.mjs"]
@@ -112,13 +112,13 @@ async def test_same_model_names_keep_native_target_preferences_and_credentials(
         "workspaceId": network.workspace_id, "artifacts": str(context.artifacts_dir)}
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env=os.environ | temporary | {"BOXTEAM_MODEL_TARGET_FIXTURE": json.dumps(fixture),
+            env=os.environ | temporary | {"BACKYARD_MODEL_TARGET_FIXTURE": json.dumps(fixture),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=150, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(process.stdout, encoding="utf-8")
     (context.artifacts_dir / "browser.stderr.raw").write_text(process.stderr, encoding="utf-8")
     (context.artifacts_dir / "browser-process.json").write_text(json.dumps({
-        "command": command, "exit_code": process.returncode, "assets": os.environ["BOXTEAM_WEB_ASSETS"],
+        "command": command, "exit_code": process.returncode, "assets": os.environ["BACKYARD_WEB_ASSETS"],
     }) + "\n", encoding="utf-8")
     assert process.returncode == 0, f"{process.stdout}\n{process.stderr}\n{context.artifacts_dir}"
     observed = json.loads((context.artifacts_dir / "result.json").read_text(encoding="utf-8"))
@@ -135,7 +135,7 @@ async def test_same_model_names_keep_native_target_preferences_and_credentials(
         assert len(delivered) == 1 and delivered[0]["response_request_id"] == request_id
         assert delivered[0]["workspace_id"] == network.workspace_id and delivered[0]["status"] == 200
         assert not any(item["request_id"] == request_id for item in observations[f"backend-{'ba'[index]}"])
-    assert originals == [(workspace / ".boxteam/workspace.jsonc").read_bytes() for workspace in network.workspace_roots]
+    assert originals == [(workspace / ".bkyd/workspace.jsonc").read_bytes() for workspace in network.workspace_roots]
     (context.artifacts_dir / "credential-owner.json").write_text(json.dumps({
         "gateway_ids": network.gateway_ids, "shared_secret_id": model_target_configuration,
         "native_credentials_observed": True, "model_requests": len(catalog.model_requests),

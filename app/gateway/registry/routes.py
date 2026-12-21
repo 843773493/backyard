@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.backend_identity import validate_backend_id
 from app.core.path_utils import get_gateway_root
@@ -127,7 +127,7 @@ class RegistryRoutesMixin:
                 base_url = lease.remote.base_url
                 gateway_connection_id = lease.remote.connection_id
             headers = self.target_request_headers(target, gateway_connection_id=gateway_connection_id)
-            headers.update({"X-BoxTeam-Gateway-Id": self.gateway_id, "X-Request-ID": request_id})
+            headers.update({"X-Backyard-Gateway-Id": self.gateway_id, "X-Request-ID": request_id})
             yield WorkspaceQueryRoute(base_url.rstrip("/"), lease, headers)
         finally:
             self.release_route_reference(lease, streaming=False)
@@ -463,14 +463,14 @@ class RegistryRoutesMixin:
                 raise ValueError("本机工作区归属不属于当前 Gateway")
             return {
                 "X-Local-Token": LOCAL_TOKEN,
-                "X-BoxTeam-Workspace-Id": target.workspace_id,
+                "X-Backyard-Workspace-Id": target.workspace_id,
             }
         connection = self.remote_connection_for_target(target, connection_id=gateway_connection_id)
         credential = FederationCredentialStore(
             storage_path=get_gateway_root() / "credentials" / "federation.json"
         ).get(connection.connection_id)
         return {
-            "X-BoxTeam-Federation-Token": credential.token,
-            "X-BoxTeam-Workspace-Id": target.workspace_id,
+            "X-Backyard-Federation-Token": credential.token,
+            "X-Backyard-Workspace-Id": target.workspace_id,
             TARGET_GATEWAY_ID_HEADER: target.gateway_id,
         }

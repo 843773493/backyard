@@ -68,11 +68,11 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const workspaceId = requiredEnvironment("BOXTEAM_BROWSER_WORKSPACE_ID");
-const gatewayId = requiredEnvironment("BOXTEAM_BROWSER_GATEWAY_ID");
-const resultPath = requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const workspaceId = requiredEnvironment("BACKYARD_BROWSER_WORKSPACE_ID");
+const gatewayId = requiredEnvironment("BACKYARD_BROWSER_GATEWAY_ID");
+const resultPath = requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 
 async function localToken(page) {
@@ -91,8 +91,8 @@ async function api(page, pathname, init = {}) {
     async ({ pathname: path, init: requestInit, token: localTokenValue, gatewayId, workspaceId }) => {
       const headers = new Headers(requestInit.headers ?? {});
       headers.set("X-Local-Token", localTokenValue);
-      headers.set("X-BoxTeam-Target-Gateway-Id", gatewayId);
-      headers.set("X-BoxTeam-Workspace-Id", workspaceId);
+      headers.set("X-Backyard-Target-Gateway-Id", gatewayId);
+      headers.set("X-Backyard-Workspace-Id", workspaceId);
       const response = await fetch(path, {
         ...requestInit,
         headers,
@@ -149,7 +149,7 @@ async function loadBoundaryCase(page, item) {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByTestId(`workspace-node-${JSON.stringify([gatewayId, workspaceId])}`)
     .locator("..").locator(`button[data-session-id="${item.sessionId}"]`).dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${workspaceId}"][data-session-id="${item.sessionId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${workspaceId}"][data-session-id="${item.sessionId}"]`);
   await expect(thread).toBeVisible();
   const turn = thread.locator(`.chat-turn[data-turn-id="${item.turnId}"]`);
   await turn.waitFor({ state: "visible", timeout: 30_000 });

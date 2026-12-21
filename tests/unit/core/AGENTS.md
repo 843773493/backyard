@@ -24,7 +24,7 @@ tests/unit/core/
 │   ├── test_sql_assets.py、test_sqlite_state.py
 │   └── test_sqlite_vfs.py
 ├── environment/
-│   ├── test_boxteam_env.py、test_mounted_workspaces.py
+│   ├── test_backyard_env.py、test_mounted_workspaces.py
 │   └── test_user_storage_migration.py、test_backend_activation.py
 ├── configuration/
 │   └── test_config_sources.py、test_checkpoint_config.py

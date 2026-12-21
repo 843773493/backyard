@@ -342,14 +342,14 @@ async def test_rollout_index_path_budget_checked_before_record_or_staging(
 
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
-    # parent 即 .boxteam/ 根：orphaned 隔离区落位 .boxteam/orphaned/。
-    return tmp_path / ".boxteam" / "sessions"
+    # parent 即 .bkyd/ 根：orphaned 隔离区落位 .bkyd/orphaned/。
+    return tmp_path / ".bkyd" / "sessions"
 
 
 @pytest.fixture
 def store(tmp_path: Path, sessions_root: Path) -> SessionCatalogStore:
     catalog = SessionCatalogStore(
-        tmp_path / ".boxteam" / "navigation" / "session-catalog.sqlite",
+        tmp_path / ".bkyd" / "navigation" / "session-catalog.sqlite",
         sessions_root,
     )
     yield catalog
@@ -380,7 +380,7 @@ async def test_long_native_paths_resume_or_abort_frozen_creation(
     class CreationInterrupted(BaseException):
         """模拟物理阶段结束、catalog发布之前退出。"""
 
-    root = tmp_path / ("native-" + "x" * 70) / ".boxteam" / "sessions"
+    root = tmp_path / ("native-" + "x" * 70) / ".bkyd" / "sessions"
     database = root.parent / "navigation" / "session-catalog.sqlite"
     key = f"long-native-{phase}-{outcome}"
     boundary = "_prepare_staging" if phase == "staged" else "_rename_staging_to_target"

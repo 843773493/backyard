@@ -36,7 +36,7 @@ function session(
     session_id: sessionId,
     workspace_id: "00000000-0000-0000-0000-000000000001",
     resource_identity: `fixture-${sessionId}`,
-    uri: `boxteam://workspace/00000000-0000-0000-0000-000000000001/resources/session/${sessionId}`,
+    uri: `backyard://workspace/00000000-0000-0000-0000-000000000001/resources/session/${sessionId}`,
     scope: "workspace",
     title,
     title_source: "user",
@@ -119,7 +119,7 @@ function raceSession(sessionId: string): Session {
     thread_id: "thr_00000000700070008000000000000001",
     workspace_id: "00000000-0000-0000-0000-000000000001",
     resource_identity: `fixture-${sessionId}`,
-    uri: `boxteam://workspace/00000000-0000-0000-0000-000000000001/resources/session/${sessionId}`,
+    uri: `backyard://workspace/00000000-0000-0000-0000-000000000001/resources/session/${sessionId}`,
     scope: "workspace",
     title: sessionId,
     title_source: "user",
@@ -236,7 +236,7 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     const selectedStatus = mounted.state().status;
     release(apiSuccessResponse({
       session: target, thread_id: "thr_target_child",
-      thread_uri: `boxteam://gateway-test/workspace/00000000-0000-0000-0000-000000000003/resources/session/${target.session_id}/threads/thr_target_child`,
+      thread_uri: `backyard://gateway-test/workspace/00000000-0000-0000-0000-000000000003/resources/session/${target.session_id}/threads/thr_target_child`,
       target_gateway_id: "gateway-test",
       creation_kind: "new_child_thread", source_uri: source.uri,
       source_view_id: "view-selected", source_view_revision: 1, anchor_item_id: "item-selected",
@@ -253,7 +253,7 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     const current = session();
     let abortCount = 0;
     installGatewayFetch(({ path }) => path.endsWith("/fork-context") ? apiSuccessResponse({
-      session: current, thread_id: "tid_fork_child", thread_uri: `boxteam://gateway-test/workspace/00000000-0000-0000-0000-000000000001/resources/session/${current.session_id}/threads/tid_fork_child`,
+      session: current, thread_id: "tid_fork_child", thread_uri: `backyard://gateway-test/workspace/00000000-0000-0000-0000-000000000001/resources/session/${current.session_id}/threads/tid_fork_child`,
       target_gateway_id: "gateway-test",
       creation_kind: "new_child_thread", source_uri: `${current.uri}/thread/tid_source`,
       source_view_id: "view-selected", source_view_revision: 1, anchor_item_id: "item-selected",
@@ -586,7 +586,7 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
       if (method !== "GET" || ![
         "/api/v1/sessions", `/api/v1/sessions/${deleted.session_id}`,
       ].includes(path)) return undefined;
-      expect(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")).toBe(workspaceOwnerFromKey(RACE_WORKSPACE).workspaceId);
+      expect(new Headers(init?.headers).get("X-Backyard-Workspace-Id")).toBe(workspaceOwnerFromKey(RACE_WORKSPACE).workspaceId);
       return new Promise<Response>((resolve) => {
         releases.set(path, resolve);
         if (releases.size === 2) readsStarted();
@@ -724,7 +724,7 @@ describe("会话生命周期失败后的后端重取校准", () => {
     const workspaceId = workspaceRequestKey({ ...workspaceOwnerFromKey(RACE_WORKSPACE), gatewayConnectionId: "connection-2" });
     installGatewayFetch(({ path, method, init }) => {
       if (path === `/api/v1/sessions/${before.session_id}` && method === "GET") {
-        expect(new Headers(init?.headers).get("X-BoxTeam-Gateway-Connection-Id")).toBe("connection-2");
+        expect(new Headers(init?.headers).get("X-Backyard-Gateway-Connection-Id")).toBe("connection-2");
         return apiSuccessResponse(committed);
       }
       return undefined;
@@ -881,7 +881,7 @@ describe("会话列表收敛的活动工作区边界", () => {
       installGatewayFetch(({ path, method, init }) => {
         if (path === `/api/v1/sessions/${target.session_id}` && method === "GET") {
           started = true;
-          requests.push(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id") ?? "");
+          requests.push(new Headers(init?.headers).get("X-Backyard-Workspace-Id") ?? "");
           return new Promise<Response>((resolve) => {
             releaseGet = () => resolve(apiSuccessResponse(updated));
           });
@@ -931,7 +931,7 @@ describe("会话列表收敛的活动工作区边界", () => {
     installGatewayFetch(({ path, method, init }) => {
       if (path === `/api/v1/sessions/${before.session_id}` && method === "GET") {
         started = true;
-        requests.push(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id") ?? "");
+        requests.push(new Headers(init?.headers).get("X-Backyard-Workspace-Id") ?? "");
         return new Promise<Response>((resolve) => {
           releaseGet = () => resolve(apiSuccessResponse(updated));
         });
@@ -985,7 +985,7 @@ describe("会话列表收敛的活动工作区边界", () => {
       installGatewayFetch(({ path, method, init }) => {
         if (path !== selectionPath(updated) || method !== "PATCH") return undefined;
         expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 1, ...patch });
-        expect(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")).toBe(before.workspace_id);
+        expect(new Headers(init?.headers).get("X-Backyard-Workspace-Id")).toBe(before.workspace_id);
         return new Promise<Response>(resolve => { releasePatch = () => resolve(apiSuccessResponse(updated)); });
       });
 

@@ -9,15 +9,15 @@ from collections import defaultdict
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
-VERSION = "boxteam.version:"
-MIGRATIONS = "boxteam.migrations:"
-CONTRACT_FILES = "boxteam.contract-files:"
-REVIEW = "boxteam.review:"
-PLAN = "boxteam.plan:"
-SOURCE = "boxteam.source:"
-ARTIFACT = "boxteam.artifact:"
+VERSION = "backyard.version:"
+MIGRATIONS = "backyard.migrations:"
+CONTRACT_FILES = "backyard.contract-files:"
+REVIEW = "backyard.review:"
+PLAN = "backyard.plan:"
+SOURCE = "backyard.source:"
+ARTIFACT = "backyard.artifact:"
 CLIENT_VERSION = re.compile(
-    r"^// boxteam\.version:([\w.-]+)\n((?:// boxteam\.contract-files:[^\n]+\n)*)export const \w+ = (\d+);[ \t]*$",
+    r"^// backyard\.version:([\w.-]+)\n((?:// backyard\.contract-files:[^\n]+\n)*)export const \w+ = (\d+);[ \t]*$",
     re.MULTILINE,
 )
 
@@ -79,7 +79,7 @@ def _python_declarations(source: str, file: str):
     for name, lineno in handlers:
         index = lineno - 2
         metadata = []
-        while index >= 0 and lines[index].lstrip().startswith("# boxteam."):
+        while index >= 0 and lines[index].lstrip().startswith("# backyard."):
             metadata.append(lines[index].strip().removeprefix("# "))
             index -= 1
         tag = _metadata(metadata, MIGRATIONS)

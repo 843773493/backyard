@@ -31,7 +31,7 @@ import picomatch from 'picomatch/posix';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { getWorkspaceFileRoots } from '../../../web/src/api/workspaceFilesystem.js';
-import type { WorkspaceGitHeadDTO, WorkspaceGitHistoryRef, WorkspaceGitHistoryRefsDTO, WorkspaceGitLocalActionDTO, WorkspaceGitLocalActionRequest, WorkspaceGitNetworkOptionsDTO, WorkspaceGitWorktree, WorkspaceGitWorktreesDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceGitHeadDTO, WorkspaceGitHistoryRef, WorkspaceGitHistoryRefsDTO, WorkspaceGitLocalActionDTO, WorkspaceGitLocalActionRequest, WorkspaceGitNetworkOptionsDTO, WorkspaceGitWorktree, WorkspaceGitWorktreesDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { gitComparisonScheme, gitComparisonSource, gitRepositoryPath } from '../resources/gitComparisonDocuments.js';
 import { gateway } from './agentApi.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
@@ -135,7 +135,7 @@ export function gitProviderForUri(resource: URI | undefined, providers: readonly
     return providers.find(provider => source.repositoryId === provider.repositoryId
       && gatewayWorkspaceKey(source) === gatewayWorkspaceKey(provider.owner));
   }
-  if (resource?.scheme !== 'boxteam-file') return;
+  if (resource?.scheme !== 'backyard-file') return;
   const source = workspaceFileSource(resource);
   const key = gatewayWorkspaceKey(source);
   return providers.filter(provider => gatewayWorkspaceKey(provider.owner) === key)
@@ -229,7 +229,7 @@ export function registerLocalGitCommands(
     const providers = [...accessor.get(ISCMService).repositories].map(item => item.provider)
       .filter((provider): provider is WorkspaceGitProvider => provider instanceof Provider);
     return editors.closeEditors(editors.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => {
-      const resource = EditorResourceAccessor.getCanonicalUri(editor, { filterByScheme: 'boxteam-file' });
+      const resource = EditorResourceAccessor.getCanonicalUri(editor, { filterByScheme: 'backyard-file' });
       return !editor.isDirty() && !!gitProviderForUri(resource, providers) && !gitResourcesForUri(resource, providers).length;
     }), { preserveFocus: true });
   });
@@ -632,7 +632,7 @@ export function registerLocalGitCommands(
       const active = args.find(URI.isUri) ?? EditorResourceAccessor.getCanonicalUri(editors.activeEditor,
         { supportSideBySide: SideBySideEditor.PRIMARY });
       const fileUri = (uri: URI | undefined) => {
-        if (uri?.scheme === 'boxteam-file') return uri;
+        if (uri?.scheme === 'backyard-file') return uri;
         if (uri?.scheme === gitComparisonScheme) {
           const source = gitComparisonSource(uri);
           return workspaceFileUri(source, source.path, source.repositoryRoot);
@@ -657,7 +657,7 @@ export function registerLocalGitCommands(
     const editors = accessor.get(IEditorService);
     const [change] = selectedResources(accessor, args, () => true);
     const file = change?.file ?? args.find(URI.isUri) ?? EditorResourceAccessor.getCanonicalUri(editors.activeEditor);
-    if (file?.scheme !== 'boxteam-file') return;
+    if (file?.scheme !== 'backyard-file') return;
     const providers = [...accessor.get(ISCMService).repositories].map(({ provider }) => provider)
       .filter((provider): provider is WorkspaceGitProvider => provider instanceof Provider);
     const provider = change?.resourceGroup.provider ?? gitProviderForUri(file, providers);

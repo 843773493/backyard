@@ -28,4 +28,4 @@ events/
 - 依赖注入统一用 pytest fixture；应用代码统一用 FastAPI Depends。
 - 测试应快速、独立、可重复；异步用例用 `asyncio` 事件循环构造，避免真实等待与时间竞争。
 - 溢出、history 关闭、校验失败等错误路径必须显式断言具体错误类型，不得通过放宽断言或 `skip` 掩盖真实缺陷（程序绝不能默默失败）。
-- 需要文件系统副作用时使用 `tmp_path` 隔离，不得在项目根产生 `.boxteam/` 或测试数据；正式产物按测试路径写入 `out/tests/unit/services/infrastructure/events/`。
+- 需要文件系统副作用时使用 `tmp_path` 隔离，不得在项目根产生 `.bkyd/` 或测试数据；正式产物按测试路径写入 `out/tests/unit/services/infrastructure/events/`。

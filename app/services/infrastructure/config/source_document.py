@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
-from boxteam_plugin_sdk.failures import PUBLIC_ERROR_BYTES, PublicError, public_error
+from backyard_plugin_sdk.failures import PUBLIC_ERROR_BYTES, PublicError, public_error
 from commentjson.commentjson import parser
 from jsonpointer import resolve_pointer
 from lark import Token, Tree
@@ -24,7 +24,7 @@ from configs.inheritance import ConfigGraph
 from configs.inheritance.resolver import ConfigNodeValidationError
 from configs.inheritance.values import ResolvedNode, thaw
 
-_MASK_PREFIX = "boxteam-redacted:"
+_MASK_PREFIX = "backyard-redacted:"
 
 
 def source_validation_error_detail(error: Exception) -> PublicError | str:

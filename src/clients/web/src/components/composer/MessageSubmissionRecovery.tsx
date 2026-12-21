@@ -104,7 +104,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
     record => record.request.operation_id === failure.operationId)) ? failure : null;
   const attention = Boolean(visibleFailure) || records.some(record =>
     record.state === "rejected" || Boolean(record.error));
-  const feedback = visibleFailure?.detail ? <div role="alert" className="failure-summary bt-error-notice">{visibleFailure.detail}</div> : null;
+  const feedback = visibleFailure?.detail ? <div role="alert" className="failure-summary bkyd-error-notice">{visibleFailure.detail}</div> : null;
   const rows = records.map(record => {
       const failed = visibleFailure?.operationId === record.request.operation_id;
       const rejected = record.state === "rejected";

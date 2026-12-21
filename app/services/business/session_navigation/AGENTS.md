@@ -51,7 +51,7 @@ catalog revision
 
 - 不实现 Gateway 跨工作区组织或生成器调度。
 - 不另写与统一权威索引并行的缓存或 JSON 文件夹关系。
-- 不允许业务调用方直接假设或拼接 `.boxteam/sessions/{session_id}/` 固定路径。
+- 不允许业务调用方直接假设或拼接 `.bkyd/sessions/{session_id}/` 固定路径。
 - 不得改动 `compute_intent_preimage_hash` 的字段集与字节序，也不得把 `_next_queue_seq`/`_next_event_seq` 的序号分配改成多次查询；并发幂等与序号单调是不变量。
 - 不得改动调用方决定的事务边界：队列持久层所有写方法只接受调用方的 `sqlite3.Connection`，不得自行 commit 或另开写事务。
 

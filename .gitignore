@@ -64,8 +64,8 @@ yarn-error.log*
 *.temp
 playground/
 out/
-/.boxteam/
-/plugins/**/.boxteam/
+/.bkyd/
+/plugins/**/.bkyd/
 *_local.jsonc
 
 # Windows VM 本地连接配置、私钥和 host key
@@ -77,19 +77,19 @@ out/
 /tools/windows-vm/runtime-cache/
 
 # Test workspace runtime state
-/asset/skill_test_workspace/.boxteam/artifacts/
-/asset/skill_test_workspace/.boxteam/cache/
-/asset/skill_test_workspace/.boxteam/checkpoints/
-/asset/skill_test_workspace/.boxteam/logs/
-/asset/skill_test_workspace/.boxteam/sessions/
-/asset/skill_test_workspace/.boxteam/terminal-manager/
-/asset/custom_tool_test_workspace/.boxteam/artifacts/
-/asset/custom_tool_test_workspace/.boxteam/cache/
-/asset/custom_tool_test_workspace/.boxteam/checkpoints/
-/asset/custom_tool_test_workspace/.boxteam/gateway/
-/asset/custom_tool_test_workspace/.boxteam/logs/
-/asset/custom_tool_test_workspace/.boxteam/sessions/*
-!/asset/custom_tool_test_workspace/.boxteam/sessions/
-!/asset/custom_tool_test_workspace/.boxteam/sessions/**/
-/asset/custom_tool_test_workspace/.boxteam/browser-manager/
-/asset/custom_tool_test_workspace/.boxteam/terminal-manager/
+/asset/skill_test_workspace/.bkyd/artifacts/
+/asset/skill_test_workspace/.bkyd/cache/
+/asset/skill_test_workspace/.bkyd/checkpoints/
+/asset/skill_test_workspace/.bkyd/logs/
+/asset/skill_test_workspace/.bkyd/sessions/
+/asset/skill_test_workspace/.bkyd/terminal-manager/
+/asset/custom_tool_test_workspace/.bkyd/artifacts/
+/asset/custom_tool_test_workspace/.bkyd/cache/
+/asset/custom_tool_test_workspace/.bkyd/checkpoints/
+/asset/custom_tool_test_workspace/.bkyd/gateway/
+/asset/custom_tool_test_workspace/.bkyd/logs/
+/asset/custom_tool_test_workspace/.bkyd/sessions/*
+!/asset/custom_tool_test_workspace/.bkyd/sessions/
+!/asset/custom_tool_test_workspace/.bkyd/sessions/**/
+/asset/custom_tool_test_workspace/.bkyd/browser-manager/
+/asset/custom_tool_test_workspace/.bkyd/terminal-manager/

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { assertCleanCheckout } from "../launch/worktree/configuration.mjs";
 import { commitFor, git, gitText, readMetadata, repositoryContext } from "../launch/worktree/repository.mjs";
 
-const prefix = "refs/boxteam/releases/";
+const prefix = "refs/backyard/releases/";
 
 export function releaseBaselines(context) {
   const refs = gitText(context.root, ["for-each-ref", "--format=%(refname)", prefix]).split("\n").filter(Boolean);
@@ -32,7 +32,7 @@ export function recordAcceptedRelease(context, ref, evidence, acceptedByUser) {
 }
 
 function versionDeclarations(root, commit) {
-  const args = ["grep", "-l", "-z", "-I", "-F", "-e", "boxteam.version:", "-e", "boxteam.migrations:", commit, "--"];
+  const args = ["grep", "-l", "-z", "-I", "-F", "-e", "backyard.version:", "-e", "backyard.migrations:", commit, "--"];
   const result = git(root, args, { allowFailure: true });
   if (result.status === 1 && !result.stderr.length && !result.stdout.length) return {};
   if (result.status !== 0) throw new Error(`读取 ${commit} 的持久化版本声明失败: ${result.stderr}`);

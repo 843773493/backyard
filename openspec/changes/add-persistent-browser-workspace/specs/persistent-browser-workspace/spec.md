@@ -1,12 +1,12 @@
 ## Purpose
 
-让用户在目标工作区以同一份 Chromium 资料长期浏览、登录并管理标签，同时继续从 BoxTeam 查看原网页、拾取元素和使用 Agent 工具。让产品已经掌握的浏览器活动可见，不把观察界面当作安全隔离机制。
+让用户在目标工作区以同一份 Chromium 资料长期浏览、登录并管理标签，同时继续从 Backyard 查看原网页、拾取元素和使用 Agent 工具。让产品已经掌握的浏览器活动可见，不把观察界面当作安全隔离机制。
 
 ## ADDED Requirements
 
 ### Requirement: 持久浏览器由目标工作区显式创建并使用 Chromium 原生资料
 
-目标工作区 Browser 入口 SHALL 允许用户在不打开会话时显式创建或打开工作区的唯一持久 Browser。资源、进程与资料由目标工作区原 Browser owner 管理；并发打开 MUST 汇合到同一资源、同一份目标资料和同一个运行实例。资料 MUST 由有界面的 Chromium 在目标工作区原生读写，不得借用系统浏览器目录、跨工作区共享或跨机复制，不得通过 BoxTeam 普通 Browser 的网页 checkpoint 导出和恢复。持久浏览器 MUST 正常校验证书，不得为解决凭据保存失败而绕过 Chromium 平台凭据存储。
+目标工作区 Browser 入口 SHALL 允许用户在不打开会话时显式创建或打开工作区的唯一持久 Browser。资源、进程与资料由目标工作区原 Browser owner 管理；并发打开 MUST 汇合到同一资源、同一份目标资料和同一个运行实例。资料 MUST 由有界面的 Chromium 在目标工作区原生读写，不得借用系统浏览器目录、跨工作区共享或跨机复制，不得通过 Backyard 普通 Browser 的网页 checkpoint 导出和恢复。持久浏览器 MUST 正常校验证书，不得为解决凭据保存失败而绕过 Chromium 平台凭据存储。
 
 持久资料与资源保留范围 MUST 分开：普通 Browser 的创建、Thread 内默认复用、`forceNew` 和 `retention_scope` 旧语义不变；即使持久 Browser 已与 Thread 显式关联，仍不得进入隐式复用的候选。已有普通工作区 Browser 和旧数据不自动转换。
 
@@ -31,10 +31,10 @@
 
 查看、控制、工具、HTML、拾取、截图和录制 SHALL 由真实目标工作区及有效的 `browser_id`、`page_id` 绑定同一网页及其有效运行代次。Browser owner SHALL 复用已有资源关联、attach、工具准入及用户锁定 AI；不新增 Agent 权限或审批。完整窗口 MUST 经原资源附着准入及撤销，仅呈现所属 Chromium 窗口，不得绕开已有接入直接连接宿主桌面。另一个视图或原生窗口中的选页不得改写其他视图、已接纳操作或录制的目标；页关闭或失效时明确提示。对于 Chromium 恢复后新注册的标签，系统不得靠同名、同网址或同序号冒认旧标签。打开额外视图不得创建或复制网页、资料或 Thread。
 
-#### Scenario: 从原生网页交接给 BoxTeam 的元素拾取
+#### Scenario: 从原生网页交接给 Backyard 的元素拾取
 
 - **WHEN** 用户在原生窗口的网页 A 修改一个页面内状态，再到会话浏览器或独立编辑器打开 A 并拾取元素，同时原生前台切到 B
-- **THEN** BoxTeam 对真实的 A 执行拾取并看到同一页状态，操作和录制不改到 B，普通 Browser 的视口控制不受影响
+- **THEN** Backyard 对真实的 A 执行拾取并看到同一页状态，操作和录制不改到 B，普通 Browser 的视口控制不受影响
 
 #### Scenario: 重启后旧目标不可冒认新标签
 

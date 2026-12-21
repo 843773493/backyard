@@ -29,7 +29,7 @@ def test_plugin_tool_association_requires_exact_source_and_schema_identity():
     )
     source = SkillToolSource(
         name="Browser Guide", source_id="gateway-skills:v1", entry_identity="browser-guide:v1",
-        display_uri="boxteam://gateway/test/resources/skills/Browser%20Guide/SKILL.md", plugin=plugin,
+        display_uri="backyard://gateway/test/resources/skills/Browser%20Guide/SKILL.md", plugin=plugin,
     )
     definition = ToolDefinition(
         metadata=ToolMetadata(tool_id, "mcp", "tool", "browser"), schema_hash=schema_hash,

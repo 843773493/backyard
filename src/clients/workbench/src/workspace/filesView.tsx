@@ -33,9 +33,9 @@ import layoutStyles from '../../../web/src/styles/foundation/workbenchLayout.css
 import surfaceStyles from '../../../web/src/styles/foundation/panelShared.css?text';
 import menuStyles from '../../../web/src/styles/session/agentSessionsPanel.css?text';
 import filesStyles from './filesView.css?text';
-import actionButtonStyles from '@boxteam/ui/action-button.css?text';
+import actionButtonStyles from '@backyard/ui/action-button.css?text';
 
-export const filesViewId = 'boxteam.workspace.files';
+export const filesViewId = 'backyard.workspace.files';
 
 const registerDrop = (element: HTMLElement) => {
   const drop = registerInputDropTarget(element);
@@ -137,7 +137,7 @@ export class WorkspaceFilesView extends ViewPane {
     if (this.reveal?.ownerKey !== this.browser.state.selectedKey) this.reveal = undefined;
     const owner = target && { ...gatewayWorkspaceOwner(target), gatewayConnectionId: this.browser.state.gatewayConnectionId };
     const editor = this.editors.activeEditor?.resource;
-    const current = editor?.scheme === 'boxteam-file' && workspaceFileSource(editor);
+    const current = editor?.scheme === 'backyard-file' && workspaceFileSource(editor);
     this.surface?.render(createElement(BrowseFiles, {
       reportStatus: this.reportStatus,
       browser: this.browser, visible: this.isBodyVisible(),

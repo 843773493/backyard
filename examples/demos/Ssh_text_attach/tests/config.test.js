@@ -77,6 +77,6 @@ describe("config", () => {
 
     expect(config.demoRoot).toBe(expectedDemoRoot);
     expect(config.targetsConfigPath).toBe(path.join(expectedDemoRoot, "config", "targets.json"));
-    expect(config.dataFilePath).toBe(path.join(expectedDemoRoot, ".boxteam", "managed-note.txt"));
+    expect(config.dataFilePath).toBe(path.join(expectedDemoRoot, ".bkyd", "managed-note.txt"));
   });
 });

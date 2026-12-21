@@ -22,7 +22,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_loop_web_assets as chat_loop_web_assets,  # noqa: PLC0414
@@ -45,7 +45,7 @@ QUERY = "轨迹定位😀词"
 
 async def test_trace_content_opens_unloaded_child_and_reuses_original_event(
     request: pytest.FixtureRequest, chat_backend: tuple[str, Path, ModelStreamReplay],
-    chat_backend_boxteam_home: Path,
+    chat_backend_backyard_home: Path,
     prepared_developer_tools_package: Path,
     chat_loop_web_assets: Path, search_gateway_port: int,
 ) -> None:
@@ -53,11 +53,11 @@ async def test_trace_content_opens_unloaded_child_and_reuses_original_event(
     assert chromium, "Trace 正文验收需要 Chromium"
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
     gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace,
         default_backend_url=backend_url, port=search_gateway_port,
-        artifacts_dir=context.artifacts_dir / "gateway", boxteam_home=chat_backend_boxteam_home,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(chat_loop_web_assets)})
+        artifacts_dir=context.artifacts_dir / "gateway", backyard_home=chat_backend_backyard_home,
+        extra_env={"BACKYARD_WEB_ASSETS": str(chat_loop_web_assets)})
     model = "browser-chat-tool-loop-stub"
     endpoint = integration_ports_for_file(Path(request.node.path)).port(10)
     texts = ["准备 fork", "开头😀\n" + "a" * 12000 + QUERY + "\n第二处" + QUERY + "\n结束", "后续执行已完成"]
@@ -79,11 +79,11 @@ async def test_trace_content_opens_unloaded_child_and_reuses_original_event(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment,
-                     "BOXTEAM_TRACE_SEARCH_INTERACTIONS": json.dumps(interactions), "BOXTEAM_TRACE_SEARCH_QUERY": QUERY,
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                     "BOXTEAM_BROWSER_PYTHON": sys.executable, "BOXTEAM_BROWSER_WORKSPACE": str(workspace),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "trace-content-failure.png"),
+                     "BACKYARD_TRACE_SEARCH_INTERACTIONS": json.dumps(interactions), "BACKYARD_TRACE_SEARCH_QUERY": QUERY,
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_PYTHON": sys.executable, "BACKYARD_BROWSER_WORKSPACE": str(workspace),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "trace-content-failure.png"),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=180, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)

@@ -19,10 +19,10 @@ import type { IEditorGroupsService } from '../../upstream/src/vs/workbench/servi
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 
 const owner = { gatewayId: 'gateway-source', workspaceId: 'workspace-source' };
-const uri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/skills/skill-a/中文%20%25.md`;
+const uri = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/skills/skill-a/中文%20%25.md`;
 const resource = sourceDocumentUri(owner, uri);
 const result = { node: { uri, resource_shape: 'file' }, content: '# 原来源', content_encoding: 'utf-8', media_type: 'text', truncated: false };
-const sessionSource = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/ses_00000000400070008000000000000000`;
+const sessionSource = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/ses_00000000400070008000000000000000`;
 const sources = [{ name: 'Skill', uri, kind: 'skills' },
   { name: '工具结果', uri: `${sessionSource}/tool-results/tool_${'a'.repeat(24)}.txt`, kind: 'session' },
   { name: 'Session 文本附件', uri: `${sessionSource}/attachments/att_${'b'.repeat(32)}`, kind: 'session' }];
@@ -32,7 +32,7 @@ function setup(resource = sourceDocumentUri(owner, uri)) {
   const model = { uri: resource } as ITextModel;
   const created: { content: string; uri: URI }[] = [];
   const documents = new SourceDocuments({ registerTextModelContentProvider(scheme: string, content: ITextModelContentProvider) {
-    expect(scheme).toBe('boxteam-source');
+    expect(scheme).toBe('backyard-source');
     provider = content;
     return { dispose() { provider = undefined; } };
   } } as unknown as ITextModelService, {

@@ -1,6 +1,6 @@
 # 目录用途
 
-BoxTeam 的默认品牌图标，供 Web 工作台、Electron、Windows 原生启动器及安装器使用。`icon-source.png` 为用户提供的原始透明图片。
+Backyard 的默认品牌图标，供 Web 工作台、Electron、Windows 原生启动器及安装器使用。`icon-source.png` 为用户提供的原始透明图片。
 
 # 可修改内容
 

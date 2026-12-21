@@ -23,12 +23,12 @@ import { ITextFileService, TextFileEditorModelState } from '../../../upstream/sr
 import { IFilesConfigurationService } from '../../../upstream/src/vs/workbench/services/filesConfiguration/common/filesConfigurationService.js';
 import { HttpRequestError } from '../../../../web/src/api/http.js';
 import type { GatewayRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
-import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, type SourceDocument, type SourceBaseline } from './sourceOwner.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 
-export const configSourceScheme = 'boxteam-config-source';
-const validationMarkerOwner = 'boxteam.configSourceValidation';
+export const configSourceScheme = 'backyard-config-source';
+const validationMarkerOwner = 'backyard.configSourceValidation';
 
 /** 编辑器身份，不是业务资源 grammar；规范来源 URI 仍只取 owner 的 sources 回执。 */
 export function configSourceEditorUri(target: GatewayRequestTarget, sourceKey: string): URI {
@@ -77,7 +77,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
   constructor(private readonly dialogs: IDialogService, private readonly notifications: INotificationService,
     private readonly storage: IStorageService, private readonly models: IModelService, private readonly markers: IMarkerService) { super(); }
 
-  private submissionStorageKey(resource: URI): string { return 'boxteam.configurationSource.submission:' + resource.toString(); }
+  private submissionStorageKey(resource: URI): string { return 'backyard.configurationSource.submission:' + resource.toString(); }
   /** 只保存原提交的查询身份；不保存请求正文、密码或客户端秘密摘要。 */
   private async setSubmission(resource: URI, edit: SourceEdit, submission?: SourceSubmission): Promise<void> {
     edit.submission = submission;
@@ -131,7 +131,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       if (!node) continue; // union 分支或缺失成员不能猜成另一个字段。
       const start = model.getPositionAt(node.offset), end = model.getPositionAt(node.offset + node.length);
       markers.push({ severity: MarkerSeverity.Error, message: issue.message, code: typeof issue.code === 'string' ? issue.code : undefined,
-        source: 'BoxTeam', modelVersionId: version, startLineNumber: start.lineNumber, startColumn: start.column,
+        source: 'Backyard', modelVersionId: version, startLineNumber: start.lineNumber, startColumn: start.column,
         endLineNumber: end.lineNumber, endColumn: end.column });
     }
     this.markers.changeOne(validationMarkerOwner, resource, markers);
@@ -508,4 +508,4 @@ class ConfigurationSourceEditors extends Disposable {
     this._register({ dispose: () => { for (const disposable of autoSave.values()) disposable.dispose(); autoSave.clear(); } });
   }
 }
-registerWorkbenchContribution2('boxteam.configurationSourceEditors', ConfigurationSourceEditors, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.configurationSourceEditors', ConfigurationSourceEditors, WorkbenchPhase.BlockRestore);

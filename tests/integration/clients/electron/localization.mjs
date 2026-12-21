@@ -12,7 +12,7 @@ const result = await runLocalization({
     });
     return { ...host, async leave() {
       const owner = options.result.identities[0];
-      const uri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/locale.txt`;
+      const uri = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/locale.txt`;
       // 关闭前沿产品入口把两组的脏文件置为活动项，重开后直接核恢复，不能靠重开补造状态。
       for (const [index, command] of ['workbench.action.focusFirstEditorGroup', 'workbench.action.focusSecondEditorGroup'].entries()) {
         await page.evaluate(async ({ command, uri }) => {

@@ -54,7 +54,7 @@ def test_34_real_mounts_reuse_one_component_and_close_without_revival(
     with catalog_provider_scope(registry):
         for mount in registry.mounted_workspaces.mounts:
             initialize_directories(mount.workspace_id, mount.workspace_root)
-            sessions_root = mount.workspace_root / ".boxteam" / "sessions"
+            sessions_root = mount.workspace_root / ".bkyd" / "sessions"
             resolver = get_session_path_resolver(
                 sessions_root, workspace_id=mount.workspace_id
             )
@@ -64,14 +64,14 @@ def test_34_real_mounts_reuse_one_component_and_close_without_revival(
             assert get_session_creation_service(sessions_root) is components.creation_service
         assert len({id(resolver.catalog_store) for resolver in resolvers.values()}) == 34
         for mount in registry.mounted_workspaces.mounts:
-            sessions_root = mount.workspace_root / ".boxteam" / "sessions"
+            sessions_root = mount.workspace_root / ".bkyd" / "sessions"
             assert get_session_path_resolver(sessions_root) is resolvers[mount.workspace_id]
         first = registry.mounted_workspaces.mounts[0]
-        sessions_root = first.workspace_root / ".boxteam" / "sessions"
+        sessions_root = first.workspace_root / ".bkyd" / "sessions"
         components = registry.get_catalog_components(sessions_root, first.workspace_id)
         with pytest.raises(RuntimeError, match="根目录与已挂载工作区不一致"):
             registry.get_catalog_components(
-                registry.mounted_workspaces.mounts[1].workspace_root / ".boxteam" / "sessions",
+                registry.mounted_workspaces.mounts[1].workspace_root / ".bkyd" / "sessions",
                 first.workspace_id,
             )
         registry.close()
@@ -94,7 +94,7 @@ def test_concurrent_first_access_has_one_catalog_owner(
 ) -> None:
     registry = catalog_registry
     mount = registry.mounted_workspaces.mounts[0]
-    sessions_root = mount.workspace_root / ".boxteam" / "sessions"
+    sessions_root = mount.workspace_root / ".bkyd" / "sessions"
     with ThreadPoolExecutor(max_workers=8) as executor:
         components = list(executor.map(
             lambda _: registry.get_catalog_components(sessions_root, mount.workspace_id),
@@ -109,7 +109,7 @@ def test_partial_component_failure_closes_store_and_preserves_prior_mount(
     registry = catalog_registry
     first, second = registry.mounted_workspaces.mounts[:2]
     prior = registry.get_catalog_components(
-        first.workspace_root / ".boxteam" / "sessions", first.workspace_id
+        first.workspace_root / ".bkyd" / "sessions", first.workspace_id
     )
     stores = []
 
@@ -125,7 +125,7 @@ def test_partial_component_failure_closes_store_and_preserves_prior_mount(
     monkeypatch.setattr(path_utils, "SessionCatalogPathResolver", fail_resolver)
     with pytest.raises(RuntimeError, match="resolver 构造失败"):
         registry.get_catalog_components(
-            second.workspace_root / ".boxteam" / "sessions", second.workspace_id
+            second.workspace_root / ".bkyd" / "sessions", second.workspace_id
         )
     assert len(stores) == 1
     with pytest.raises(RuntimeError, match="已关闭|closed"):
@@ -142,7 +142,7 @@ def test_close_failure_preserves_original_lifecycle_error(
     registry = catalog_registry
     mount = registry.mounted_workspaces.mounts[0]
     components = registry.get_catalog_components(
-        mount.workspace_root / ".boxteam" / "sessions", mount.workspace_id
+        mount.workspace_root / ".bkyd" / "sessions", mount.workspace_id
     )
     real_close = components.resolver.catalog_store.close
     original_close = SessionCatalogStore.close
@@ -168,12 +168,12 @@ def test_second_service_graph_failure_releases_only_its_catalog(
     registry = catalog_registry
     first, second = registry.mounted_workspaces.mounts[:2]
     prior = registry.get_catalog_components(
-        first.workspace_root / ".boxteam" / "sessions", first.workspace_id
+        first.workspace_root / ".bkyd" / "sessions", first.workspace_id
     )
     failed = []
 
     def fail_build(**kwargs):
-        root = Path(kwargs["workspace_root"]) / ".boxteam" / "sessions"
+        root = Path(kwargs["workspace_root"]) / ".bkyd" / "sessions"
         resolver = get_session_path_resolver(root)
         failed.append(resolver)
         raise RuntimeError("第二服务图装配失败")

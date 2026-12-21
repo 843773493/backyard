@@ -1,6 +1,6 @@
 // Gateway JSON 类型适配层。
 // 字段结构来自 gateway/v2/public.proto；这里补回 JSON API 的 null 约定和字符串枚举。
-import type * as GatewayProtocol from "./protocol_generated/boxteam/gateway/v2/public";
+import type * as GatewayProtocol from "./protocol_generated/backyard/gateway/v2/public";
 import type { ConfigSourceLayer } from "./protocol";
 
 type OptionalFields<T> = T extends readonly (infer Item)[]

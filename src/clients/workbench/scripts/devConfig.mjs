@@ -14,12 +14,12 @@ import { productEdition } from '../../../../packages/launcher/src/configuration/
 
 export default async function () {
   const root = resolve(import.meta.dirname, '..');
-  const brandingRoot = brandingDirectory(resolve(root, '../../..'), productEdition(process.env.BOXTEAM_PACKAGE_EDITION));
+  const brandingRoot = brandingDirectory(resolve(root, '../../..'), productEdition(process.env.BACKYARD_PACKAGE_EDITION));
   const codiconsAssets = await realpath(join(root, 'node_modules/@vscode/codicons/dist'));
   const { values } = parseArgs({ options: {
-    port: { type: 'string', default: process.env.BOXTEAM_DEV_FRONTEND_PORT ?? '8411' },
-    host: { type: 'string', default: process.env.BOXTEAM_DEV_LISTEN_HOST ?? '127.0.0.1' },
-    gateway: { type: 'string', default: `http://127.0.0.1:${process.env.BOXTEAM_GATEWAY_PORT ?? '8014'}` },
+    port: { type: 'string', default: process.env.BACKYARD_DEV_FRONTEND_PORT ?? '8411' },
+    host: { type: 'string', default: process.env.BACKYARD_DEV_LISTEN_HOST ?? '127.0.0.1' },
+    gateway: { type: 'string', default: `http://127.0.0.1:${process.env.BACKYARD_GATEWAY_PORT ?? '8014'}` },
     outdir: { type: 'string', default: join(root, 'dist') },
     cache: { type: 'string' },
   } });
@@ -55,7 +55,7 @@ export default async function () {
     cacheDir: values.cache,
     plugins: [
       {
-        name: 'boxteam-workbench-source',
+        name: 'backyard-workbench-source',
         enforce: 'pre',
         async configResolved(config) {
           // 翻译输入和转换配置一样沿 Vite 原重启链生效，不能只更新 JSON 模块留下旧 NLS。
@@ -179,7 +179,7 @@ export default async function () {
         { find: './codicon.ttf', replacement: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') },
       ],
     },
-    define: { __BOXTEAM_NLS_MANIFEST__: JSON.stringify(version.localization.nlsManifest), __BOXTEAM_PRODUCT__: JSON.stringify(branding) },
+    define: { __BACKYARD_NLS_MANIFEST__: JSON.stringify(version.localization.nlsManifest), __BACKYARD_PRODUCT__: JSON.stringify(branding) },
     // 业务源码直接依赖的 CommonJS 包由 Vite 转为浏览器可用的 ESM。
     optimizeDeps: {
       include: [

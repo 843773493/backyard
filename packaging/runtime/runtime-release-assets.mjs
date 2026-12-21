@@ -15,7 +15,7 @@ import { productEdition } from "../../packages/launcher/src/configuration/produc
 import { npmRuntimePackage } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
 
 import {
-  BOXTEAM_VERSION,
+  BACKYARD_VERSION,
 } from "./versions.mjs";
 
 const NODE_MODULES_DIRECTORY_PATH = `${path.sep}node_modules${path.sep}`;
@@ -23,16 +23,14 @@ const NODE_MODULES_DIRECTORY_PATH = `${path.sep}node_modules${path.sep}`;
 export function stampReleasePackageManifest(packageRoot, { launcher = false, edition = productEdition() } = {}) {
   const packageJsonPath = path.join(packageRoot, "package.json");
   const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"));
-  packageJson.version = BOXTEAM_VERSION;
+  packageJson.version = BACKYARD_VERSION;
   if (launcher) {
     delete packageJson.scripts?.test;
-    if (edition.id === "insiders") {
-      packageJson.name = edition.npmPackage;
-      packageJson.bin = { [edition.npmPackage]: "./bin/boxteam.mjs" };
-      packageJson.boxteamEdition = edition.id;
-    }
+    packageJson.name = edition.npmPackage;
+    packageJson.bin = { [edition.cliName]: "./bin/bkyd.mjs" };
+    packageJson.backyardEdition = edition.id;
     packageJson.optionalDependencies = Object.fromEntries(["linux-x64", "windows-x64"]
-      .map(target => [npmRuntimePackage(target, edition.id), BOXTEAM_VERSION]));
+      .map(target => [npmRuntimePackage(target, edition.id), BACKYARD_VERSION]));
   }
   writeFileSync(
     packageJsonPath,

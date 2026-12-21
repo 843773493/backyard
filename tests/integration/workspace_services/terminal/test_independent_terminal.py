@@ -54,14 +54,14 @@ async def independent_workspace(
     test_file = Path(request.node.path)
     run = TestRunContext.from_test_file(test_file).prepare()
     root = Path(terminal_workspace_root_path)
-    home = run.boxteam_home_for_node(request.node.nodeid)
+    home = run.backyard_home_for_node(request.node.nodeid)
     port = integration_ports_for_file(test_file).port(40)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     async with developer_tools_gateway_for_workspace(
         workspace_root=root, artifacts_dir=run.artifacts_dir, gateway_port=port,
-        boxteam_home=home, plugin_id="terminal", prepared_package_root=prepared_developer_tools_package,
+        backyard_home=home, plugin_id="terminal", prepared_package_root=prepared_developer_tools_package,
     ) as gateway:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", gateway.gateway_url)
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", gateway.gateway_url)
         async with workspace_tool_runtime(root) as runtime:
             yield runtime, gateway
 

@@ -35,7 +35,7 @@ export interface SettingsCategoryOptions {
 }
 
 export function settingsCategory(id: string | undefined) {
-  return settingsCategories.find(category => `boxteam.settings.category.${category.id}` === id);
+  return settingsCategories.find(category => `backyard.settings.category.${category.id}` === id);
 }
 
 export function settingsSections(category: typeof settingsCategories[number]): readonly string[] {

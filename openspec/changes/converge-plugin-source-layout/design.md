@@ -41,7 +41,7 @@ plugins/
     ├── plugin.jsonc
     └── 图片与装饰素材
 
-packages/ui/                    # 普通依赖包 @boxteam/ui
+packages/ui/                    # 普通依赖包 @backyard/ui
 ├── package.json
 ├── src/action-button/          # 公共按钮结构、样式和紧凑行为
 └── tests/
@@ -64,14 +64,14 @@ out/                            # 可重建制品、缓存及测试输出
 
 - 先从 `panelShared.css` 及现有图标文本按钮使用处迁出一套框架中立的按钮结构、样式和按容器宽度收起标签的行为。只需要 CSS 时直接共享 CSS。按钮负责最小点击宽度、焦点及收起后的无障碍名称；容器负责排序与溢出策略。已有工具栏、菜单、tooltip 与命令系统继续负责外层交互。首版覆盖一个 Workbench 使用处与一个产品 attach 使用处，删除这两个接入点原有重复样式，避免全量重写控件。
 - Workbench 依既有顺序解析选择、覆盖及高对比，沿同一外观发布源传递有效主题。独立文档通过现有 attach 握手消费当前代际的外观变量，继承主题和阅读底面，独立打开沿用平台配色。UI 包以语义变量和控件契约为输入，主题状态、品牌资产、用户设置及私有按钮纹理位置由宿主保有。首版不额外增加主题请求、自有消息总线或第三方任意页面加载。
-- `@boxteam/ui` 的源码入口和打包入口使用同一份实现与公开子路径。Workbench 开发时由 Vite 在**前端 worktree** 解析这些源码，框架无关 CSS 和可编译源码均纳入原监听。工作台生产构建复用同一个公开入口，独立插件的页面将依赖随制品组装。目录外的前端组件验收使用安装后的 UI 包和已有主题接口，不借用 Workbench 源目录。后续插件页可沿这个依赖边界渲染独立布局，宿主仍拥有其视图登记及授权。
+- `@backyard/ui` 的源码入口和打包入口使用同一份实现与公开子路径。Workbench 开发时由 Vite 在**前端 worktree** 解析这些源码，框架无关 CSS 和可编译源码均纳入原监听。工作台生产构建复用同一个公开入口，独立插件的页面将依赖随制品组装。目录外的前端组件验收使用安装后的 UI 包和已有主题接口，不借用 Workbench 源目录。后续插件页可沿这个依赖边界渲染独立布局，宿主仍拥有其视图登记及授权。
 
 ### 3. 开发源码和运行制品使用各自的正常入口
 
 | 消费者 | 依赖与导入 | 生效方式 |
 | --- | --- | --- |
 | Workbench 源码 dev／联调 | 包名经 Vite 或现有前端构建解析当前 UI 源码 | 原 HMR 或页面刷新，普通按钮改动不重启 Backend，也无需另打 UI 归档 |
-| 仓库内 Python Gateway／Backend | `uv` editable 指向当前后端 checkout，通过 `boxteam_plugin_sdk` 或 `boxteam.*` 正常导入 | 启动或原 reload 入口重新导入。协议生成仍输出到 `sdk/python/src/boxteam/` |
+| 仓库内 Python Gateway／Backend | `uv` editable 指向当前后端 checkout，通过 `backyard_plugin_sdk` 或 `backyard.*` 正常导入 | 启动或原 reload 入口重新导入。协议生成仍输出到 `sdk/python/src/backyard/` |
 | 仓库内普通 Node 进程 | Bun workspace 链接到 `sdk/node` 包根，`exports` 指向 JS `dist` | 复用原 `sdk:node:build` 和显式 `sdk:node:watch`；加载模块的进程按其原生命周期重启 |
 | 独立插件 dev／release | 包构建携带 SDK tarball／wheel 或正确打包的前端依赖，准备完整目录后加载 | 源码改动重新组装受影响制品，发布新开发版本并显式刷新视图或重启相应实例；release 归档同一目录 |
 

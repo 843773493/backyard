@@ -677,15 +677,15 @@ export function projectGitManifest({ name, publisher, version, displayName, desc
     'contribMultiDiffEditorMenus', 'contribSourceControlTitleMenu', 'contribSourceControlHistoryItemMenu', 'contribSourceControlHistoryTitleMenu',
     'contribSourceControlArtifactGroupMenu', 'contribSourceControlArtifactMenu'];
   const enabledApiProposals = upstreamProposals.filter(proposal => usedProposals.includes(proposal));
-  const mergeContext = 'mergeEditorBaseUri =~ /^boxteam-git-comparison:/';
-  const unstagedDiff = 'diffEditorOriginalUri =~ /^boxteam-git-comparison:.*\\/unstaged\\/original\\/.*%26worktree_file%3D1$/ && diffEditorModifiedUri =~ /^boxteam-file:/';
-  const stagedDiff = 'diffEditorOriginalUri =~ /^boxteam-git-comparison:.*\\/staged\\/original\\// && diffEditorModifiedUri =~ /^boxteam-git-comparison:.*\\/staged\\/modified\\//';
+  const mergeContext = 'mergeEditorBaseUri =~ /^backyard-git-comparison:/';
+  const unstagedDiff = 'diffEditorOriginalUri =~ /^backyard-git-comparison:.*\\/unstaged\\/original\\/.*%26worktree_file%3D1$/ && diffEditorModifiedUri =~ /^backyard-file:/';
+  const stagedDiff = 'diffEditorOriginalUri =~ /^backyard-git-comparison:.*\\/staged\\/original\\// && diffEditorModifiedUri =~ /^backyard-git-comparison:.*\\/staged\\/modified\\//';
   const rangeContext = item => item.when.replace(/resourceScheme == (?:git|file)/g, 'isInDiffEditor && isInDiffRightEditor')
     + ' && ' + (item.command === 'git.unstageSelectedRanges' ? stagedDiff : unstagedDiff);
   const fileContext = item => ({
-    ...item, when: item.when.replace('/^git$|^file$/', '/^boxteam-git-comparison$|^boxteam-file$/')
-      .replaceAll('resourceScheme == git', 'resourceScheme == boxteam-git-comparison')
-      .replaceAll('resourceScheme == file', 'resourceScheme == boxteam-file'),
+    ...item, when: item.when.replace('/^git$|^file$/', '/^backyard-git-comparison$|^backyard-file$/')
+      .replaceAll('resourceScheme == git', 'resourceScheme == backyard-git-comparison')
+      .replaceAll('resourceScheme == file', 'resourceScheme == backyard-file'),
   });
   const fileCommands = new Set(['git.openFile', 'git.openFile2', 'git.openHEADFile', 'git.openChange', 'git.ignore', 'git.stage', 'git.unstage',
     'git.rename', 'git.delete', 'git.openMergeEditor']);
@@ -704,7 +704,7 @@ export function projectGitManifest({ name, publisher, version, displayName, desc
       }
       if (rangeCommands.includes(item.command)) return [{ ...item, when: rangeContext(item) }];
       if (location === 'scm/change/title' && quickDiffCommands.includes(item.command)) {
-        return [{ ...item, when: 'config.git.enabled && originalResource =~ /^boxteam-git-comparison:.*\\/baseline\\/modified\\//' }];
+        return [{ ...item, when: 'config.git.enabled && originalResource =~ /^backyard-git-comparison:.*\\/baseline\\/modified\\//' }];
       }
       if (item.command === acceptMerge) return [{ ...item, when: 'isMergeResultEditor && ' + mergeContext }];
       if (location === 'editor/title' && item.when?.includes('&& isInDiffEditor')) {
@@ -747,11 +747,11 @@ export function projectGitManifest({ name, publisher, version, displayName, desc
     if (['%view.workbench.scm.repositoryInParentFolders%', '%view.workbench.scm.disabled%',
       '%view.workbench.scm.closedRepository%', '%view.workbench.scm.closedRepositories%',
       '%view.workbench.scm.unsafeRepository%', '%view.workbench.scm.unsafeRepositories%'].includes(item.contents)) return [item];
-    // 工作区来源来自 BoxTeam，不能靠全局 workbenchState 判断当前选择是否含仓库。
+    // 工作区来源来自 Backyard，不能靠全局 workbenchState 判断当前选择是否含仓库。
     if (item.contents === '%view.workbench.scm.folder%') return [{ ...item, when:
-      item.when.replace('workbenchState == folder', 'boxteam.scmState == not-git') }];
+      item.when.replace('workbenchState == folder', 'backyard.scmState == not-git') }];
     if (item.contents === '%view.workbench.cloneRepository%') return [{ ...item, view: 'scm', when:
-      item.when + ' && boxteam.scmState == not-git' }];
+      item.when + ' && backyard.scmState == not-git' }];
     return [];
   });
   if (commands.length !== active.size || enabledApiProposals.length !== usedProposals.length ||

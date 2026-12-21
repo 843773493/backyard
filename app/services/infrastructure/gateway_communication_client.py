@@ -9,7 +9,7 @@ from copy import copy
 from dataclasses import asdict
 
 import httpx
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.request_context import require_current_request_id
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
 from app.abstractions.state_conflict import (
@@ -60,7 +60,7 @@ class GatewayCommunicationClient:
         async with httpx.AsyncClient(base_url=self._connection.resolve_gateway_url(), trust_env=False, headers=headers) as client:
             for path in ("/api/gateway/health", workspace_health):
                 workspace_probe = path == workspace_health
-                target_headers = {"X-BoxTeam-Target-Gateway-Id": gateway_id} if workspace_probe else None
+                target_headers = {"X-Backyard-Target-Gateway-Id": gateway_id} if workspace_probe else None
                 context = f"gateway_id={gateway_id}, workspace_id={workspace_id}, path={path}, request_id={request_id}"
                 last_detail = "stage=startup_readiness, status=not_received"
                 last_failure: httpx.RequestError | None = None
@@ -189,7 +189,7 @@ class GatewayCommunicationClient:
         workspace_id: str | None = None,
     ) -> ResolvedMainTargetBinding:
         gateway_id = None
-        if session_id.startswith("boxteam://"):
+        if session_id.startswith("backyard://"):
             parsed = parse_resource_uri(session_id, local_gateway_id=source.gateway_id)
             if parsed.scope != "workspace" or parsed.kind != "session" or len(parsed.tail_segments) != 1 or parsed.tail_segments == ("inventory",):
                 raise ValueError("通信 target URI 必须指向单个 workspace Session")

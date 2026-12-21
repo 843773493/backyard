@@ -149,7 +149,7 @@ export default function RequestLogPanel({
           ))}
           {onLoadOlderRequestLogs && (
             <div className="request-log-load-older">
-              <button type="button" className="bt-button" disabled={loading} onClick={onLoadOlderRequestLogs}>
+              <button type="button" className="bkyd-button" disabled={loading} onClick={onLoadOlderRequestLogs}>
                 {t("inspection.request.loadEarlier")}
               </button>
             </div>
@@ -183,8 +183,8 @@ function RequestLogEntry({ summary, apiPort, workspaceId, active, chronologicalI
         <span>{formatDateTime(new Date(summary.recorded_at).toISOString())}</span></span>
       <span>{t("inspection.request.expandSize", formatNumber(summary.size_bytes / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 }))}</span>
     </button>
-    {open && error ? <div className="bt-error-notice" role="alert"><span className="failure-summary">{failureSummary(t("inspection.request.readFailed", error))}</span>
-      <button type="button" className="bt-error-action" onClick={() => setOpen(false)}>{t("inspection.request.closeRetry")}</button></div>
+    {open && error ? <div className="bkyd-error-notice" role="alert"><span className="failure-summary">{failureSummary(t("inspection.request.readFailed", error))}</span>
+      <button type="button" className="bkyd-error-action" onClick={() => setOpen(false)}>{t("inspection.request.closeRetry")}</button></div>
       : open ? <div role="status">{t("inspection.request.loadingOne")}</div> : null}
   </article>;
 }
@@ -198,7 +198,7 @@ function RequestLogChain({ logs, apiPort, workspaceId, active }: {
     <button type="button" className="request-log-collapse-summary request-log-chain-action" disabled={loading} onClick={load}>
       {loading ? t("inspection.request.loadingChain") : t("inspection.request.loadChain", formatNumber(count))}
     </button>
-    {error ? <div className="failure-summary bt-error-notice" role="alert">{failureSummary(t("inspection.request.chainFailed", error))}</div> : null}
+    {error ? <div className="failure-summary bkyd-error-notice" role="alert">{failureSummary(t("inspection.request.chainFailed", error))}</div> : null}
   </section>;
 }
 
@@ -217,7 +217,7 @@ function LocatedRequestLog({ navigation, onClose }: { navigation: RequestLogNavi
   return <section className="panel-view request-log-panel" aria-label={t("inspection.request.locatedAria")}>
     <div className="panel-header"><span>{t("inspection.request.sessionRecord", navigation.match.reference?.file_name)}</span>
       <button type="button" onClick={onClose}>{t("inspection.request.closeLocation")}</button></div>
-    {navigation.error ? <div className="empty-state error-state failure-summary bt-error-notice" role="alert">{failureSummary(t("inspection.request.matchFailed", navigation.error))}</div>
+    {navigation.error ? <div className="empty-state error-state failure-summary bkyd-error-notice" role="alert">{failureSummary(t("inspection.request.matchFailed", navigation.error))}</div>
       : location ? <div className="panel-list">
         {source && <section aria-label={t("inspection.request.originalAria")}><p>{t("inspection.match.original", formatNumber(location.reference!.start_codepoint), formatNumber(location.reference!.end_codepoint))}</p>
           <pre>{source.hasBefore ? "…" : ""}{source.before}<mark ref={mark}>{source.match}</mark>{source.after}{source.hasAfter ? "…" : ""}</pre></section>}

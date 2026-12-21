@@ -1,7 +1,7 @@
 """跨 Turn 外部资源的持久 operation lease 账本。
 
 本模块只回答「哪个 holder 以哪次 operation 占用了哪个已登记资源」，
-并把占用状态持久化到工作区 .boxteam/resources.sqlite，供进程重启后的
+并把占用状态持久化到工作区 .bkyd/resources.sqlite，供进程重启后的
 owner 恢复与对账。它不猜测工具参数、不保存 cleanup_policy、不持有任何
 内存 stopper：资源是否真的停止、何时停止，只由实际 owner 验证身份与
 状态后写入结清结果（settle），账本绝不代替 owner 宣称资源已停止。
@@ -20,7 +20,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Literal, TypeVar
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.child_process_state import ChildProcessState
 from app.core.failures import failure_detail

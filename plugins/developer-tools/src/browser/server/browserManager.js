@@ -1,11 +1,11 @@
-import { openRealtimeObservation } from "@boxteam/plugin-sdk/realtime";
+import { openRealtimeObservation } from "@backyard/plugin-sdk/realtime";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { readFile, readlink, rm } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
 import { hostname } from "node:os";
-import { formatFailureDiagnostic } from "@boxteam/plugin-sdk/failures";
-import { startMaintenance } from "@boxteam/plugin-sdk/maintenance";
+import { formatFailureDiagnostic } from "@backyard/plugin-sdk/failures";
+import { startMaintenance } from "@backyard/plugin-sdk/maintenance";
 import { validateWorkspaceId } from "./workspaceIdentity.js";
 import { BrowserSession } from "./browserSession.js";
 import { DEFAULT_OPERATION_DRAIN_TIMEOUT_MS, drainBrowserExecutions } from "./browserRuntime.js";
@@ -14,7 +14,7 @@ import { normalizeBrowserUrl, nowIso } from "./url.js";
 import { BrowserRuntimePool } from "./resources/browserRuntimePool.js";
 import { BrowserMemoryPressureMonitor } from "./resources/memoryPressure.js";
 import { BrowserResourceGovernor } from "./resources/resourceGovernor.js";
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import {
   DEFAULT_BROWSER_DEVICE_ORIENTATION,
   DEFAULT_BROWSER_DEVICE_PROFILE,
@@ -53,15 +53,15 @@ function checkpointPageSummaries(checkpoint) {
 }
 
 export function resolveWorkspaceRoot() {
-  if (process.env.BOXTEAM_BROWSER_WORKSPACE_ROOT) {
-    return path.resolve(process.env.BOXTEAM_BROWSER_WORKSPACE_ROOT);
+  if (process.env.BACKYARD_BROWSER_WORKSPACE_ROOT) {
+    return path.resolve(process.env.BACKYARD_BROWSER_WORKSPACE_ROOT);
   }
   if (process.env.WORKSPACE_ROOT) {
     return path.resolve(process.env.WORKSPACE_ROOT);
   }
   throw new Error(
     "BrowserManager 启动必须显式提供 workspace root："
-      + "请传入 --workspace-root、BOXTEAM_BROWSER_WORKSPACE_ROOT 或 WORKSPACE_ROOT。",
+      + "请传入 --workspace-root、BACKYARD_BROWSER_WORKSPACE_ROOT 或 WORKSPACE_ROOT。",
   );
 }
 
@@ -183,7 +183,7 @@ export class BrowserManager {
   }
 
   async init() {
-    const identity = JSON.parse(await readFile(path.join(this.workspaceRoot, ".boxteam", "workspace-identity.json"), "utf8"));
+    const identity = JSON.parse(await readFile(path.join(this.workspaceRoot, ".bkyd", "workspace-identity.json"), "utf8"));
     if (validateWorkspaceId(identity.workspace_id) !== this.workspaceId) {
       throw new Error("Browser 工作区 UUID 与权威身份文件不一致");
     }

@@ -199,7 +199,7 @@ async def test_queued_action_keeps_original_run_and_pause(attached_dap, entry, c
     service._inspector = SimpleNamespace(debugger_command=AsyncMock())
     service._evaluation = SimpleNamespace(evaluate=AsyncMock())
     args = {"expression": "state.counter++"} if command == "evaluate" else {"threadId": 1}
-    args["boxteamPauseGeneration"] = runtime.pause_generation
+    args["backyardPauseGeneration"] = runtime.pause_generation
     request = (
         NodeDebugEvaluateActionRequest(action="evaluate", session_id=owner[0], thread_id=owner[1],
             params=NodeDebugEvaluateParams(expression="state.counter++"))
@@ -273,8 +273,8 @@ async def test_attach_reads_current_pause_and_keeps_existing_breakpoints(dap_own
             "breakpoints": [{"verified": True, "line": 5}],
         }
         runtime.pause_generation += 1  # 握手期间后端的新暂停必须体现在首帧。
-        assert (await request("configurationDone"))["boxteamBreakpoints"] == [{
-            "boxteamBreakpointId": "agent", "breakpoint": {"verified": True, "line": 5, "message": None},
+        assert (await request("configurationDone"))["backyardBreakpoints"] == [{
+            "backyardBreakpointId": "agent", "breakpoint": {"verified": True, "line": 5, "message": None},
         }]
         assert await request("configurationDone") == {}
         assert other.pending_count == 0
@@ -287,7 +287,7 @@ async def test_attach_reads_current_pause_and_keeps_existing_breakpoints(dap_own
         assert stopped["event"] == "stopped"
         assert stopped["body"] == {
             "reason": "breakpoint", "threadId": 1, "allThreadsStopped": True,
-            "boxteamPauseGeneration": runtime.pause_generation,
+            "backyardPauseGeneration": runtime.pause_generation,
         }
         assert output["body"] == {"output": "after snapshot"} and other.pending_count == 1
         service._apply_action_admitted.assert_not_awaited()
@@ -317,8 +317,8 @@ async def test_attached_action_carries_pause_known_to_the_operator(dap_owner):
         seen = runtime.pause_generation
         runtime.pause_generation += 1
         missing = await dispatch("next")
-        late = await dispatch("next", {"boxteamPauseGeneration": seen})
-    assert not missing["success"] and "boxteamPauseGeneration" in missing["message"]
+        late = await dispatch("next", {"backyardPauseGeneration": seen})
+    assert not missing["success"] and "backyardPauseGeneration" in missing["message"]
     assert not late["success"] and "暂停代际已失效" in late["message"]
     service._inspector.debugger_command.assert_not_awaited()
 

@@ -22,8 +22,8 @@ function installTraceBackend(...[handler, options]: Parameters<typeof installSes
     expect(/^\/api\/v1\/sessions\/[^/]+\/traces\/stream$/.test(request.path)
       || /^\/api\/v1\/sessions\/[^/]+\/traces$/.test(request.path)).toBe(true);
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     businessRequests.push(request.path);
     return handler(request);
   }, options);
@@ -244,7 +244,7 @@ describe("会话 SSE 客户端", () => {
       port,
       () => streamResponse(
         ['{"type":"heartbeat"}\n'],
-        { "X-BoxTeam-Route-Revision": "gw_stream:7" },
+        { "X-Backyard-Route-Revision": "gw_stream:7" },
       ),
     );
     let routeRevision = "";

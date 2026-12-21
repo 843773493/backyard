@@ -19,19 +19,19 @@
         "workspace_defaults": {
           "entries": [
             {
-              "package_id": "boxteam.developer-tools",
+              "package_id": "backyard.developer-tools",
               "package_version": "0.1.1",
               "plugin_id": "terminal",
               "enabled": true
             },
             {
-              "package_id": "boxteam.developer-tools",
+              "package_id": "backyard.developer-tools",
               "package_version": "0.1.1",
               "plugin_id": "browser",
               "enabled": true
             },
             {
-              "package_id": "boxteam.developer-tools",
+              "package_id": "backyard.developer-tools",
               "package_version": "0.1.1",
               "plugin_id": "debugging",
               "enabled": true

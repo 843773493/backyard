@@ -23,7 +23,7 @@ from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 @pytest.fixture
 def file_tree_shortcut_case(empty_workspace_scope: tuple[str, Path]):
     workspace_id, root = empty_workspace_scope
-    sessions = root / ".boxteam/sessions"
+    sessions = root / ".bkyd/sessions"
     resolver = get_session_path_resolver(sessions)
     resolver.initialize()
     session = "ses_00000000400070008000000000000031"
@@ -38,7 +38,7 @@ def file_tree_shortcut_case(empty_workspace_scope: tuple[str, Path]):
     store.add_workspace_shortcut(path=str(directory), label="原始标签")
     controls = {
         "session": resolver.resolve_session_node(session) / "ui/file-tree-shortcuts.json",
-        "workspace": root / ".boxteam/ui/file-tree-shortcuts.json",
+        "workspace": root / ".bkyd/ui/file-tree-shortcuts.json",
     }
     return SimpleNamespace(store=store, session=session, directory=directory,
                            controls=controls, root=root, uri=paths.reference(directory))

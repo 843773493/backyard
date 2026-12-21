@@ -15,7 +15,7 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationResultDTO,
 )
 
-URI = "boxteam://workspace/navigation-publication/resources/files/root/%E4%B8%AD%E6%96%87%20file.txt"
+URI = "backyard://workspace/navigation-publication/resources/files/root/%E4%B8%AD%E6%96%87%20file.txt"
 NATIVE = ["/private/navigation-publication", r"C:\private\navigation-publication",
           r"\\target\private\navigation-publication", "file:///private/navigation-publication"]
 Field = Literal["node", "entries", "matches", "contexts"]
@@ -66,7 +66,7 @@ def test_both_navigation_reference_types_reject_native_construction(native: str)
 
 
 @pytest.mark.parametrize("uri", [URI, URI.replace("file.txt", "%66ile.txt"),
-                                 "boxteam://gateway_" + "b" * 32 + "/workspace/navigation-publication/resources/files/root/missing.txt"])
+                                 "backyard://gateway_" + "b" * 32 + "/workspace/navigation-publication/resources/files/root/missing.txt"])
 def test_legal_dangling_and_encoded_references_preserve_bytes(
     navigation_result: ResourceNavigationResultDTO, uri: str,
 ) -> None:

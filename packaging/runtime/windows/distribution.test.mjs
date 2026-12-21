@@ -23,15 +23,15 @@ test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async 
   writeFileSync(path.join(nodeDirectory, "node.exe"), "fixture-node-bytes");
   writeFileSync(path.join(nodeDirectory, "LICENSE"), "fixture-node-license");
   writeFileSync(path.join(runtimePackageRoot, "python/vcruntime140.dll"), "fixture-vcruntime");
-  const originalManifest = { schema_version: 1, distribution: "npm", version: versions.BOXTEAM_VERSION,
+  const originalManifest = { schema_version: 1, distribution: "npm", version: versions.BACKYARD_VERSION,
     chromium_executable: "chromium/chrome.exe", node: { source: "bundled", executable: "node/node.exe" },
-    bundled_plugins: [{ package_id: "boxteam.tools", archive: "application/resources/plugins/tools.zip" }] };
+    bundled_plugins: [{ package_id: "backyard.tools", archive: "application/resources/plugins/tools.zip" }] };
   writeFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), JSON.stringify(originalManifest));
   writeFileSync(path.join(runtimePackageRoot, "THIRD_PARTY_LICENSES.json"), '{"fixture":"license bytes"}\n');
   writeFileSync(path.join(launcherPackageRoot, "package.json"), JSON.stringify({
-    name: "boxteam", dependencies: { open: "11.0.4" }, optionalDependencies: { "@boxteam/runtime-windows-x64": "fixture" },
+    name: "backyard-ai", dependencies: { open: "11.0.4" }, optionalDependencies: { "@backyard/runtime-windows-x64": "fixture" },
   }));
-  const executable = path.join(workspace, "BoxTeam.exe");
+  const executable = path.join(workspace, "Backyard.exe");
   writeFileSync(executable, "fixture-native-launcher");
   const parsed = ts.createSourceFile("distribution.mjs",
     readFileSync(new URL("./distribution.mjs", import.meta.url), "utf8"),
@@ -63,26 +63,26 @@ test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async 
   await context.buildWindowsDistribution({ ...options, installStagingDir: desktopStage, prepareInstallPayload: true });
   expect(installerBuilds).toBe(0);
   expect(existsSync(options.standaloneRoot)).toBe(false);
-  const directory = `boxteam-runtime-windows-x64-${versions.BOXTEAM_VERSION}`;
-  expect(readFileSync(path.join(desktopStage, directory, "BoxTeam.exe"), "utf8")).toBe("fixture-native-launcher");
+  const directory = `backyard-runtime-windows-x64-${versions.BACKYARD_VERSION}`;
+  expect(readFileSync(path.join(desktopStage, directory, "Backyard.exe"), "utf8")).toBe("fixture-native-launcher");
   expect(readFileSync(path.join(desktopStage, directory, "runtime/node/node.exe"), "utf8")).toBe("fixture-node-bytes");
   expect(commands).toHaveLength(1);
   commands.length = 0;
   const staged = await context.buildWindowsDistribution(options);
   expect(installerBuilds).toBe(1);
   const archive = staged.standaloneArchive;
-  expect(archive).toBe(path.join(workspace, `releases/boxteam-runtime-windows-x64-${versions.BOXTEAM_VERSION}.zip`));
+  expect(archive).toBe(path.join(workspace, `releases/backyard-runtime-windows-x64-${versions.BACKYARD_VERSION}.zip`));
   expect(commands).toEqual([["bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"]]]);
   const extracted = path.join(workspace, "extracted");
   await extractZipArchive(archive, { dir: extracted });
-  const root = path.join(extracted, `boxteam-runtime-windows-x64-${versions.BOXTEAM_VERSION}`);
+  const root = path.join(extracted, `backyard-runtime-windows-x64-${versions.BACKYARD_VERSION}`);
   expect(readFileSync(path.join(packageStageRoot, path.basename(root), "runtime/node/node.exe"), "utf8"))
     .toBe(readFileSync(path.join(root, "runtime/node/node.exe"), "utf8"));
   expect(readFileSync(path.join(root, "runtime/node/node.exe"), "utf8")).toBe("fixture-node-bytes");
   expect(readFileSync(path.join(root, "runtime/node/LICENSE"), "utf8")).toBe("fixture-node-license");
   expect(readFileSync(path.join(root, "launcher/node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"), "utf8")).toBe("fixture-vcruntime");
-  expect(readFileSync(path.join(root, "BoxTeam.exe"), "utf8")).toBe("fixture-native-launcher");
-  expect(readFileSync(path.join(root, "BoxTeamDoctor.exe"), "utf8")).toBe("fixture-native-launcher");
+  expect(readFileSync(path.join(root, "Backyard.exe"), "utf8")).toBe("fixture-native-launcher");
+  expect(readFileSync(path.join(root, "BackyardDoctor.exe"), "utf8")).toBe("fixture-native-launcher");
   const manifest = JSON.parse(readFileSync(path.join(root, "runtime/runtime-manifest.json"), "utf8"));
   expect(manifest).toEqual({ ...originalManifest, distribution: "standalone" });
   expect(readFileSync(path.join(root, "runtime/THIRD_PARTY_LICENSES.json"), "utf8")).toBe('{"fixture":"license bytes"}\n');

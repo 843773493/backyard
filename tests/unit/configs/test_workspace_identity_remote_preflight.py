@@ -101,7 +101,7 @@ def remote_preflight(legacy_gateway: LegacyGateway, monkeypatch: pytest.MonkeyPa
         assert request.url.host is not None
         connection_id = request.url.host.removesuffix(".invalid")
         expected = credentials.get(connection_id)
-        assert request.headers["X-BoxTeam-Federation-Token"] == expected.token
+        assert request.headers["X-Backyard-Federation-Token"] == expected.token
         data = (state.manifests[connection_id] if request.url.path.endswith("/manifest")
                 else {"items": state.payloads[connection_id], **state.inventory_metadata.get(connection_id, {
                     "gateway_id": REMOTE_GATEWAY_ID, "protocol_version": 2,
@@ -119,7 +119,7 @@ def test_cli_remote_verification_keeps_source_and_connection_identity_without_wr
     remote_preflight: RemotePreflight, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     before = remote_preflight.originals()
-    monkeypatch.setattr("sys.argv", ["boxteam", "preview-workspace-identity", "--verify-remote"])
+    monkeypatch.setattr("sys.argv", ["backyard", "preview-workspace-identity", "--verify-remote"])
     main()
     report = json.loads(capsys.readouterr().out)
     assert report["mapping_complete"] is True
@@ -143,7 +143,7 @@ def test_cli_verified_remote_migration_publishes_and_reopens_one_resource_for_tw
     output = state.legacy.directory / "verified-remote-recovery.json"
     credential_path = state.root / "credentials/federation.json"
     original_credentials = credential_path.read_bytes()
-    monkeypatch.setattr("sys.argv", ["boxteam", "migrate-workspace-identity", "--verify-remote", "--recovery-output", str(output)])
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate-workspace-identity", "--verify-remote", "--recovery-output", str(output)])
     main()
     report = json.loads(capsys.readouterr().out)
     assert report["action"] == "migrate-workspace-identity" and report["state"] == "completed"
@@ -191,7 +191,7 @@ def test_default_cli_stays_offline_and_does_not_claim_remote_confirmation(
     remote_preflight: RemotePreflight, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     before = remote_preflight.originals()
-    monkeypatch.setattr("sys.argv", ["boxteam", "preview-workspace-identity"])
+    monkeypatch.setattr("sys.argv", ["backyard", "preview-workspace-identity"])
     with pytest.raises(SystemExit) as failure:
         main()
     assert failure.value.code == 1
@@ -210,8 +210,8 @@ def test_cli_expands_the_same_gateway_root_for_snapshot_and_credentials(
         return remote_preflight.root if path == Path("~/selected-gateway") else original_expanduser(path)
 
     monkeypatch.setattr(Path, "expanduser", expanduser)
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", "~/selected-gateway")
-    monkeypatch.setattr("sys.argv", ["boxteam", "preview-workspace-identity", "--verify-remote"])
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", "~/selected-gateway")
+    monkeypatch.setattr("sys.argv", ["backyard", "preview-workspace-identity", "--verify-remote"])
     main()
     report = json.loads(capsys.readouterr().out)
     assert report["blockers"] == []

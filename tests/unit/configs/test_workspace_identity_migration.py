@@ -108,7 +108,7 @@ def write_view_state(registered: LegacyGateway, current_state: GatewayStateStore
 
 
 def _cli(monkeypatch: pytest.MonkeyPatch, *args: str) -> None:
-    monkeypatch.setattr("sys.argv", ["boxteam", "preview-workspace-identity", *args])
+    monkeypatch.setattr("sys.argv", ["backyard", "preview-workspace-identity", *args])
     main()
 
 
@@ -116,8 +116,8 @@ def test_empty_home_preview_never_installs_or_creates_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     home = tmp_path / "missing"
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
 
     def reject_write(*_args: object, **_kwargs: object) -> None:
         pytest.fail("只读预检不得创建 store 或安装配置")
@@ -135,7 +135,7 @@ def test_empty_home_preview_never_installs_or_creates_identity(
 
 def test_existing_registration_is_verified_without_writes(registered: LegacyGateway) -> None:
     before = _dump(registered.database)
-    identity = (registered.directory / "workspace-0") / ".boxteam/workspace-identity.json"
+    identity = (registered.directory / "workspace-0") / ".bkyd/workspace-identity.json"
     original = identity.read_bytes()
     result = registered.preview()
     assert result.blockers == ()
@@ -150,14 +150,14 @@ def test_existing_registration_is_verified_without_writes(registered: LegacyGate
     assert registered.preview() == result
     assert _dump(registered.database) == before
     assert identity.read_bytes() == original
-    assert not ((registered.directory / "workspace-0") / ".boxteam/state").exists()
+    assert not ((registered.directory / "workspace-0") / ".bkyd/state").exists()
     assert not (registered.root / "workspaces.json").exists()
 
 
 def test_same_uuid_in_different_native_roots_blocks_publication(registered: LegacyGateway) -> None:
     clone = registered.directory / "workspace-1"
-    identity = (registered.directory / "workspace-0") / ".boxteam/workspace-identity.json"
-    clone_identity = clone / ".boxteam/workspace-identity.json"
+    identity = (registered.directory / "workspace-0") / ".bkyd/workspace-identity.json"
+    clone_identity = clone / ".bkyd/workspace-identity.json"
     shutil.copyfile(identity, clone_identity)
     _alter_target(registered, "gw_local_1", backend_workspace_id=_workspace_id(registered))
     backends = _registry(registered)["managed_backends"]
@@ -188,11 +188,11 @@ def test_target_uuid_mismatch_is_reported_and_never_rebound(registered: LegacyGa
     assert [item.code for item in result.blockers] == ["workspace_identity_mismatch"]
     assert actual in result.blockers[0].detail
     assert result.mappings[0].verified is False
-    assert json.loads(((registered.directory / "workspace-0") / ".boxteam/workspace-identity.json").read_bytes())["workspace_id"] == actual
+    assert json.loads(((registered.directory / "workspace-0") / ".bkyd/workspace-identity.json").read_bytes())["workspace_id"] == actual
 
 
 def test_missing_workspace_identity_is_not_initialized(registered: LegacyGateway) -> None:
-    identity = (registered.directory / "workspace-0") / ".boxteam/workspace-identity.json"
+    identity = (registered.directory / "workspace-0") / ".bkyd/workspace-identity.json"
     identity.unlink()
     result = registered.preview()
     assert [item.code for item in result.blockers] == ["local_identity_probe_failed"]
@@ -372,8 +372,8 @@ def test_cli_reports_unreadable_database_without_changing_it(
     database = home / "state/gateway/gateway.sqlite"
     database.parent.mkdir(parents=True)
     database.write_bytes(database_bytes)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
     with pytest.raises(SystemExit) as error:
         _cli(monkeypatch)
     assert error.value.code == 1

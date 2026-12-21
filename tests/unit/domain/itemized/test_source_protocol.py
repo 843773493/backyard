@@ -30,7 +30,7 @@ def source_block():
 def test_source_body_cannot_create_a_second_header(source_block):
     wire = render_source_blocks((source_block,))
     raw = parse_root_section(wire, tag="context_sources")
-    assert raw["protocol"] == "boxteam-context-sources:v3"
+    assert raw["protocol"] == "backyard-context-sources:v3"
     assert len(raw["sources"]) == 1
     assert raw["sources"][0]["body"] == source_block.body
     assert raw["sources"][0]["root_placement"] == "tail_only"
@@ -61,12 +61,12 @@ def test_diff_without_base_is_rejected(source_block):
 
 
 def test_legacy_source_block_reencodes_original_bytes():
-    wire = ('{"protocol":"boxteam-context-sources:v1","sources":[{"base_revision":null,'
+    wire = ('{"protocol":"backyard-context-sources:v1","sources":[{"base_revision":null,'
             '"body":"old","name":"old","operation":"activate","representation":"full",'
             '"revision":"r1","root_placement":"tail_only","source_identity":"source:old",'
             '"source_kind":"agents","source_tracking_at_seal":"untracked"}]}')
     raw = json.loads(wire)
-    assert raw["protocol"] == "boxteam-context-sources:v1"
+    assert raw["protocol"] == "backyard-context-sources:v1"
     assert "replaces" not in raw["sources"][0]
     parsed = parse_source_blocks(wire, expected_version=1)
     assert len(parsed) == 1 and parsed[0].body == "old" and parsed[0].replaces == ()
@@ -77,7 +77,7 @@ def test_legacy_source_block_reencodes_original_bytes():
 
 def test_v2_history_remains_exact_and_new_wire_requires_tags(source_block):
     old = render_source_blocks((source_block,), version=2)
-    assert old.startswith('{"protocol":"boxteam-context-sources:v2",')
+    assert old.startswith('{"protocol":"backyard-context-sources:v2",')
     assert render_source_blocks(parse_source_blocks(old, expected_version=2), version=2) == old
     with pytest.raises(ItemSchemaError, match="版本"):
         parse_source_blocks(old, expected_version=3)

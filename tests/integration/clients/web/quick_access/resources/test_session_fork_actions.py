@@ -13,7 +13,7 @@ from uuid import uuid4
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -28,7 +28,7 @@ from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 def _source_interactions(workspace: Path) -> list[dict[str, object]]:
-    config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+    config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
     primary = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = primary["models"]["default"]["model"]
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
@@ -56,7 +56,7 @@ async def _configure_gateway_url(
     client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str,
 ) -> None:
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id}
     loaded = await client.get(source_path, headers=headers)
     loaded.raise_for_status()
     document = loaded.json()["data"]
@@ -91,7 +91,7 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
     history_target.restart()
     workspace = history_target.workspace
     replay = history_target.replay
@@ -134,11 +134,11 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
                     **os.environ,
                     **temporary,
                     **replay.environment,
-                    "BOXTEAM_SOURCE_WEB_ASSETS": str(web_assets),
-                    "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                    "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                    "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
-                    "BOXTEAM_THREAD_FORK_INTERACTIONS": json.dumps(
+                    "BACKYARD_SOURCE_WEB_ASSETS": str(web_assets),
+                    "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                    "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                    "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                    "BACKYARD_THREAD_FORK_INTERACTIONS": json.dumps(
                         _source_interactions(workspace), ensure_ascii=False,
                     ),
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": browser_binary,

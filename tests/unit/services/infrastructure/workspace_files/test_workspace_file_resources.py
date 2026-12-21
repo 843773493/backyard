@@ -37,8 +37,8 @@ def test_file_identity_comes_from_owner_and_survives_locator_change_and_rebuild(
     workspace.mkdir()
     path = workspace / "GUIDE.md"
     path.write_text("稳定 identity\n", encoding="utf-8")
-    first_uri = "boxteam://workspace/test/resources/files/root/GUIDE.md"
-    changed_uri = "boxteam://workspace/test/resources/files/root/renamed-GUIDE.md"
+    first_uri = "backyard://workspace/test/resources/files/root/GUIDE.md"
+    changed_uri = "backyard://workspace/test/resources/files/root/renamed-GUIDE.md"
     source_id = "guide-source:workspace:test"
     entry_identity = "guide-entry:workspace:test"
     first_registry = WorkspaceFileResourceRegistry(
@@ -80,7 +80,7 @@ def test_file_identity_comes_from_owner_and_survives_locator_change_and_rebuild(
         )
     with pytest.raises(ValueError, match="entry_identity"):
         first_registry.register_file(
-            uri="boxteam://workspace/test/resources/files/root/another.md",
+            uri="backyard://workspace/test/resources/files/root/another.md",
             path=path,
             source_id="guide-source:workspace:another",
             entry_identity=entry_identity,
@@ -107,7 +107,7 @@ async def test_registered_file_is_refreshed_by_shared_watcher(tmp_path: Path) ->
     )
     initial = _register_file(
         registry,
-        uri="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+        uri="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
         path=agents_path,
         owner_id="watched-agents",
     )
@@ -117,10 +117,10 @@ async def test_registered_file_is_refreshed_by_shared_watcher(tmp_path: Path) ->
     try:
         agents_path.write_text("v2\n", encoding="utf-8")
         for _ in range(100):
-            if registry.snapshot("boxteam://workspace/test/resources/agent-spec/root/AGENTS.md").content == "v2\n":
+            if registry.snapshot("backyard://workspace/test/resources/agent-spec/root/AGENTS.md").content == "v2\n":
                 break
             await asyncio.sleep(0.02)
-        assert registry.snapshot("boxteam://workspace/test/resources/agent-spec/root/AGENTS.md").content == "v2\n"
+        assert registry.snapshot("backyard://workspace/test/resources/agent-spec/root/AGENTS.md").content == "v2\n"
     finally:
         await registry.stop()
         await watcher.shutdown()
@@ -144,9 +144,9 @@ async def test_workspace_mount_watches_only_registered_source_parents(tmp_path: 
     await registry.start()
     try:
         assert registered == set()
-        folder = workspace / ".boxteam" / "instructions"
+        folder = workspace / ".bkyd" / "instructions"
         source = folder / "AGENTS.md"
-        uri = "boxteam://workspace/test/resources/files/root/AGENTS.md"
+        uri = "backyard://workspace/test/resources/files/root/AGENTS.md"
         await asyncio.to_thread(_register_file, registry, uri=uri, path=source, owner_id="late-agents", optional=True)
         async with asyncio.timeout(5):
             await watcher.wait_until_ready((workspace,), change_filter=registry._watch_filter)
@@ -169,7 +169,7 @@ async def test_fixed_skill_directory_discovers_only_direct_entries_and_publishes
     workspace.mkdir()
     watcher = WorkspaceFileWatchService(workspace_root=workspace)
     registry = WorkspaceFileResourceRegistry(workspace_root=workspace, watch_service=watcher)
-    root = workspace / ".boxteam" / "skills"
+    root = workspace / ".bkyd" / "skills"
     initial = registry.register_skill_directory(root=root, scope="workspace", scope_id="test")
     assert initial.available and initial.entries == ()
     subscription = registry.subscribe_observation(label="目录发现验收")
@@ -213,7 +213,7 @@ async def test_fixed_skill_directory_discovers_only_direct_entries_and_publishes
 @pytest.mark.asyncio
 async def test_skill_directory_rename_burst_publishes_only_final_entries(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
-    root = workspace / ".boxteam" / "skills"
+    root = workspace / ".bkyd" / "skills"
     original = root / "original"
     original.mkdir(parents=True)
     (original / "SKILL.md").write_text("原始正文\n", encoding="utf-8")
@@ -385,7 +385,7 @@ def test_skill_directory_rejects_intermediate_escape_before_enumeration(
     workspace.mkdir()
     external = tmp_path / "outside"
     (external / "skills" / "secret").mkdir(parents=True)
-    (workspace / ".boxteam").symlink_to(external, target_is_directory=True)
+    (workspace / ".bkyd").symlink_to(external, target_is_directory=True)
     registry = WorkspaceFileResourceRegistry(
         workspace_root=workspace, watch_service=WorkspaceFileWatchService(workspace_root=workspace),
     )
@@ -398,7 +398,7 @@ def test_skill_directory_rejects_intermediate_escape_before_enumeration(
 
     monkeypatch.setattr(Path, "iterdir", record_enumeration)
     snapshot = registry.register_skill_directory(
-        root=workspace / ".boxteam" / "skills", scope="workspace", scope_id="test",
+        root=workspace / ".bkyd" / "skills", scope="workspace", scope_id="test",
     )
     assert not snapshot.available and "允许根" in snapshot.error
     assert snapshot.entries == () and enumerated == []
@@ -415,7 +415,7 @@ async def test_symlink_replacement_publishes_unavailable_without_reading_target(
     source.write_text("原始已发布正文\n", encoding="utf-8")
     target = tmp_path / "external-target.md"
     target.write_text("不得读取的外部正文\n", encoding="utf-8")
-    uri = "boxteam://workspace/test/resources/agent-spec/root/AGENTS.md"
+    uri = "backyard://workspace/test/resources/agent-spec/root/AGENTS.md"
     watcher = WorkspaceFileWatchService(workspace_root=workspace)
     registry = WorkspaceFileResourceRegistry(
         workspace_root=workspace,
@@ -461,7 +461,7 @@ def test_duplicate_registration_reuses_latest_snapshot_without_source_io(
     workspace.mkdir()
     source = workspace / "AGENTS.md"
     source.write_text("v1\n", encoding="utf-8")
-    uri = "boxteam://workspace/test/resources/agent-spec/root/AGENTS.md"
+    uri = "backyard://workspace/test/resources/agent-spec/root/AGENTS.md"
     registry = WorkspaceFileResourceRegistry(
         workspace_root=workspace,
         watch_service=WorkspaceFileWatchService(workspace_root=workspace),
@@ -528,7 +528,7 @@ async def test_registered_internal_skill_is_refreshed_by_resource_subscription(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
-    skill_path = workspace / ".boxteam" / "skills" / "demo" / "SKILL.md"
+    skill_path = workspace / ".bkyd" / "skills" / "demo" / "SKILL.md"
     skill_path.parent.mkdir(parents=True)
     skill_path.write_text("v1\n", encoding="utf-8")
     watcher = WorkspaceFileWatchService(workspace_root=workspace)
@@ -538,7 +538,7 @@ async def test_registered_internal_skill_is_refreshed_by_resource_subscription(
     )
     _register_file(
         registry,
-        uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+        uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
         path=skill_path,
         owner_id="workspace-skill-demo",
     )
@@ -547,10 +547,10 @@ async def test_registered_internal_skill_is_refreshed_by_resource_subscription(
     try:
         skill_path.write_text("v2\n", encoding="utf-8")
         for _ in range(100):
-            if registry.snapshot("boxteam://workspace/test/resources/skills/demo/SKILL.md").content == "v2\n":
+            if registry.snapshot("backyard://workspace/test/resources/skills/demo/SKILL.md").content == "v2\n":
                 break
             await asyncio.sleep(0.02)
-        assert registry.snapshot("boxteam://workspace/test/resources/skills/demo/SKILL.md").content == "v2\n"
+        assert registry.snapshot("backyard://workspace/test/resources/skills/demo/SKILL.md").content == "v2\n"
     finally:
         await registry.stop()
         await watcher.shutdown()
@@ -567,13 +567,13 @@ def test_unavailable_refresh_retains_previous_valid_content(tmp_path: Path) -> N
     )
     _register_file(
         registry,
-        uri="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+        uri="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
         path=source,
         owner_id="invalid-agents-utf8",
     )
 
     source.write_bytes(b"\xff\xfe")
-    snapshot = registry.refresh("boxteam://workspace/test/resources/agent-spec/root/AGENTS.md")
+    snapshot = registry.refresh("backyard://workspace/test/resources/agent-spec/root/AGENTS.md")
 
     assert snapshot.available is False
     assert snapshot.content == "valid\n"
@@ -581,7 +581,7 @@ def test_unavailable_refresh_retains_previous_valid_content(tmp_path: Path) -> N
 
 
 def test_optional_agents_absence_empty_body_and_deletion_have_distinct_revisions(tmp_path: Path) -> None:
-    uri = "boxteam://workspace/test/resources/agent-spec/root/AGENTS.md"
+    uri = "backyard://workspace/test/resources/agent-spec/root/AGENTS.md"
     watcher = WorkspaceFileWatchService(workspace_root=tmp_path)
     registry = WorkspaceFileResourceRegistry(workspace_root=tmp_path, watch_service=watcher)
     path = tmp_path / "AGENTS.md"
@@ -603,7 +603,7 @@ def test_duplicate_optional_absence_reuses_snapshot_and_keeps_handle_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    uri = "boxteam://workspace/test/resources/agent-spec/root/AGENTS.md"
+    uri = "backyard://workspace/test/resources/agent-spec/root/AGENTS.md"
     path = tmp_path / "AGENTS.md"
     registry = WorkspaceFileResourceRegistry(
         workspace_root=tmp_path,
@@ -646,7 +646,7 @@ def test_duplicate_optional_absence_reuses_snapshot_and_keeps_handle_identity(
 
 
 def test_required_missing_source_does_not_publish_optional_absence(tmp_path: Path) -> None:
-    uri = "boxteam://workspace/test/resources/skills/demo/SKILL.md"
+    uri = "backyard://workspace/test/resources/skills/demo/SKILL.md"
     registry = WorkspaceFileResourceRegistry(
         workspace_root=tmp_path, watch_service=WorkspaceFileWatchService(workspace_root=tmp_path),
     )
@@ -668,7 +668,7 @@ def test_register_file_rejects_uri_bound_to_a_different_path(tmp_path: Path) -> 
     second_path = workspace / "second.md"
     first_path.write_text("first\n", encoding="utf-8")
     second_path.write_text("second\n", encoding="utf-8")
-    uri = "boxteam://workspace/test/resources/skills/demo/SKILL.md"
+    uri = "backyard://workspace/test/resources/skills/demo/SKILL.md"
     registry = WorkspaceFileResourceRegistry(
         workspace_root=workspace,
         watch_service=WorkspaceFileWatchService(workspace_root=workspace),
@@ -692,7 +692,7 @@ def test_watch_filter_keeps_registered_target_during_new_file_registration(
     for index, path in enumerate(paths):
         path.write_text(f"正文 {index}\n", encoding="utf-8")
     for index in range(2):
-        _register_file(registry, uri=f"boxteam://workspace/test/resources/files/root/{paths[index].name}",
+        _register_file(registry, uri=f"backyard://workspace/test/resources/files/root/{paths[index].name}",
                        path=paths[index], owner_id=f"watch-race-{index}")
     original = registry._handle_path
     registered = False
@@ -701,7 +701,7 @@ def test_watch_filter_keeps_registered_target_during_new_file_registration(
         nonlocal registered
         if not registered:
             registered = True
-            _register_file(registry, uri="boxteam://workspace/test/resources/files/root/new.md",
+            _register_file(registry, uri="backyard://workspace/test/resources/files/root/new.md",
                            path=paths[2], owner_id="watch-race-2")
         return original(handle)
 
@@ -709,4 +709,4 @@ def test_watch_filter_keeps_registered_target_during_new_file_registration(
     monkeypatch.setattr(registry, "_handle_path", register_during_path_read)
     assert registry._is_relevant_change(WorkspaceFileChange(kind="edit", path=str(paths[1])))
     assert registry._is_relevant_change(WorkspaceFileChange(kind="edit", path=str(paths[2])))
-    assert registry.snapshot("boxteam://workspace/test/resources/files/root/new.md").content == "正文 2\n"
+    assert registry.snapshot("backyard://workspace/test/resources/files/root/new.md").content == "正文 2\n"

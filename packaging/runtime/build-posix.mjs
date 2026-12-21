@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { extract as extractTar } from "tar";
 
 import {
-  BOXTEAM_VERSION,
+  BACKYARD_VERSION,
   NODE_RUNTIME_DEPENDENCIES,
   POSIX_RUNTIMES,
 } from "./versions.mjs";
@@ -38,9 +38,9 @@ import {
 } from "./runtime-build-result.mjs";
 
 const projectRoot = path.resolve(
-  process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
+  process.env.BACKYARD_PROJECT_ROOT ?? process.cwd(),
 );
-const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
+const edition = productEdition(process.env.BACKYARD_PACKAGE_EDITION);
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
   "output-root": { type: "string" }, "desktop-renderer": { type: "string" },
   "reuse-components-from": { type: "string" },
@@ -106,7 +106,7 @@ function installNodeDependencies(applicationRoot, nodeExecutable) {
     cwd: applicationRoot,
     env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
   });
-  run(nodeExecutable, ["--input-type=module", "--eval", "await import('@boxteam/plugin-sdk/runtime');"], {
+  run(nodeExecutable, ["--input-type=module", "--eval", "await import('@backyard/plugin-sdk/runtime');"], {
     cwd: applicationRoot,
   });
 }
@@ -177,7 +177,7 @@ function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
     schema_version: 1,
     distribution: "npm",
     ...(edition.id === "insiders" && { edition: edition.id }),
-    version: BOXTEAM_VERSION,
+    version: BACKYARD_VERSION,
     python_executable: "python/bin/python3.12",
     application_root: "application",
     config_resources: {
@@ -312,7 +312,7 @@ async function main() {
 
   const workbenchRoot = path.join(projectRoot, "src", "clients", "workbench");
   const desktopRenderer = values["desktop-renderer"];
-  const { BOXTEAM_RELEASE_COMMIT: commit, BOXTEAM_RELEASE_DATE: date } = process.env;
+  const { BACKYARD_RELEASE_COMMIT: commit, BACKYARD_RELEASE_DATE: date } = process.env;
   if (!desktopRenderer && commit && date) {
     const upstreamOptions = { cwd: path.join(workbenchRoot, "upstream"), capture: true };
     // 子模块只按固定提交复用，开发中的上游改动仍由真实构建读取。
@@ -358,7 +358,7 @@ async function main() {
   finalizePythonStaging(path.join(runtimePackageRoot, "python"), targetPlatform, { reusedDependencies });
   const release = await buildComponentRelease({
     root: runtimePackageRoot, output: releaseAssetRoot, target: targetPlatform,
-    version: BOXTEAM_VERSION, commit: process.env.BOXTEAM_RELEASE_COMMIT,
+    version: BACKYARD_VERSION, commit: process.env.BACKYARD_RELEASE_COMMIT,
     reuseFrom: values["reuse-components-from"], buildInputs,
   });
   const { platformTarball, npmComponents, npmTarballs } = await packLocalRuntimeNpmPackages({
@@ -380,7 +380,7 @@ async function main() {
     metadata: {
       ...(edition.id === "insiders" && { edition: edition.id }),
       platform: targetPlatform,
-      version: BOXTEAM_VERSION,
+      version: BACKYARD_VERSION,
       install_tarballs: {
         launcher: {
           filename: path.basename(launcherTarball),

@@ -57,7 +57,7 @@ def runtime_reply(entry: str) -> RuntimeReply:
 def runtime_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[GatewayWorkspaceRuntimeController, WorkspaceTarget]:
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path / "gateway"))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path / "gateway"))
     controller = GatewayWorkspaceRuntimeController(
         registry=GatewayWorkspaceRegistry(gateway_id=GATEWAY_ID, storage_path=tmp_path / "registry.json"),
         project_root=tmp_path, log_dir=tmp_path / "logs",
@@ -116,8 +116,8 @@ async def test_protocol_error_retains_request_location_and_retry(
     assert len(first_requests) == 1
     for request in first_requests:
         assert request.headers["X-Request-ID"] == "req_runtime_protocol"
-        assert request.headers["X-BoxTeam-Workspace-Id"] == "00000000-0000-4000-8000-000000000001"
-        assert request.headers["X-BoxTeam-Gateway-Id"].startswith("gateway_")
+        assert request.headers["X-Backyard-Workspace-Id"] == "00000000-0000-4000-8000-000000000001"
+        assert request.headers["X-Backyard-Gateway-Id"].startswith("gateway_")
     record, = [record for record in caplog.records if record.name == "app.gateway.runtime.controller"]
     assert record.args == (200, "req_runtime_protocol", first_requests[0].url.path)
     assert "/private/runtime-marker" not in caplog.text

@@ -51,7 +51,7 @@ class ChannelWorkspaceBridge:
             raise ValueError("通道不能绑定其他 Gateway 的工作区")
         url = self._registry.resolve_service_url(resolved.key, "workspace_api")
         headers = self._registry.target_request_headers(resolved)
-        headers.update({"X-Request-ID": request_id, "X-BoxTeam-Gateway-Id": self._registry.gateway_id})
+        headers.update({"X-Request-ID": request_id, "X-Backyard-Gateway-Id": self._registry.gateway_id})
         lease = self._registry.acquire_route_reference(resolved.key, streaming=False)
         try:
             yield url.rstrip("/"), headers

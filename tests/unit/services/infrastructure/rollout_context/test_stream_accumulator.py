@@ -388,6 +388,6 @@ def test_model_usage_survives_canonical_projection_for_empty_and_tool_responses(
     items = codec.items_for_message(message, **arguments)
     anchor = items[-1]
     assert anchor.projection_identity.model_call_id == "usage-model"
-    assert anchor.extensions["boxteam.checkpoint.annotations"]["value"]["model_token_usage"] == 10
+    assert anchor.extensions["backyard.checkpoint.annotations"]["value"]["model_token_usage"] == 10
     restored = codec.from_dict(codec.project_message(items))
     assert codec.items_for_message(restored, canonical_items=items, **arguments) == items

@@ -3,8 +3,8 @@ import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { t } from '../../../shared/core/i18n/index.js';
 
-const gitWindowScheme = 'boxteam-git-window';
-export const gitWindowParameter = 'boxteam-git';
+const gitWindowScheme = 'backyard-git-window';
+export const gitWindowParameter = 'backyard-git';
 
 interface GitWindowTarget extends WorkspaceRouteOwner {
   repositoryId: string;

@@ -6,8 +6,8 @@ import { readSavedSettings, writeUserSettings } from '../settings.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`历史缓存验收缺少 ${name}`); return value; };
 export async function runThreadCacheCleanup({ run, launch }) {
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
-const identities = JSON.parse(required('BOXTEAM_CACHE_THREADS'));
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
+const identities = JSON.parse(required('BACKYARD_CACHE_THREADS'));
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], forbiddenWrites: [],
   boundary: '真实 Gateway、产品执行、model_stream 精确回放及正式 Workbench；正常状态由产品生成，仅离开产品文档后破坏并修复一条备份和历史记录，故障页为空同origin页面，不替换业务响应。' };
 let page, quick, groups, dialog, failure;
@@ -32,9 +32,9 @@ try {
     await globalThis.workbench.commands.executeCommand(id, ...args);
   }, { id, args });
   const ready = () => expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
-  const pane = target => page.locator(`section.boxteam-thread[data-workspace-id="${target.workspace_id}"]`
+  const pane = target => page.locator(`section.backyard-thread[data-workspace-id="${target.workspace_id}"]`
     + `[data-session-id="${target.session_id}"][data-thread-id="${target.thread_id}"]`);
-  const resource = target => `boxteam-thread://${target.gateway_id}/${target.workspace_id}/${target.session_id}/${target.thread_id}`;
+  const resource = target => `backyard-thread://${target.gateway_id}/${target.workspace_id}/${target.session_id}/${target.thread_id}`;
   // 只读原 WorkingCopyBackup／History 的实际产物，不代替编辑器生成恢复状态。
   const recoveryRecords = () => page.evaluate(async () => {
     const read = request => new Promise((resolve, reject) => {
@@ -52,7 +52,7 @@ try {
   await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'editor.fontSize': 17 });
   const savedSettings = await readSavedSettings(page);
   const open = async target => {
-    const uri = `boxteam://${target.gateway_id}/workspace/${target.workspace_id}/resources/session/${target.session_id}/threads/${target.thread_id}`;
+    const uri = `backyard://${target.gateway_id}/workspace/${target.workspace_id}/resources/session/${target.session_id}/threads/${target.thread_id}`;
     await command('workbench.action.quickOpen', uri);
     await quick.locator(`[data-quick-input-id="link:${uri}"]`).click();
     await expect(pane(target)).toContainText(target.answer);
@@ -66,9 +66,9 @@ try {
   }
   await checkpoint('product-file-save-local-history-and-dirty-backup');
   const fileUri = await page.evaluate(({ target, root }) => globalThis.workbench.URI.from({
-    scheme: 'boxteam-file', authority: target.gateway_id,
+    scheme: 'backyard-file', authority: target.gateway_id,
     path: `/${target.workspace_id}/${encodeURIComponent(root)}/cache-protected.txt`,
-  }).toString(), { target: a, root: required('BOXTEAM_CACHE_FILE_ROOT_URI') });
+  }).toString(), { target: a, root: required('BACKYARD_CACHE_FILE_ROOT_URI') });
   await command('_workbench.open', fileUri, [undefined, { pinned: true }]);
   const editor = group => group.locator('.editor-instance .monaco-editor').filter({ visible: true });
   // Go To 接受可视列；ASCII 行让下方的列断言直接对应模型列，避免全角字符的宽度换算。
@@ -135,7 +135,7 @@ try {
   result.splitScroll = splitScroll;
   result.preReloadEditorViews = await Promise.all([editorViewMetrics(0), editorViewMetrics(1)]);
   await open(a);
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   const before = await readThreadViews(page);
   for (const target of identities) expect(before[threadHistoryCacheKey(target)].timeline.orderedTurnIds.length).toBeGreaterThan(0);
   const drafts = Object.fromEntries(Object.entries(before).filter(([key]) => key.startsWith('draft:')));
@@ -156,7 +156,7 @@ try {
   await checkpoint('clear-captured-owner-after-focus-change');
   await page.evaluate(() => {
     globalThis.cacheCleanup = { done: false };
-    void globalThis.workbench.commands.executeCommand('boxteam.thread.clearHistoryCache')
+    void globalThis.workbench.commands.executeCommand('backyard.thread.clearHistoryCache')
       .then(() => { globalThis.cacheCleanup.done = true; }, error => { globalThis.cacheCleanup.error = String(error); });
   });
   await expect(dialog).toBeVisible();
@@ -180,7 +180,7 @@ try {
   await page.keyboard.press('Escape');
 
   await checkpoint('normal-reload-and-authoritative-rebuild');
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   result.savedBeforeReloadEditorViews = await Promise.all([editorViewMetrics(0), editorViewMetrics(1)]);
   await host.reload();
   await page.setViewportSize({ width: 1700, height: 1000 });
@@ -207,7 +207,7 @@ try {
   result.dirtyBackupRestored = true; result.splitViewsRestored = true;
   expect((await recoveryRecords()).filter(record => record.key.includes('/History/'))).toEqual(protectedHistory);
   result.localHistoryPreserved = true;
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   const rebuilt = await readThreadViews(page);
   expect(rebuilt[threadHistoryCacheKey(a)].timeline.turnsById).toEqual(before[threadHistoryCacheKey(a)].timeline.turnsById);
   result.historyRebuilt = true;
@@ -260,7 +260,7 @@ try {
     await open(target); await expect(pane(target).getByTestId('composer-input')).toHaveValue(`保留草稿 ${index}`);
   }
   await checkpoint('unknown-history-version-retains-original-and-rejects-command');
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await page.goto(storageUrl, { waitUntil: 'domcontentloaded' });
   const history = historyListing(await recoveryRecords());
   expect(history.data.version).toBe(1);

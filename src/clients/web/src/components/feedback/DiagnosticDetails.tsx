@@ -5,10 +5,10 @@ import CopyButton from "./CopyButton";
 export default function DiagnosticDetails({ summary, label, text, children }: {
   summary: string; label: string; text: string; children?: ReactNode;
 }) {
-  return <div className="diagnostic-details bt-error-notice">
+  return <div className="diagnostic-details bkyd-error-notice">
     <div className="failure-summary" role="alert">{summary}</div>
     <details>
-      <summary className="bt-error-action">{label}</summary>
+      <summary className="bkyd-error-action">{label}</summary>
       <pre tabIndex={0}>{text}</pre>
       <CopyButton label={t("shell.copyDiagnostic")} text={text} />
       {children}

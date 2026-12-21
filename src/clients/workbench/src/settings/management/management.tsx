@@ -207,10 +207,10 @@ export class SettingsManagementView extends Disposable {
       this.saveAction = action(network ? 'settings.network.save' : 'settings.auxiliaryWindows.save', t('configuration.entities.save'), 'save', () => source.saveOrQuery());
       this.saveStatus.update(source, this.saveAction);
       const sourceAction = action(network ? 'settings.network.source' : 'settings.auxiliaryWindows.source', t('configuration.entities.openJsonc'), 'json', () =>
-        this.commands.executeCommand('boxteam.settings.openSource', { location: source.location }));
+        this.commands.executeCommand('backyard.settings.openSource', { location: source.location }));
       this.toolbar.setActions([this.saveAction], [sourceAction, ...(network ? [
         action('settings.network.secrets', t('settings.secrets.manage'), 'key', () =>
-          this.commands.executeCommand('boxteam.settings.secrets', source.location)),
+          this.commands.executeCommand('backyard.settings.secrets', source.location)),
       ] : [])]);
       return;
     }
@@ -218,7 +218,7 @@ export class SettingsManagementView extends Disposable {
     const openPage = (page: ManagementPage) => {
       // 入口连接和设备授权由当前入口 Gateway 持有，不能冒充远端的管理目录。
       if (['connections', 'credentials'].includes(page) && this.source?.location.gateway_id !== this.lifetime.entryGatewayId) {
-        return this.commands.executeCommand('boxteam.gateway.' + (page === 'credentials' ? 'credentials' : 'connections'));
+        return this.commands.executeCommand('backyard.gateway.' + (page === 'credentials' ? 'credentials' : 'connections'));
       }
       this.page = page; this.dialog = undefined; this.updateActions(); this.render();
     };
@@ -335,7 +335,7 @@ export class SettingsManagementView extends Disposable {
         : <div className="settings-auxiliary-window-content">
           <p>{t('workbench.auxiliaryWindows.entryOnly')}</p>
           <button type="button" className="settings-auxiliary-window-button" onClick={() =>
-            this.run(() => this.commands.executeCommand('boxteam.window.settings'))}>{t('workbench.auxiliaryWindows.settings')}</button>
+            this.run(() => this.commands.executeCommand('backyard.window.settings'))}>{t('workbench.auxiliaryWindows.settings')}</button>
         </div>);
       return;
     }
@@ -364,7 +364,7 @@ export class SettingsManagementView extends Disposable {
         const targets = await listManagementTargets(this.lifetime.signal); this.lifetime.check();
         const target = targets.find(item => item.gateway_connection_id === gatewayConnectionId);
         if (!target) throw new Error(t('gateway.connections.ownerUnavailable'));
-        await this.commands.executeCommand('boxteam.gateway.diagnostics', target);
+        await this.commands.executeCommand('backyard.gateway.diagnostics', target);
       })}
       onOpenChannelThread={async target => {
         this.lifetime.check();

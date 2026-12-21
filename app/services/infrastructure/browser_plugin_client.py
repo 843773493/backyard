@@ -54,10 +54,10 @@ class BrowserPluginClient:
         self._workspace_id = validate_workspace_id(workspace_id)
         self._config_service = config_service
         self._connection = GatewayTransportConnection(
-            gateway_url=gateway_url or os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service,
+            gateway_url=gateway_url or os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service,
         )
-        if binding is not None and (binding.package_id, binding.plugin_id) != ("boxteam.developer-tools", "browser"):
-            raise ValueError("Browser 客户端只能消费 boxteam.developer-tools/browser 插件绑定")
+        if binding is not None and (binding.package_id, binding.plugin_id) != ("backyard.developer-tools", "browser"):
+            raise ValueError("Browser 客户端只能消费 backyard.developer-tools/browser 插件绑定")
         self._explicit_binding = binding
         self._binding: PluginBinding | None = None
         self._revision: str | None = None
@@ -75,7 +75,7 @@ class BrowserPluginClient:
             snapshot = self._config_service.get_snapshot()
             if self._revision != snapshot.revision:
                 bindings = workspace_plugin_bindings(snapshot.to_dict(), workspace_id=self._workspace_id)
-                self._binding = next((item for item in bindings if item.package_id == "boxteam.developer-tools"
+                self._binding = next((item for item in bindings if item.package_id == "backyard.developer-tools"
                     and item.plugin_id == "browser"), None)
                 self._revision = snapshot.revision
             binding = self._binding
@@ -290,9 +290,9 @@ class BrowserPluginClient:
                     verify=auxiliary_service_tls_context())
             headers = plugin_headers(binding)
             if actor is not None:
-                headers["X-BoxTeam-Actor"] = actor
+                headers["X-Backyard-Actor"] = actor
             if activity_source is not None:
-                headers["X-BoxTeam-Browser-Activity"] = urlsafe_b64encode(
+                headers["X-Backyard-Browser-Activity"] = urlsafe_b64encode(
                     json.dumps(activity_source, separators=(",", ":")).encode(),
                 ).decode()
             # 传输截止只表示回执未知，不能据此宣称服务端操作已经终止。

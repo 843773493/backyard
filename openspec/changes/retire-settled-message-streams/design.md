@@ -42,4 +42,4 @@ Composer 通过原活动索引保留按发生身份的摘要、续页和确认�
 
 ## Migration Plan
 
-`refs/boxteam/releases/` 当前无可核验登记。迁移验收使用原消息流 v1 活动索引及其原过程文件。索引字段沿 `message_stream_index/migrations/` 和 SQLite 版本清单演进，保留已登记的 `001_activity_index.sql`。Workspace 在执行恢复前预检所有消息流索引，已知 SQLite 结构沿原升级事务备份、迁移和校验，升级与启动恢复保留原过程文件。启动复用原流恢复补齐索引，并只登记能证实精确终态和持久交接的旧流。已有交接登记的流通过同一个后台入口复核并回收，包括储存了未来期限的旧记录。无法证实来源或终态时保留原件并报告。SQLite 升级备份包含原索引及已提交的 WAL 数据。回收后恢复旧过程需使用仍包含原 JSONL、快照和去重文件的 Session 备份。[版本升级约定](../../../docs/architecture/worktree-and-release-policy.md#迁移目录与边界)
+`refs/backyard/releases/` 当前无可核验登记。迁移验收使用原消息流 v1 活动索引及其原过程文件。索引字段沿 `message_stream_index/migrations/` 和 SQLite 版本清单演进，保留已登记的 `001_activity_index.sql`。Workspace 在执行恢复前预检所有消息流索引，已知 SQLite 结构沿原升级事务备份、迁移和校验，升级与启动恢复保留原过程文件。启动复用原流恢复补齐索引，并只登记能证实精确终态和持久交接的旧流。已有交接登记的流通过同一个后台入口复核并回收，包括储存了未来期限的旧记录。无法证实来源或终态时保留原件并报告。SQLite 升级备份包含原索引及已提交的 WAL 数据。回收后恢复旧过程需使用仍包含原 JSONL、快照和去重文件的 Session 备份。[版本升级约定](../../../docs/architecture/worktree-and-release-policy.md#迁移目录与边界)

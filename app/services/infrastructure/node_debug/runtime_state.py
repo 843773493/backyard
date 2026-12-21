@@ -190,7 +190,7 @@ def run_reference(runtime: NodeDebugRuntime) -> NodeDebugRunReferenceDTO:
 
 
 def dap_breakpoint_state(point: NodeDebugBreakpointDTO) -> dict[str, object]:
-    return {"boxteamBreakpointId": point.breakpoint_id,
+    return {"backyardBreakpointId": point.breakpoint_id,
             "breakpoint": {"verified": point.verified, "line": point.actual_line or point.line,
                            "message": point.relocation_message}}
 
@@ -206,7 +206,7 @@ def dap_stopped_body(runtime: NodeDebugRuntime) -> dict[str, object]:
         "reason": reason,
         "threadId": 1,
         "allThreadsStopped": True,
-        "boxteamPauseGeneration": runtime.pause_generation,
+        "backyardPauseGeneration": runtime.pause_generation,
     }
 
 

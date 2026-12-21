@@ -27,9 +27,9 @@ async def operation_client(request: pytest.FixtureRequest, integration_workspace
     backend = start_backend_process(workspace_root=str(workspace), port=port, log_name="operation-id-backend")
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=30, headers={
-            "X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": backend.workspace_id,
-            "X-BoxTeam-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
-            "X-BoxTeam-Navigation-Actor": "user:operation-id-test",
+            "X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": backend.workspace_id,
+            "X-Backyard-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
+            "X-Backyard-Navigation-Actor": "user:operation-id-test",
         }) as client:
             yield client, workspace, backend.workspace_id
     finally:
@@ -88,7 +88,7 @@ async def test_operation_id_rejection_keeps_original_status_and_accepted_history
         rows = {}
         for database, table in (("workspace-files.sqlite", "operations"),
                                  ("session-catalog.sqlite", "navigation_mutation_records")):
-            with closing(sqlite3.connect(workspace / ".boxteam/navigation" / database)) as connection:
+            with closing(sqlite3.connect(workspace / ".bkyd/navigation" / database)) as connection:
                 rows[database] = connection.execute(f"SELECT operation_id,state FROM {table} ORDER BY operation_id").fetchall()
         return rows
 
@@ -146,7 +146,7 @@ async def test_operation_id_rejection_keeps_original_status_and_accepted_history
     replayed_snapshot = await client.get(catalog_base + "/snapshot")
     assert replayed_snapshot.status_code == 200, replayed_snapshot.text
     assert replayed_snapshot.json()["data"] == settled_snapshot.json()["data"]
-    logs = (workspace / ".boxteam/logs/operation-id-backend.stderr.log").read_text()
+    logs = (workspace / ".bkyd/logs/operation-id-backend.stderr.log").read_text()
     for item in evidence:
         assert item["request_id"] in logs
     assert logs.count("原始 operation_id=") == 16

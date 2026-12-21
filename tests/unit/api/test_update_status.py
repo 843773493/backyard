@@ -10,13 +10,13 @@ from app.api.update_status import workspace_update_status
 
 def _container(tmp_path: Path) -> SimpleNamespace:
     workspace_root = tmp_path / "workspace"
-    (workspace_root / ".boxteam" / "sessions").mkdir(parents=True)
-    config_path = workspace_root / ".boxteam" / "workspace.jsonc"
+    (workspace_root / ".bkyd" / "sessions").mkdir(parents=True)
+    config_path = workspace_root / ".bkyd" / "workspace.jsonc"
     config_path.write_text("{}", encoding="utf-8")
     return SimpleNamespace(
         workspace_id="01a23588-8dd5-71b2-b1f8-bd459aa6f57e",
         workspace_root=workspace_root,
-        session_catalog=SimpleNamespace(sessions_root=workspace_root / ".boxteam" / "sessions"),
+        session_catalog=SimpleNamespace(sessions_root=workspace_root / ".bkyd" / "sessions"),
         config_service=SimpleNamespace(get_snapshot=lambda: SimpleNamespace(source_paths=(config_path,))),
     )
 

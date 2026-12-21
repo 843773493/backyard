@@ -16,10 +16,10 @@ from configs.runtime import read_jsonc_object
 def dev_snapshot(tmp_path, monkeypatch):
     home, root = tmp_path / "home", tmp_path / "workspace"
     root.mkdir()
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     user = home / "config/workspace.jsonc"
     install_user_configuration(config_root=user.parent, profile="default", workspace_root=root)
-    active_path = root / ".boxteam/workspace.jsonc"
+    active_path = root / ".bkyd/workspace.jsonc"
     active_document = read_jsonc_object(active_path)
     inline = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
     inline["settings"]["workspace"].pop("logging")
@@ -61,8 +61,8 @@ def dev_snapshot(tmp_path, monkeypatch):
 
 def test_dev_frozen_workspace_upgrades_active_and_pending_independently(dev_snapshot):
     home, root, user, old_revision = dev_snapshot
-    options = {"boxteam_home": home, "gateway_root": home / "state/gateway", "workspaces": (root,), "project_root": Path.cwd()}
-    entry = root / ".boxteam/workspace.jsonc"
+    options = {"backyard_home": home, "gateway_root": home / "state/gateway", "workspaces": (root,), "project_root": Path.cwd()}
+    entry = root / ".bkyd/workspace.jsonc"
     original = entry.read_bytes()
     assert prepare_startup_migrations(preview=True, **options)["configuration"]["state"] == "migration_required"
     report = prepare_startup_migrations(**options)["configuration"]
@@ -85,10 +85,10 @@ def test_dev_frozen_workspace_upgrades_active_and_pending_independently(dev_snap
 def test_dev_custom_chain_keeps_explicit_quota_and_skips_inline(tmp_path, monkeypatch):
     home, root = tmp_path / "home", tmp_path / "workspace"
     root.mkdir()
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     user = home / "config/workspace.jsonc"
     install_user_configuration(config_root=user.parent, profile="default", workspace_root=root)
-    entry = root / ".boxteam/workspace.jsonc"
+    entry = root / ".bkyd/workspace.jsonc"
     document = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
     limits = document["settings"]["workspace"]["logging"]["llm_requests"]["retention"]
     limits.update(max_records=9, max_bytes=512 * 1024)
@@ -99,7 +99,7 @@ def test_dev_custom_chain_keeps_explicit_quota_and_skips_inline(tmp_path, monkey
         active = store.get_active_config_snapshot("workspace")
         assert active and all(layer["layer"] != "inline" for layer in active.source_baseline.values())
 
-    options = {"boxteam_home": home, "gateway_root": home / "state/gateway", "workspaces": (root,), "project_root": Path.cwd()}
+    options = {"backyard_home": home, "gateway_root": home / "state/gateway", "workspaces": (root,), "project_root": Path.cwd()}
     assert "configuration" not in prepare_startup_migrations(**options)
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store)

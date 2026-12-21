@@ -80,7 +80,7 @@ async function writePayload(packageRoot, directory, release, online, componentOu
   const manifestPath = path.join(directory, 'components.ini');
   writeFileSync(manifestPath, manifest.join('\r\n') + '\r\n');
   stage.push('  ClearErrors', '  SetOutPath "$Incoming\\runtime"',
-    '  File /oname=.boxteam-components.ini "${COMPONENT_MANIFEST}"',
+    '  File /oname=.backyard-components.ini "${COMPONENT_MANIFEST}"',
     '  ${If} ${Errors}', '    !insertmacro Fail "" "无法写入安装组件清单，原程序未修改。"', '  ${EndIf}', '!macroend');
   const payload = path.join(directory, 'payload.nsh');
   writeFileSync(payload, '\uFEFF' + [...stage, ...retained, '!macroend', ''].join('\n'));
@@ -102,7 +102,7 @@ export async function compileWindowsInstaller({ projectRoot, packageRoot, versio
       writeFileSync(metadata, JSON.stringify(installManifest));
     }
     const started = performance.now();
-    const result = spawnSync(process.env.BOXTEAM_NSIS_BIN ?? 'makensis', [
+    const result = spawnSync(process.env.BACKYARD_NSIS_BIN ?? 'makensis', [
       `-DVERSION=${version}`, `-DINPUTDIR=${packageRoot}`, `-DOUTPUT=${output}`,
       `-DPRODUCT_NAME=${edition.name}`, `-DPRODUCT_HOME=${edition.homeDirectory}`,
       `-DTOAST_ACTIVATOR=${edition.windowsToastActivator}`,
@@ -110,8 +110,8 @@ export async function compileWindowsInstaller({ projectRoot, packageRoot, versio
       ...(componentOutput ? [`-DCOMPONENT_EXTRACT_DIR=${stage}`] : []),
       `-DCOMPONENT_PAYLOAD=${payload}`, `-DCOMPONENT_MANIFEST=${manifestPath}`,
       path.join(projectRoot, 'packaging/installers/windows.nsi'),
-    ], { stdio: 'inherit', windowsHide: true, env: process.env.BOXTEAM_NSIS_ROOT
-      ? { ...process.env, NSISDIR: process.env.BOXTEAM_NSIS_ROOT } : process.env });
+    ], { stdio: 'inherit', windowsHide: true, env: process.env.BACKYARD_NSIS_ROOT
+      ? { ...process.env, NSISDIR: process.env.BACKYARD_NSIS_ROOT } : process.env });
     console.log(`[package:nsis] mode=${online ? "online" : "offline"} ms=${Math.round(performance.now() - started)} exit=${result.status}`);
     if (result.error) throw result.error;
     if (result.status !== 0 || !existsSync(output)) {

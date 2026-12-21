@@ -28,7 +28,7 @@ import { IViewDescriptorService } from '../../upstream/src/vs/workbench/common/v
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { browserViewKey, readBrowserView, subscribeBrowserViews, updateBrowserView } from '../../../web/src/state/browserViewStore.js';
-import type { NodeDebugConfigurationDTO, NodeDebugConfigurationsSnapshotDTO, NodeDebugRunReferenceDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { NodeDebugConfigurationDTO, NodeDebugConfigurationsSnapshotDTO, NodeDebugRunReferenceDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { workspaceHeader } from '../../../web/src/api/http.js';
 import { consumeRealtimeSubscription } from '../../../web/src/api/stream/realtime.js';
 import { defineRealtimeEvent, RealtimeProtocolError } from '../../../../shared/realtime.js';
@@ -41,8 +41,8 @@ import { breakpointSelectionLabel, onBreakpointSelectionChanged } from './breakp
 import { appendSearchTrigger, SearchDropdown } from '../controls/searchDropdown.js';
 import './configurationPane.css';
 
-export const CONFIGURATION_VIEW_ID = 'boxteam.debug.configurations';
-export const CONFIGURATION_ACTION = 'boxteam.debug.workspaceConfigurationAction';
+export const CONFIGURATION_VIEW_ID = 'backyard.debug.configurations';
+export const CONFIGURATION_ACTION = 'backyard.debug.workspaceConfigurationAction';
 export const workspaceConfigurations = '/api/v1/debug/node/workspace/configurations';
 export type ConfigurationAction = 'import' | 'export' | 'create' | 'edit' | 'copy' | 'delete' | 'start' | 'attach' | 'restart' | 'breakpoints';
 
@@ -141,7 +141,7 @@ export class DebugConfigurationPane extends ViewPane {
   protected override renderBody(container: HTMLElement): void {
     super.renderBody(container);
     this.root = container;
-    container.classList.add('boxteam-debug-configurations');
+    container.classList.add('backyard-debug-configurations');
     const tools = append(container, $('.debug-config-tools'));
     const { button } = this.workspaceTrigger = appendSearchTrigger(tools, t('workbench.debug.chooseWorkspace'));
     this._register(addDisposableListener(button, 'click', () => void this.changeWorkspace(button)));
@@ -159,7 +159,7 @@ export class DebugConfigurationPane extends ViewPane {
     const listNode = this.listNode = append(container, $('.debug-config-list'));
     this.breakpointStatus = append(container, $('.debug-config-focus'));
     this.breakpointStatus.setAttribute('role', 'status');
-    this.list = this._register(this.instantiation.createInstance(WorkbenchList<Row>, 'BoxTeamDebugConfigurations', listNode,
+    this.list = this._register(this.instantiation.createInstance(WorkbenchList<Row>, 'BackyardDebugConfigurations', listNode,
       { getHeight: () => 26, getTemplateId: () => 'configuration' }, [this.renderer()], {
         identityProvider: { getId: row => row.configuration.configuration_id },
         accessibilityProvider: { getWidgetAriaLabel: () => t('workbench.debug.workspace'),

@@ -200,8 +200,8 @@ JOIN context_views previous_messages ON previous_messages.view_id=previous_chann
     AND previous_messages.block_set_sequence IS messages.block_set_sequence
 WHERE checkpoint.checkpoint_kind='normal' AND checkpoint.status='active'
 AND checkpoint.control_sequence<cut.control_sequence
-AND json_extract(checkpoint.metadata_json,'$.boxteam_execution_binding') IS
-    json_extract(parent.metadata_json,'$.boxteam_execution_binding')
+AND json_extract(checkpoint.metadata_json,'$.backyard_execution_binding') IS
+    json_extract(parent.metadata_json,'$.backyard_execution_binding')
 AND NOT EXISTS (SELECT 1 FROM executions WHERE outcome='unknown')
 AND NOT EXISTS (SELECT 1 FROM execution_queue_pause)
 AND NOT EXISTS (SELECT 1 FROM context_epoch_transitions WHERE status='pending')

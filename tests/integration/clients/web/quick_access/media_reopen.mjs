@@ -5,7 +5,7 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`媒体验收缺少 ${name}`); return value; };
-const base = required('BOXTEAM_BROWSER_BASE_URL'), output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const base = required('BACKYARD_BROWSER_BASE_URL'), output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_media_reopen.py');
 const result = { phase: 'initialize', classification: 'Integration', pageErrors: [], consoleErrors: [], rawReads: [], addresses: [], executions: [], fileWrites: [], media: [],
   boundary: '真实Gateway／Backend／正式Workbench及官方隔离Webview；模型回放仅用于启动且零调用，普通WAV与原视频fixture为输入，不替换媒体、Worker或资源响应。' };
@@ -29,7 +29,7 @@ try {
     const request = response.request(), url = new URL(request.url());
     if (url.pathname !== '/api/v1/workspace/files/raw') return;
     result.rawReads.push({ phase: result.phase, path: url.searchParams.get('path'), status: response.status(),
-      gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'],
+      gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'],
       range: request.headers().range ?? null, requestId: response.headers()['x-request-id'] });
   });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
@@ -38,7 +38,7 @@ try {
       const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
       const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
         headers: { 'X-Local-Token': credential, 'Content-Type': 'application/json', ...(owner ? {
-          'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+          'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
         } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
       const payload = await response.json();
       if (!response.ok || payload.code !== 0 || payload.request_id !== response.headers.get('X-Request-ID')) {
@@ -54,7 +54,7 @@ try {
   const a = { gatewayId: health.gateway_id, workspaceId: workspaces.active_workspace.workspace_id };
   expect((await api('/api/v1/workspace', a)).workspace_id).toBe(a.workspaceId);
   const registered = await api('/api/gateway/managed-workspaces', undefined,
-    { root_path: required('BOXTEAM_MEDIA_OTHER_WORKSPACE'), name: 'Media B' });
+    { root_path: required('BACKYARD_MEDIA_OTHER_WORKSPACE'), name: 'Media B' });
   const target = registered.items.find(item => item.name === 'Media B');
   const b = { gatewayId: target.gateway_id, workspaceId: target.workspace_id };
   expect(a.workspaceId).not.toBe(b.workspaceId);
@@ -100,12 +100,12 @@ try {
   };
   const copy = async uri => {
     const before = result.rawReads.length;
-    await command('boxteam.resource.copyUri');
+    await command('backyard.resource.copyUri');
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(uri);
     expect(result.rawReads).toHaveLength(before);
   };
   const reload = async () => {
-    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
     await page.reload({ waitUntil: 'domcontentloaded' }); await ready();
   };
   await command('workbench.action.closeAllEditors');

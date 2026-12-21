@@ -27,10 +27,10 @@ def use_test_gateway_home(
     integration_workspace_root_path: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    boxteam_home = (
-        Path(integration_workspace_root_path).resolve().parent / "boxteam-home"
+    backyard_home = (
+        Path(integration_workspace_root_path).resolve().parent / "backyard-home"
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
 
 @pytest.fixture
@@ -86,9 +86,9 @@ async def mini_mcp_case(
             workspace_root=integration_workspace_root_path,
             port=integration_backend_port,
             log_name="integration-backend",
-            boxteam_home=workspace_root.resolve().parent / "boxteam-home",
+            backyard_home=workspace_root.resolve().parent / "backyard-home",
             env_overrides={
-                "BOXTEAM_GATEWAY_URL": mcp_gateway_config.get_gateway_connection_url(),
+                "BACKYARD_GATEWAY_URL": mcp_gateway_config.get_gateway_connection_url(),
             },
         )
         try:
@@ -97,7 +97,7 @@ async def mini_mcp_case(
                 timeout=60,
                 headers={
                     "X-Local-Token": "local-dev-token",
-                    "X-BoxTeam-Workspace-Id": workspace_backend_id_for_root(
+                    "X-Backyard-Workspace-Id": workspace_backend_id_for_root(
                         integration_workspace_root_path
                     ),
                 },

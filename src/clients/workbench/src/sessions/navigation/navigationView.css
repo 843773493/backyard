@@ -17,24 +17,24 @@
   width: calc(100% - 16px);
   min-height: 23px;
   padding: 2px 6px;
-  border: 1px solid var(--bt-input-border, transparent);
-  background: var(--bt-input-background);
-  color: var(--bt-input-foreground);
+  border: 1px solid var(--bkyd-input-border, transparent);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-input-foreground);
 }
 .archive-workspace-select { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; }
 .archive-workspace-select > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .archive-workspace-select > .codicon { flex: none; }
 .archive-workspace-select:is(:focus-visible, [aria-expanded="true"]) { outline: 1px solid var(--vscode-focusBorder); }
 .archive-session-row { display: flex; align-items: center; gap: 2px; padding: 0 5px 0 8px; }
-.archive-session-row:hover, .archive-session-row:focus-within { background: var(--bt-hover-background); }
+.archive-session-row:hover, .archive-session-row:focus-within { background: var(--bkyd-hover-background); }
 .archive-session-row > button:first-child { flex: 1; min-width: 0; justify-content: flex-start; }
 .archive-session-row > button:first-child { border: 0; background: transparent; padding: 2px; min-height: 23px; }
-.archive-session-row > button:first-child > small { color: var(--bt-text-muted); max-width: 45%; }
+.archive-session-row > button:first-child > small { color: var(--bkyd-text-muted); max-width: 45%; }
 
 /* 保留侧栏的壁纸，只在需要连续阅读的结果区域降低背景亮度变化。 */
 .native-session-navigation .session-resource-explorer > .navigation-root > li,
 .native-session-navigation .agent-sessions-panel-body:has(> .session-resource-search-results),
 .archive-session-list {
-  background: var(--bt-workspace-header-background);
-  color: var(--bt-reading-foreground);
+  background: var(--bkyd-workspace-header-background);
+  color: var(--bkyd-reading-foreground);
 }

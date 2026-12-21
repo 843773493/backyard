@@ -8,9 +8,9 @@ const get = name => {
   if (!value) throw new Error(`缺少 ${name}`);
   return value;
 };
-const base = get('BOXTEAM_BROWSER_BASE_URL');
-const gatewayId = get('BOXTEAM_BROWSER_GATEWAY_ID');
-const workspaceId = get('BOXTEAM_BROWSER_WORKSPACE_ID');
+const base = get('BACKYARD_BROWSER_BASE_URL');
+const gatewayId = get('BACKYARD_BROWSER_GATEWAY_ID');
+const workspaceId = get('BACKYARD_BROWSER_WORKSPACE_ID');
 const result = { phase: 'prepare', pageErrors: [], samples: [], requests: [], logicalResources: 2 };
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_runtime_lifecycle.py');
 let failure;
@@ -25,8 +25,8 @@ try {
     contexts.push(context);
   }
   const credential = await (await contexts[0].request.get(`${base}/api/gateway/auth/local-credential`)).json();
-  const headers = { 'X-Local-Token': credential.data.token, 'X-BoxTeam-Target-Gateway-Id': gatewayId,
-    'X-BoxTeam-Workspace-Id': workspaceId };
+  const headers = { 'X-Local-Token': credential.data.token, 'X-Backyard-Target-Gateway-Id': gatewayId,
+    'X-Backyard-Workspace-Id': workspaceId };
   // 独立 APIRequestContext 不依赖任一查看端的生命周期。
   const apiClient = await browser.newContext();
   run.addCleanup('验证 API 上下文', () => apiClient.close());
@@ -55,7 +55,7 @@ try {
     page.on('pageerror', cause => result.pageErrors.push(String(cause)));
     await page.goto(base, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
-    await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.browser.focus'));
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.browser.focus'));
     const panel = page.locator('.workspace-browser-panel');
     const row = panel.locator('.resource-tree-item').filter({ hasText: /tick:\d+/ });
     await expect(row).toBeVisible();
@@ -150,7 +150,7 @@ try {
   result.error = cause.stack ?? String(cause);
 } finally {
   try {
-    await writeFile(get('BOXTEAM_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n');
+    await writeFile(get('BACKYARD_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n');
   } finally { await run.close(); }
 }
 if (failure) throw failure;

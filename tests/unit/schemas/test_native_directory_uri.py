@@ -14,7 +14,7 @@ from app.schemas.gateway.native_directories import (
     NativeDirectoryResolveDTO,
 )
 
-ROOT = "boxteam://gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001"
+ROOT = "backyard://gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001"
 NATIVE = "/private-native-root/selected"
 
 
@@ -27,9 +27,9 @@ def reply_type(request: pytest.FixtureRequest) -> type[NativeDirectoryBindingDTO
     NATIVE, r"C:\private-native-root\selected", r"\\host\private-native-root\selected",
     "file:///private-native-root/selected", "relative/selected", "",
     ROOT + "/child", ROOT + "?revision=1",
-    "boxteam://workspace/workspace_a/resources/files/root",
-    "boxteam://gateway_remote/gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001",
-    "boxteam://gateway/gateway_01900000000070008000000000000001/resources/config/gateway",
+    "backyard://workspace/workspace_a/resources/files/root",
+    "backyard://gateway_remote/gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001",
+    "backyard://gateway/gateway_01900000000070008000000000000001/resources/config/gateway",
 ])
 def invalid_uri(request: pytest.FixtureRequest) -> str:
     return request.param

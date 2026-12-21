@@ -18,8 +18,8 @@
 // COM 的 IShellDispatch2 方法名不带 Win32 API 的 A/W 后缀。
 #undef ShellExecute
 
-#ifndef BOXTEAM_PRODUCT_NAME
-#define BOXTEAM_PRODUCT_NAME L"BoxTeam"
+#ifndef BACKYARD_PRODUCT_NAME
+#define BACKYARD_PRODUCT_NAME L"Backyard"
 #endif
 
 static BOOL append_text(
@@ -113,7 +113,7 @@ static BOOL join_path(
 }
 
 static void pause_after_error(void) {
-    if (GetConsoleWindow() != NULL && _wgetenv(L"BOXTEAM_NO_PAUSE") == NULL) {
+    if (GetConsoleWindow() != NULL && _wgetenv(L"BACKYARD_NO_PAUSE") == NULL) {
         fputws(L"Press Enter to exit...", stderr);
         fflush(stderr);
         _getwch();
@@ -122,13 +122,13 @@ static void pause_after_error(void) {
 }
 
 static int fail_with_message(const wchar_t *message) {
-    fwprintf(stderr, L"BoxTeam launcher failed: %ls\n", message);
+    fwprintf(stderr, L"Backyard launcher failed: %ls\n", message);
     pause_after_error();
     return 1;
 }
 
 static int show_update_error(const wchar_t *message) {
-    MessageBoxW(NULL, message, L"BoxTeam 更新失败", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    MessageBoxW(NULL, message, L"Backyard 更新失败", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 1;
 }
 
@@ -198,7 +198,7 @@ static BOOL same_user_installation(const wchar_t *root) {
     wchar_t path[32768];
     DWORD bytes = sizeof(path);
     /* x64 启动器默认读取安装器登记的 64 位注册表视图。 */
-    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" BOXTEAM_PRODUCT_NAME,
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" BACKYARD_PRODUCT_NAME,
         L"InstallLocation", RRF_RT_REG_SZ, NULL, path, &bytes) == ERROR_SUCCESS &&
         !_wcsicmp(root, path);
 }
@@ -242,7 +242,7 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
     SetEnvironmentVariableW(L"NODE_V8_COVERAGE", NULL);
     SetEnvironmentVariableW(L"NODE_COMPILE_CACHE", NULL);
     SetEnvironmentVariableW(L"NODE_DEBUG", NULL);
-    SetEnvironmentVariableW(L"BOXTEAM_HOME", NULL);
+    SetEnvironmentVariableW(L"BACKYARD_HOME", NULL);
     size_t used = 0;
     if (!append_quoted_argument(command, _countof(command), &used, node) ||
         !append_text(command, _countof(command), &used, L" ") ||
@@ -251,7 +251,7 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
         !append_quoted_argument(command, _countof(command), &used, descriptor) ||
         !append_text(command, _countof(command), &used, L" ") ||
         !append_text(command, _countof(command), &used, mode)) return 1;
-    HANDLE mutex = CreateMutexW(NULL, TRUE, L"Global\\" BOXTEAM_PRODUCT_NAME L"-UpdatePreparation");
+    HANDLE mutex = CreateMutexW(NULL, TRUE, L"Global\\" BACKYARD_PRODUCT_NAME L"-UpdatePreparation");
     if (!mutex) return show_update_error(L"无法取得更新准备互斥。");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(mutex);
@@ -291,7 +291,7 @@ static int watch_desktop_exit(const wchar_t *root) {
     if (GetProcessTimes(desktop, &desktop_start, &exited, &kernel, &user) &&
         GetProcessTimes(GetCurrentProcess(), &watcher_start, &exited, &kernel, &user) &&
         CompareFileTime(&desktop_start, &watcher_start) < 0 &&
-        join_path(expected, _countof(expected), root, L"runtime\\desktop\\boxteam.exe") &&
+        join_path(expected, _countof(expected), root, L"runtime\\desktop\\backyard.exe") &&
         QueryFullProcessImageNameW(desktop, 0, actual, &actual_length) && !_wcsicmp(actual, expected)) {
         DWORD stopped = WaitForSingleObject(desktop, 15000);
         if (stopped == WAIT_TIMEOUT) {
@@ -337,11 +337,11 @@ int wmain(int argument_count, wchar_t **arguments) {
     wchar_t launcher_path[32768];
     if (!join_path(manifest_path, _countof(manifest_path), module_path, L"runtime\\runtime-manifest.json") ||
         !join_path(node_path, _countof(node_path), module_path, L"runtime\\node\\node.exe") ||
-        !join_path(launcher_path, _countof(launcher_path), module_path, L"launcher\\bin\\boxteam.mjs")) {
+        !join_path(launcher_path, _countof(launcher_path), module_path, L"launcher\\bin\\bkyd.mjs")) {
         return fail_with_message(L"the installed path is too long");
     }
-    if (!SetEnvironmentVariableW(L"BOXTEAM_RUNTIME_MANIFEST", manifest_path)) {
-        return fail_with_message(L"cannot set BOXTEAM_RUNTIME_MANIFEST");
+    if (!SetEnvironmentVariableW(L"BACKYARD_RUNTIME_MANIFEST", manifest_path)) {
+        return fail_with_message(L"cannot set BACKYARD_RUNTIME_MANIFEST");
     }
     if (!SetCurrentDirectoryW(module_path)) {
         return fail_with_message(L"cannot set the installed directory as the working directory");
@@ -408,7 +408,7 @@ int wmain(int argument_count, wchar_t **arguments) {
             error_message,
             _countof(error_message),
             _TRUNCATE,
-            L"BoxTeam exited with code %lu",
+            L"Backyard exited with code %lu",
             exit_code
         );
         return fail_with_message(error_message);

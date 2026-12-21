@@ -2,7 +2,7 @@ import type { TranscriptHistoryVersion } from "../stream/sessionMessageStream";
 import { consumeRealtimeSubscription } from "../stream/realtime";
 import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
 import { validateThreadCompactionStatusDTO, validateTranscriptPositionDTO, validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
-import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type {
   APIResponse,
   ChildThreadList,
@@ -32,7 +32,7 @@ import {
 
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
-import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, ThreadDeleteRequest, ThreadDeleteResultDTO, SessionCreateRequest, SessionCreatedDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, ThreadDeleteRequest, ThreadDeleteResultDTO, SessionCreateRequest, SessionCreatedDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 
 export type CreatedSession = Session & { initial_thread_selection: ThreadSelectionDTO };
 export type SessionCreationOptions = Pick<SessionCreateRequest, "agent_id" | "operation_id">;

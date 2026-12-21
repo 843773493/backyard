@@ -14,7 +14,7 @@ from tests.support.session_catalog_owner import fixture_catalog_scope
 
 
 def delete_record(category: str, workspace: Path, serialized_reference: str, backup: Path) -> dict[str, object]:
-    sessions = workspace / ".boxteam" / "sessions"
+    sessions = workspace / ".bkyd" / "sessions"
     with fixture_catalog_scope(), workspace_context(read_workspace_id(workspace), workspace):
         if category == "request":
             request = LLMRequestLogReferenceDTO.model_validate_json(serialized_reference)

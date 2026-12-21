@@ -30,14 +30,14 @@ async def test_patch_filename_errors_are_path_free_before_any_publication(
     reference = await integration_client.post("/api/v1/workspace/files/references", json={"paths": [str(root)]})
     assert reference.status_code == 200, reference.text
     uri = reference.json()["data"]["uris"][0]
-    journal_root = root / ".boxteam/cache/text_mutations"
+    journal_root = root / ".bkyd/cache/text_mutations"
     journals = set(journal_root.glob("*.json"))
     filenames = (
         str(root / "patch-path-marker.txt"),
         r"C:\Users\patch-path-marker\private.txt",
         r"\\private-host\patch-path-marker\private.txt",
         "../patch-path-marker/private.txt",
-        "boxteam://workspace/patch-path-marker/files/root/private.txt",
+        "backyard://workspace/patch-path-marker/files/root/private.txt",
         ".",
         "",
         "patch-path-marker\x00.txt",
@@ -107,7 +107,7 @@ async def test_text_file_errors_keep_uri_original_bytes_and_effects(
     uri = reference.json()["data"]["uris"][0]
     original = b"before\n"
     revision = hashlib.sha256(original).hexdigest()
-    journal_root = root / ".boxteam" / "cache" / "text_mutations"
+    journal_root = root / ".bkyd" / "cache" / "text_mutations"
     existing_journals = set(journal_root.glob("*.json"))
     if failure == "read":
         target.chmod(0)
@@ -116,7 +116,7 @@ async def test_text_file_errors_keep_uri_original_bytes_and_effects(
     receipts = []
     for index, value in enumerate((target.relative_to(root).as_posix(), str(target), uri)):
         request_id = f"req_text_file_{failure}_{index}"
-        log_path = root / ".boxteam/logs/integration-backend.stderr.log"
+        log_path = root / ".bkyd/logs/integration-backend.stderr.log"
         log_offset = log_path.stat().st_size
         arguments = {"params": {"path": value}, "headers": {"X-Request-ID": request_id}}
         response = (

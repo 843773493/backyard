@@ -25,7 +25,7 @@ import { installGatewayFetch, restoreGatewayTestEnvironment, type GatewayFetchRe
 
 const owner = { gatewayId: 'gateway_file_test', workspaceId: 'workspace-a' };
 const ownerKey = gatewayWorkspaceKey(owner);
-const root = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
+const root = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
 
 afterEach(restoreGatewayTestEnvironment);
 
@@ -34,8 +34,8 @@ function rawFileResponses(respond: (request: GatewayFetchRequest) => Response | 
   installGatewayFetch(request => {
     expect(request.path).toBe('/api/v1/workspace/files/raw');
     const headers = new Headers(request.init?.headers);
-    expect(headers.get('X-BoxTeam-Target-Gateway-Id')).toBe(owner.gatewayId);
-    expect(headers.get('X-BoxTeam-Workspace-Id')).toBe(owner.workspaceId);
+    expect(headers.get('X-Backyard-Target-Gateway-Id')).toBe(owner.gatewayId);
+    expect(headers.get('X-Backyard-Workspace-Id')).toBe(owner.workspaceId);
     requests.push(request);
     return respond(request);
   });
@@ -80,7 +80,7 @@ describe('后端文件目录根和稳定投影', () => {
     const otherRoot = root.replace('/files/root', '/files/other');
     expect(isEqualOrParent(workspaceFileUri(owner, otherRoot + '/x.txt', otherRoot), directory)).toBe(false);
     expect(workspaceFileUri({ ...owner, gatewayId: 'another-gateway' }, root, root).toString()).not.toBe(directory.toString());
-    expect(() => workspaceFileSource(URI.from({ scheme: 'boxteam-file', authority: 'workspace-a', path: '/x.txt', query: 'route=old&path=old' }))).toThrow('旧临时路由');
+    expect(() => workspaceFileSource(URI.from({ scheme: 'backyard-file', authority: 'workspace-a', path: '/x.txt', query: 'route=old&path=old' }))).toThrow('旧临时路由');
     const media = workspaceFileUri(owner, root + '/video.mp4', root);
     expect(workspaceFileSource(media.with({ query: 'version=123' })).path).toBe(root + '/video.mp4');
     expect(() => workspaceFileSource(media.with({ query: 'revision=123' }))).toThrow();
@@ -150,7 +150,7 @@ describe('后端文件目录根和稳定投影', () => {
         [root.replace(`${owner.gatewayId}/`, ''), 'directory', FileType.Directory],
         [root.replace(`${owner.gatewayId}/`, '') + '/image.bin', 'file', FileType.File]] as const) {
         const sourceRoot = path.startsWith(root) ? root : root.replace(`${owner.gatewayId}/`, '');
-        const returnedUri = path.startsWith(root) ? path : path.replace('boxteam://', `boxteam://${owner.gatewayId}/`);
+        const returnedUri = path.startsWith(root) ? path : path.replace('backyard://', `backyard://${owner.gatewayId}/`);
         request.mockResolvedValueOnce({ node: { uri: returnedUri, resource_shape: shape,
           stat: { size: 73, modified_at_ms: 1200, changed_at_ms: 1100 } } });
         const stat = await files.stat(workspaceFileUri(owner, path, sourceRoot));
@@ -176,7 +176,7 @@ describe('后端文件目录根和稳定投影', () => {
     const workspaceKey = gatewayWorkspaceKey(owner);
     const store = await openWorkspaceFileIntentStore();
     const request = spyOn(gateway, 'request');
-    const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'boxteam://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
+    const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'backyard://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
     const raw = spyOn(fileApi, 'readWorkspaceRawFile').mockImplementation(async (_port, requestPath) => {
       if (requestPath === path) throw new GatewayRequestError(404, 'Not Found', 'missing', '/raw', 'missing');
       return 'application/octet-stream';
@@ -274,7 +274,7 @@ describe('后端文件目录根和稳定投影', () => {
         let rejectedId = '';
         const sendError = new GatewayRequestError(409, 'Conflict', '共享父目录创建冲突', '/entries', 'mkdirp-conflict');
         const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root,
-          filesystem_uri: 'boxteam://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
+          filesystem_uri: 'backyard://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
         const raw = spyOn(fileApi, 'readWorkspaceRawFile').mockRejectedValue(new Error('新文件不应重读正文'));
         const status = spyOn(fileApi, 'getWorkspaceFileOperations').mockImplementation(async (port, ids, route, backendId) => {
           expect([port, route, backendId]).toEqual([0, ownerKey, owner.workspaceId]);
@@ -430,7 +430,7 @@ describe('后端文件目录根和稳定投影', () => {
     const path = `${root}/after-recovery.txt`;
     let content: string | undefined;
     const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root,
-      filesystem_uri: 'boxteam://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
+      filesystem_uri: 'backyard://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
     const status = spyOn(fileApi, 'getWorkspaceFileOperations').mockImplementation(async (port, ids, route, backendId) => {
       expect([port, route, backendId]).toEqual([0, ownerKey, owner.workspaceId]);
       const receipt = accepted.get(ids[0]);
@@ -552,7 +552,7 @@ describe('后端文件目录根和稳定投影', () => {
     const files = fileService();
     const exists = workspaceFileUri(owner, root + '/existing.json', root);
     const provider = files.getProvider(exists.scheme)!;
-    const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'boxteam://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
+    const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'backyard://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
     const raw = rawFileResponses(() => new Response('old'));
     const request = spyOn(gateway, 'request').mockImplementation(async (endpoint, options) => {
       if (endpoint === '/api/v1/workspaces/workspace-a/resources/navigation') return { node: { uri: root + '/existing.json', resource_shape: 'file', stat: { size: 2, modified_at_ms: 1, changed_at_ms: 1 } } };
@@ -582,7 +582,7 @@ describe('后端文件目录根和稳定投影', () => {
       directoryKey: { workspace_id: owner.workspaceId, scope: 'workspace', root, path: root }, directoryRevision: 1,
       command: { kind: 'create', name: 'pending.txt', entryKind: 'file' } });
     const controller = new AbortController();
-    const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'boxteam://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
+    const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'backyard://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
     const create = spyOn(fileApi, 'createWorkspaceFileEntry').mockResolvedValue({ operation_id: record.intent.client_operation_id,
       client_sequence: record.intent.client_sequence, queue_seq: 1, kind: 'create', state: 'queued', receipt_revision: 1,
       effect: 'none', items: [], directories: [], snapshots: [], created_path: root + '/pending.txt' });
@@ -611,7 +611,7 @@ describe('后端文件目录根和稳定投影', () => {
     const controller = new AbortController();
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<Awaited<ReturnType<typeof fileApi.getWorkspaceFileOperations>>>();
-    const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'boxteam://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
+    const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'backyard://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
     const status = spyOn(fileApi, 'getWorkspaceFileOperations').mockImplementation(() => { entered.resolve(); return release.promise; });
     const create = spyOn(fileApi, 'createWorkspaceFileEntry');
     try {

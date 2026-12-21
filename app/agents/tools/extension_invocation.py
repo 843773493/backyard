@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, ExitStack
 from typing import Any
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from jsonschema import ValidationError as JsonSchemaValidationError
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, ToolException
@@ -260,7 +260,7 @@ def create_extension_tool_invoker_tool(
                 # 权限撤销在执行点拒绝，并按 envelope 合同返回真实 paired result。
                 raise ToolException(f"扩展工具 {resolved_tool_name!r} 已被策略禁用")
 
-            from boxteam_plugin_sdk.tool_ui import ToolUi
+            from backyard_plugin_sdk.tool_ui import ToolUi
 
             from app.core.model_delta_context import get_current_model_delta_sink
             sink = get_current_model_delta_sink()

@@ -77,7 +77,7 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
     def prepare_workspace(node_context: TestRunContext, model_port: int, gateway_port: int) -> Path:
         workspace = prepare_communication_workspace(node_context, model_port, gateway_port)
         if options.get("distinct_fork_agents"):
-            config_path = workspace / ".boxteam/workspace.jsonc"
+            config_path = workspace / ".bkyd/workspace.jsonc"
             config = commentjson.loads(config_path.read_text(encoding="utf-8"))
             settings = config["settings"]["workspace"]
             if workspace.parent.name == "b":
@@ -142,7 +142,7 @@ async def _plan_replies(
         main = await node.client.get(f"/api/v1/sessions/{session_id}/main-thread")
         assert main.status_code == 200, main.text
         thread_id = main.json()["data"]["thread_id"]
-    config = commentjson.loads((node.workspace / ".boxteam/workspace.jsonc").read_text())
+    config = commentjson.loads((node.workspace / ".bkyd/workspace.jsonc").read_text())
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     interactions = [build_cassette(
         asset_id="fork-transfer", model="e2e-stub-model",
@@ -286,7 +286,7 @@ async def test_attachment_choice_uses_source_owner_thread_across_gateway_routes(
         assert target_attachment.content == attachment
 
         operation_id = "fork-" + hashlib.sha256(idempotency_key.encode()).hexdigest()
-        catalog = target.workspace / ".boxteam/navigation/session-catalog.sqlite"
+        catalog = target.workspace / ".bkyd/navigation/session-catalog.sqlite"
         with sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True) as connection:
             creation_intent, = connection.execute(
                 "SELECT request_intent_json FROM session_creation_records WHERE session_id=?",
@@ -314,7 +314,7 @@ async def test_attachment_choice_uses_source_owner_thread_across_gateway_routes(
         else:
             assert target_capture["export_release_state"] is None
         for node, capture in ((source, source_capture), (target, target_capture)):
-            root = node.workspace / ".boxteam/navigation" / capture["snapshot_relative_locator"]
+            root = node.workspace / ".bkyd/navigation" / capture["snapshot_relative_locator"]
             assert not root.exists() and not root.is_symlink()
 
         retry = await _post_fork(
@@ -429,7 +429,7 @@ def _inline_attachment(body: bytes) -> list[dict[str, object]]:
 
 
 def _attachment_claims(node: CommunicationNode, key: str) -> list[dict[str, object]]:
-    database = node.workspace / ".boxteam/attachments/catalog.sqlite"
+    database = node.workspace / ".bkyd/attachments/catalog.sqlite"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         connection.row_factory = sqlite3.Row
         rows = connection.execute(
@@ -490,7 +490,7 @@ async def test_same_backend_two_gateway_routes_fork_and_cold_replay(
     }
     (artifacts / "same-owner-source-point.json").write_text(point_response.text)
     (artifacts / "same-owner-request.json").write_text(json.dumps(request, ensure_ascii=False, indent=2) + "\n")
-    source_database = source.workspace / ".boxteam/attachments/catalog.sqlite"
+    source_database = source.workspace / ".bkyd/attachments/catalog.sqlite"
     with sqlite3.connect(source_database.as_uri() + "?mode=ro", uri=True) as connection:
         source_directories = connection.execute("SELECT attachment_id,relative_locator,availability,protection,created_at,retention_until FROM attachment_directories ORDER BY attachment_id").fetchall()
         source_refs = connection.execute("SELECT attachment_id,session_id,thread_id,created_at FROM attachment_directory_associations ORDER BY attachment_id,session_id,thread_id").fetchall()
@@ -556,7 +556,7 @@ async def test_same_backend_two_gateway_routes_fork_and_cold_replay(
     assert capture["export_release_state"] is None
     claims = _attachment_claims(target, key)
     assert len(claims) == 1 and claims[0]["state"] == "committed"
-    assert not (target.workspace / ".boxteam/navigation" / capture["snapshot_relative_locator"]).exists()
+    assert not (target.workspace / ".bkyd/navigation" / capture["snapshot_relative_locator"]).exists()
     creation = _creation_record(target, key, child_node)
     with sqlite3.connect(source_database.as_uri() + "?mode=ro", uri=True) as connection:
         assert connection.execute("SELECT attachment_id,relative_locator,availability,protection,created_at,retention_until FROM attachment_directories ORDER BY attachment_id").fetchall() == source_directories
@@ -679,8 +679,8 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
 
 
 def _read_goal_ledger(node: CommunicationNode, session_id: str):
-    database = node.workspace / ".boxteam/state/workspace.sqlite"
-    resolver = get_session_path_resolver(node.workspace / ".boxteam/sessions")
+    database = node.workspace / ".bkyd/state/workspace.sqlite"
+    resolver = get_session_path_resolver(node.workspace / ".bkyd/sessions")
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         connection.row_factory = sqlite3.Row
         return PersistentTaskStore._goal(connection, node.workspace_id, session_id, resolver.main_thread_id(session_id))
@@ -798,7 +798,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert rejected.status_code == 409, rejected.text
     assert rejected.json()["detail"]["code"] == "fork_target_agent_unavailable"
     rejected_key = "fork-" + hashlib.sha256(rejected_request["idempotency_key"].encode()).hexdigest()
-    catalog = target.workspace / ".boxteam/navigation/session-catalog.sqlite"
+    catalog = target.workspace / ".bkyd/navigation/session-catalog.sqlite"
     with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as connection:
         assert connection.execute(
             "SELECT 1 FROM session_creation_records WHERE session_creation_idempotency_key=?", (rejected_key,),
@@ -827,7 +827,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         await deadline.wait(reached, "source_attachment_frozen")
         capture_seconds = asyncio.get_running_loop().time() - started
         source_capture = _capture_record(source, key)
-        capture_root = source.workspace / ".boxteam/navigation" / source_capture["snapshot_relative_locator"]
+        capture_root = source.workspace / ".bkyd/navigation" / source_capture["snapshot_relative_locator"]
         marker = json.loads((capture_root / "captured.json").read_bytes())
         assert marker["schema"] == "source-copy-snapshot:v5"
         assert marker["source_point"] == {
@@ -837,10 +837,10 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         (snapshot,) = marker["attachments"]
         frozen_file = resolve_captured_directory(capture_root / source_session_id, snapshot["source_attachment_id"]) / "original/content"
         assert frozen_file.read_bytes() == attachment_body
-        database = source.workspace / ".boxteam/attachments/catalog.sqlite"
+        database = source.workspace / ".bkyd/attachments/catalog.sqlite"
         with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
             (locator,) = connection.execute("SELECT relative_locator FROM attachment_directories WHERE attachment_id=?", (snapshot["source_attachment_id"],)).fetchone()
-        live = resolve_attachment_directory(source.workspace / ".boxteam/attachments", locator) / "original/content"
+        live = resolve_attachment_directory(source.workspace / ".bkyd/attachments", locator) / "original/content"
         assert frozen_file.stat().st_ino != live.stat().st_ino
         # 关键状态由真实上传/执行/fork 生成；在 marker 发布后注入来源原件丢失故障。
         hidden = live.with_name(live.name + ".fault-hidden")
@@ -1016,7 +1016,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     deleted_claims = _attachment_claims(target, key)
     assert [claim["claim_id"] for claim in deleted_claims] == [claim["claim_id"] for claim in target_claims]
     assert all(claim["state"] == "target_deleted" for claim in deleted_claims)
-    database = target.workspace / ".boxteam/attachments/catalog.sqlite"
+    database = target.workspace / ".bkyd/attachments/catalog.sqlite"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         assert connection.execute(
             "SELECT state FROM attachment_directory_associations WHERE attachment_id=? AND session_id=? AND thread_id=?",
@@ -1040,8 +1040,8 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
                 if (item["gateway_id"], item["workspace_id"]) == (node.gateway_id, node.workspace_id))
         assert own["connection_kind"] == "local"
         node.client.headers.update({
-            "X-BoxTeam-Target-Gateway-Id": own["gateway_id"],
-            "X-BoxTeam-Workspace-Id": own["workspace_id"],
+            "X-Backyard-Target-Gateway-Id": own["gateway_id"],
+            "X-Backyard-Workspace-Id": own["workspace_id"],
         })
     hub_inventory = await hub.client.get("/api/gateway/workspaces")
     assert hub_inventory.status_code == 200, hub_inventory.text
@@ -1055,12 +1055,12 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     source_owner = {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id}
     hub_owner = {"gateway_id": hub.gateway_id, "workspace_id": hub.workspace_id}
     source_headers = {
-        "X-BoxTeam-Target-Gateway-Id": source_owner["gateway_id"],
-        "X-BoxTeam-Workspace-Id": source_owner["workspace_id"],
+        "X-Backyard-Target-Gateway-Id": source_owner["gateway_id"],
+        "X-Backyard-Workspace-Id": source_owner["workspace_id"],
     }
     hub_headers = {
-        "X-BoxTeam-Target-Gateway-Id": hub_owner["gateway_id"],
-        "X-BoxTeam-Workspace-Id": hub_owner["workspace_id"],
+        "X-Backyard-Target-Gateway-Id": hub_owner["gateway_id"],
+        "X-Backyard-Workspace-Id": hub_owner["workspace_id"],
     }
     inherited = "来源 B 主线程的共同历史。"
     child_only = "来源 B child 独有输入：目标必须继承这个 thread。"
@@ -1323,7 +1323,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     }
 
     # 真实执行取得目录关联后硬重启，由产品对账释放；来源保持离线，不手填待处理或恢复事实。
-    resolver = get_session_path_resolver(target.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
     index = resolver.resolve_thread_node(target_session_id, target_thread_id) / "rollout/index.sqlite"
     with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
         assemblies = dict(connection.execute("SELECT model_call_id,assembly_id FROM model_calls"))
@@ -1335,7 +1335,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     target_attachment_id = target_file.tail_segments[0]
     assert claims[0]["target_attachment_id"] == target_attachment_id
     with closing(AttachmentBlobStore(target.workspace)) as store:
-        saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
+        saver = RolloutCheckpointSaver(target.workspace / ".bkyd/sessions", attachment_store=store)
         frozen_requests = {call: saver.get_context_assembly(
             target_session_id, target_thread_id, assembly_id=assembly,
         ).to_dict() for call, assembly in assemblies.items()}
@@ -1349,7 +1349,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     with closing(AttachmentBlobStore(target.workspace)) as store:
         directory = store._catalog.get_directory(target_attachment_id)
         assert directory is not None and directory.availability == "released" and directory.release_pending == 0
-        saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
+        saver = RolloutCheckpointSaver(target.workspace / ".bkyd/sessions", attachment_store=store)
         assert_frozen_requests(saver, target_session_id, target_thread_id,
             assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions)
     assert not working_copy.exists(), "重建冻结请求不能物化当前附件目录"
@@ -1392,7 +1392,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         target.restart_backend("kill")
         hub.restart_backend()
         assert source.backend.process.poll() is not None and target.backend.process.poll() is not None
-        with RolloutCheckpointSaver(hub.workspace / ".boxteam/sessions") as saver:
+        with RolloutCheckpointSaver(hub.workspace / ".bkyd/sessions") as saver:
             assert_frozen_requests(saver, next_session, next_thread,
                 assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions)
         before_next = _provider_call_count(model)
@@ -1411,7 +1411,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
 
 def _creation_record(node: CommunicationNode, key: str, child_session_node: Path | None) -> dict[str, object]:
     if child_session_node is None:
-        database = node.workspace / ".boxteam/navigation/session-catalog.sqlite"
+        database = node.workspace / ".bkyd/navigation/session-catalog.sqlite"
         table, key_column = "session_creation_records", "session_creation_idempotency_key"
     else:
         database = child_session_node / "session-control.sqlite"
@@ -1424,7 +1424,7 @@ def _creation_record(node: CommunicationNode, key: str, child_session_node: Path
 
 
 def _capture_record(node: CommunicationNode, key: str) -> dict[str, object] | None:
-    database = node.workspace / ".boxteam/navigation/session-catalog.sqlite"
+    database = node.workspace / ".bkyd/navigation/session-catalog.sqlite"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         connection.row_factory = sqlite3.Row
         row = connection.execute("SELECT * FROM fork_source_captures WHERE copy_operation_id=?", (key,)).fetchone()
@@ -1499,8 +1499,8 @@ async def test_real_partial_source_capture_recovery_preserves_owner_error(
         for capture in (source_before, target_before):
             assert capture["state"] == "preparing" and capture["snapshot_sha256"] is None and capture["marker_sha256"] is None
         assert target_before["export_release_state"] == "pending"
-        source_root = source.workspace / ".boxteam/navigation" / source_before["snapshot_relative_locator"]
-        target_root = target.workspace / ".boxteam/navigation" / target_before["snapshot_relative_locator"]
+        source_root = source.workspace / ".bkyd/navigation" / source_before["snapshot_relative_locator"]
+        target_root = target.workspace / ".bkyd/navigation" / target_before["snapshot_relative_locator"]
         assert (source_root / source_session_id / "rollout").is_dir()
         assert not (source_root / "captured.json").exists() and not target_root.exists()
         (artifacts / "frozen-before-interruption.json").write_text(json.dumps({
@@ -1672,10 +1672,10 @@ async def test_real_fork_delivery_trace_survives_owner_failure(
                 (staged_claim,) = _attachment_claims(target, key)
                 assert staged_claim["state"] == "prepared"
                 snapshot = json.loads(staged_claim["snapshot_json"])
-                database = target.workspace / ".boxteam/attachments/catalog.sqlite"
+                database = target.workspace / ".bkyd/attachments/catalog.sqlite"
                 with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
                     (locator,) = connection.execute("SELECT relative_locator FROM attachment_directories WHERE attachment_id=?", (snapshot["target_attachment_id"],)).fetchone()
-                staged = resolve_attachment_directory(target.workspace / ".boxteam/attachments", locator) / "original/content"
+                staged = resolve_attachment_directory(target.workspace / ".bkyd/attachments", locator) / "original/content"
                 assert staged.read_bytes() == attachment_body
                 assert target_capture["snapshot_sha256"] is None and target_capture["marker_sha256"] is None
             deadline.set_stage("kill_target_backend_before_capture")
@@ -1688,7 +1688,7 @@ async def test_real_fork_delivery_trace_survives_owner_failure(
             if failure_window == "attachment_staged_marker_lost":
                 # 关键状态均由真实 POST 创建；只在进程终止后注入 marker 丢失故障。
                 assert staged.read_bytes() == attachment_body
-                marker = target.workspace / ".boxteam/navigation" / target_capture["snapshot_relative_locator"] / "captured.json"
+                marker = target.workspace / ".bkyd/navigation" / target_capture["snapshot_relative_locator"] / "captured.json"
                 marker.unlink()
             deadline.set_stage("restart_target_backend_for_recovery")
             lifecycle["target_start"] = target.restart_backend("start")
@@ -1698,7 +1698,7 @@ async def test_real_fork_delivery_trace_survives_owner_failure(
             released = _capture_record(source, key)
             assert released is not None
             assert released["state"] == "materialized"
-            capture_root = source.workspace / ".boxteam/navigation" / released["snapshot_relative_locator"]
+            capture_root = source.workspace / ".bkyd/navigation" / released["snapshot_relative_locator"]
             assert not capture_root.exists() and not capture_root.is_symlink()
             (released_claim,) = _attachment_claims(source, key)
             assert (released_claim["state"], released_claim["export_released"]) == ("prepared", 1)

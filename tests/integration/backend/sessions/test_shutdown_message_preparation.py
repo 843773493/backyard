@@ -142,7 +142,7 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
         "queued", None, None, None,
     )
     attachment, = message.attachments
-    assert attachment.directory_uri is not None and attachment.file_id.startswith("boxteam://")
+    assert attachment.directory_uri is not None and attachment.file_id.startswith("backyard://")
     with closing(sqlite3.connect(sqlite_file_uri(index_path) + "?mode=ro", uri=True)) as connection:
         row, = connection.execute(
             "SELECT composer_operation_id,composer_message_id,composer_received_commit_id,phase,job_id,claim_owner,payload_json "
@@ -154,4 +154,4 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
     assert message.content in json.dumps(frozen["content"], ensure_ascii=False)
     assert [entry["file_id"] for entry in frozen["attachments"]] == [attachment.file_id]
     assert not any(event["phase"] == "model.response_ready" for event in replay.control.events)
-    assert [path.read_bytes() for path in owner.workspace_root.glob(".boxteam/attachments/*/*/*/*/original/*")] == [body]
+    assert [path.read_bytes() for path in owner.workspace_root.glob(".bkyd/attachments/*/*/*/*/original/*")] == [body]

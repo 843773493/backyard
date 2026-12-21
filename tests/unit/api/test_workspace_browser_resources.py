@@ -21,8 +21,8 @@ from tests.support.resource_owners.sessions import (
 from tests.support.resource_owners.terminal import TerminalOwnerFixture
 
 RESOURCE_SERVICE_URLS = {
-    "terminal": "http://terminal.test/api/gateway/service-plugins/boxteam.developer-tools/terminal/services/http",
-    "browser": "http://browser.test/api/gateway/service-plugins/boxteam.developer-tools/browser/services/http",
+    "terminal": "http://terminal.test/api/gateway/service-plugins/backyard.developer-tools/terminal/services/http",
+    "browser": "http://browser.test/api/gateway/service-plugins/backyard.developer-tools/browser/services/http",
 }
 
 
@@ -120,8 +120,8 @@ def test_runtime_inventory_rejection_publishes_facts_without_foreign_identity(
     rejected = {**original, f"{kind}_id": rejected_id}
     initial = resource_api_client.get(f"/api/v1/resources/{resource_id}", params={"include_output": "false"})
     assert initial.status_code == 200, initial.text
-    owner_file = bundle.root / ".boxteam" / f"{kind}-resources.json"
-    lease_file = bundle.root / ".boxteam" / "resources.sqlite"
+    owner_file = bundle.root / ".bkyd" / f"{kind}-resources.json"
+    lease_file = bundle.root / ".bkyd" / "resources.sqlite"
     before = (owner_file.read_bytes(), lease_file.read_bytes())
 
     async def invalid_inventory() -> list[dict[str, object]]:
@@ -168,8 +168,8 @@ def test_runtime_working_directory_rejects_native_root_without_changing_owner(
     bundle = terminal_owner_bundle if kind == "terminal" else browser_owner_bundle
     resource_id = resource["resource_id"]
     original = dict(bundle.transport.records[resource_id])
-    owner_file = bundle.root / ".boxteam" / f"{kind}-resources.json"
-    lease_file = bundle.root / ".boxteam" / "resources.sqlite"
+    owner_file = bundle.root / ".bkyd" / f"{kind}-resources.json"
+    lease_file = bundle.root / ".bkyd" / "resources.sqlite"
     before = (owner_file.read_bytes(), lease_file.read_bytes())
 
     async def invalid_inventory(*, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
@@ -371,7 +371,7 @@ def test_lost_browser_action_receipt_keeps_native_error_in_diagnostics(
     assert type(error).__name__ in detail
     assert "resource.sqlite" not in detail
     assert "errno=13" in detail
-    saved = json.loads((browser_owner_bundle.root / ".boxteam" / "browser-resources.json").read_text(encoding="utf-8"))
+    saved = json.loads((browser_owner_bundle.root / ".bkyd" / "browser-resources.json").read_text(encoding="utf-8"))
     assert saved["records"][0]["error"] == detail
     diagnostics = [record.getMessage() for record in caplog.records if record.name == "app.core.failures"]
     diagnostic, = diagnostics
@@ -421,7 +421,7 @@ def test_transport_failure_preserves_api_route_without_treating_it_as_native_pat
         f"BrowserRequestError: 浏览器管理器请求失败: method=GET, path=/api/browsers/{resource_id}/read, "
         "status=500 (code=browser_read_failed)"
     )
-    saved = json.loads((browser_owner_bundle.root / ".boxteam" / "browser-resources.json").read_text(encoding="utf-8"))
+    saved = json.loads((browser_owner_bundle.root / ".bkyd" / "browser-resources.json").read_text(encoding="utf-8"))
     assert saved["records"][0]["error"] == detail
     browser_owner_bundle.restart()
     observed = resource_api_client.get(f"/api/v1/resources/{resource_id}").json()["data"]

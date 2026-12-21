@@ -5,7 +5,7 @@ import { act, create } from 'react-test-renderer';
 import { readFileSync } from 'node:fs';
 import { parse } from 'jsonc-parser';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
+import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
 import { ConfigurationEntities } from './ConfigurationEntities';
 import { localProfilePath } from './configurationDefinition';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';

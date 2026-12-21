@@ -103,7 +103,7 @@ async def test_process_exit_releases_owner_and_new_generation_recovers_running(
     request: pytest.FixtureRequest,
 ) -> None:
     """子进程崩溃留下 running 后，新 owner 递增 generation 并完成同一操作。"""
-    sessions_root = navigation_workspace / ".boxteam" / "sessions"
+    sessions_root = navigation_workspace / ".bkyd" / "sessions"
     resolver: SessionCatalogPathResolver = get_session_path_resolver(sessions_root)
     resolver.initialize()
     store: SessionCatalogStore = resolver.catalog_store

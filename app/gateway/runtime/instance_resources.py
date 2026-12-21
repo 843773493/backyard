@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Self
 
-from boxteam_plugin_sdk.observation import StatisticsRuntimeSettings
+from backyard_plugin_sdk.observation import StatisticsRuntimeSettings
 
 from app.schemas.gateway.diagnostics import GatewayInstanceResourcesDTO
 from app.services.infrastructure.events.event_channel_service import (
@@ -36,14 +36,14 @@ def _process_cgroup(pid: int | str) -> Path | None:
 
 def _owned_cgroup() -> Path | None:
     # 只消费启动 owner 显式登记的专用 unit，绝不把继承来的用户 slice 当实例。
-    unit = os.environ.get("BOXTEAM_RUNTIME_ACCOUNTING_UNIT")
+    unit = os.environ.get("BACKYARD_RUNTIME_ACCOUNTING_UNIT")
     if sys.platform != "linux" or not unit or not unit.endswith((".scope", ".service")):
         return None
     relative = _process_cgroup("self")
     if relative is None or unit not in relative.parts:
         return None
     group = Path(*relative.parts[:relative.parts.index(unit) + 1])
-    launcher = json.loads(os.environ.get("BOXTEAM_LAUNCHER_CONTROL", "null"))
+    launcher = json.loads(os.environ.get("BACKYARD_LAUNCHER_CONTROL", "null"))
     if not isinstance(launcher, dict) or type(pid := launcher.get("pid")) is not int or pid <= 0:
         return None
     launcher_group = _process_cgroup(pid)

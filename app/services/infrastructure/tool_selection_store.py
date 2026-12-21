@@ -24,9 +24,9 @@ class _AgentToolSelection(TypedDict):
 class ToolSelectionStore:
     """持久化当前工作区内每个 Agent 的工具能力运行时覆盖。"""
 
-    def __init__(self, *, boxteam_root: Path) -> None:
-        self._path = boxteam_root / "settings" / "tool_selection.json"
-        self._lock_path = boxteam_root / "settings" / "tool_selection.lock"
+    def __init__(self, *, backyard_root: Path) -> None:
+        self._path = backyard_root / "settings" / "tool_selection.json"
+        self._lock_path = backyard_root / "settings" / "tool_selection.lock"
         self._subscriber_lock = RLock()
         self._subscribers: dict[object, tuple[str, Callable[[], None]]] = {}
 

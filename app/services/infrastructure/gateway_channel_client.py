@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TypeVar
 
 import httpx
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.request_context import require_current_request_id
 from pydantic import BaseModel
 
 from app.core.execution_identity import require_current_gateway_id

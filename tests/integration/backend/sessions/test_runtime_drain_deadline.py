@@ -82,7 +82,7 @@ async def test_delete_timeout_keeps_locator_control_history_and_original_unload(
         record = resolver.catalog_store.get_subtree_delete_record(key)
         assert record.state == "deleting" and record.drained_session_ids == ()
         assert resolver.catalog_store.get_node(sid).storage_relative_locator == record.frozen_session_locators[sid]
-        assert not (container.workspace_root / ".boxteam/sessions/.deleting" / key / sid).exists()
+        assert not (container.workspace_root / ".bkyd/sessions/.deleting" / key / sid).exists()
         control = SessionControlStore(node / "session-control.sqlite")
         try:
             assert control.get_fence() == ("active", 1)
@@ -152,7 +152,7 @@ async def test_delete_uses_remaining_budget_after_key_wait_and_preserves_blocked
             assert record.state == "deleting" and record.drained_session_ids == ()
             assert resolver.catalog_store.get_node(sid).storage_relative_locator == record.frozen_session_locators[sid]
             assert history.read_bytes() == original_bytes and node.is_dir()
-            assert not (container.workspace_root / ".boxteam/sessions/.deleting" / key / sid).exists()
+            assert not (container.workspace_root / ".bkyd/sessions/.deleting" / key / sid).exists()
             assert case.tracker.snapshot(sid, tid).generation == generation and releases == []
             aid = parse_attachment_uri(ref.file_id, require_file=True).attachment_id
             assert aid is not None

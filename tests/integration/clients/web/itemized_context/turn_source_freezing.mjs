@@ -15,20 +15,20 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const artifacts = requiredEnvironment("BOXTEAM_BROWSER_ARTIFACT_ROOT");
-const owner = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_OWNER"));
-const resource = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_CONTEXT_RESOURCE"));
-const agentsFile = requiredEnvironment("BOXTEAM_BROWSER_AGENTS_FILE");
-const versions = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_AGENTS_VERSIONS"));
-const boundary = requiredEnvironment("BOXTEAM_BROWSER_AGENTS_BOUNDARY");
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const artifacts = requiredEnvironment("BACKYARD_BROWSER_ARTIFACT_ROOT");
+const owner = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_OWNER"));
+const resource = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_CONTEXT_RESOURCE"));
+const agentsFile = requiredEnvironment("BACKYARD_BROWSER_AGENTS_FILE");
+const versions = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_AGENTS_VERSIONS"));
+const boundary = requiredEnvironment("BACKYARD_BROWSER_AGENTS_BOUNDARY");
 assert(["turn", "model_call"].includes(boundary));
-const firstReply = requiredEnvironment("BOXTEAM_BROWSER_FIRST_REPLY");
-const mixedSkill = process.env.BOXTEAM_BROWSER_MIXED_SKILL ? JSON.parse(process.env.BOXTEAM_BROWSER_MIXED_SKILL) : undefined;
-const policyUpdate = process.env.BOXTEAM_BROWSER_POLICY_UPDATE ? JSON.parse(process.env.BOXTEAM_BROWSER_POLICY_UPDATE) : undefined;
+const firstReply = requiredEnvironment("BACKYARD_BROWSER_FIRST_REPLY");
+const mixedSkill = process.env.BACKYARD_BROWSER_MIXED_SKILL ? JSON.parse(process.env.BACKYARD_BROWSER_MIXED_SKILL) : undefined;
+const policyUpdate = process.env.BACKYARD_BROWSER_POLICY_UPDATE ? JSON.parse(process.env.BACKYARD_BROWSER_POLICY_UPDATE) : undefined;
 const firstCallCount = mixedSkill ? 3 : 2;
-const interactions = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_MODEL_CASSETTES")).map(cassette => cassette.interactions[0]);
-const resources = TestRunContext.fromTestFile(requiredEnvironment("BOXTEAM_BROWSER_TEST_OWNER"));
+const interactions = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_MODEL_CASSETTES")).map(cassette => cassette.interactions[0]);
+const resources = TestRunContext.fromTestFile(requiredEnvironment("BACKYARD_BROWSER_TEST_OWNER"));
 const facts = { phase: "setup", owner, boundary, modelCalls: [], pageErrors: [], responses: [], browserRequests: [], consoleErrors: [], inspectedAssemblies: [] };
 let page;
 let token;
@@ -42,7 +42,7 @@ function phase(value) {
 async function api(pathname, data, method = data === undefined ? "GET" : "POST") {
   const requestId = randomUUID();
   const response = await page.request.fetch(new URL(pathname, baseUrl).href, {
-    method, headers: { "X-Local-Token": token, "X-Request-ID": requestId, "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId },
+    method, headers: { "X-Local-Token": token, "X-Request-ID": requestId, "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId },
     ...(data === undefined ? {} : { data }), timeout: 60_000,
   });
   try {
@@ -60,7 +60,7 @@ async function send(thread, prompt) {
   const [response] = await Promise.all([
     page.waitForResponse(response => response.request().method() === "POST"
       && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/messages`
-      && response.request().headers()["x-boxteam-workspace-id"] === owner.workspaceId),
+      && response.request().headers()["x-backyard-workspace-id"] === owner.workspaceId),
     thread.locator(webSelectors.sendButton).click(),
   ]);
   const body = await response.json();
@@ -164,7 +164,7 @@ try {
   page.on("request", request => {
     const path = new URL(request.url()).pathname;
     if (path.startsWith("/api/v1/sessions/") && !path.endsWith("/queue")) {
-      facts.browserRequests.push({ path, method: request.method(), workspace: request.headers()["x-boxteam-workspace-id"] });
+      facts.browserRequests.push({ path, method: request.method(), workspace: request.headers()["x-backyard-workspace-id"] });
     }
   });
   await openWorkbench(page, baseUrl);
@@ -309,7 +309,7 @@ try {
   const inspector = thread.getByRole("region", { name: "冻结请求上下文" });
   await expect(inspector).toHaveAttribute("data-owner-session-id", owner.sessionId);
   const choices = inspector.getByRole("button", { name: "选择冻结 assembly" });
-  const dropdown = page.locator(".boxteam-search-dropdown");
+  const dropdown = page.locator(".backyard-search-dropdown");
   await loadInspectionPages(inspector, "加载更早请求");
   await choices.click();
   await expect(dropdown.getByRole("option")).toHaveCount(facts.assemblies.length + 1);

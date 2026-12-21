@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import httpx
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
-from boxteam_plugin_sdk.observation import RuntimeObservation
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.observation import RuntimeObservation
 
 from app.core.failures import failure_detail
 from app.core.gateway_credentials import get_gateway_local_token
@@ -64,7 +64,7 @@ class _LogCandidate:
 
 
 def _launcher_log_path() -> Path:
-    configured = os.environ.get("BOXTEAM_SERVICE_LOG_PATH", "").strip()
+    configured = os.environ.get("BACKYARD_SERVICE_LOG_PATH", "").strip()
     if configured:
         return Path(configured).resolve()
     return load_runtime_log_contract().path_for(get_runtime_log_root(), "launcher")

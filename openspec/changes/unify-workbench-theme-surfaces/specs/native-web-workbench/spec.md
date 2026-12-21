@@ -70,7 +70,7 @@ Composer 的文本、占位符、图标和焦点状态 SHALL 由输入区配色�
 
 ### Requirement: 共享按钮的边框纹理继承
 
-主题贡献和 `boxteam.appearance.overrides` SHALL 支持可选的 `controls.button.default` 和 `controls.button.slots`，为采用共享外观的按钮配置 `border_texture`。系统 SHALL 依次应用产品默认、主题默认、主题位置、用户默认、用户位置。位置使用产品声明的稳定标识，`composer.primary_action` 适用于同一外观作用域内各 Composer 的发送和继续按钮。省略纹理字段 SHALL 继承，`{ "mode": "none" }` SHALL 恢复普通边框。`mode: "image"` SHALL 以资产引用和正整数 `slice` 整组替换纹理。PNG 或 WebP 素材的宽和高 SHALL 均大于两倍 `slice`。主题使用声明中的包内规范路径，用户使用入口 Gateway 的 `gateway_id` 和 `asset_id`。按钮纹理与 Composer 五图装饰 SHALL 可独立配置。纹理 SHALL 沿按钮盒边缘绘制，保持标签、布局、热区、无障碍名称和既有交互状态，图标、状态指示及焦点保持可见。高对比和系统强制配色 SHALL 绘制可辨认的普通边框与焦点。
+主题贡献和 `backyard.appearance.overrides` SHALL 支持可选的 `controls.button.default` 和 `controls.button.slots`，为采用共享外观的按钮配置 `border_texture`。系统 SHALL 依次应用产品默认、主题默认、主题位置、用户默认、用户位置。位置使用产品声明的稳定标识，`composer.primary_action` 适用于同一外观作用域内各 Composer 的发送和继续按钮。省略纹理字段 SHALL 继承，`{ "mode": "none" }` SHALL 恢复普通边框。`mode: "image"` SHALL 以资产引用和正整数 `slice` 整组替换纹理。PNG 或 WebP 素材的宽和高 SHALL 均大于两倍 `slice`。主题使用声明中的包内规范路径，用户使用入口 Gateway 的 `gateway_id` 和 `asset_id`。按钮纹理与 Composer 五图装饰 SHALL 可独立配置。纹理 SHALL 沿按钮盒边缘绘制，保持标签、布局、热区、无障碍名称和既有交互状态，图标、状态指示及焦点保持可见。高对比和系统强制配色 SHALL 绘制可辨认的普通边框与焦点。
 
 按钮纹理 SHALL 限制在自身按钮盒内。按钮组 SHALL 决定间距，零间距贴放时 SHALL 由组绘制相邻按钮的共享边，按钮纹理沿其余边线绘制。组内各按钮 SHALL 保持独立的点击、选中和焦点，焦点指示 SHALL 在接缝处可辨。
 

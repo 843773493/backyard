@@ -14,8 +14,8 @@ from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.agents.providers import provider_http_client
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
     chat_wire_params,
     chat_wire_profile,
@@ -295,7 +295,7 @@ def message_stream_context(model_stream_run: TestRunContext) -> tuple[
     SessionCatalogPathResolver,
     str,
 ]:
-    sessions_root = model_stream_run.workspace_root / ".boxteam" / "sessions"
+    sessions_root = model_stream_run.workspace_root / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     resolver.initialize()
     # canonical session_id 使用固定 UUIDv7，与创建日期及 main thread 身份保持一致。
@@ -366,14 +366,14 @@ def _target_frame_index(
 
 def _model(provider: ProviderKind, *, api_base: str | None = None):
     if provider == "chat":
-        return BoxteamLiteLLMChatModel(
+        return BackyardLiteLLMChatModel(
             model="openai/big-pickle",
             api_key="test-key",
             api_base=api_base or "https://opencode.ai/zen/v1",
             custom_llm_provider="openai",
             streaming=True,
             proxy_routes=ProxyRoutes(()),        )
-    return BoxteamOpenAIResponsesModel(
+    return BackyardOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_key="test-key",
         api_base=api_base or "https://www.cctq.ai/v1",

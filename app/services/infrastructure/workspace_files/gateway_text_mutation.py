@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import httpx
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.request_context import require_current_request_id
 
 from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import parse_resource_uri

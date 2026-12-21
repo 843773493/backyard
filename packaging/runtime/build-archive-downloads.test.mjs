@@ -35,7 +35,7 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
     ["src/clients/workbench/src/main.ts", "export {};\n"],
     ["plugins/input.mjs", "export {};\n"],
     ["packages/ui/package.json", "{}"],
-    ["packages/launcher/package.json", '{"name":"boxteam","version":"fixture"}\n'],
+    ["packages/launcher/package.json", '{"name":"backyard-ai","version":"fixture"}\n'],
     ["packages/process-runtime/src/linux/supervise.c", "/* supervisor fixture */\n"],
     ["packaging/runtime/node-package.json", "{}\n"],
     ["scripts/release/package-runtime.mjs", "export {};\n"],
@@ -53,7 +53,7 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
   mkdirSync(path.join(projectRoot, "packaging/archives"), { recursive: true });
   mkdirSync(path.join(projectRoot, "packaging/installers"), { recursive: true });
   mkdirSync(path.join(projectRoot, "src/clients/shared"), { recursive: true });
-  process.env.BOXTEAM_PROJECT_ROOT = projectRoot;
+  process.env.BACKYARD_PROJECT_ROOT = projectRoot;
   const target = mode === "linux" ? "linux-x64" : "windows-x64";
   const defaultDownloadRoot = path.join(projectRoot, "out/packaging", target, "downloads");
   const pythonDownloadRoot = overrideRoots ? path.join(projectRoot, "Python 缓存") : defaultDownloadRoot;
@@ -106,10 +106,10 @@ with tarfile.open(node_archive, 'w:gz') as output:
     console, Buffer,
     process: {
       env: {
-        BOXTEAM_PROJECT_ROOT: projectRoot,
+        BACKYARD_PROJECT_ROOT: projectRoot,
         ...(overrideRoots ? {
-          BOXTEAM_PYTHON_DOWNLOAD_ROOT: pythonDownloadRoot,
-          BOXTEAM_NODE_DOWNLOAD_ROOT: nodeDownloadRoot,
+          BACKYARD_PYTHON_DOWNLOAD_ROOT: pythonDownloadRoot,
+          BACKYARD_NODE_DOWNLOAD_ROOT: nodeDownloadRoot,
         } : {}),
       },
       platform: mode === "windows-native" ? "win32" : "linux", arch: "x64",

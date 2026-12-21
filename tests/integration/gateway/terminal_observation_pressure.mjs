@@ -3,9 +3,9 @@ import { appendFileSync, rmSync } from "node:fs";
 import { OutgoingMessage } from "node:http";
 import { join } from "node:path";
 
-const directory = process.env.BOXTEAM_TEST_TERMINAL_OBSERVATION_DIR;
-const identity = JSON.parse(process.env.BOXTEAM_PLUGIN_INSTANCE ?? "null");
-if (directory && identity?.package_id === "boxteam.developer-tools" && identity.plugin_id === "terminal") {
+const directory = process.env.BACKYARD_TEST_TERMINAL_OBSERVATION_DIR;
+const identity = JSON.parse(process.env.BACKYARD_PLUGIN_INSTANCE ?? "null");
+if (directory && identity?.package_id === "backyard.developer-tools" && identity.plugin_id === "terminal") {
   const marker = join(directory, "fill-terminal-observation-buffer");
   const receipt = join(directory, "terminal-observation-pressure.ndjson");
   const writableLength = Object.getOwnPropertyDescriptor(OutgoingMessage.prototype, "writableLength").get;

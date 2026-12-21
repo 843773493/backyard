@@ -54,14 +54,14 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
                 workspace_backend_id_for_root(root) for root in (federated_search_network.workspace, federated_search_network.secondary, federated_search_network.stopped)
             )
             assert gateway_id == federated_search_network.gateway_id
-            ui.headers["X-BoxTeam-Target-Gateway-Id"] = gateway_id
+            ui.headers["X-Backyard-Target-Gateway-Id"] = gateway_id
             owners = {item["workspace_id"]: {"gateway_id": item["gateway_id"], "workspace_id": item["workspace_id"]} for item in listing["items"]}
             assert set(owners) == {workspace_a, workspace_b, workspace_c}
             assert all(owner["gateway_id"] == gateway_id for owner in owners.values())
             sessions = {}
             folders = {}
             for route in (workspace_a, workspace_b):
-                ui.headers["X-BoxTeam-Workspace-Id"] = route
+                ui.headers["X-Backyard-Workspace-Id"] = route
                 sessions[route] = [await create_session(ui, f"Headless Search {index}") for index in range(3)]
                 root = await submit_navigation_operation(ui, "create_folder", name="Headless Folder")
                 tail = await submit_navigation_operation(ui, "create_folder", name="Headless Tail")
@@ -77,7 +77,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
             async def read_tree(route: str, path: str, params: dict, *, status: int = 200) -> dict:
                 request_id = f"req_headless_tree_{len(trees)}"
                 response = await ui.get(f"/api/v1/session-catalog/{path}", params=params,
-                    headers={"X-BoxTeam-Workspace-Id": route, "X-Request-ID": request_id})
+                    headers={"X-Backyard-Workspace-Id": route, "X-Request-ID": request_id})
                 body = response.json()
                 trees.append({"owner": owners[route], "path": path, "params": params,
                               "status": response.status_code, "response": body})
@@ -147,7 +147,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
         stopped, = [item for item in full[-1].summary.branches
                     if item.branch.owner is not None and item.branch.owner.workspace_id == owners[workspace_c]["workspace_id"]]
         assert stopped.state == "failed" and stopped.code == "target_unavailable" and stopped.retryable
-        assert not (federated_search_network.stopped / ".boxteam/sessions").exists()
+        assert not (federated_search_network.stopped / ".bkyd/sessions").exists()
 
         # 普通入口与机器入口复用本机凭据，不创建游客或要求用户租约。
         browser_search = await transport._http_client.post(
@@ -183,7 +183,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
         assert access_counts() == access_before == {"user_account": 0, "user_access_lease": 0, "guest_tracking": 0}
         children_after = {process.pid for process in psutil.Process(gateway.process.pid).children(recursive=True)}
         assert children_after == children_before
-        assert not (federated_search_network.stopped / ".boxteam/sessions").exists()
+        assert not (federated_search_network.stopped / ".bkyd/sessions").exists()
         observed.append({"auth_checks": auth_checks, "access_before": access_before, "access_after": access_counts(),
                          "gateway_children_before": sorted(children_before), "gateway_children_after": sorted(children_after)})
         assert not transport._http_client.cookies
@@ -218,7 +218,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
 @pytest.fixture
 def agent_ports(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ports = integration_ports_for_file(Path(request.node.path))
-    monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
+    monkeypatch.setenv("BACKYARD_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
     for offset in (0, 20, 40, 42, 43):
         ports.port(offset)
     yield
@@ -238,11 +238,11 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
                       for root in (federated_search_network.workspace, federated_search_network.secondary, federated_search_network.stopped)]
             assert {(item["gateway_id"], item["workspace_id"]) for item in listing["items"]} == {
                 (owner["gateway_id"], owner["workspace_id"]) for owner in owners}
-            ui.headers["X-BoxTeam-Target-Gateway-Id"] = federated_search_network.gateway_id
+            ui.headers["X-Backyard-Target-Gateway-Id"] = federated_search_network.gateway_id
             case = RestartRuntimeSourceCase(ui, federated_search_network.model, federated_search_network.workspace, federated_search_network.artifacts, federated_search_network.backends)
             targets, main_threads = [], []
             for owner in owners[:2]:
-                ui.headers["X-BoxTeam-Workspace-Id"] = owner["workspace_id"]
+                ui.headers["X-Backyard-Workspace-Id"] = owner["workspace_id"]
                 await enable_developer_tools_plugins(ui, gateway_id=federated_search_network.gateway_id, workspace_id=owner["workspace_id"],
                                                      package_version=federated_search_network.developer_tools_version, plugin_ids=("terminal", "browser"))
                 target = await create_session(ui, "Agent Search Target🧪")
@@ -270,7 +270,7 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
                                      json={"node_id": node_id, "parent_node_id": folder_id, "mode": "last"})
                 placed.raise_for_status()
 
-            ui.headers["X-BoxTeam-Workspace-Id"] = owners[0]["workspace_id"]
+            ui.headers["X-Backyard-Workspace-Id"] = owners[0]["workspace_id"]
             created = await ui.post("/api/v1/sessions", json={
                 "title": "Agent Search Caller", "agent_id": "memory",
             })
@@ -311,7 +311,7 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
                 assert [item.node.session_id for item in catalog.items] == [target]
                 hit, = threads.items
                 assert (hit.workspace_id, hit.session_id, hit.thread_id, hit.kind) == (owner["workspace_id"], target, thread, "main")
-                assert hit.thread_uri.startswith(f"boxteam://{federated_search_network.gateway_id}/") and thread in hit.thread_uri
+                assert hit.thread_uri.startswith(f"backyard://{federated_search_network.gateway_id}/") and thread in hit.thread_uri
 
             origin = TypeAdapter(list[FederatedSearchEventDTO]).validate_python(raw_results["call_origin"])
             assert origin[0].scope is not None and origin[0].scope.scope.mode == "origin"
@@ -331,7 +331,7 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
                         and branch.branch.owner.model_dump() == owners[2]]
             assert stopped.state == "failed" and stopped.code == "target_unavailable"
             located = await ui.post(f"/api/v1/sessions/{targets[1]}/threads/{main_threads[1]}/history",
-                headers={"X-BoxTeam-Workspace-Id": owners[1]["workspace_id"]}, json={"direction": "around",
+                headers={"X-Backyard-Workspace-Id": owners[1]["workspace_id"]}, json={"direction": "around",
                     "anchor_turn_id": message.match.turn_id, "anchor_message": message.match.reference.model_dump(mode="json")})
             located.raise_for_status()
             assert located.json()["data"]["located_message"]["content"] == word
@@ -344,7 +344,7 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
             assert json.loads(discovery_wire["content"]) == raw_results["call_discover"]
             assert len(case.requests()) == 6 and case.call_count(targets[0], main_threads[0]) == 0
             assert case.call_count(targets[1], main_threads[1]) == 1
-            assert not ui.cookies and not (federated_search_network.stopped / ".boxteam/sessions").exists()
+            assert not ui.cookies and not (federated_search_network.stopped / ".bkyd/sessions").exists()
             assert {process.pid for process in psutil.Process(gateway.process.pid).children(recursive=True)} == children_before
             case.write_actual("agent-resource-search", {"discovery": discovered.model_dump(mode="json"), "events": raw_results["call_resources"],
                 "origin": raw_results["call_origin"], "all_messages": raw_results["call_messages"], "targets": targets,

@@ -9,7 +9,7 @@ import shutil
 import subprocess
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
@@ -55,9 +55,9 @@ async def test_closed_resources_survive_history_reload_without_deleting_business
                "--timeout-seconds", "210", "--", "node", "tests/integration/clients/web/quick_access/recent_history.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": case.gateway_url,
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(output), "BOXTEAM_HISTORY_OTHER_WORKSPACE": str(case.other),
-                 "BOXTEAM_HISTORY_REPLACEMENT_WORKSPACE": str(case.replacement),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": case.gateway_url,
+                 "BACKYARD_BROWSER_RESULT_PATH": str(output), "BACKYARD_HISTORY_OTHER_WORKSPACE": str(case.other),
+                 "BACKYARD_HISTORY_REPLACEMENT_WORKSPACE": str(case.replacement),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=225, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
@@ -81,9 +81,9 @@ async def test_clear_thread_history_cache_preserves_business_and_recovery(
     command = ["node", "tests/integration/clients/web/quick_access/thread_cache_cleanup.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": case.gateway_url,
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(output), "BOXTEAM_CACHE_THREADS": json.dumps(case.threads),
-                 "BOXTEAM_CACHE_FILE_ROOT_URI": case.root_uri,
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": case.gateway_url,
+                 "BACKYARD_BROWSER_RESULT_PATH": str(output), "BACKYARD_CACHE_THREADS": json.dumps(case.threads),
+                 "BACKYARD_CACHE_FILE_ROOT_URI": case.root_uri,
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=150, check=False)
     (context.artifacts_dir / "cache-browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
@@ -108,8 +108,8 @@ async def test_deleted_thread_recent_history_rejects_cached_content_and_same_nam
                "node", "tests/integration/clients/web/quick_access/deleted_thread_history.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "deleted-history-chromium") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": case.gateway_url,
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(output), "BOXTEAM_CACHE_THREADS": json.dumps(case.threads),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": case.gateway_url,
+                 "BACKYARD_BROWSER_RESULT_PATH": str(output), "BACKYARD_CACHE_THREADS": json.dumps(case.threads),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=135, check=False)
     (context.artifacts_dir / "deleted-history-browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

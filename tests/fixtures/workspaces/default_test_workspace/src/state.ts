@@ -7,7 +7,7 @@ export interface DemoState {
 
 export function createDemoState(): DemoState {
     return {
-        title: 'BoxTeam agent demo',
+        title: 'Backyard agent demo',
         phase: 'discover',
         retries: '0',
         selectedFiles: ['README.md', 'test.md']

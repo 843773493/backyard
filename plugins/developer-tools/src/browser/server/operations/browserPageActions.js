@@ -128,7 +128,7 @@ export async function runWithStaleSelectorRecovery(
 export async function readBrowserSummary(page, refSelectors, documentRevision = 0) {
   const firstElementRefNumber = reserveElementRefNumbers(refSelectors, MAX_SUMMARY_ELEMENTS);
   const result = await page.evaluate(({ revision, firstRefNumber, maxElements }) => {
-    const refAttribute = "data-boxteam-ref";
+    const refAttribute = "data-backyard-ref";
     let nextElementRefNumber = firstRefNumber;
 
     function visible(element) {
@@ -266,7 +266,7 @@ export async function inspectPageElement(page, refSelectors, { x, y }, documentR
       return null;
     }
 
-    const refAttribute = "data-boxteam-ref";
+    const refAttribute = "data-backyard-ref";
     let ref = element.getAttribute(refAttribute);
     if (!ref || !ref.startsWith(`r${revision}_`)) {
       ref = newRef;

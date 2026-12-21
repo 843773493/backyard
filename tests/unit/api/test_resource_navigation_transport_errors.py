@@ -30,7 +30,7 @@ from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 SOURCE = "gateway_" + "a" * 32
 TARGET = "gateway_" + "b" * 32
 WORKSPACE = "00000000-0000-4000-8000-000000000001"
-URI = f"boxteam://{TARGET}/workspace/{WORKSPACE}/resources/files/root/file.txt"
+URI = f"backyard://{TARGET}/workspace/{WORKSPACE}/resources/files/root/file.txt"
 REQUEST_ID = "req-navigation-error"
 
 
@@ -74,7 +74,7 @@ def navigation_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
     application.dependency_overrides[verify_local_token] = lambda: "navigation-local-test-token"
     application.dependency_overrides[get_resource_navigation] = lambda: owner
     with TestClient(application, raise_server_exceptions=False,
-                    headers={"X-Request-ID": REQUEST_ID, "X-BoxTeam-Gateway-Id": SOURCE}) as client:
+                    headers={"X-Request-ID": REQUEST_ID, "X-Backyard-Gateway-Id": SOURCE}) as client:
         yield client, failure
 
 

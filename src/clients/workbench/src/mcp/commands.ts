@@ -21,7 +21,7 @@ import { IExtensionsWorkbenchService } from '../../upstream/src/vs/workbench/con
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { McpWorkspaceRequestTarget } from './catalog.js';
 
-export const openWorkspaceMcpServerCommand = 'boxteam.mcp.openServer';
+export const openWorkspaceMcpServerCommand = 'backyard.mcp.openServer';
 
 /** 原详情和菜单共用同一精确对象；配置及插件参数继续交各自原 owner。 */
 export async function configureWorkspaceMcpServer(accessor: ServicesAccessor, server: WorkspaceMcpServer, pluginParameters = false): Promise<void> {
@@ -33,11 +33,11 @@ export async function configureWorkspaceMcpServer(accessor: ServicesAccessor, se
   if (pluginParameters) {
     const plugin = server.data.service;
     if (!plugin) throw new Error(t('workbench.mcp.pluginParametersUnavailable'));
-    await commands.executeCommand('boxteam.settings.pluginParameters', { gateway_id: plugin.gateway_id,
+    await commands.executeCommand('backyard.settings.pluginParameters', { gateway_id: plugin.gateway_id,
       gateway_connection_id: target.gateway_connection_id, workspace_id: plugin.workspace_id ?? undefined,
       package_id: plugin.package_id, package_version: plugin.package_version, plugin_id: plugin.plugin_id });
   } else {
-    await commands.executeCommand('boxteam.settings.openTarget', { gateway_id: target.gateway_id,
+    await commands.executeCommand('backyard.settings.openTarget', { gateway_id: target.gateway_id,
       gateway_connection_id: target.gateway_connection_id, name: target.gateway_id,
       connection_kind: target.gateway_id === workspaceContext.getSnapshot().gatewayId ? 'local' : 'remote_gateway' },
     { workspace_id: target.workspace_id, source_scope: 'workspace' }, { settingsCategory: 'agents', settingsGroup: 'mcp' });
@@ -54,9 +54,9 @@ export async function manageWorkspaceMcpPlugin(accessor: ServicesAccessor, serve
     plugin.package_id, plugin.package_version, plugin.plugin_id, plugin.plugin_id), { pinned: true });
 }
 
-const mcpPanel = ContextKeyExpr.equals('view', 'boxteam.mcp.view');
+const mcpPanel = ContextKeyExpr.equals('view', 'backyard.mcp.view');
 for (const kind of ['add', 'refresh'] as const) registerAction2(class extends Action2 {
-  constructor() { super({ id: `boxteam.mcp.${kind}`, title: { value: t(kind === 'add' ? 'workbench.mcp.addConnection' : 'workbench.mcp.refreshStatus'),
+  constructor() { super({ id: `backyard.mcp.${kind}`, title: { value: t(kind === 'add' ? 'workbench.mcp.addConnection' : 'workbench.mcp.refreshStatus'),
     original: kind === 'add' ? 'Add MCP Connection' : 'Refresh MCP Connections' }, icon: kind === 'add' ? Codicon.add : Codicon.refresh,
     menu: { id: MenuId.ViewTitle, when: mcpPanel, group: 'navigation', order: kind === 'add' ? 1 : 2 } }); }
   async run(accessor: ServicesAccessor): Promise<void> {
@@ -67,7 +67,7 @@ for (const kind of ['add', 'refresh'] as const) registerAction2(class extends Ac
   }
 });
 for (const kind of ['configure', 'plugins'] as const) registerAction2(class extends Action2 {
-  constructor() { super({ id: `boxteam.mcp.${kind}`, title: { value: t(kind === 'configure' ? 'workbench.mcp.configureConnections' : 'workbench.mcp.managePlugins'),
+  constructor() { super({ id: `backyard.mcp.${kind}`, title: { value: t(kind === 'configure' ? 'workbench.mcp.configureConnections' : 'workbench.mcp.managePlugins'),
     original: kind === 'configure' ? 'Configure Workspace MCP Connections' : 'Manage Service Plugins' },
     icon: kind === 'configure' ? Codicon.gear : Codicon.extensions,
     menu: { id: MenuId.ViewTitle, when: mcpPanel, group: '2_management', order: kind === 'configure' ? 1 : 2 } }); }
@@ -77,7 +77,7 @@ for (const kind of ['configure', 'plugins'] as const) registerAction2(class exte
       await accessor.get(IExtensionsWorkbenchService).openSearch(''); return;
     }
     const target = managementGateway('panel'), workspace = managementWorkspace('panel', target);
-    await accessor.get(ICommandService).executeCommand('boxteam.settings.openTarget', target,
+    await accessor.get(ICommandService).executeCommand('backyard.settings.openTarget', target,
       { workspace_id: workspace.workspace_id, source_scope: 'workspace' }, { settingsCategory: 'agents', settingsGroup: 'mcp' });
   }
 });

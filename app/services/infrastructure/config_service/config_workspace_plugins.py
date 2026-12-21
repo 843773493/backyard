@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import httpx
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
@@ -155,7 +155,7 @@ class ConfigWorkspacePluginsMixin:
         retained_values.extend(record.payload for record in pending)
         retained = tuple(reference for value in retained_values for reference in private_input_references(value))
         remove_unreferenced_plugin_private_inputs(
-            self._workspace_root / ".boxteam/credentials/plugins",
+            self._workspace_root / ".bkyd/credentials/plugins",
             candidates=references,
             retained=retained,
         )
@@ -275,7 +275,7 @@ class ConfigWorkspacePluginsMixin:
             raise ConfigConflictError("Workspace 插件私有参数缺少原配置 owner")
         declarations = await self.get_workspace_plugin_schemas(bindings, gateway_id=gateway_id)
         store = PluginPrivateInputStore(
-            directory=self._workspace_root / ".boxteam/credentials/plugins",
+            directory=self._workspace_root / ".bkyd/credentials/plugins",
             gateway_id=declarations.gateway_id, workspace_id=declarations.workspace_id,
         )
         resolved: PluginParameters = {}

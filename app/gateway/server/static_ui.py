@@ -95,7 +95,7 @@ def install_static_web_ui(
 ) -> bool:
     configured_root = assets_root
     if configured_root is None:
-        raw_root = os.environ.get("BOXTEAM_WEB_ASSETS")
+        raw_root = os.environ.get("BACKYARD_WEB_ASSETS")
         if not raw_root:
             return False
         configured_root = Path(raw_root)
@@ -113,6 +113,6 @@ def install_static_web_ui(
     app.mount(
         "/",
         SpaStaticFiles(directory=resolved_root),
-        name="boxteam-web-ui",
+        name="backyard-web-ui",
     )
     return True

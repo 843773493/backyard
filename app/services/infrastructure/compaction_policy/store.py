@@ -39,8 +39,8 @@ from .models import (
 
 _MIGRATION_FILES: Annotated[
     tuple[str, ...],
-    "boxteam.version:compaction-policy.sqlite",
-    "boxteam.contract-files:migrations/*.sql",
+    "backyard.version:compaction-policy.sqlite",
+    "backyard.contract-files:migrations/*.sql",
 ] = ("migrations/001.sql",)
 COMPACTION_POLICY_SCHEMA_VERSION = len(_MIGRATION_FILES)
 
@@ -54,7 +54,7 @@ MAX_MATCH_PREVIEWS = 16
 def preview_schema_version(workspace_root: Path) -> int | None:
     """只读预检：库缺失返回 None；不创建、不迁移、不加锁。"""
     return SQLiteStateDatabase.preview_upgrade(
-        workspace_root.expanduser().resolve() / ".boxteam" / "state" / "compaction-policy.sqlite",
+        workspace_root.expanduser().resolve() / ".bkyd" / "state" / "compaction-policy.sqlite",
         _migrations(),
     )
 
@@ -132,7 +132,7 @@ def _require_recent_observation(observed_at: datetime, *, now_ms: int) -> int:
 class CompactionPolicyStore:
     def __init__(self, workspace_root: Path) -> None:
         root = workspace_root.expanduser().resolve()
-        self.path = root / ".boxteam/state/compaction-policy.sqlite"
+        self.path = root / ".bkyd/state/compaction-policy.sqlite"
         self._database = SQLiteStateDatabase(
             path=self.path,
             schema_version=COMPACTION_POLICY_SCHEMA_VERSION,
@@ -154,7 +154,7 @@ class CompactionPolicyStore:
         summarizer: EndpointIdentity,
     ) -> str:
         return stable_digest(
-            "boxteam.compaction.timing-group.v1",
+            "backyard.compaction.timing-group.v1",
             {
                 "foreground": foreground.stable_key,
                 "summarizer": summarizer.stable_key,
@@ -167,7 +167,7 @@ class CompactionPolicyStore:
         stage: str,
     ) -> str:
         return stable_digest(
-            "boxteam.compaction.output-group.v1",
+            "backyard.compaction.output-group.v1",
             {"summarizer": summarizer.stable_key, "stage": stage},
         )
 
@@ -209,7 +209,7 @@ class CompactionPolicyStore:
         fetched_at: datetime,
     ) -> CatalogFetchResult:
         preview_id = stable_digest(
-            "boxteam.compaction.catalog-preview.v1",
+            "backyard.compaction.catalog-preview.v1",
             {
                 "source_id": source_id,
                 "revision": catalog.document.revision,
@@ -340,7 +340,7 @@ class CompactionPolicyStore:
                     )
                 match_payload = [value.model_dump(mode="json") for value in matches]
                 match_hash = stable_digest(
-                    "boxteam.compaction.catalog-match-preview.v1",
+                    "backyard.compaction.catalog-match-preview.v1",
                     {
                         "preview_id": preview_id,
                         "explicit_apply": explicit_apply,
@@ -674,11 +674,11 @@ class CompactionPolicyStore:
         settled_at_ms: int,
     ) -> tuple[str, bool]:
         settlement_hash = stable_digest(
-            f"boxteam.compaction.{kind}-settlement.v1",
+            f"backyard.compaction.{kind}-settlement.v1",
             settlement_id,
         )
         payload_hash = stable_digest(
-            f"boxteam.compaction.{kind}-payload.v1",
+            f"backyard.compaction.{kind}-payload.v1",
             payload,
         )
         existing = connection.execute(

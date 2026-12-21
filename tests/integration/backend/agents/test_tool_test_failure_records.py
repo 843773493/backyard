@@ -78,7 +78,7 @@ async def test_failure_records_keep_native_details_in_diagnostics(
     sink_fails, sink_errors = tool_test_diagnostic_sink
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    store = ToolTestStore(root=workspace / ".boxteam/tool_tests")
+    store = ToolTestStore(root=workspace / ".bkyd/tool_tests")
     original = PermissionError(13, f"原生失败正文包含 {native}", native)
     failing = True
     calls: list[str] = []
@@ -246,7 +246,7 @@ async def test_store_read_failure_uses_original_api_and_diagnostics(
     sink_fails, sink_errors = tool_test_diagnostic_sink
     # 此处只验查询；局部历史夹具不代替执行、fork 或恢复验收。
     workspace = tmp_path / "workspace"
-    store = ToolTestStore(root=workspace / ".boxteam/tool_tests")
+    store = ToolTestStore(root=workspace / ".bkyd/tool_tests")
     directory = store.reset_tool("runtime_aware")
     now = datetime.now(UTC)
     run = ToolTestRunDTO(run_id="run_a", tool_name="runtime_aware", status="completed",

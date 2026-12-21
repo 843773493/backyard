@@ -8,12 +8,12 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_E2E_BASE_URL");
-const fixture = JSON.parse(requiredEnvironment("BOXTEAM_E2E_FIXTURE"));
+const baseUrl = requiredEnvironment("BACKYARD_E2E_BASE_URL");
+const fixture = JSON.parse(requiredEnvironment("BACKYARD_E2E_FIXTURE"));
 const owner = fixture.owner;
 if (!owner?.gateway_id || !owner?.workspace_id) throw new Error("会话信息装具缺少完整工作区 owner");
-const resultPath = requiredEnvironment("BOXTEAM_E2E_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_E2E_SCREENSHOT_PATH");
+const resultPath = requiredEnvironment("BACKYARD_E2E_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_E2E_SCREENSHOT_PATH");
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 
 const browser = await chromium.launch({ executablePath, headless: true });
@@ -47,7 +47,7 @@ try {
   const informationPayload = JSON.parse(informationText);
   const information = informationPayload.data;
   const requestHeaders = informationResponse.request().headers();
-  const requestOwner = { gateway_id: requestHeaders["x-boxteam-target-gateway-id"], workspace_id: requestHeaders["x-boxteam-workspace-id"] };
+  const requestOwner = { gateway_id: requestHeaders["x-backyard-target-gateway-id"], workspace_id: requestHeaders["x-backyard-workspace-id"] };
   if (requestOwner.gateway_id !== owner.gateway_id || requestOwner.workspace_id !== owner.workspace_id
     || informationPayload.request_id !== informationResponse.headers()["x-request-id"]) {
     throw new Error("会话信息请求的完整 owner 或 request_id 不一致");

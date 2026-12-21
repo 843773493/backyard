@@ -306,7 +306,7 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 
 系统 SHALL 提供集中且版本化的CSM模型使用提示，说明这些消息来自应用上下文管理器、与真实用户任务的区别、来源与版本的对应关系，以及unified diff上下文行、删除行和新增行的含义。提示 MUST说明新版替代同来源旧版、删除行对应的旧规则不再生效、完整替换的适用范围，以及untrack只停止未来更新而不撤销正文。跨来源显式切换 MUST说明旧、新来源的替代关系，不能把它解释为对其它来源的普遍撤销。包装、提示和wire role MUST NOT提升来源的信任资格或改变既有指令优先级。该提示自身 MUST经过已登记instruction来源和同一seal链路，不得由Provider adapter临时拼入。
 
-新来源协议 SHALL使用显式`boxteam-context-sources:v3`及frame标记`source_protocol=3`，由已有结构化提示注册表、Factory和校验入口统一生成与检查`<context_sources encoding="json" trust="source_defined">…</context_sources>`，不得另建一套标签拼装规则。标签内的JSON以`replaces`列出被替代的`source_identity`与`revision`；`source_defined`沿用各来源的原有信任资格，不将正文提升为控制指令。同来源更新 MUST列出精确基准；跨来源替代仅允许显式切换同名Skill。软件 MUST按有序封存内容核对可见目标的名称与类型，不能替代canonical用户或工具事实。历史v1/v2来源块 MUST按原协议解析、重编码和重放，不能补写字段、标签或改变原sealed bytes；新旧帧可在同一继承前缀中共存。本项不改变数据库schema。
+新来源协议 SHALL使用显式`backyard-context-sources:v3`及frame标记`source_protocol=3`，由已有结构化提示注册表、Factory和校验入口统一生成与检查`<context_sources encoding="json" trust="source_defined">…</context_sources>`，不得另建一套标签拼装规则。标签内的JSON以`replaces`列出被替代的`source_identity`与`revision`；`source_defined`沿用各来源的原有信任资格，不将正文提升为控制指令。同来源更新 MUST列出精确基准；跨来源替代仅允许显式切换同名Skill。软件 MUST按有序封存内容核对可见目标的名称与类型，不能替代canonical用户或工具事实。历史v1/v2来源块 MUST按原协议解析、重编码和重放，不能补写字段、标签或改变原sealed bytes；新旧帧可在同一继承前缀中共存。本项不改变数据库schema。
 
 从未发布过且正文为空的来源 SHALL不产生模型可见激活消息；已发布来源后来清空时 MUST保留相应更新或撤销，不能因空正文丢掉已生效规则的删除。来源标签是背景上下文边界，集中提示 MUST说明模型应继续处理真实用户任务，无需确认收到或复述元数据。普通用户正文出现同名标签 MUST NOT据此被识别为内部来源；内部来源校验由typed frame身份触发。
 
@@ -382,7 +382,7 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 
 配置改变已知来源登记时，config domain owner MUST先在独立shadow lifetime scope校验候选配置与受影响的订阅、完成initial reconcile与health检查，再原子发布新配置/来源generation、阻断旧generation继续发布并排空旧scope；失败时只关闭candidate scope，旧generation保持权威，新旧generation不得同时发布同一来源。动态配置只能更改已知source registration和业务policy，不得安装可执行provider/loader/reaction。进程内释放机制不得决定candidate有效性、发布时机或业务reload policy。事件变化不得主动唤醒所有thread、直接追加context item或修改sealed assembly。
 
-每个owner进程 MUST由代码内固定、不可被动态配置移除的最小`ResourcePlatformBootstrap`启动本进程事件服务、process-root lifetime scope、内置file snapshot能力，并只登记本配置域的发行内置配置、用户覆盖与允许的Workspace覆盖这些已知精确locator。Gateway bootstrap不得读取Workspace `.boxteam/workspace.jsonc`，Workspace bootstrap不得接管Gateway控制面配置。bootstrap不得注册模型source、执行业务reaction或取得ContextStore writer；动态配置只能替换其下已知来源登记与业务policy。新candidate配置必须先完成schema校验、受影响来源的initial reconcile和health再发布；已有valid generation时失败保留旧generation并显式报告，冷启动不存在valid内置/合并配置时必须直接失败，不得以空图或旧字段兼容配置继续。
+每个owner进程 MUST由代码内固定、不可被动态配置移除的最小`ResourcePlatformBootstrap`启动本进程事件服务、process-root lifetime scope、内置file snapshot能力，并只登记本配置域的发行内置配置、用户覆盖与允许的Workspace覆盖这些已知精确locator。Gateway bootstrap不得读取Workspace `.bkyd/workspace.jsonc`，Workspace bootstrap不得接管Gateway控制面配置。bootstrap不得注册模型source、执行业务reaction或取得ContextStore writer；动态配置只能替换其下已知来源登记与业务policy。新candidate配置必须先完成schema校验、受影响来源的initial reconcile和health再发布；已有valid generation时失败保留旧generation并显式报告，冷启动不存在valid内置/合并配置时必须直接失败，不得以空图或旧字段兼容配置继续。
 
 #### Scenario: 文件变化在没有模型请求时完成资源发布
 
@@ -580,18 +580,18 @@ Node调试的`debug process identity` MUST是每次启动唯一`process_instance
 
 **归属声明（消除两套定义并存）**：本 requirement 涉及的资源 URI 语法、scope/scope_id、gateway authority、kind 闭集、星型解析顺序与拒绝码，一律以 `add-unified-virtual-resource-addressing` 的具名 requirements 为唯一 owner 与唯一实现：语法引用「URI 语法必须保留固定段序并单一实现」，scope 引用「scope 必须取自定稿闭集且 scope_id 对所有 scope 必填」，kind 引用「kind 闭集定稿且描述符闭集独立不可混用」，错误引用其集中登记。scope 明确采用该 owner 的 `workspace`/`user`/`gateway`/`inline` 闭集，`memory` 不是 URI scope；本 change 不另维护取值表，也不自行发明取值或解析器；普通 files 导航不产生语义来源描述符。本 requirement 只声明管理资源的隐藏 locator、四个标识分离、activation snapshot 恢复、skill_load name-only 与安全 display URI 合同。
 
-系统 SHALL为可寻址且可向模型或客户端展示的管理资源提供规范`boxteam://`虚拟资源URI。workspace AGENTS以及本地、网络、inline Skill条目 MUST分别使用可区分的逻辑scope/kind/name（`memory` 已确证不是 URI scope，MUST NOT 作为 scope 出现）；URI中不得出现绝对路径、真实网络endpoint、credential、provider私有handle或正文。内部语义聚合的必填 nullable display_uri 只引用统一寻址owner requirement「内部语义聚合资源不得伪造 URI」，不得用catalog身份伪造可访问地址。每个资源 MUST区分模型可见`display_uri`、内部稳定`source_id`、语义`resource_id`和provider私有`provider_locator`：URI只是locator/provenance，不是任一资源身份、授权凭据、dedupe key或业务幂等键，revision/hash/snapshot reference不得编码进URI。
+系统 SHALL为可寻址且可向模型或客户端展示的管理资源提供规范`backyard://`虚拟资源URI。workspace AGENTS以及本地、网络、inline Skill条目 MUST分别使用可区分的逻辑scope/kind/name（`memory` 已确证不是 URI scope，MUST NOT 作为 scope 出现）；URI中不得出现绝对路径、真实网络endpoint、credential、provider私有handle或正文。内部语义聚合的必填 nullable display_uri 只引用统一寻址owner requirement「内部语义聚合资源不得伪造 URI」，不得用catalog身份伪造可访问地址。每个资源 MUST区分模型可见`display_uri`、内部稳定`source_id`、语义`resource_id`和provider私有`provider_locator`：URI只是locator/provenance，不是任一资源身份、授权凭据、dedupe key或业务幂等键，revision/hash/snapshot reference不得编码进URI。
 
 URI resolver MUST在当前principal、workspace/gateway binding、resource activation snapshot和requested operation下返回typed resource handle，并重新校验resource capability；来源的`source_id`和provider私有locator只能从Registry-owned绑定解析，不能由URI、资源名或模型输入推导；不得把URI percent-decode后直接拼接为文件路径。parser MUST只接受统一owner登记的grammar，并按其结构/身份段与文件child段各自规则处理；只有文件段严格decode一次，身份段不解码。非法编码、userinfo、credential、query/fragment、控制字符、非法分隔符与越界scope按同一owner拒绝。旧context item、history或sealed assembly MUST使用当时封存的resource id/revision/hash/snapshot ref恢复，不能根据display URI重新读取当前资源。
 
 外部获取地址 SHALL只由来源owner用于获取；网络层是Skill名称选择层级，不新增`network` URI scope。网络Skill的模型可见display URI MUST按其owner绑定沿用同一寻址合同，不以外部URL替代，也不把来源获取协议混入公开URI解析器。
 
-`skill_load` MUST继续只接受`name + mode`。软件从当前冻结的SkillCatalogSnapshot解析exact resource handle，工具结果和context provenance可以返回安全`display_uri`，但该字段属于ResourceProvenance而不是Skill metadata；通用`read_file`不得通过虚拟URI或`.boxteam/.../SKILL.md`承担Skill activation/tracking。其它工具只有显式声明typed operation/capability时才可接受相应虚拟URI，不得提供绕过loader、Registry或CSM的万能资源读写入口。
+`skill_load` MUST继续只接受`name + mode`。软件从当前冻结的SkillCatalogSnapshot解析exact resource handle，工具结果和context provenance可以返回安全`display_uri`，但该字段属于ResourceProvenance而不是Skill metadata；通用`read_file`不得通过虚拟URI或`.bkyd/.../SKILL.md`承担Skill activation/tracking。其它工具只有显式声明typed operation/capability时才可接受相应虚拟URI，不得提供绕过loader、Registry或CSM的万能资源读写入口。
 
 #### Scenario: 模型理解Skill来源但看不到位置
 
 - **WHEN** 模型按名称加载一个Gateway全局Skill
-- **THEN** 结果和后续context provenance可以显示`boxteam://gateway/{gateway_id}/resources/skills/{skill_name}/SKILL.md`，但承担资源定位职责的参数、provenance 和引用字段不以`${BOXTEAM_HOME}`物理路径或 provider handle 代替 URI；普通正文／展示／诊断按统一寻址的字段职责保留原生路径，credential 继续保护
+- **THEN** 结果和后续context provenance可以显示`backyard://gateway/{gateway_id}/resources/skills/{skill_name}/SKILL.md`，但承担资源定位职责的参数、provenance 和引用字段不以`${BACKYARD_HOME}`物理路径或 provider handle 代替 URI；普通正文／展示／诊断按统一寻址的字段职责保留原生路径，credential 继续保护
 
 #### Scenario: 伪造或越界虚拟URI
 
@@ -674,7 +674,7 @@ activation registration MUST绑定`name + catalog_entry_identity + resolved_sour
 
 #### Scenario: Gateway 全局 Skill 可用于所有工作区
 
-- **WHEN** `${BOXTEAM_HOME}/skills/<skill>/SKILL.md` 提供有效名称和描述且 workspace 没有同名覆盖
+- **WHEN** `${BACKYARD_HOME}/skills/<skill>/SKILL.md` 提供有效名称和描述且 workspace 没有同名覆盖
 - **THEN** 该 Skill 出现在所有工作区的有效 catalog 中，但具体 Session activation 和 CSM 状态仍由工作区 Saver/ContextStore 持久化
 
 #### Scenario: 工作区原地使用 Codex Skill
@@ -682,7 +682,7 @@ activation registration MUST绑定`name + catalog_entry_identity + resolved_sour
 - **WHEN** 工作区固定 `.codex/skills/<name>/SKILL.md` 存在且有效
 - **THEN** 原工作区来源 owner 复用同一个观察器和 SkillCatalog 发现该来源，保持独立资源身份，通过 `skill_load(name)` 按冻结快照加载
 - **AND** Codex frontmatter 可使用 YAML 引号、换行和附加 metadata；只接受唯一、有界的 name 和 description 标量作为语义字段，拒绝标签、锚点和别名，保留原 Markdown 正文
-- **AND** 同名 `.boxteam/skills` 条目优先，已追踪的 Codex 来源继续沿原身份更新，除非显式重新加载选择新来源
+- **AND** 同名 `.bkyd/skills` 条目优先，已追踪的 Codex 来源继续沿原身份更新，除非显式重新加载选择新来源
 - **AND** 本地来源导航可直接按各自的资源 URI 打开原文件和配套资源，发现限于当前工作区的固定两处目录
 
 #### Scenario: 同名 Skill 按固定优先级解析
@@ -1017,7 +1017,7 @@ AGENTS 是自动装配的工作区来源。回放或 rewind 到其首次登记�
 #### Scenario: 文件读取后显式激活仍以冻结来源为准
 
 - **WHEN** 模型读取 SKILL.md 后文件发生变化，再调用 skill_load
-- **THEN** skill_load 仍使用发起该调用的冻结 catalog/source binding，不把普通读取结果当作激活 snapshot，不在工具路径临时重新读盘；旧 .boxteam Skill 挂载与路径白名单不恢复
+- **THEN** skill_load 仍使用发起该调用的冻结 catalog/source binding，不把普通读取结果当作激活 snapshot，不在工具路径临时重新读盘；旧 .bkyd Skill 挂载与路径白名单不恢复
 
 #### Scenario: 团队任务状态更新
 
@@ -1054,7 +1054,7 @@ task 的 empty/last_completed_turn_fork/view_prefix_fork 初始化 SHALL 消费 
 
 会话目录的pending客户端投影以及已durably accepted但尚未committed的`NavigationMutationRecord` MUST NOT成为SessionThread的context/source/ToolSet/GraphBinding事实，不得创建canonical item、触发CSM reconciliation、启动owner rehydrate或改变stable prefix。导航队列入队不等于Session lifecycle准入；真正应用目录命令时必须重新通过workspace catalog/topology gate，业务producer始终依据已提交catalog和Session fence。排队的递归删除在整树catalog deleting提交前不得阻止本来合法的业务；提交后即使部分local fence尚active或客户端仍显示旧树，所有新业务准入也必须拒绝。纯导航move/rename提交后只影响导航投影，不产生context epoch、source delta或模型请求。
 
-系统 SHALL将ContextStore、CSM registration/revision/tracking state、active view、prefix epoch、ToolSet applied binding、sealed assembly与dispatch reference绑定为同一`(session_id, thread_id)` owner。Workspace `.boxteam/navigation/session-catalog.sqlite`是Session/Folder导航关系、`sessions/YYYY/MM/DD/{session_id}` locator与不可变main_thread_id的唯一权威；Session本地`session-control.sqlite`只拥有thread catalog（唯一main row须匹配workspace pointer）、collaboration ledger/fanout及publication journal，不得成为ContextStore/CSM或canonical writer。导航移动不搬Session node、不改fork/delegation lineage或已提交context，`session.json`不再保存可变父节点/当前显示名。
+系统 SHALL将ContextStore、CSM registration/revision/tracking state、active view、prefix epoch、ToolSet applied binding、sealed assembly与dispatch reference绑定为同一`(session_id, thread_id)` owner。Workspace `.bkyd/navigation/session-catalog.sqlite`是Session/Folder导航关系、`sessions/YYYY/MM/DD/{session_id}` locator与不可变main_thread_id的唯一权威；Session本地`session-control.sqlite`只拥有thread catalog（唯一main row须匹配workspace pointer）、collaboration ledger/fanout及publication journal，不得成为ContextStore/CSM或canonical writer。导航移动不搬Session node、不改fork/delegation lineage或已提交context，`session.json`不再保存可变父节点/当前显示名。
 
 `session-control.sqlite` MUST保存唯一`SessionLifecycleFence(state=active|deleting|tombstoned, lifecycle_generation, deletion_record_id?)`。新Session持久副作用的准入先取workspace `NavigationTopologyGate` shared，再取至多一个目标`SessionLifecycleGate` exclusive，读取fresh SQLite catalog active/locator并确认local fence同generation，在一个Session control事务durably建立lease/等价record后释放；已有execution/runtime lease可覆盖其内部item/source/tool callback。最终可见性publication重取topology shared→原Session gate并fresh验证catalog active及token，catalog已deleting时新可见性发布必须取消、已准入lease只可收敛。导航parent/name调整仅由workspace SQLite/topology gate负责，不写thread context；所有lock顺序为topology→至多一个Session gate→至多一个SQLite写事务，不持锁跨模型/工具/网络或整个删除排空。
 
@@ -1148,7 +1148,7 @@ tracked source 变化 MUST 继续由 Resource Observation Platform 异步观察�
 
 本轮非协作的 main/child capability、CSM/Skill、resident runtime、fork／冻结来源／pinned retention 与附件释放重建 SHALL 由 itemized 原 test_conversation_lifecycle.py 的 Python owner 编排，复用真实 Gateway／Workbench 和既有隔离 fixture，不创建重复 E2E。测试 MUST 保留基础两轮 item／顺序／时长／刷新断言，核对冷读前后创建记录与已封存的 bytes、request_hash 保持一致，并核对新执行采用当前 Graph。仅固定检查点续跑需要匹配原执行的 factory revision 与调度证明。DOM、API／history／SSE、trace 与持久事实须共同证明行为，不能只验证 helper。
 
-本轮验收 SHALL 按已授权场景提供合取证据，使用原 model_stream 按 Thread／model-call identity 匹配和进程外超时／内存保护。外置 harness 只能控制时间或暂停，不写业务状态；工作区／BOXTEAM_HOME／端口隔离，teardown 仅关闭自身进程。已有准确原件 MAY 按源码依赖复用；包含延期 team／跨 Session 通信的完整 default MUST NOT 成为本轮前置，也不能将未跑场景算通过。
+本轮验收 SHALL 按已授权场景提供合取证据，使用原 model_stream 按 Thread／model-call identity 匹配和进程外超时／内存保护。外置 harness 只能控制时间或暂停，不写业务状态；工作区／BACKYARD_HOME／端口隔离，teardown 仅关闭自身进程。已有准确原件 MAY 按源码依赖复用；包含延期 team／跨 Session 通信的完整 default MUST NOT 成为本轮前置，也不能将未跑场景算通过。
 
 #### Scenario: 延期协作不阻塞非协作生命周期交付
 

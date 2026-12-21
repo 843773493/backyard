@@ -40,7 +40,7 @@ class ThreadEditorContribution extends Disposable {
     this._register(resolver.registerEditor('*', {
       id: ThreadInput.ID, label: 'Thread', priority: RegisteredEditorPriority.exclusive,
     }, {
-      canSupportResource: resource => resource.scheme === 'boxteam-thread',
+      canSupportResource: resource => resource.scheme === 'backyard-thread',
     }, {
       createEditorInput: input => {
         const editor = ThreadInput.fromResource(input.resource, input.label, input.options?.viewState);
@@ -49,8 +49,8 @@ class ThreadEditorContribution extends Disposable {
     }));
   }
 }
-registerWorkbenchContribution2('boxteam.threadEditor', ThreadEditorContribution, WorkbenchPhase.BlockRestore);
-registerWorkbenchContribution2('boxteam.threadOutline', ThreadOutlineCreator, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.threadEditor', ThreadEditorContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.threadOutline', ThreadOutlineCreator, WorkbenchPhase.BlockRestore);
 
 /** 编辑器切走时 Pane 会卸载，打开的 Tab 继续复用原正文观察；分屏不增加观察。 */
 class ThreadAttentionContribution extends Disposable {
@@ -112,11 +112,11 @@ class ThreadAttentionContribution extends Disposable {
     sync();
   }
 }
-registerWorkbenchContribution2('boxteam.threadAttention', ThreadAttentionContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.threadAttention', ThreadAttentionContribution, WorkbenchPhase.BlockRestore);
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.thread.switch', f1: true,
+    super({ id: 'backyard.thread.switch', f1: true,
       title: { value: t('thread.host.selectThread'), original: 'Switch thread in this session' },
       precondition: ContextKeyExpr.equals('activeEditor', ThreadInput.ID),
     });
@@ -130,13 +130,13 @@ registerAction2(class extends Action2 {
 registerAction2(class extends Action2 {
   constructor() {
     super({
-      id: 'boxteam.thread.find', f1: true,
+      id: 'backyard.thread.find', f1: true,
       title: { value: t('thread.find.title'), original: actionTitles['thread.find.title'] },
       precondition: ContextKeyExpr.equals('activeEditor', ThreadPane.ID),
       keybinding: {
         primary: KeyMod.CtrlCmd | KeyCode.KeyF,
         weight: KeybindingWeight.WorkbenchContrib,
-        when: ContextKeyExpr.and(ContextKeyExpr.has('boxteamThreadFocus'),
+        when: ContextKeyExpr.and(ContextKeyExpr.has('backyardThreadFocus'),
           EditorContextKeys.focus.toNegated(), ContextKeyExpr.not('terminalFocus')),
       },
     });

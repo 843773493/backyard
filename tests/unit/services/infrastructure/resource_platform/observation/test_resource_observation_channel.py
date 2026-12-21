@@ -13,7 +13,7 @@ from app.services.infrastructure.resource_platform.observation.resource_observat
     assert_notification_is_lightweight,
 )
 
-AGENTS_URI = "boxteam://workspace/test/resources/agent-spec/root/AGENTS.md"
+AGENTS_URI = "backyard://workspace/test/resources/agent-spec/root/AGENTS.md"
 
 
 def _revision(label: str) -> str:
@@ -29,7 +29,7 @@ def test_channel_delivers_lightweight_observation_per_subscriber() -> None:
     assert channel.channel == RESOURCE_OBSERVATION_CHANNEL
     deliveries = channel.notify(
         ResourceObservation(
-            uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
             revision=_revision("abc"),
             available=True,
         )
@@ -39,7 +39,7 @@ def test_channel_delivers_lightweight_observation_per_subscriber() -> None:
     for subscription in (first, second):
         pending = subscription.pending()
         assert len(pending) == 1
-        assert pending[0].uri == "boxteam://workspace/test/resources/skills/demo/SKILL.md"
+        assert pending[0].uri == "backyard://workspace/test/resources/skills/demo/SKILL.md"
         assert pending[0].revision == _revision("abc")
         assert pending[0].gap is False
 
@@ -56,7 +56,7 @@ def test_channel_reports_gap_and_drops_oldest_on_overflow() -> None:
     # 队列满：丢最旧一条，保留其它来源，并放入 gap 标记。
     deliveries = channel.notify(
         ResourceObservation(
-            uri="boxteam://workspace/test/resources/skills/other/SKILL.md",
+            uri="backyard://workspace/test/resources/skills/other/SKILL.md",
             revision=_revision("r2"),
             available=True,
         )
@@ -71,7 +71,7 @@ def test_channel_reports_gap_and_drops_oldest_on_overflow() -> None:
     assert len(pending) == 2
     # 第一条（r1）被丢弃，其它来源的通知保留，最新一条是 gap 标记。
     assert [(item.uri, item.revision, item.gap) for item in pending] == [
-        ("boxteam://workspace/test/resources/skills/other/SKILL.md", _revision("r2"), False),
+        ("backyard://workspace/test/resources/skills/other/SKILL.md", _revision("r2"), False),
         (AGENTS_URI, _revision("r3"), True),
     ]
 
@@ -190,8 +190,8 @@ def test_notification_value_and_field_shape_are_validated() -> None:
             revision=_revision("r1"), available=True,
         )
 
-    # 值形状：uri 必须是 boxteam:// 虚拟 identity，revision 必须是 sha256 摘要。
-    with pytest.raises(RuntimeError, match="boxteam://"):
+    # 值形状：uri 必须是 backyard:// 虚拟 identity，revision 必须是 sha256 摘要。
+    with pytest.raises(RuntimeError, match="backyard://"):
         assert_notification_is_lightweight(
             ResourceObservation(uri="/host/path/AGENTS.md", revision=_revision("r1"), available=True)
         )
@@ -210,7 +210,7 @@ def test_notification_value_and_field_shape_are_validated() -> None:
     with pytest.raises(RuntimeError, match="长度上限"):
         assert_notification_is_lightweight(
             ResourceObservation(
-                uri="boxteam://workspace/" + "正文" * 2000,
+                uri="backyard://workspace/" + "正文" * 2000,
                 revision=_revision("r1"),
                 available=True,
             )
@@ -218,7 +218,7 @@ def test_notification_value_and_field_shape_are_validated() -> None:
     with pytest.raises(RuntimeError, match=r"\.\."):
         assert_notification_is_lightweight(
             ResourceObservation(
-                uri="boxteam://workspace/../../etc/passwd",
+                uri="backyard://workspace/../../etc/passwd",
                 revision=_revision("r1"),
                 available=True,
             )

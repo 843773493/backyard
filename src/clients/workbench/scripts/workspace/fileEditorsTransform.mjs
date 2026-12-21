@@ -25,12 +25,12 @@ export function transformFileEditors(root, path, contents, replaceOnce) {
     if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/breadcrumbsControl.ts')) {
       const marker = 'container.classList.add(FileKind[this.element.kind].toLowerCase());';
       contents = replaceOnce(contents, marker, `${marker}
-if (this.element.kind === FileKind.ROOT_FOLDER && this.element.uri.scheme === 'boxteam-file') container.classList.add('boxteam-workspace-root');`);
+if (this.element.kind === FileKind.ROOT_FOLDER && this.element.uri.scheme === 'backyard-file') container.classList.add('backyard-workspace-root');`);
     }
     if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/breadcrumbsModel.ts')) {
       // 工作区显示根只留一个，即使原生窗口也挂载了同一目录。名称中有斜杠也仍是一个节点。
       const marker = 'let uriPrefix: URI | null = uri;';
-      contents = replaceOnce(contents, marker, `const workspaceFileHome = uri.scheme === 'boxteam-file' ? info.home : undefined;
+      contents = replaceOnce(contents, marker, `const workspaceFileHome = uri.scheme === 'backyard-file' ? info.home : undefined;
 if (workspaceFileHome) info.folder = undefined;
 ${marker}`);
       contents = replaceOnce(contents, 'if (info.home) {',
@@ -41,7 +41,7 @@ ${marker}`);
     if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/breadcrumbsPicker.ts')) {
       // 产品工作区节点始终打开所属文件根，不读取原生窗口挂载的工作区列表。
       contents = replaceOnce(contents, 'input = this._workspaceService.getWorkspace();',
-        "input = uri.scheme === 'boxteam-file' ? uri : this._workspaceService.getWorkspace();");
+        "input = uri.scheme === 'backyard-file' ? uri : this._workspaceService.getWorkspace();");
     }
     if (path === join(upstream, 'src/vs/workbench/services/editor/browser/editorResolverService.ts')) {
       const entry = 'async resolveEditor(editor: IUntypedEditorInput, preferredGroup: PreferredGroup | undefined): Promise<ResolvedEditor> {';
@@ -57,22 +57,22 @@ if (input && 'resource' in untypedEditor && untypedEditor.resource) holdWorkspac
       contents = replaceOnce(contents, 'etag: (options.ignoreModifiedSince || !this.filesConfigurationService.preventSaveConflicts',
         'etag: (this.resource.scheme === configSourceScheme || options.ignoreModifiedSince || !this.filesConfigurationService.preventSaveConflicts');
       contents = replaceOnce(contents, 'interface IBackupMetaData extends IWorkingCopyBackupMeta {',
-        'interface IBackupMetaData extends IWorkingCopyBackupMeta {\nboxteamFileRevision?: string;\nboxteamFileRoute?: FileRoute;\nboxteamConfigSource?: ConfigSourceBackup;');
+        'interface IBackupMetaData extends IWorkingCopyBackupMeta {\nbackyardFileRevision?: string;\nbackyardFileRoute?: FileRoute;\nbackyardConfigSource?: ConfigSourceBackup;');
       contents = replaceOnce(contents, 'return { meta, content };',
-        'const revision = workspaceFileExpectedRevision(this.fileService, this.resource);\nif (meta && revision !== undefined) meta.boxteamFileRevision = revision;\nconst route = workspaceFileRestoreRoute(this.resource);\nif (meta && route) meta.boxteamFileRoute = route;\nconst source = configSourceBackup(this.fileService, this.resource);\nif (meta && source !== undefined) meta.boxteamConfigSource = source;\nreturn { meta, content };');
+        'const revision = workspaceFileExpectedRevision(this.fileService, this.resource);\nif (meta && revision !== undefined) meta.backyardFileRevision = revision;\nconst route = workspaceFileRestoreRoute(this.resource);\nif (meta && route) meta.backyardFileRoute = route;\nconst source = configSourceBackup(this.fileService, this.resource);\nif (meta && source !== undefined) meta.backyardConfigSource = source;\nreturn { meta, content };');
       const restore = 'private async doResolveFromBackup(backup: IResolvedWorkingCopyBackup<IBackupMetaData>, encoding: string, options?: ITextFileResolveOptions): Promise<void> {';
-      contents = replaceOnce(contents, restore, `${restore}\nrestoreWorkspaceFileRevision(this.fileService, this.resource, backup.meta?.boxteamFileRevision, backup.meta?.boxteamFileRoute);\nawait restoreConfigSourceBackup(this.fileService, this.resource, backup.meta?.boxteamConfigSource);`);
+      contents = replaceOnce(contents, restore, `${restore}\nrestoreWorkspaceFileRevision(this.fileService, this.resource, backup.meta?.backyardFileRevision, backup.meta?.backyardFileRoute);\nawait restoreConfigSourceBackup(this.fileService, this.resource, backup.meta?.backyardConfigSource);`);
       contents = `import { configSourceBackup, configSourceScheme, restoreConfigSourceBackup, type ConfigSourceBackup } from ${JSON.stringify(join(root, 'src/settings/sources/sourceEditor.js'))};\nimport { workspaceFileExpectedRevision, restoreWorkspaceFileRevision, workspaceFileRestoreRoute, type FileRoute } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/files/browser/editors/fileEditorHandler.ts')) {
       contents = replaceOnce(contents, 'interface ISerializedFileEditorInput {',
-        'interface ISerializedFileEditorInput {\n\tboxteamFileRoute?: FileRoute;');
+        'interface ISerializedFileEditorInput {\n\tbackyardFileRoute?: FileRoute;');
       contents = replaceOnce(contents, 'resourceJSON: resource.toJSON(),',
-        'resourceJSON: resource.toJSON(),\n\t\t\tboxteamFileRoute: workspaceFileRestoreRoute(resource),');
+        'resourceJSON: resource.toJSON(),\n\t\t\tbackyardFileRoute: workspaceFileRestoreRoute(resource),');
       const create = 'const fileEditorInput = accessor.get(ITextEditorService).createTextEditor';
-      contents = replaceOnce(contents, create, `prepareWorkspaceFileRestore(resource, serializedFileEditorInput.boxteamFileRoute);\n\t\t\t${create}`);
+      contents = replaceOnce(contents, create, `prepareWorkspaceFileRestore(resource, serializedFileEditorInput.backyardFileRoute);\n\t\t\t${create}`);
       contents = replaceOnce(contents, 'return fileEditorInput;',
-        'prepareWorkspaceFileRestore(fileEditorInput.resource, serializedFileEditorInput.boxteamFileRoute);\n\t\t\treturn fileEditorInput;');
+        'prepareWorkspaceFileRestore(fileEditorInput.resource, serializedFileEditorInput.backyardFileRoute);\n\t\t\treturn fileEditorInput;');
       contents = `import { prepareWorkspaceFileRestore, workspaceFileRestoreRoute, type FileRoute } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/services/textmodelResolver/common/textModelResolverService.ts')) {
@@ -144,7 +144,7 @@ ${entry}`);
       // 身份撤销沿原 input 释放 watcher、解码与 URL；旧 input 不能自动重读或恢复旧图。
       const watch = 'this._inputDisposables.add(this._fileService.onDidFilesChange(onDidFilesChange));';
       contents = replaceOnce(contents, watch, `${watch}
-if (input.resource.scheme === 'boxteam-file') {
+if (input.resource.scheme === 'backyard-file') {
   this._inputDisposables.add(toDisposable(onGatewayTokenInvalidated(0, () => {
     this._inputDisposables.clear();
     this._loadId++;
@@ -171,13 +171,13 @@ if (!this._isCurrentLoad(loadId, input)) {
         'this._objectUrl.value = objectUrl;');
       // 业务文件删除及读取失败不能继续把旧图当作当前成功；其余原生文件沿原版行为。
       contents = replaceOnce(contents, 'if (e.contains(input.resource, FileChangeType.UPDATED, FileChangeType.ADDED)) {',
-        "if (e.contains(input.resource, FileChangeType.UPDATED, FileChangeType.ADDED) || input.resource.scheme === 'boxteam-file' && e.contains(input.resource, FileChangeType.DELETED)) {");
+        "if (e.contains(input.resource, FileChangeType.UPDATED, FileChangeType.ADDED) || input.resource.scheme === 'backyard-file' && e.contains(input.resource, FileChangeType.DELETED)) {");
       const swallowed = `} catch {
 \t\t\t// Keep showing the previous image, e.g. when the file is in the middle of being written
 \t\t\treturn;
 \t\t}`;
       contents = replaceOnce(contents, swallowed, `} catch (error) {
-if (input.resource.scheme === 'boxteam-file' && this._isCurrentLoad(loadId, input)) {
+if (input.resource.scheme === 'backyard-file' && this._isCurrentLoad(loadId, input)) {
   this._viewer?.clear();
   this._objectUrl.clear();
   this._fileSize = undefined;
@@ -220,17 +220,17 @@ const model = reference.object;`);
     if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/activity.ts')) {
       const root = 'basename(activeRepository.repository.provider.rootUri)';
       contents = replaceOnce(contents, root,
-        "(activeRepository.repository.provider.rootUri.scheme === 'boxteam-file' ? activeRepository.repository.provider.name : " + root + ')');
+        "(activeRepository.repository.provider.rootUri.scheme === 'backyard-file' ? activeRepository.repository.provider.name : " + root + ')');
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmViewService.ts')) {
       contents = replaceOnce(contents, 'const folder = workspaceContextService.getWorkspaceFolder(repository.provider.rootUri);',
-        "if (repository.provider.rootUri.scheme === 'boxteam-file') return repository.provider.name;\n\tconst folder = workspaceContextService.getWorkspaceFolder(repository.provider.rootUri);");
+        "if (repository.provider.rootUri.scheme === 'backyard-file') return repository.provider.name;\n\tconst folder = workspaceContextService.getWorkspaceFolder(repository.provider.rootUri);");
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmViewPane.ts')) {
       contents = replaceOnce(contents, 'import { basename, dirname }', 'import { basename, dirname, relativePath }');
       const tree = 'type TreeElement =';
       contents = replaceOnce(contents, tree, `function scmResourcePath(resource: URI, provider: ISCMResourceGroup['provider']): string | undefined {
-	return resource.scheme === 'boxteam-file' && provider.rootUri ? relativePath(provider.rootUri, resource) : undefined;
+	return resource.scheme === 'backyard-file' && provider.rootUri ? relativePath(provider.rootUri, resource) : undefined;
 }
 
 ${tree}`);
@@ -241,11 +241,11 @@ ${tree}`);
 			relativeDirectory: scmResourcePath(dirname(uri), ResourceTree.isResourceNode(resourceOrFolder)
 				? resourceOrFolder.context.provider : resourceOrFolder.resourceGroup.provider)`);
       contents = replaceOnce(contents, 'fileDecorations: { colors: false, badges: true }',
-        "fileDecorations: { colors: folder.uri.scheme === 'boxteam-file', badges: true }");
+        "fileDecorations: { colors: folder.uri.scheme === 'backyard-file', badges: true }");
       contents = replaceOnce(contents, `template.fileLabel.setFile(data.uri, {
 			...data.fileLabelOptions,
 			fileDecorations: { colors: false, badges: !icon },
-		});`, `const options = { ...data.fileLabelOptions, fileDecorations: { colors: data.uri.scheme === 'boxteam-file', badges: !icon } };
+		});`, `const options = { ...data.fileLabelOptions, fileDecorations: { colors: data.uri.scheme === 'backyard-file', badges: !icon } };
 		if (data.relativeDirectory !== undefined) {
 			template.fileLabel.setResource({ resource: data.uri, name: basename(data.uri),
 				description: options.hidePath ? undefined : data.relativeDirectory }, options);
@@ -261,7 +261,7 @@ ${tree}`);
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/scm/common/scmService.ts')) {
       contents = replaceOnce(contents, 'idOrResource.scheme !== Schemas.vscodeRemote)',
-        "idOrResource.scheme !== Schemas.vscodeRemote && idOrResource.scheme !== 'boxteam-file')");
+        "idOrResource.scheme !== Schemas.vscodeRemote && idOrResource.scheme !== 'backyard-file')");
     }
     return contents;
 }

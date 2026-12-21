@@ -4,11 +4,11 @@
 ## Requirements
 ### Requirement: 配置按运行时所有权隔离
 
-Gateway 与 Workspace SHALL 各自从明确入口解析本域配置节点及其合法祖先。默认 Gateway 入口为 `${BOXTEAM_HOME}/config/gateway_local.jsonc`；默认 Workspace 入口为当前显式工作区的 `.boxteam/workspace.jsonc`，各默认父链由安装／初始化写明。用户可显式改入口或同域父链，不因固定文件名自动叠加其他来源。Gateway MUST NOT 读取任何工作区 `.boxteam/` 配置或代理解析 Workspace 业务配置；Backend 不读取 Gateway 配置作为默认父。
+Gateway 与 Workspace SHALL 各自从明确入口解析本域配置节点及其合法祖先。默认 Gateway 入口为 `${BACKYARD_HOME}/config/gateway_local.jsonc`；默认 Workspace 入口为当前显式工作区的 `.bkyd/workspace.jsonc`，各默认父链由安装／初始化写明。用户可显式改入口或同域父链，不因固定文件名自动叠加其他来源。Gateway MUST NOT 读取任何工作区 `.bkyd/` 配置或代理解析 Workspace 业务配置；Backend 不读取 Gateway 配置作为默认父。
 
 #### Scenario: 同一 Gateway 管理多个工作区
 - **WHEN** Gateway 注册同一台电脑上的多个 Workspace Backend
-- **THEN** Gateway 只依据自己的配置图和控制面状态路由，不读取任一工作区的 `.boxteam/workspace.jsonc`
+- **THEN** Gateway 只依据自己的配置图和控制面状态路由，不读取任一工作区的 `.bkyd/workspace.jsonc`
 
 #### Scenario: Workspace 应用本地覆盖
 - **WHEN** 工作区入口明确继承用户级 Workspace 链并写入本地 settings
@@ -35,10 +35,10 @@ Gateway 与 Workspace SHALL 各自使用独立 schema 和 config_version。根�
 - **THEN** 明确拒绝并指向适用的原维护入口，不合并不同版本的字段或在普通读取中重写文件
 
 ### Requirement: 旧合并配置执行可恢复布局迁移
-Launcher SHALL 在服务启动前把旧用户级 `boxteam.jsonc` 拆分为新 Gateway 与 Workspace 配置，并把旧工作区级 `boxteam.jsonc` 迁移为 `workspace.jsonc`。迁移 MUST 验证全部候选，MUST 可在进程中断后幂等恢复，且 MUST NOT 静默覆盖冲突的新文件。
+Launcher SHALL 在服务启动前把旧用户级 `backyard.jsonc` 拆分为新 Gateway 与 Workspace 配置，并把旧工作区级 `backyard.jsonc` 迁移为 `workspace.jsonc`。迁移 MUST 验证全部候选，MUST 可在进程中断后幂等恢复，且 MUST NOT 静默覆盖冲突的新文件。
 
 #### Scenario: 迁移旧用户配置
-- **WHEN** 旧用户级 `boxteam.jsonc` 存在且两个新目标不存在
+- **WHEN** 旧用户级 `backyard.jsonc` 存在且两个新目标不存在
 - **THEN** 系统先完成旧版本内容迁移，再生成并验证 `gateway.jsonc` 与 `workspace.jsonc`，确认两个目标后移除旧源
 
 #### Scenario: 提交一个目标后中断
@@ -50,11 +50,11 @@ Launcher SHALL 在服务启动前把旧用户级 `boxteam.jsonc` 拆分为新 Ga
 - **THEN** 启动失败并报告全部冲突路径，不猜测优先级
 
 #### Scenario: 旧工作区配置越权声明 Gateway
-- **WHEN** 工作区级旧 `boxteam.jsonc` 包含 `gateway`
+- **WHEN** 工作区级旧 `backyard.jsonc` 包含 `gateway`
 - **THEN** 布局迁移失败并说明 Gateway 配置只能位于用户级 Gateway 文件
 
 ### Requirement: 迁移后不读取旧布局
-布局迁移完成后，运行时 MUST NOT 把 `boxteam.jsonc`、`boxteam.json` 或源码模板作为配置 fallback。
+布局迁移完成后，运行时 MUST NOT 把 `backyard.jsonc`、`backyard.json` 或源码模板作为配置 fallback。
 
 #### Scenario: 迁移完成后旧文件重新出现
 - **WHEN** 新配置已经存在且旧配置文件再次出现
@@ -321,7 +321,7 @@ Gateway 与 Workspace owner SHALL 公布明确目标、source key 和节点位�
 
 ### Requirement: 受管服务配置必须分离目标登记与工作区业务输入
 
-Gateway SHALL 持有自有插件来源、安装／服务登记、实例范围、诊断设置及生命周期配置，Workspace SHALL 继续持有 MCP 参数、工作区使用关系、私有输入及业务配置。两域各按本域实际父链解析，并保持独立 CAS 和 active／pending；Gateway MUST NOT 读取工作区 `.boxteam/`、复制秘密或直接改写工作区来源。
+Gateway SHALL 持有自有插件来源、安装／服务登记、实例范围、诊断设置及生命周期配置，Workspace SHALL 继续持有 MCP 参数、工作区使用关系、私有输入及业务配置。两域各按本域实际父链解析，并保持独立 CAS 和 active／pending；Gateway MUST NOT 读取工作区 `.bkyd/`、复制秘密或直接改写工作区来源。
 
 插件启用关系 SHALL 复用原配置 owner，记录 package_id／plugin_id、确切包版本、固定 Gateway／workspace 范围和 enabled；无包级／单项贡献第二 enabled，纯声明插件不伪造运行进程。manifest schema 仅描述合法字段，用户值仍属上述原来源域；Workbench 中的贡献注册是可释放展示投影，不形成第二份可生效配置或跨窗口业务账本。
 
@@ -359,7 +359,7 @@ Gateway SHALL 持有自有插件来源、安装／服务登记、实例范围、
 
 Gateway 新建工作区模板 SHALL 使用 plugins.workspace_defaults.entries，默认空数组，数组沿原整体替换语义；条目只有 package_id、plugin_id、确切 package_version 和 enabled，键组合唯一，只能引用已安装支持的 workspace 插件，不保存参数或秘密。沿 Gateway 实际单父链合法覆盖和 CAS 提交；不接受 Workspace 来源覆盖，模板编辑核原配置写权限，不产生进程副作用。模板和已冻结未结清创建 intent 的版本均为原安装 owner 的使用引用，更新清理及卸载不得删除；模板修改不解除旧 intent 引用，创建完成交接给工作区绑定，取消／失败明确结清才释放，不新建账本。安装不自动改模板；引用版本计入使用冲突，未解除引用不能卸载。
 
-工作区创建 owner SHALL 在原创建 intent 冻结当时模板 revision 与条目，经原 Workspace writer 初始化该新工作区独立配置，再向 Gateway 交付已认证非秘密绑定；Gateway 不读写 .boxteam。原创建重试复用冻结输入，模板修改只影响之后新建工作区。已有工作区重新注册／挂接／启动不应用模板，不新增动态继承或第二创建账本。
+工作区创建 owner SHALL 在原创建 intent 冻结当时模板 revision 与条目，经原 Workspace writer 初始化该新工作区独立配置，再向 Gateway 交付已认证非秘密绑定；Gateway 不读写 .bkyd。原创建重试复用冻结输入，模板修改只影响之后新建工作区。已有工作区重新注册／挂接／启动不应用模板，不新增动态继承或第二创建账本。
 
 本机目录首次初始化 Workspace 身份时 SHALL 应用创建模板，目录本身可以早已存在。原 Workspace writer 保留来源已显式声明的插件绑定，包括空数组。
 

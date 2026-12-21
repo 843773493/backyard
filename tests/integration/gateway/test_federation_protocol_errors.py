@@ -55,7 +55,7 @@ async def stub_health() -> dict[str, str]:
 @remote_stub_app.post("/api/gateway/federation/managed-workspaces")
 @remote_stub_app.delete("/api/gateway/federation/managed-workspaces/{workspace_id}")
 async def stub_management(request: Request) -> JSONResponse:
-    control = Path(os.environ["BOXTEAM_TEST_FEDERATION_REPLY"])
+    control = Path(os.environ["BACKYARD_TEST_FEDERATION_REPLY"])
     response = json.loads(control.read_text())
     with control.with_suffix(".requests.jsonl").open("a") as log:
         log.write(json.dumps({"path": request.url.path, "request_id": request.headers["X-Request-ID"],
@@ -73,19 +73,19 @@ async def protocol_lifespan(application: FastAPI) -> AsyncIterator[dict[str, Cal
         connection = RemoteGatewayConnection(
             connection_id=CONNECTION_ID, name="远端协议装具", host="127.0.0.1", port=22,
             username="integration", private_key_path=None, ssh_config_host=None,
-            remote_gateway_port=int(os.environ["BOXTEAM_TEST_FEDERATION_PORT"]),
+            remote_gateway_port=int(os.environ["BACKYARD_TEST_FEDERATION_PORT"]),
             remote_gateway_id=REMOTE_GATEWAY_ID, protocol_version=FEDERATION_PROTOCOL_VERSION, source_owner="manual",
         )
         application.state.registry.apply_remote_projection_snapshot(
             connection=connection,
             projections=(WorkspaceTarget(
                 gateway_id=REMOTE_GATEWAY_ID, workspace_id=WORKSPACE_ID, name="远端协议工作区", root_path=None,
-                backend_url=f"http://127.0.0.1:{os.environ['BOXTEAM_TEST_FEDERATION_PORT']}",
+                backend_url=f"http://127.0.0.1:{os.environ['BACKYARD_TEST_FEDERATION_PORT']}",
                 connection_kind="remote_gateway", owner="remote_projection", managed=True,
                 remote_gateway_connection_ids=(CONNECTION_ID,), remote_service_names=("workspace_api",),
             ),),
             runtime=WorkspaceRuntime(service_urls={
-                "workspace_api": f"http://127.0.0.1:{os.environ['BOXTEAM_TEST_FEDERATION_PORT']}",
+                "workspace_api": f"http://127.0.0.1:{os.environ['BACKYARD_TEST_FEDERATION_PORT']}",
             }),
         )
         yield state
@@ -114,7 +114,7 @@ def remote_stub(
         process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", f"{__name__}:remote_stub_app", "--host", "127.0.0.1",
              "--port", str(ports.port(0)), "--log-level", "warning"],
-            env={**os.environ, "BOXTEAM_TEST_FEDERATION_REPLY": str(control)}, stdout=log, stderr=log,
+            env={**os.environ, "BACKYARD_TEST_FEDERATION_REPLY": str(control)}, stdout=log, stderr=log,
         )
         processes.callback(terminate_process, process)
         wait_for_http_ok(f"http://127.0.0.1:{ports.port(0)}/api/gateway/health", process)
@@ -134,7 +134,7 @@ async def test_remote_management_preserves_http_rejection_without_copying_remote
             workspace_root=context.workspace_root, default_backend_url=None,
             port=gateway_port, artifacts_dir=context.artifacts_dir,
             asgi_app=f"{__name__}:create_gateway_app",
-            extra_env={"BOXTEAM_TEST_FEDERATION_PORT": str(remote_port)},
+            extra_env={"BACKYARD_TEST_FEDERATION_PORT": str(remote_port)},
         )
         processes.callback(close_gateway_process, gateway)
         async with httpx.AsyncClient(
@@ -193,7 +193,7 @@ async def test_remote_removal_conflict_preserves_complete_blocker_and_rejects_ma
         gateway = start_gateway_process(
             workspace_root=context.workspace_root, default_backend_url=None, port=gateway_port,
             artifacts_dir=context.artifacts_dir, asgi_app=f"{__name__}:create_gateway_app",
-            extra_env={"BOXTEAM_TEST_FEDERATION_PORT": str(remote_port)},
+            extra_env={"BACKYARD_TEST_FEDERATION_PORT": str(remote_port)},
         )
         processes.callback(close_gateway_process, gateway)
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=20) as client:
@@ -246,11 +246,11 @@ async def test_native_directory_permission_failure_logs_original_and_retries_sam
             port=port, artifacts_dir=context.artifacts_dir,
         )
         processes.callback(close_gateway_process, gateway)
-        store = FederationCredentialStore(storage_path=context.boxteam_home / "state/gateway/credentials/federation.json")
+        store = FederationCredentialStore(storage_path=context.backyard_home / "state/gateway/credentials/federation.json")
         credential = store.issue(connection_id="rgw_directory_read", peer_gateway_id="gateway_peer")
         cases = [
             ("local-directories", LOCAL_TOKEN_HEADERS),
-            ("federation/directories", {"X-BoxTeam-Federation-Token": credential.token}),
+            ("federation/directories", {"X-Backyard-Federation-Token": credential.token}),
         ]
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=20) as client:
             directory.chmod(0o000)
@@ -281,8 +281,8 @@ async def test_native_directory_permission_failure_logs_original_and_retries_sam
                 assert str(directory) not in response.text
                 bindings.append(response.json()["data"]["path"])
                 receipts.append(response.json())
-            assert bindings[0] == bindings[1] and bindings[0].startswith("boxteam://gateway/")
-    assert not (directory / ".boxteam").exists()
+            assert bindings[0] == bindings[1] and bindings[0].startswith("backyard://gateway/")
+    assert not (directory / ".bkyd").exists()
     logs = (context.artifacts_dir / "gateway.stderr.log").read_text()
     assert str(directory) in logs and "PermissionError: [Errno 13]" in logs
     for index in (0, 1):
@@ -306,7 +306,7 @@ async def test_invalid_envelope_and_explicit_raw_diagnostics_use_separate_respon
             workspace_root=context.workspace_root, default_backend_url=None,
             port=gateway_port, artifacts_dir=context.artifacts_dir,
             asgi_app=f"{__name__}:create_gateway_app",
-            extra_env={"BOXTEAM_TEST_FEDERATION_PORT": str(remote_port)},
+            extra_env={"BACKYARD_TEST_FEDERATION_PORT": str(remote_port)},
         )
         processes.callback(close_gateway_process, gateway)
         async with httpx.AsyncClient(
@@ -323,7 +323,7 @@ async def test_invalid_envelope_and_explicit_raw_diagnostics_use_separate_respon
                 assert response.json()["detail"] == "目录浏览失败: stage=directory_browse, error=RuntimeError"
                 assert response.json()["request_id"] == response.headers["X-Request-ID"] == f"req_protocol_invalid_{index}"
                 assert "remote-private-marker" not in response.text
-            directory_uri = f"boxteam://gateway/{REMOTE_GATEWAY_ID}/resources/files/01900000000070008000000000000001"
+            directory_uri = f"backyard://gateway/{REMOTE_GATEWAY_ID}/resources/files/01900000000070008000000000000001"
             listing = {"name": "远端目录", "path": directory_uri, "home_path": directory_uri,
                        "entries": [], "limit": 120}
             control.write_text(json.dumps({"status": 200, "body": {"data": listing}}))
@@ -384,7 +384,7 @@ async def test_remote_diagnostics_rejections_do_not_expand_the_raw_log_exception
             workspace_root=context.workspace_root, default_backend_url=None,
             port=gateway_port, artifacts_dir=context.artifacts_dir,
             asgi_app=f"{__name__}:create_gateway_app",
-            extra_env={"BOXTEAM_TEST_FEDERATION_PORT": str(remote_port)},
+            extra_env={"BACKYARD_TEST_FEDERATION_PORT": str(remote_port)},
         )
         processes.callback(close_gateway_process, gateway)
         async with httpx.AsyncClient(
@@ -455,7 +455,7 @@ async def test_remote_lifecycle_protocol_failure_keeps_error_type_without_respon
             workspace_root=context.workspace_root, default_backend_url=None,
             port=gateway_port, artifacts_dir=context.artifacts_dir,
             asgi_app=f"{__name__}:create_gateway_app",
-            extra_env={"BOXTEAM_TEST_FEDERATION_PORT": str(remote_port)},
+            extra_env={"BACKYARD_TEST_FEDERATION_PORT": str(remote_port)},
         )
         processes.callback(close_gateway_process, gateway)
         async with httpx.AsyncClient(
@@ -501,7 +501,7 @@ async def test_federation_credential_permission_failure_keeps_request_identity_a
     assert context.workspace_root == Path(integration_workspace_root_path)
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     port = integration_ports_for_file(Path(__file__)).port(1)
-    credential_path = context.workspace_root.parent / "boxteam-home/state/gateway/credentials/federation.json"
+    credential_path = context.workspace_root.parent / "backyard-home/state/gateway/credentials/federation.json"
     receipts: dict[str, object] = {}
     with ExitStack() as processes:
         gateway = start_gateway_process(
@@ -514,7 +514,7 @@ async def test_federation_credential_permission_failure_keeps_request_identity_a
         credential = store.issue(connection_id="rgw_permission_read", peer_gateway_id="gateway_peer")
         original = credential_path.read_bytes()
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=20) as client:
-            headers = {"X-BoxTeam-Federation-Token": credential.token, "X-Request-ID": "req_credential_reject"}
+            headers = {"X-Backyard-Federation-Token": credential.token, "X-Request-ID": "req_credential_reject"}
             credential_path.chmod(0o644)
             try:
                 failed = await client.get("/api/gateway/federation/workspaces", headers=headers)
@@ -536,7 +536,7 @@ async def test_federation_credential_permission_failure_keeps_request_identity_a
             assert store.verify(credential.token) == credential
             assert credential_path.read_bytes() == original
             receipts["recovered"] = recovered.json()
-            denied = await client.get("/api/gateway/federation/workspaces", headers={"X-BoxTeam-Federation-Token": "invalid"})
+            denied = await client.get("/api/gateway/federation/workspaces", headers={"X-Backyard-Federation-Token": "invalid"})
             assert denied.status_code == 401, denied.text
             assert denied.json()["detail"] == "无效或已过期的 Gateway 联邦凭据"
     log = (context.artifacts_dir / "gateway.stderr.log").read_text()
@@ -554,7 +554,7 @@ async def test_gateway_identity_failure_keeps_original_identity_and_request_unti
     assert context.workspace_root == Path(integration_workspace_root_path)
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     port = integration_ports_for_file(Path(__file__)).port(1)
-    identity_path = context.workspace_root.parent / "boxteam-home/state/gateway/identity.json"
+    identity_path = context.workspace_root.parent / "backyard-home/state/gateway/identity.json"
     receipts: dict[str, object] = {}
     with ExitStack() as processes:
         gateway = start_gateway_process(
@@ -576,7 +576,7 @@ async def test_gateway_identity_failure_keeps_original_identity_and_request_unti
                 ("directory", b"", "read"),
             ):
                 request_id = f"req_identity_{kind}"
-                headers = {"X-BoxTeam-Federation-Token": credential.token, "X-Request-ID": request_id}
+                headers = {"X-Backyard-Federation-Token": credential.token, "X-Request-ID": request_id}
                 if kind == "directory":
                     identity_path.unlink()
                     identity_path.mkdir()
@@ -632,7 +632,7 @@ async def test_device_credential_publish_failure_keeps_authorization_until_expli
     assert context.workspace_root == Path(integration_workspace_root_path)
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     port = integration_ports_for_file(Path(__file__)).port(1)
-    credential_path = context.workspace_root.parent / "boxteam-home/state/gateway/credentials/federation.json"
+    credential_path = context.workspace_root.parent / "backyard-home/state/gateway/credentials/federation.json"
     receipts: dict[str, object] = {}
     with ExitStack() as processes:
         gateway = start_gateway_process(
@@ -669,7 +669,7 @@ async def test_device_credential_publish_failure_keeps_authorization_until_expli
                 listed = await client.get("/api/gateway/device-connections")
                 assert listed.status_code == 200, listed.text
                 assert listed.json()["data"]["items"] == [original_connection]
-                authenticated = await client.get("/api/gateway/federation/workspaces", headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": original_token})
+                authenticated = await client.get("/api/gateway/federation/workspaces", headers={"X-Local-Token": "", "X-Backyard-Federation-Token": original_token})
                 assert authenticated.status_code == 200, authenticated.text
             finally:
                 credential_path.parent.chmod(mode)
@@ -681,7 +681,7 @@ async def test_device_credential_publish_failure_keeps_authorization_until_expli
             assert revoked.status_code == 200, revoked.text
             assert revoked.json()["data"]["items"] == [new_connection]
             for token, status in ((original_token, 401), (new_token, 200)):
-                response = await client.get("/api/gateway/federation/workspaces", headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": token})
+                response = await client.get("/api/gateway/federation/workspaces", headers={"X-Local-Token": "", "X-Backyard-Federation-Token": token})
                 assert response.status_code == status, response.text
             receipts["revoked"] = revoked.json()
     log = (context.artifacts_dir / "gateway.stderr.log").read_text()

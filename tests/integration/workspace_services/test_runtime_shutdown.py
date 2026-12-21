@@ -44,8 +44,8 @@ async def test_authenticated_control_shuts_down_original_workspace_service(
         assert accepted == {"accepted": True, "process_id": process.pid, "instance_id": plugin.instance_id}
     assert await asyncio.to_thread(process.wait, 8) == 0
     ensure_local_port_available(port, service_name=f"已关闭的 {kind} 管理进程")
-    state = read_terminal_state(root / ".boxteam/terminal-manager/terminals.sqlite") if kind == "terminal" else json.loads(
-        (root / f".boxteam/{kind}-manager/{kind}s.json").read_text(encoding="utf-8"),
+    state = read_terminal_state(root / ".bkyd/terminal-manager/terminals.sqlite") if kind == "terminal" else json.loads(
+        (root / f".bkyd/{kind}-manager/{kind}s.json").read_text(encoding="utf-8"),
     )
     assert state["terminals" if kind == "terminal" else f"{kind}s"] == []
     (run.artifacts_dir / f"runtime-shutdown-{kind}.json").write_text(json.dumps({

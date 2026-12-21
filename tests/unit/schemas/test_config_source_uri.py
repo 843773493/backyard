@@ -20,7 +20,7 @@ from app.services.infrastructure.config_service.config_snapshot import (
 @pytest.fixture(params=[
     "/private-config/workspace.jsonc", r"C:\private-config\workspace.jsonc",
     r"\\server\private-config\workspace.jsonc", "file:///private-config/workspace.jsonc",
-    "workspace.jsonc", "", "boxteam://workspace/ws_a/resources/files/root/workspace.jsonc",
+    "workspace.jsonc", "", "backyard://workspace/ws_a/resources/files/root/workspace.jsonc",
 ])
 def invalid_uri(request: pytest.FixtureRequest) -> str:
     return request.param
@@ -73,8 +73,8 @@ def test_cold_source_baseline_rejects_invalid_uri_without_repair(owner: str, inv
 
 @pytest.mark.parametrize("result_type", [ConfigSourcesDTO, GatewayConfigSourcesDTO])
 @pytest.mark.parametrize("uri", [
-    None, "boxteam://inline/boxteam_v1/resources/config/workspace_inline",
-    "boxteam://gateway_remote/workspace/ws_a/resources/config/workspace_override",
+    None, "backyard://inline/backyard_v1/resources/config/workspace_inline",
+    "backyard://gateway_remote/workspace/ws_a/resources/config/workspace_override",
 ])
 def test_source_output_preserves_dangling_uri_null_and_revision_siblings(
     result_type: type[ConfigSourcesDTO | GatewayConfigSourcesDTO], uri: str | None,
@@ -130,8 +130,8 @@ def test_copied_envelope_and_nested_source_reject_invalid_uri_at_publication(
 
 @pytest.mark.parametrize("result_type", [ConfigSourcesDTO, GatewayConfigSourcesDTO])
 @pytest.mark.parametrize("uri", [
-    None, "boxteam://inline/boxteam_v1/resources/config/workspace_inline",
-    "boxteam://gateway_remote/workspace/ws_a/resources/config/workspace_override",
+    None, "backyard://inline/backyard_v1/resources/config/workspace_inline",
+    "backyard://gateway_remote/workspace/ws_a/resources/config/workspace_override",
 ])
 def test_copied_source_preserves_original_wire_and_metadata(
     result_type: type[ConfigSourcesDTO | GatewayConfigSourcesDTO], uri: str | None,

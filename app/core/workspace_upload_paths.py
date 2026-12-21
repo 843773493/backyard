@@ -4,4 +4,4 @@ from pathlib import Path
 
 
 def upload_staging_root(workspace: Path) -> Path:
-    return workspace / ".boxteam/navigation/workspace-up2k"
+    return workspace / ".bkyd/navigation/workspace-up2k"

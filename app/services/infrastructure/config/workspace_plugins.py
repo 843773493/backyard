@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.core.workspace_identity import read_workspace_id, workspace_identity_path
 from app.schemas.gateway.service_plugin import PluginBinding
 from configs.plugin_versions import (
@@ -33,7 +33,7 @@ def gateway_workspace_bindings(bindings: Sequence[PluginBinding]) -> list[Plugin
 def verified_workspace_plugin_entrypoint(binding: PluginBinding) -> Path:
     from app.gateway.plugins.packages import PluginPackageStore
 
-    return PluginPackageStore(get_boxteam_home() / "plugins/packages").workspace_entrypoint(
+    return PluginPackageStore(get_backyard_home() / "plugins/packages").workspace_entrypoint(
         binding.package_id, binding.package_version, binding.plugin_id,
     )
 

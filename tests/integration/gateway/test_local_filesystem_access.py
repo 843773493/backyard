@@ -14,7 +14,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.filesystem import open_private_file
 from tests.harness.python.run_context import TestRunContext
@@ -56,7 +56,7 @@ def _host_evidence(home: Path) -> dict[str, object]:
         "elevated": elevated,
         "filesystem": filesystem,
     }
-    if os.environ.get("BOXTEAM_TEST_REQUIRE_STANDARD_WINDOWS_TOKEN") == "1":
+    if os.environ.get("BACKYARD_TEST_REQUIRE_STANDARD_WINDOWS_TOKEN") == "1":
         assert not administrator and not elevated and filesystem == "NTFS", evidence
     return evidence
 
@@ -79,7 +79,7 @@ def test_launcher_managed_workspace_files_and_restart(request, integration_works
     project = Path.cwd().resolve()
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace = Path(integration_workspace_root_path)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     prepare_test_home(home, workspace_root=workspace)
     gateway_root = home / "state/gateway"
     credential_path = gateway_root / "credentials/local-token"
@@ -100,11 +100,11 @@ def test_launcher_managed_workspace_files_and_restart(request, integration_works
     ports = integration_ports_for_file(Path(request.node.path))
     port = ports.port(12)
     endpoint = f"http://127.0.0.1:{port}"
-    launcher = [node, "packages/launcher/bin/boxteam.mjs"]
+    launcher = [node, "packages/launcher/bin/bkyd.mjs"]
     environment = {
-        **os.environ, "BOXTEAM_HOME": str(home), "BOXTEAM_RUNTIME_MANIFEST": str(runtime),
-        "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT": str(workspace), "WORKSPACE_ROOT": str(workspace),
-        "BOXTEAM_GATEWAY_PORT": str(port), "BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(13)),
+        **os.environ, "BACKYARD_HOME": str(home), "BACKYARD_RUNTIME_MANIFEST": str(runtime),
+        "BACKYARD_DEFAULT_USER_WORKSPACE_ROOT": str(workspace), "WORKSPACE_ROOT": str(workspace),
+        "BACKYARD_GATEWAY_PORT": str(port), "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(13)),
         "LITELLM_LOCAL_MODEL_COST_MAP": "True",
     }
     receipts: list[dict[str, object]] = []

@@ -208,7 +208,7 @@ async def test_backend_shutdown_preserves_dependencies_and_retries_original_owne
             assert backend.registry.get(failed.workspace_id) is failed
         for container in case.containers:
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                container.workspace_root / ".boxteam/attachments", exclusive=True,
+                container.workspace_root / ".bkyd/attachments", exclusive=True,
             ):
                 pytest.fail("原关闭未完成时不能归还维护锁")
         assert peer.resource_platform.process_root_scope.is_closed
@@ -240,7 +240,7 @@ async def test_backend_shutdown_preserves_dependencies_and_retries_original_owne
             assert source[4].read_bytes() == source[5]
             with pytest.raises(RuntimeError, match="已关闭|closed"):
                 _ = container.session_catalog.resolver.catalog_store.connection
-            with AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True):
+            with AttachmentMaintenanceLock(container.workspace_root / ".bkyd/attachments", exclusive=True):
                 pass
     finally:
         finish.set()
@@ -326,7 +326,7 @@ async def test_backend_close_retains_cancelled_file_stop_writer_and_retries_orig
         assert selected.session_catalog.resolver.catalog_store.connection.execute("SELECT 1").fetchone()[0] == 1
         for container in mounted_case.containers:
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                container.workspace_root / ".boxteam/attachments", exclusive=True,
+                container.workspace_root / ".bkyd/attachments", exclusive=True,
             ):
                 pytest.fail("文件原writer结束前不能归还维护锁")
         original_close = backend._close_owner
@@ -364,7 +364,7 @@ async def test_catalog_transaction_wait_keeps_diagnostics_and_original_close_own
 
     monkeypatch.setattr(inspect.getmodule(main.BackendLifespan), "timeout", backend_deadline)
     token = secrets.token_hex(32)
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", token)
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", token)
     lifetime = main.lifespan(main.app)
     _main_lifespan_state = await lifetime.__aenter__()
     await _main_lifespan_state["after_http_startup"]()
@@ -431,7 +431,7 @@ async def test_catalog_transaction_wait_keeps_diagnostics_and_original_close_own
             registry.__enter__()
         for container in mounted_case.containers:
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                container.workspace_root / ".boxteam/attachments", exclusive=True,
+                container.workspace_root / ".bkyd/attachments", exclusive=True,
             ):
                 pytest.fail("原catalog关闭未完成时不能归还维护锁")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://127.0.0.1") as client:
@@ -456,7 +456,7 @@ async def test_catalog_transaction_wait_keeps_diagnostics_and_original_close_own
         assert main.app.state.workspace_lifespan is None
         assert main.app.state.workspace_container_registry is None
         for container in mounted_case.containers:
-            with AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True):
+            with AttachmentMaintenanceLock(container.workspace_root / ".bkyd/attachments", exclusive=True):
                 pass
     finally:
         release.set()
@@ -482,7 +482,7 @@ async def test_file_store_transaction_wait_keeps_peer_and_diagnostics_responsive
 
     monkeypatch.setattr(inspect.getmodule(main.BackendLifespan), "timeout", backend_deadline)
     token = secrets.token_hex(32)
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", token)
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", token)
     lifetime = main.lifespan(main.app)
     _main_lifespan_state = await lifetime.__aenter__()
     await _main_lifespan_state["after_http_startup"]()
@@ -545,7 +545,7 @@ async def test_file_store_transaction_wait_keeps_peer_and_diagnostics_responsive
         assert locator.is_dir() and not selected_lifetime.closed
         for container in mounted_case.containers:
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                container.workspace_root / ".boxteam/attachments", exclusive=True,
+                container.workspace_root / ".bkyd/attachments", exclusive=True,
             ):
                 pytest.fail("原文件存储关闭未完成时不能归还维护锁")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://127.0.0.1") as client:
@@ -564,7 +564,7 @@ async def test_file_store_transaction_wait_keeps_peer_and_diagnostics_responsive
         assert main.app.state.workspace_lifespan is None
         assert main.app.state.workspace_container_registry is None
         for container in mounted_case.containers:
-            with AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True):
+            with AttachmentMaintenanceLock(container.workspace_root / ".bkyd/attachments", exclusive=True):
                 pass
     finally:
         release.set()

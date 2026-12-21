@@ -37,7 +37,7 @@ def prepare_source_workspace(
         protocol = fallback_protocol if provider_id == "backup_1" and fallback_protocol else model_protocol
         profile["settings"]["model_options"] = {
             "endpoint": f"http://127.0.0.1:{port}/v1",
-            "api_key": "${BOXTEAM_E2E_MODEL_KEY}", "custom_llm_provider": "openai",
+            "api_key": "${BACKYARD_E2E_MODEL_KEY}", "custom_llm_provider": "openai",
             "api_mode": {"protocol": protocol, "model_info": {
                 "supports_function_calling": True, "supports_reasoning": True,
             }, **({"supports_reasoning": {"reasoning_content": True}} if protocol == "chat_completions" else {})},

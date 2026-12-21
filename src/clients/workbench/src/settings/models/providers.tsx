@@ -1,7 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { ConfigurationEntities } from '../../../../web/src/components/settings/ConfigurationEntities.js';
 import { definitionObject, definitionValue, localProfilePath, type ConfigurationSelector } from '../../../../web/src/components/settings/configurationDefinition.js';
-import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { ModelConnectionProbe } from '../../../../web/src/components/settings/ModelConnectionProbe.js';
 import type { CatalogChoice } from '../../../../web/src/components/settings/ModelCatalogSelect.js';
 import { equals } from '../../../upstream/src/vs/base/common/objects.js';
@@ -104,8 +104,8 @@ export class ProviderSettings extends Disposable {
             gateway_connection_id: this.source.location.gateway_connection_id },
           jsonc: this.source.model.textEditorModel!.getValue(), version: this.source.model.textEditorModel!.getVersionId(),
           dirty: this.source.model.isDirty(), signal: this.lifetime.signal, connectionCommit: this.connectionCommits.get(id) ?? 0,
-          autoDiscover: this.storage.getBoolean('boxteam.settings.autoDiscoverModels', StorageScope.PROFILE, true),
-          onAutoDiscover: enabled => { this.storage.store('boxteam.settings.autoDiscoverModels', enabled, StorageScope.PROFILE, StorageTarget.USER); this.actions.refresh(); },
+          autoDiscover: this.storage.getBoolean('backyard.settings.autoDiscoverModels', StorageScope.PROFILE, true),
+          onAutoDiscover: enabled => { this.storage.store('backyard.settings.autoDiscoverModels', enabled, StorageScope.PROFILE, StorageTarget.USER); this.actions.refresh(); },
         }} onImport={(items, version) => {
           this.check();
           if (this.source.model.textEditorModel!.getVersionId() !== version) throw new Error(t('configuration.entities.definitionChanged', id));

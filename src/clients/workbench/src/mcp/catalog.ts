@@ -3,10 +3,10 @@ import {
   watchMcpCatalog, cancelMcpOperation, getMcpCatalog, listMcpOperations, submitMcpOperation,
   type McpConnectionOperationDTO, type McpServerDTO,
 } from '../../../web/src/api/mcpConnections.js';
-import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { authorizeMcpInWindow } from './authorizationWindow.js';
-import type { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 
 export type McpWorkspaceRequestTarget = GatewayWorkspaceRequestTarget & { backend_id?: string };

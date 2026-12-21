@@ -7,7 +7,7 @@ import {
   requestJson,
   unwrapApiData,
 } from "../http";
-import type { NavigationNodeUpdateDTO, NavigationSessionInsertionDTO, NavigationSnapshotDTO, SessionCatalogPageDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { NavigationNodeUpdateDTO, NavigationSessionInsertionDTO, NavigationSnapshotDTO, SessionCatalogPageDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 import { workspaceRequestKey } from "../workspaceIdentity";
 

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import FastAPI, HTTPException, Request, Response
 from starlette.websockets import WebSocket
 from websockets.exceptions import ConnectionClosedError
@@ -97,8 +97,8 @@ def proxy_factory():
         async def catalog(request: Request) -> Response:
             forwarded = upstream.build_request("GET", "/catalog", headers={
                 "X-Request-ID": get_request_id(request),
-                "X-BoxTeam-Target-Gateway-Id": GATEWAY_B,
-                "X-BoxTeam-Workspace-Id": WORKSPACE_ID,
+                "X-Backyard-Target-Gateway-Id": GATEWAY_B,
+                "X-Backyard-Workspace-Id": WORKSPACE_ID,
             })
             response = await send_upstream_request(upstream, forwarded)
             return ProxyStreamingResponse(

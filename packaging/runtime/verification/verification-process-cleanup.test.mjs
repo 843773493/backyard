@@ -18,8 +18,8 @@ function cleanup({ commandError, exitCode, signalCode, exitAfterStop = true } = 
   const commands = [];
   const scheduled = [];
   const cleared = [];
-  const options = { nodeExecutable: "C:/bundled node/node.exe", launcherEntry: "C:/relocated app/launcher/bin/boxteam.mjs",
-    cwd: "C:/relocated app", env: { BOXTEAM_HOME: "C:/isolated home", PATH: "C:/empty" } };
+  const options = { nodeExecutable: "C:/bundled node/node.exe", launcherEntry: "C:/relocated app/launcher/bin/bkyd.mjs",
+    cwd: "C:/relocated app", env: { BACKYARD_HOME: "C:/isolated home", PATH: "C:/empty" } };
   const context = vm.createContext({
     once,
     run(command, args, actualOptions) {

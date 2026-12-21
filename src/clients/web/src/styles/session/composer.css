@@ -27,15 +27,15 @@
   gap: 4px;
   max-inline-size: 100%;
   padding: 1px 6px;
-  border: 1px solid var(--bt-border);
-  border-radius: var(--bt-radius-large);
+  border: 1px solid var(--bkyd-border);
+  border-radius: var(--bkyd-radius-large);
 }
 .composer-skill-chip-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
 }
 .composer-attachment {
   position: relative;
@@ -43,9 +43,9 @@
   box-sizing: border-box;
   inline-size: min(var(--composer-attachment-size), 100%);
   aspect-ratio: 1;
-  border: 1px solid var(--bt-border);
-  border-radius: var(--bt-radius-large);
-  background: color-mix(in srgb, var(--bt-surface-raised) 45%, transparent);
+  border: 1px solid var(--bkyd-border);
+  border-radius: var(--bkyd-radius-large);
+  background: color-mix(in srgb, var(--bkyd-surface-raised) 45%, transparent);
 }
 
 .composer-attachment-preview,
@@ -72,7 +72,7 @@
   padding: 5px;
 }
 .attachment-file-icon.codicon {
-  color: var(--bt-icon-foreground);
+  color: var(--bkyd-icon-foreground);
 }
 .composer-attachment-file .attachment-file-icon.codicon {
   place-self: center;
@@ -81,12 +81,12 @@
 .composer-attachment-name {
   min-inline-size: 0;
   padding: 3px 0 0;
-  border-block-start: 1px solid var(--bt-border);
+  border-block-start: 1px solid var(--bkyd-border);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--bt-font-size-small);
-  color: var(--bt-input-foreground);
+  font-size: var(--bkyd-font-size-small);
+  color: var(--bkyd-input-foreground);
 }
 .composer-attachment-progress {
   position: relative;
@@ -94,7 +94,7 @@
   place-items: center;
   inline-size: 36px;
   aspect-ratio: 1;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
   font-variant-numeric: tabular-nums;
 }
 .composer-attachment-progress::before {
@@ -102,15 +102,15 @@
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: conic-gradient(var(--bt-accent) var(--composer-upload-progress),
-    color-mix(in srgb, var(--bt-input-foreground) 18%, transparent) 0);
+  background: conic-gradient(var(--bkyd-accent) var(--composer-upload-progress),
+    color-mix(in srgb, var(--bkyd-input-foreground) 18%, transparent) 0);
   mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 0);
 }
 .composer-attachment-retry {
   width: 100%;
   border: 0;
   background: transparent;
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
   cursor: pointer;
 }
 .composer-attachment-retry:focus-visible,
@@ -126,10 +126,10 @@
   inline-size: 22px;
   block-size: 22px;
   padding: 0;
-  border: 1px solid var(--bt-border);
-  border-radius: var(--bt-radius-small);
-  background: var(--bt-panel-background);
-  color: var(--bt-icon-foreground);
+  border: 1px solid var(--bkyd-border);
+  border-radius: var(--bkyd-radius-small);
+  background: var(--bkyd-panel-background);
+  color: var(--bkyd-icon-foreground);
   opacity: 0;
   pointer-events: none;
 }
@@ -206,8 +206,8 @@
   gap: 2px;
   width: min(220px, var(--anchored-overlay-available-width, 220px));
   padding: 4px;
-  border: 1px solid var(--bt-menu-border);
-  color: var(--bt-menu-foreground);
+  border: 1px solid var(--bkyd-menu-border);
+  color: var(--bkyd-menu-foreground);
   overflow: auto;
   max-height: min(70vh, 520px, var(--anchored-overlay-available-height, 520px));
 }
@@ -222,7 +222,7 @@
   gap: 2px !important;
   padding: 6px 8px !important;
   border: 0;
-  border-radius: var(--bt-radius-small) !important;
+  border-radius: var(--bkyd-radius-small) !important;
   color: inherit !important;
   background: transparent !important;
   font: inherit;
@@ -231,25 +231,25 @@
 }
 .composer-view-menu-item:hover:not(:disabled),
 .composer-view-menu-item.active {
-  background: var(--bt-hover-background) !important;
+  background: var(--bkyd-hover-background) !important;
 }
 .composer-view-menu-item:focus-visible {
-  outline: 1px solid var(--bt-focus-border);
+  outline: 1px solid var(--bkyd-focus-border);
   outline-offset: -1px;
 }
 .composer-view-menu-item:disabled {
-  color: var(--bt-text-disabled) !important;
+  color: var(--bkyd-text-disabled) !important;
   cursor: default;
 }
 .composer-view-menu-label {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   font-weight: 600;
-  line-height: var(--bt-line-height);
+  line-height: var(--bkyd-line-height);
 }
 .composer-view-menu-description {
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
-  line-height: var(--bt-line-height-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
+  line-height: var(--bkyd-line-height-small);
 }
 
 .composer {
@@ -279,22 +279,22 @@
 }
 
 .new-chat-input-area {
-  --bt-text-muted: var(--bt-chat-input-placeholder);
-  --bt-icon-foreground: var(--bt-chat-input-foreground);
-  --bt-text-primary: var(--bt-chat-input-foreground);
+  --bkyd-text-muted: var(--bkyd-chat-input-placeholder);
+  --bkyd-icon-foreground: var(--bkyd-chat-input-foreground);
+  --bkyd-text-primary: var(--bkyd-chat-input-foreground);
   position: relative;
   display: flex;
   flex-direction: column;
   min-height: 86px;
   overflow: visible;
-  border: 1px solid var(--bt-chat-input-border);
-  border-radius: var(--bt-radius-large);
-  background: var(--bt-chat-input-background);
-  color: var(--bt-chat-input-foreground);
+  border: 1px solid var(--bkyd-chat-input-border);
+  border-radius: var(--bkyd-radius-large);
+  background: var(--bkyd-chat-input-background);
+  color: var(--bkyd-chat-input-foreground);
 }
 
 .new-chat-input-area:focus-within {
-  border-color: var(--bt-chat-input-focus-border);
+  border-color: var(--bkyd-chat-input-focus-border);
 }
 
 .composer-copy.sessions-chat-editor {
@@ -310,15 +310,15 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--bt-chat-input-foreground);
+  color: var(--bkyd-chat-input-foreground);
   padding: 0;
   outline: none;
   line-height: 20px;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .sessions-chat-editor > textarea::placeholder {
-  color: var(--bt-chat-input-placeholder);
+  color: var(--bkyd-chat-input-placeholder);
 }
 
 .sessions-chat-toolbar {
@@ -336,24 +336,24 @@
   gap: 6px;
   height: 20px;
   min-width: 20px;
-  border-radius: var(--bt-radius-small);
+  border-radius: var(--bkyd-radius-small);
   border: 0;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   cursor: pointer;
   padding: 0 6px;
   font: inherit;
-  line-height: var(--bt-line-height);
-  font-size: var(--bt-font-size);
+  line-height: var(--bkyd-line-height);
+  font-size: var(--bkyd-font-size);
 }
 
 .composer-actions button:hover:not(:disabled) {
-  background: var(--bt-toolbar-hover-background);
+  background: var(--bkyd-toolbar-hover-background);
 }
 
 .composer-actions button[aria-expanded="true"]:not(:disabled, [aria-disabled="true"]) {
-  background: var(--bt-active-selection-background);
-  color: var(--bt-active-selection-foreground);
+  background: var(--bkyd-active-selection-background);
+  color: var(--bkyd-active-selection-foreground);
 }
 
 .composer-icon-button,
@@ -373,16 +373,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--bt-font-size-small);
-  color: var(--bt-text-muted);
+  font-size: var(--bkyd-font-size-small);
+  color: var(--bkyd-text-muted);
 }
 
 .send-button {
   width: 30px;
   height: 30px !important;
   padding: 0 !important;
-  color: var(--bt-text-on-strong) !important;
-  background: var(--bt-accent-soft) !important;
+  color: var(--bkyd-text-on-strong) !important;
+  background: var(--bkyd-accent-soft) !important;
   border-color: transparent !important;
   flex: 0 0 auto;
   border-radius: 50% !important;
@@ -390,7 +390,7 @@
 
 .composer-view-menu,
 .composer-slash-menu {
-  border-radius: var(--bt-radius-large);
-  background: var(--bt-panel-background);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--bt-text-primary) 18%, transparent);
+  border-radius: var(--bkyd-radius-large);
+  background: var(--bkyd-panel-background);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--bkyd-text-primary) 18%, transparent);
 }

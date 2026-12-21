@@ -12,7 +12,7 @@ import { consumeRealtimeSubscription } from './stream/realtime';
 import { defineRealtimeEvent, type RealtimeFrame } from "../../../../shared/realtime.js";
 import { validateThreadExecutionControlDTO, validatePendingRequestListDTO } from '../../../../shared/sseRuntimeValidators.js';
 import { validateExecutionSteerReceiptDTO } from '../../../../shared/sseRuntimeValidators.js';
-import type { ExecutionSteerReceiptDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ExecutionSteerReceiptDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 
 const AGENT_STATE_TIMEOUT_MS = 10000;
 

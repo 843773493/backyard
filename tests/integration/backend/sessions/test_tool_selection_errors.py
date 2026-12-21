@@ -62,7 +62,7 @@ async def selection_error_target(
     payload = {"agent_id": "default", "changes": [change]}
     updated = await integration_client.patch("/api/v1/tools/selection", json=payload)
     assert updated.status_code == 200, updated.text
-    path = root / ".boxteam/settings/tool_selection.json"
+    path = root / ".bkyd/settings/tool_selection.json"
     original = path.read_bytes()
     try:
         yield root, path, original, payload, updated.json()["data"]
@@ -96,7 +96,7 @@ async def test_tool_selection_storage_errors_preserve_original_and_recover(
         path.parent.chmod(0o555)
     request_id = f"req_selection_{failure}"
     headers = {"X-Request-ID": request_id}
-    log_path = root / ".boxteam/logs/integration-backend.stderr.log"
+    log_path = root / ".bkyd/logs/integration-backend.stderr.log"
     log_offset = log_path.stat().st_size
     response = (
         await integration_client.patch("/api/v1/tools/selection", json=payload, headers=headers)
@@ -143,7 +143,7 @@ async def test_tool_selection_real_lock_timeout_is_bounded_and_recoverable(
 ):
     root, path, original, _payload, _expected = selection_error_target
     request_id = "req_selection_lock_timeout"
-    log_path = root / ".boxteam/logs/integration-backend.stderr.log"
+    log_path = root / ".bkyd/logs/integration-backend.stderr.log"
     log_offset = log_path.stat().st_size
     with path.with_suffix(".lock").open("a+b") as lock_file:
         portalocker.lock(lock_file, portalocker.LOCK_EX | portalocker.LOCK_NB)

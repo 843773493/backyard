@@ -11,19 +11,19 @@ import {
 const FORWARDED_ENVIRONMENT_NAMES = Object.freeze([
   "HOME",
   "PATH",
-  "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT",
-  "BOXTEAM_PYTHON_BIN",
+  "BACKYARD_DEFAULT_USER_WORKSPACE_ROOT",
+  "BACKYARD_PYTHON_BIN",
   "NODE_BIN",
-  "BOXTEAM_INSTALL_DEVELOPMENT_ASSETS",
-  "BOXTEAM_DEV_LISTEN_HOST",
+  "BACKYARD_INSTALL_DEVELOPMENT_ASSETS",
+  "BACKYARD_DEV_LISTEN_HOST",
 ]);
 const STATUS_GATEWAY_OBSERVATION_TIMEOUT_MS = 2_000;
 
 function normalizeLocalOnly(environment) {
-  const value = environment.BOXTEAM_DEV_LOCAL_ONLY?.trim() || "1";
+  const value = environment.BACKYARD_DEV_LOCAL_ONLY?.trim() || "1";
   if (!new Set(["0", "1"]).has(value)) {
     throw new Error(
-      `BOXTEAM_DEV_LOCAL_ONLY 只允许 0 或 1，实际为 ${value}`,
+      `BACKYARD_DEV_LOCAL_ONLY 只允许 0 或 1，实际为 ${value}`,
     );
   }
   return value;
@@ -39,18 +39,18 @@ export function buildTransientDevelopmentUnit({
   const unitName = developmentSystemdUnitName(layout);
   const serviceName = `${unitName}.service`;
   const readyFile = path.join(
-    layout.boxteamHome,
+    layout.backyardHome,
     "state",
     "development-ready.json",
   );
   const serviceEnvironment = {
-    BOXTEAM_PROJECT_ROOT: layout.projectRoot,
-    BOXTEAM_FRONTEND_ROOT: layout.frontendRoot,
-    BOXTEAM_HOME: layout.boxteamHome,
-    BOXTEAM_RUNTIME_ACCOUNTING_UNIT: serviceName,
-    BOXTEAM_DEV_PORT_OFFSET: String(layout.portOffset),
-    BOXTEAM_DEV_LOCAL_ONLY: normalizeLocalOnly(environment),
-    BOXTEAM_DEV_READY_FILE: readyFile,
+    BACKYARD_PROJECT_ROOT: layout.projectRoot,
+    BACKYARD_FRONTEND_ROOT: layout.frontendRoot,
+    BACKYARD_HOME: layout.backyardHome,
+    BACKYARD_RUNTIME_ACCOUNTING_UNIT: serviceName,
+    BACKYARD_DEV_PORT_OFFSET: String(layout.portOffset),
+    BACKYARD_DEV_LOCAL_ONLY: normalizeLocalOnly(environment),
+    BACKYARD_DEV_READY_FILE: readyFile,
   };
   for (const name of FORWARDED_ENVIRONMENT_NAMES) {
     const value = environment[name]?.trim();
@@ -64,7 +64,7 @@ export function buildTransientDevelopmentUnit({
     "--user",
     "--collect",
     `--unit=${unitName}`,
-    `--description=BoxTeam transient development stack (${layout.projectRoot})`,
+    `--description=Backyard transient development stack (${layout.projectRoot})`,
     "--service-type=exec",
     "--property=Restart=no",
     // SIGTERM 只交给 manager，让各 owner 先关闭自己的进程；超时才回收整个 cgroup。
@@ -236,7 +236,7 @@ async function start(unit) {
     process.stdout.write(
       `[dev-systemd] transient unit 已在运行: unit=${unit.serviceName} ` +
         `frontend_root=${unit.layout.frontendRoot} backend_root=${unit.layout.projectRoot} ` +
-        `frontend=${unit.frontendUrl} boxteam_home=${unit.layout.boxteamHome}\n`,
+        `frontend=${unit.frontendUrl} backyard_home=${unit.layout.backyardHome}\n`,
     );
     return;
   }
@@ -256,7 +256,7 @@ async function start(unit) {
   process.stdout.write(
     `[dev-systemd] transient unit ready: unit=${unit.serviceName} ` +
       `frontend_root=${unit.layout.frontendRoot} backend_root=${unit.layout.projectRoot} ` +
-      `frontend=${unit.frontendUrl} boxteam_home=${unit.layout.boxteamHome}\n`,
+      `frontend=${unit.frontendUrl} backyard_home=${unit.layout.backyardHome}\n`,
   );
 }
 
@@ -308,7 +308,7 @@ async function status(unit) {
       frontend: unit.frontendUrl,
       frontend_root: unit.layout.frontendRoot,
       backend_root: unit.layout.projectRoot,
-      boxteam_home: unit.layout.boxteamHome,
+      backyard_home: unit.layout.backyardHome,
     })}\n`,
   );
   if (!gatewayReady) process.exitCode = 1;

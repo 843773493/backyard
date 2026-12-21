@@ -179,13 +179,13 @@ export async function serveUpdateMirror({
 if (import.meta.main) {
   const project = process.cwd();
   assertReleaseSource(project);
-  const port = Number(process.env.BOXTEAM_UPDATE_MIRROR_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("请在镜像的 out/update-mirror/.env 中设置 BOXTEAM_UPDATE_MIRROR_PORT");
-  const publicKey = process.env.BOXTEAM_COMPONENT_PUBLIC_KEY;
-  if (!publicKey) throw new Error("请在镜像的 out/update-mirror/.env 中设置原发行公钥 BOXTEAM_COMPONENT_PUBLIC_KEY");
-  const localRelease = process.env.BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE;
-  const channel = process.env.BOXTEAM_UPDATE_MIRROR_CHANNEL?.trim() || "stable";
-  if (channel !== "stable" && !localRelease) throw new Error("测试渠道需要设置 BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE");
+  const port = Number(process.env.BACKYARD_UPDATE_MIRROR_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("请在镜像的 out/update-mirror/.env 中设置 BACKYARD_UPDATE_MIRROR_PORT");
+  const publicKey = process.env.BACKYARD_COMPONENT_PUBLIC_KEY;
+  if (!publicKey) throw new Error("请在镜像的 out/update-mirror/.env 中设置原发行公钥 BACKYARD_COMPONENT_PUBLIC_KEY");
+  const localRelease = process.env.BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE;
+  const channel = process.env.BACKYARD_UPDATE_MIRROR_CHANNEL?.trim() || "stable";
+  if (channel !== "stable" && !localRelease) throw new Error("测试渠道需要设置 BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE");
   const mirror = await serveUpdateMirror({
     root: path.join(project, "out", channel === "insiders" ? "update-mirror-insiders" : "update-mirror"),
     publicKey, host: "0.0.0.0", port, channel,

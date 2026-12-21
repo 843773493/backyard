@@ -3,7 +3,7 @@ import { completeMcpAuthorization, getMcpAuthorization, type McpConnectionOperat
 import type { GatewayWorkspaceRequestTarget } from "../../../web/src/api/workspaceIdentity.js";
 
 export const MCP_OAUTH_CALLBACK_PATH = "/mcp-oauth-callback.html";
-export const MCP_OAUTH_MESSAGE = "boxteam-mcp-oauth-callback:v1";
+export const MCP_OAUTH_MESSAGE = "backyard-mcp-oauth-callback:v1";
 
 /** 凭据仅由指定同源回调窗口交给原目标；实际 state/PKCE 校验仍归 SDK。 */
 export async function authorizeMcpInWindow(port: number, target: GatewayWorkspaceRequestTarget, operation: McpConnectionOperationDTO, signal: AbortSignal) {

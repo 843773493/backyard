@@ -5,7 +5,7 @@ import { readThreadViews, threadHistoryCacheKey } from '../history-cache.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`已删历史验收缺少 ${name}`); return value; };
 export async function runDeletedThreadHistory({ run, launch }) {
-const output = required('BOXTEAM_BROWSER_RESULT_PATH'), identities = JSON.parse(required('BOXTEAM_CACHE_THREADS'));
+const output = required('BACKYARD_BROWSER_RESULT_PATH'), identities = JSON.parse(required('BACKYARD_CACHE_THREADS'));
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], reads: [], writes: [], receipts: [], executions: [],
   boundary: '真实 Gateway／Backend／正式 Workbench；model_stream 经消息入口生成历史，原 Session Command／确认／outbox 删除；不预写浏览器状态或替换响应。' };
 const pending = [], responseErrors = [], records = new WeakMap();
@@ -20,7 +20,7 @@ try {
   page.on('request', request => {
     const path = new URL(request.url()).pathname, headers = request.headers();
     const record = { phase: result.phase, path, method: request.method(),
-      gatewayId: headers['x-boxteam-target-gateway-id'], workspaceId: headers['x-boxteam-workspace-id'] };
+      gatewayId: headers['x-backyard-target-gateway-id'], workspaceId: headers['x-backyard-workspace-id'] };
     if (/^\/api\/v1\/sessions\/[^/]+(?:\/|$)/.test(path)) result.reads.push(record);
     if (path === '/api/v1/session-catalog/operations:enqueue') {
       Object.assign(record, { body: request.postDataJSON() }); result.writes.push(record);
@@ -46,7 +46,7 @@ try {
       const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
       const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Local-Token': token, ...(owner ? {
-          'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id,
+          'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id,
         } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
       return { status: response.status, header: response.headers.get('X-Request-ID'), body: await response.json() };
     }, { path, owner, body });
@@ -57,9 +57,9 @@ try {
   const data = async (path, owner, body) => {
     const receipt = await api(path, owner, body); expect(receipt.status).toBe(200); return receipt.body.data;
   };
-  const resource = target => `boxteam-thread://${target.gateway_id}/${target.workspace_id}/${target.session_id}/${target.thread_id}`;
-  const uri = target => `boxteam://${target.gateway_id}/workspace/${target.workspace_id}/resources/session/${target.session_id}/threads/${target.thread_id}`;
-  const pane = target => page.locator(`section.boxteam-thread[data-workspace-id="${target.workspace_id}"]`
+  const resource = target => `backyard-thread://${target.gateway_id}/${target.workspace_id}/${target.session_id}/${target.thread_id}`;
+  const uri = target => `backyard://${target.gateway_id}/workspace/${target.workspace_id}/resources/session/${target.session_id}/threads/${target.thread_id}`;
+  const pane = target => page.locator(`section.backyard-thread[data-workspace-id="${target.workspace_id}"]`
     + `[data-session-id="${target.session_id}"][data-thread-id="${target.thread_id}"]`);
   const [a, b] = identities;
   const workspaceNode = page.getByTestId(`workspace-node-${JSON.stringify([a.gateway_id, a.workspace_id])}`);
@@ -95,7 +95,7 @@ try {
   const original = await data(`/api/v1/sessions/${a.session_id}`, a);
 
   await phase('delete-closed-session');
-  const deletion = command('boxteam.session.delete', {
+  const deletion = command('backyard.session.delete', {
     owner: { gatewayId: a.gateway_id, workspaceId: a.workspace_id }, sessionId: a.session_id,
   }).then(() => ({ done: true }), cause => ({ error: String(cause) }));
   const confirmation = page.getByRole('dialog', { name: '永久删除会话', exact: true });

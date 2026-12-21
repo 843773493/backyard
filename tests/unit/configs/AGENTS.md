@@ -11,7 +11,7 @@
 
 ## 不可修改内容
 
-- 不写入真实用户的 `${BOXTEAM_HOME:-~/.boxteams}/`。
+- 不写入真实用户的 `${BACKYARD_HOME:-~/.backyard}/`。
 - 不将配置测试归入无关的 `app/` 模块。
 
 ## 规范

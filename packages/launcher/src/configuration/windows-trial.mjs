@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { processIsAlive } from "../instance-lock.mjs";
 
 export function readWindowsInstalledHome(root) {
-  const file = path.join(root, "runtime", ".boxteam-install-home");
+  const file = path.join(root, "runtime", ".backyard-install-home");
   let home;
   try {
     home = readFileSync(file, "utf16le");
@@ -18,7 +18,7 @@ export function readWindowsInstalledHome(root) {
 }
 
 export function windowsTrialPath(root) {
-  return path.join(root, ".boxteam-updates", "active.json");
+  return path.join(root, ".backyard-updates", "active.json");
 }
 
 export async function waitForWindowsUpdateExecutor(runRoot) {
@@ -46,7 +46,7 @@ export async function waitForWindowsUpdateCommit(root, trial, signal = AbortSign
   if (!/^[a-f\d-]{36}$/.test(trial.id) || !/^[a-f\d]{64}$/.test(trial.indexDigest)) {
     throw new Error("等待 Windows 更新提交缺少已验证的事务或计划身份");
   }
-  const runRoot = path.join(root, ".boxteam-updates", trial.id);
+  const runRoot = path.join(root, ".backyard-updates", trial.id);
   while (true) {
     signal.throwIfAborted();
     const current = await readFile(windowsTrialPath(root), "utf8").catch(error => {
@@ -64,8 +64,8 @@ export async function waitForWindowsUpdateCommit(root, trial, signal = AbortSign
   if (record === null) return null;
   const owner = JSON.parse(record);
   if (owner.id !== trial.id || owner.to !== trial.to ||
-      owner.indexDigest !== trial.indexDigest || owner.boxteamHome !== trial.boxteamHome) {
+      owner.indexDigest !== trial.indexDigest || owner.backyardHome !== trial.backyardHome) {
     throw new Error("Windows 更新提交回执的事务归属变化");
   }
-  return path.join(trial.boxteamHome, "installations", "windows-update", trial.indexDigest);
+  return path.join(trial.backyardHome, "installations", "windows-update", trial.indexDigest);
 }

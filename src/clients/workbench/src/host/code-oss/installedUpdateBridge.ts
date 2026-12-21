@@ -17,5 +17,5 @@ interface InstalledUpdateBridge {
 }
 
 export function updateBridge() {
-  return (globalThis.window as (Window & { boxteamInstalledUpdates?: InstalledUpdateBridge }) | undefined)?.boxteamInstalledUpdates;
+  return (globalThis.window as (Window & { backyardInstalledUpdates?: InstalledUpdateBridge }) | undefined)?.backyardInstalledUpdates;
 }

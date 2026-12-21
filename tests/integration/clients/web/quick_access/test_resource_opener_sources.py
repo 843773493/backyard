@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.agents.tools.testing import LARGE_TEST_TARGET_VALUE
 from app.core.workspace_identity import read_workspace_id
@@ -22,7 +22,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
@@ -32,7 +32,7 @@ from tests.support.processes.gateway import close_gateway_process, start_gateway
 
 async def test_canonical_tool_result_opens_in_original_readonly_editor(
     request: pytest.FixtureRequest, chat_backend: tuple[str, Path, ModelStreamReplay],
-    chat_backend_boxteam_home: Path, web_workbench_assets: Path,
+    chat_backend_backyard_home: Path, web_workbench_assets: Path,
 ) -> None:
     backend, workspace, replay = chat_backend
     workspace_id = read_workspace_id(workspace)
@@ -50,8 +50,8 @@ async def test_canonical_tool_result_opens_in_original_readonly_editor(
             deltas=[{"role": "assistant", **reply}], finish_reason="tool_calls" if "tool_calls" in reply else "stop"),
     ).raw["interactions"])[0] for index, reply in enumerate(replies)]
     gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace, default_backend_url=backend,
-        port=ports.port(20), artifacts_dir=context.artifacts_dir / "gateway", boxteam_home=chat_backend_boxteam_home,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
+        port=ports.port(20), artifacts_dir=context.artifacts_dir / "gateway", backyard_home=chat_backend_backyard_home,
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)})
     command = ["node", "tests/integration/clients/web/quick_access/resource_opener_sources.mjs"]
     supervised_command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                           "--timeout-seconds", "180", "--", *command]
@@ -60,10 +60,10 @@ async def test_canonical_tool_result_opens_in_original_readonly_editor(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, supervised_command, cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                    "BOXTEAM_SOURCE_INTERACTIONS": json.dumps(interactions), "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                    "BOXTEAM_SOURCE_SEARCH_QUERY": LARGE_TEST_TARGET_VALUE,
-                    "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
-                    "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png")},
+                    "BACKYARD_SOURCE_INTERACTIONS": json.dumps(interactions), "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                    "BACKYARD_SOURCE_SEARCH_QUERY": LARGE_TEST_TARGET_VALUE,
+                    "BACKYARD_BROWSER_WORKSPACE_ID": workspace_id,
+                    "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png")},
                 capture_output=True, text=True, timeout=210, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(completed.stderr)

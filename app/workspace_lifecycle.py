@@ -14,8 +14,8 @@ from functools import partial
 from typing import TYPE_CHECKING, Self
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 
 from app.core.exceptions import NotFoundError
 from app.core.failures import report_failure
@@ -676,7 +676,7 @@ class WorkspaceLifespan:
             container.team_lifecycle.start(self._publish_team_change)
 
     def _publish_team_change(self) -> None:
-        if os.environ.get("BOXTEAM_BACKEND_GENERATION") and self._maintenance_scope.state == "open":
+        if os.environ.get("BACKYARD_BACKEND_GENERATION") and self._maintenance_scope.state == "open":
             self._maintenance_scope.start_task(self._notify_team_change, label="workspace-team-state")
 
     async def _notify_team_change(self) -> None:
@@ -698,7 +698,7 @@ class WorkspaceLifespan:
             bindings = gateway_workspace_bindings(bindings)
             if bindings:
                 gateway_url = GatewayTransportConnection(
-                    gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"),
+                    gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
                     config_service=container.config_service,
                 ).resolve_gateway_url()
                 async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
@@ -709,7 +709,7 @@ class WorkspaceLifespan:
                         json={"bindings": [binding.model_dump(mode="json") for binding in bindings]},
                         headers={
                             "X-Local-Token": get_gateway_local_token(),
-                            "X-BoxTeam-Backend-Generation": os.environ["BOXTEAM_BACKEND_GENERATION"],
+                            "X-Backyard-Backend-Generation": os.environ["BACKYARD_BACKEND_GENERATION"],
                         },
                     )
                     response.raise_for_status()

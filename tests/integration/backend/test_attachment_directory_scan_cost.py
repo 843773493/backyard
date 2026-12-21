@@ -23,11 +23,11 @@ from app.services.infrastructure.workspace_service import WorkspaceService
 @pytest.fixture
 async def attachment_case(tmp_path: Path, session_bundle_factory):
     session_id = create_prefixed_id("ses")
-    session_bundle_factory(tmp_path / ".boxteam/sessions", session_id)
+    session_bundle_factory(tmp_path / ".bkyd/sessions", session_id)
     config = Mock(spec=ConfigService)
     config.get_workspace_file_default_limit.return_value = 500
     store = AttachmentBlobStore(
-        tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".boxteam/resources.sqlite"),
+        tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".bkyd/resources.sqlite"),
     )
     service = WorkspaceService(config_service=config, workspace_root=tmp_path, attachments=store)
     try:
@@ -53,7 +53,7 @@ async def test_attachment_listing_resolves_catalog_root_per_scan(
     for index in range(256):
         (derived / f"file-{index:03}.txt").write_text("scan", encoding="utf-8")
     (derived / "outside-alias").symlink_to(tmp_path, target_is_directory=True)
-    (derived / ".boxteam").mkdir()
+    (derived / ".bkyd").mkdir()
     original_resolve = store.resolve_directory_uri
     resolutions = 0
 
@@ -66,7 +66,7 @@ async def test_attachment_listing_resolves_catalog_root_per_scan(
     listed = await service.list_files(path=uri + "/derived", limit=500)
     assert len(listed.items) == 258
     nodes = {item.name: item.kind for item in listed.items}
-    assert nodes[".boxteam"] == "directory"
+    assert nodes[".bkyd"] == "directory"
     assert nodes["outside-alias"] == "symlink"
     with pytest.raises(RuntimeError, match="符号链接"):
         await service.list_files(path=uri + "/derived/outside-alias")

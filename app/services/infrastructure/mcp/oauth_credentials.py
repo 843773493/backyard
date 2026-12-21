@@ -38,7 +38,7 @@ class McpOAuthCredentialStore:
 
     def __init__(self, *, workspace_root: Path, server_id: str, server_url: str, redirect_uri: str) -> None:
         identity = sha256_jcs([server_id, server_url, redirect_uri]).rsplit(":", 1)[-1]
-        self._path = native_io_path(workspace_root / ".boxteam" / "credentials" / "mcp-oauth" / f"{identity}.json")
+        self._path = native_io_path(workspace_root / ".bkyd" / "credentials" / "mcp-oauth" / f"{identity}.json")
 
     def _load(self) -> _Credentials:
         try:

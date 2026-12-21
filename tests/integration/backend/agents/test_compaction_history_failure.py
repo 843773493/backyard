@@ -84,7 +84,7 @@ async def _events(case: RuntimeSourceCase, session: str, thread: str, turn_id: s
 
 
 def _sealed_proof(case: RuntimeSourceCase, session: str, thread: str):
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     captures = {call: json.loads((case.model.artifacts / (call + ".json")).read_text()) for call in case.planned_calls}
     return audit_sealed_requests(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite",
                                  (resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"), captures)
@@ -172,7 +172,7 @@ async def test_canonical_history_read_failure_keeps_paired_result_and_same_threa
     assert str(log_blocker) not in failure
     failed_events = await _events(case, session, thread, str(failed["turn_id"]))
     stream_id = failed_events[-1]["turn_stream_id"]
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     cold = MessageStreamStore(path_resolver=resolver)
     await cold.open_existing(session_id=session, thread_id=thread, turn_id=str(failed["turn_id"]), turn_stream_id=stream_id)
     assert [_public_event_json(event) for event in await cold.list_events(
@@ -278,7 +278,7 @@ async def test_background_canonical_source_failure_does_not_fail_turn_and_manual
     await _job(case, str(adopted["job_id"]))
     assert replies[0] in candidates.read_history(session, thread)
     assert case.sql(session, thread, "SELECT COUNT(*) FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL") == [(1,)]
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     with closing(SessionControlStore(resolver.resolve_session_node(session) / "session-control.sqlite", read_only=True)) as control:
         cold_task = control.get_background_task(failed.task_id)
         assert cold_task.status == "failed" and cold_task.metadata["status_note"] == note

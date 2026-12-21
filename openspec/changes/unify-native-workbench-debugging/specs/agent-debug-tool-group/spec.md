@@ -148,7 +148,7 @@ evaluate_expression
 
 #### Scenario: External model verification is explicit
 
-- **WHEN** 设置 `BOXTEAM_RUN_LIVE_DEBUG_E2E=1` 运行 live E2E
+- **WHEN** 设置 `BACKYARD_RUN_LIVE_DEBUG_E2E=1` 运行 live E2E
 - **THEN** 测试使用当前 Workspace provider 发送同一调试 prompt，并断言真实模型生成了读取 Skill、设置断点、调试控制和完成顺序；未设置时不得隐式调用外部模型
 
 ### Requirement: Breakpoints reconcile with changed source

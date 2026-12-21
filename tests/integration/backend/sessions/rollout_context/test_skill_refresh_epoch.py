@@ -57,8 +57,8 @@ async def test_named_selection_follows_checkpoint_and_does_not_revive_old_source
     epoch_case, boundary, compaction_summary_model,
 ):
     case = epoch_case
-    a = SkillCatalogBinding("switch", "a:activation", "a", "boxteam://workspace/test/resources/skills/a/SKILL.md", "a:1", "选择A\n")
-    b = SkillCatalogBinding("switch", "b:activation", "b", "boxteam://workspace/test/resources/skills/b/SKILL.md", "b:1", "选择B\n")
+    a = SkillCatalogBinding("switch", "a:activation", "a", "backyard://workspace/test/resources/skills/a/SKILL.md", "a:1", "选择A\n")
+    b = SkillCatalogBinding("switch", "b:activation", "b", "backyard://workspace/test/resources/skills/b/SKILL.md", "b:1", "选择B\n")
     catalogs = {entry.entry_identity: SkillCatalogActivationSnapshot("catalog:" + entry.entry_identity, {"switch": entry}) for entry in (a, b)}
     snapshots = []
     selected_states = []

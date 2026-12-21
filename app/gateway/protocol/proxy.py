@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from boxteam.gateway.v2 import proxy_pb2
+from backyard.gateway.v2 import proxy_pb2
 
 # 实时接入与上游连接池选择共用同一登记，新增订阅不能挤占普通 API 的连接额度。
 _STREAM_PATHS = {

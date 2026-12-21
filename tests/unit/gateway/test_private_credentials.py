@@ -41,7 +41,7 @@ def test_gateway_local_token_sets_and_checks_private_acl(
     windows_acl_calls: list[Path],
 ) -> None:
     gateway_root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
 
     first_token = get_gateway_local_token()
     second_token = get_gateway_local_token()
@@ -151,7 +151,7 @@ def test_local_token_read_errors_preserve_credentials_and_explicit_retry(
     if damage == "permissions" and os.name == "nt":
         pytest.skip("POSIX 权限故障；Windows DACL 由实机验收")
     root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     token = get_gateway_local_token()
     path = root / "credentials/local-token"
     original = path.read_bytes()
@@ -221,7 +221,7 @@ def test_local_token_create_failure_releases_original_descriptor_without_rotatin
     local_token_diagnostics: LocalTokenDiagnostics, failure: str,
 ) -> None:
     root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     path = root / "credentials/local-token"
     descriptors: list[int] = []
     primary = KeyboardInterrupt() if failure == "cancel" else OSError(errno.EIO, "凭据创建失败", str(path))
@@ -268,7 +268,7 @@ def test_local_token_create_failure_releases_original_descriptor_without_rotatin
 def test_local_token_create_and_descriptor_close_failures_keep_all_causes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_token_diagnostics: LocalTokenDiagnostics,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path / "gateway"))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path / "gateway"))
     primary = OSError(errno.EIO, "原打开失败")
     cleanup = OSError(errno.EBADF, "原关闭失败")
     descriptors: list[int] = []
@@ -308,7 +308,7 @@ def test_local_token_creation_race_never_replaces_the_winning_credential(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_token_diagnostics: LocalTokenDiagnostics,
 ) -> None:
     root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     path = root / "credentials/local-token"
     winner = b"credential-from-winning-creator\n"
     rename = atomic_fs.rename_entry_exclusive

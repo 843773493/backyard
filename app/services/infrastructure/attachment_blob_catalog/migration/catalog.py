@@ -68,13 +68,13 @@ _COLUMNS = {
 }
 
 
-# boxteam.migrations:attachments.directory.sqlite:4:5
-# boxteam.plan:attachment-catalog
+# backyard.migrations:attachments.directory.sqlite:4:5
+# backyard.plan:attachment-catalog
 def migrate_schema4_catalog(
     workspace: Path, *, backup: Path | None = None, restore: bool = False,
 ) -> dict[str, object]:
     workspace = workspace.expanduser().resolve(strict=True)
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     path = checked_path(root, "attachments/catalog.sqlite")
     workspace_id = read_workspace_id(workspace)
     if backup is None:
@@ -85,7 +85,7 @@ def migrate_schema4_catalog(
         return {"state": "migration_required", "workspace_id": workspace_id}
     backup = backup.expanduser().resolve()
     if backup.is_relative_to(root):
-        raise ValueError("附件目录迁移备份须保存在工作区 .boxteam 外")
+        raise ValueError("附件目录迁移备份须保存在工作区 .bkyd 外")
     result = {"state": "restored" if restore else "completed", "workspace_id": workspace_id, "backup": str(backup)}
     with offline_attachment_workspace(workspace):
         with read_database(path) as connection:
@@ -241,9 +241,9 @@ def verify_converted_catalog(directory: Path) -> dict[str, object]:
         return _result(plan, rows)
 
 
-# boxteam.migrations:attachments.directory.sqlite:3:5
-# boxteam.plan:attachment-catalog
-# boxteam.artifact:directory-import
+# backyard.migrations:attachments.directory.sqlite:3:5
+# backyard.plan:attachment-catalog
+# backyard.artifact:directory-import
 def prepare_converted_catalog(directory: Path) -> dict[str, object]:
     """原件目录核验后准备新 catalog，失败只重建本 journal 名下的未发布临时库。"""
     directory = directory.expanduser().resolve(strict=True)

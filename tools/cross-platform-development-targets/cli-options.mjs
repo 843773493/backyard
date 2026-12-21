@@ -15,7 +15,7 @@ export const TARGET_COMMANDS = new Set([
 const VALUE_OPTIONS = new Set([
   "--config",
   "--profile",
-  "--boxteam-home",
+  "--backyard-home",
   "--workspace",
   "--output",
 ]);
@@ -52,7 +52,7 @@ export function parseTargetCliArgs(args) {
       const key = {
         "--config": "configPath",
         "--profile": "profile",
-        "--boxteam-home": "boxteamHome",
+        "--backyard-home": "backyardHome",
         "--workspace": "workspace",
         "--output": "output",
       }[argument];
@@ -82,6 +82,6 @@ export function targetCliUsage() {
     "用法: bun run scripts/launch/cross-platform-development-target.mjs <command> <target-id> [options]",
     "命令: provision | sync | activate | bootstrap | start | stop | restart | status | shell | test | collect",
     "选项: --config <path> --profile <development|installed> --activate --no-env",
-    "      --boxteam-home <path> --workspace <path> --output <path> --rebuild --submodules",
+    "      --backyard-home <path> --workspace <path> --output <path> --rebuild --submodules",
   ].join("\n");
 }

@@ -11,7 +11,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -30,10 +30,10 @@ from tests.support.workbench.metadata import (
 
 @pytest.fixture(autouse=True)
 def steering_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
@@ -48,18 +48,18 @@ async def test_two_clients_steer_same_execution_and_reconnect(
     (await client.get("/api/v1/workspace")).raise_for_status()
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "补充执行验收需要 Chromium"
-    config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text())
+    config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text())
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
                "bun", "tests/integration/clients/web/execution_steering.mjs"]
     result_path = context.artifacts_dir / "execution-steering.json"
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, **provider.environment, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_STEER_MODEL_ENDPOINT": endpoint,
-                 "BOXTEAM_STEERING_SCENARIO": scenario,
-                 "BOXTEAM_STEERING_CDP_PORT": str(integration_ports_for_file(Path(request.node.path)).port(22)),
-                 "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png"),
+            env={**os.environ, **temporary, **provider.environment, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_STEER_MODEL_ENDPOINT": endpoint,
+                 "BACKYARD_STEERING_SCENARIO": scenario,
+                 "BACKYARD_STEERING_CDP_PORT": str(integration_ports_for_file(Path(request.node.path)).port(22)),
+                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)

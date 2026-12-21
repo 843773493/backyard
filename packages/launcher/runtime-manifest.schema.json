@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://boxteam.dev/schemas/runtime-manifest-v1.json",
-  "title": "BoxTeam Runtime Manifest",
+  "$id": "https://backyard.dev/schemas/runtime-manifest-v1.json",
+  "title": "Backyard Runtime Manifest",
   "type": "object",
   "additionalProperties": false,
   "required": [

@@ -93,14 +93,14 @@ async def pending_wait(request, product_case, oauth_endpoint_factory, http_schem
         assert operation_response.status_code == 200, operation_response.text
         stored = operation_response.json()["data"]
         assert stored["status"] == "waiting_user"
-        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         yield PendingWait(client, replay, case, secure, session, thread, operation, task, calls, accepted["turn_id"],
                           stored["deadline"], resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite")
 
 
 def verify_requests(wait: PendingWait, expected_count: int) -> list[dict]:
     records = [json.loads((wait.replay.artifacts / f"{identity}.json").read_text())["request"] for identity in wait.calls[:expected_count]]
-    resolver = get_session_path_resolver(wait.case.mount.workspace_root / ".boxteam/sessions")
+    resolver = get_session_path_resolver(wait.case.mount.workspace_root / ".bkyd/sessions")
     with RolloutCheckpointSaver(resolver.sessions_root) as saver:
         assemblies = read_retained_request_snapshots(saver._storage, wait.session, wait.thread)
     assert len(assemblies) == expected_count
@@ -149,7 +149,7 @@ async def test_active_model_call_adopts_authorization_with_original_execution(
         finally:
             replay.control.release(*boundary)
         await wait_for_job_done(client, accepted["job_id"], max_attempts=140)
-        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         index = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
         with closing(sqlite3.connect(index)) as database:
             execution, = database.execute("SELECT execution_id,turn_id FROM executions").fetchall()
@@ -314,7 +314,7 @@ async def test_disconnect_after_follow_up_claim_blocks_first_provider_request(pe
         })).raise_for_status().json()["data"]
         await ready_operation(wait.client, disconnected["operation_id"])
     finally:
-        address = json.loads(wait.replay.environment["BOXTEAM_E2E_TEST_CONTROL"])
+        address = json.loads(wait.replay.environment["BACKYARD_E2E_TEST_CONTROL"])
         control_request(address, {"action": "release_match", "barrier_id": barrier_id})
 
     execution_id = started["details"]["execution_id"]
@@ -365,7 +365,7 @@ async def test_wait_registered_after_authorization_observes_original_terminal_st
         async with asyncio.timeout(45):
             while not (replay.artifacts / f"{calls[-1]}.json").exists():
                 await asyncio.sleep(0.05)
-        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         index = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
         with closing(sqlite3.connect(index)) as database:
             executions = database.execute("SELECT execution_origin,turn_id,job_id FROM executions ORDER BY created_at").fetchall()

@@ -7,8 +7,8 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_ENTITIES_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_ENTITIES_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts);
 const profile = await mkdtemp(join(tmpdir(), 'management-layout-'));
 const browser = await chromium.launchPersistentContext(profile, {
@@ -32,7 +32,7 @@ const shot = async (name, area) => {
   assert(bounds.overflow <= 1, name + ' 横向溢出 ' + bounds.overflow);
 };
 const contrast = async (name, selector) => {
-  if (process.env.BOXTEAM_ENTITIES_CONTRAST !== '1') return;
+  if (process.env.BACKYARD_ENTITIES_CONTRAST !== '1') return;
   const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
   const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
     '--cdp', 'http://127.0.0.1:' + port, '--selector', selector], { timeout: 30000 });
@@ -43,9 +43,9 @@ try {
   await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => !!globalThis.workbench?.commands && performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length);
   const quick = page.locator('.quick-input-widget:visible');
-  const settings = page.locator('.settings-editor.boxteam-settings:visible');
+  const settings = page.locator('.settings-editor.backyard-settings:visible');
   const providers = settings.locator('.configuration-entity-content[data-definition-kind=providers]');
-  const runtime = page.getByTestId('boxteam.gatewayServices.runtime');
+  const runtime = page.getByTestId('backyard.gatewayServices.runtime');
   const diagnostics = page.getByTestId('gateway-diagnostics-panel');
   const logs = diagnostics.locator('.gateway-diagnostics-log-list');
   const target = { version: 2, gateway_id: fixture.gatewayId, workspace_id: fixture.workspaceId,
@@ -58,10 +58,10 @@ try {
     await quick.locator('.monaco-list-row').filter({ hasText: name }).first().click();
     await selecting;
     await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp('(?:^| )' + scheme + '(?: |$)'));
-    await command('boxteam.gateway.runtime', fixture.gatewayId, fixture.workspaceId);
+    await command('backyard.gateway.runtime', fixture.gatewayId, fixture.workspaceId);
     await expect(runtime.locator('[aria-current=true]')).toBeVisible();
     await shot('runtime-' + scheme, runtime);
-    await contrast('runtime-' + scheme, '.part.panel .boxteam-react-surface >> .gateway-runtime-summary');
+    await contrast('runtime-' + scheme, '.part.panel .backyard-react-surface >> .gateway-runtime-summary');
     await page.setViewportSize({ width: 560, height: 730 });
     await shot('runtime-narrow-' + scheme, runtime);
     await runtime.getByRole('button', { name: '查看日志' }).click();
@@ -84,16 +84,16 @@ try {
     await expect(firstLog.getByRole('button')).toBeInViewport({ ratio: 0.9 });
     assert((await diagnostics.boundingBox()).height <= 160);
     await shot('diagnostics-' + scheme, diagnostics);
-    await contrast('diagnostics-' + scheme, '.part.panel .boxteam-react-surface >> .gateway-diagnostics-panel');
+    await contrast('diagnostics-' + scheme, '.part.panel .backyard-react-surface >> .gateway-diagnostics-panel');
     await page.setViewportSize({ width: 560, height: 730 });
     await shot('diagnostics-narrow-' + scheme, diagnostics);
     await command('workbench.action.closePanel');
     await page.setViewportSize({ width: 1400, height: 800 });
-    await command('boxteam.settings.modelsProviders', target);
+    await command('backyard.settings.modelsProviders', target);
     await expect(providers.locator('.configuration-connection-section')).toBeVisible();
     await expect(providers.locator('.configuration-connection-section')).not.toContainText('正在预检');
     await shot('settings-' + scheme, settings);
-    await contrast('settings-' + scheme, '.settings-editor.boxteam-settings');
+    await contrast('settings-' + scheme, '.settings-editor.backyard-settings');
     await providers.getByRole('button', { name: /跳到模型列表/ }).click();
     await expect(providers.locator('.configuration-models-section')).toBeInViewport();
     await settings.getByRole('button', { name: '查找分类' }).click();
@@ -112,7 +112,7 @@ try {
     await form.getByRole('button', { name: '取消', exact: true }).click();
     await expect(form).toBeHidden();
     await expect(detail).toContainText('选择已有连接');
-    await command('boxteam.settings.modelsProviders', target);
+    await command('backyard.settings.modelsProviders', target);
     await page.setViewportSize({ width: 560, height: 730 });
     const compact = settings.locator('.settings-compact-navigation select');
     await expect(compact).toBeVisible();
@@ -128,26 +128,26 @@ try {
     await expect(providers.locator('.configuration-definition-selector')).toBeVisible();
     await command('workbench.action.closeActiveEditor');
   }
-  if (process.env.BOXTEAM_ENTITIES_CONTRAST === '1') {
+  if (process.env.BACKYARD_ENTITIES_CONTRAST === '1') {
     result.phase = 'alpine-lake';
     await page.setViewportSize({ width: 1400, height: 800 });
-    const selecting = command('boxteam.appearance.selectPluginTheme');
+    const selecting = command('backyard.appearance.selectPluginTheme');
     await quick.getByText('雪山湖泊 · Alpine Lake', { exact: true }).click();
     await selecting;
-    await expect(page.locator('.monaco-workbench').first()).toHaveClass(/boxteam-theme-composer-ornament/);
-    await command('boxteam.settings.modelsProviders', target);
+    await expect(page.locator('.monaco-workbench').first()).toHaveClass(/backyard-theme-composer-ornament/);
+    await command('backyard.settings.modelsProviders', target);
     await expect(providers.locator('.configuration-connection-section')).toBeVisible();
     await expect(providers.locator('.configuration-connection-section')).not.toContainText('正在预检');
     await shot('settings-alpine', settings);
-    await contrast('settings-alpine', '.settings-editor.boxteam-settings');
-    await command('boxteam.gateway.runtime', fixture.gatewayId, fixture.workspaceId);
+    await contrast('settings-alpine', '.settings-editor.backyard-settings');
+    await command('backyard.gateway.runtime', fixture.gatewayId, fixture.workspaceId);
     await expect(runtime.locator('[aria-current=true]')).toBeVisible();
     await shot('runtime-alpine', runtime);
-    await contrast('runtime-alpine', '.part.panel .boxteam-react-surface >> .gateway-runtime-summary');
+    await contrast('runtime-alpine', '.part.panel .backyard-react-surface >> .gateway-runtime-summary');
     await runtime.getByRole('button', { name: '查看日志' }).click();
     await expect(logs.locator('.gateway-log-label').first()).toBeVisible();
     await shot('diagnostics-alpine', diagnostics);
-    await contrast('diagnostics-alpine', '.part.panel .boxteam-react-surface >> .gateway-diagnostics-panel');
+    await contrast('diagnostics-alpine', '.part.panel .backyard-react-surface >> .gateway-diagnostics-panel');
   }
   assert.deepEqual(result.writes, []);
   result.phase = 'completed';

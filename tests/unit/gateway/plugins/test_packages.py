@@ -73,7 +73,7 @@ def configured_node_bin(monkeypatch: pytest.MonkeyPatch) -> str:
     if node is None:
         pytest.skip("测试主机没有 Node")
     executable = str(Path(node).resolve(strict=True))
-    monkeypatch.setenv("BOXTEAM_NODE_BIN", executable)
+    monkeypatch.setenv("BACKYARD_NODE_BIN", executable)
     return executable
 
 
@@ -131,7 +131,7 @@ def test_workspace_entrypoint_requires_current_bundled_artifact(
     runtime_manifest.write_text(json.dumps({"bundled_plugins": [{
         "package_id": "example.workspace", "package_version": "1.0.0", source_field: source.name,
     }]}), encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(runtime_manifest))
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(runtime_manifest))
 
     entry = store.workspace_entrypoint("example.workspace", "1.0.0", "workspace")
     assert entry == package.root / "entry.py"
@@ -278,7 +278,7 @@ def test_zip_paths_reject_duplicate_entries(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "member", [".VENV/python.cfg", ".NPMRC", "private/.NPMRC", ".BOXTEAM-PLUGIN.JSON"],
+    "member", [".VENV/python.cfg", ".NPMRC", "private/.NPMRC", ".BACKYARD-PLUGIN.JSON"],
 )
 def test_zip_paths_reject_case_insensitive_product_private_paths(tmp_path: Path, member: str) -> None:
     archive_path = tmp_path / "package.zip"
@@ -518,7 +518,7 @@ def test_installed_manifest_uses_the_same_skill_tool_admission(
     store = PluginPackageStore(tmp_path / "installed")
     package, version = "example.tools", "1.0.0"
     installed = store.get(package, version)
-    metadata_path = installed.root / ".boxteam-plugin.json"
+    metadata_path = installed.root / ".backyard-plugin.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     metadata["manifest"]["plugins"][0]["contributes"]["skills"][0]["tool_bindings"][0]["tool_id"] = "arbitrary.tool"
     metadata_path.write_text(json.dumps(metadata), encoding="utf-8")

@@ -23,7 +23,7 @@ export function selectPanelWorkspace(owner: WorkspaceRouteOwner): void {
 
 /** 只持久化面板的范围选择；显隐、标签、尺寸沿用原生 Workbench 布局存储。 */
 export class WorkspacePanelState extends Disposable {
-  static readonly ID = 'boxteam.workspacePanelState';
+  static readonly ID = 'backyard.workspacePanelState';
   private entry?: string;
   private restoring = false;
   private openMcpAfterRestore = Boolean(new URLSearchParams(location.search).get('mcp_workspace'));
@@ -39,7 +39,7 @@ export class WorkspacePanelState extends Disposable {
     this.restore();
   }
 
-  private key(): string { return `boxteam.panel.selection.${this.entry}`; }
+  private key(): string { return `backyard.panel.selection.${this.entry}`; }
   private restore(): void {
     const snapshot = workspaceContext.getSnapshot();
     if (!snapshot.gatewayId) return;
@@ -62,7 +62,7 @@ export class WorkspacePanelState extends Disposable {
           gatewayConnectionId: query.get('gateway_connection_id') ?? gateway_connection_id });
       }
       catch (cause) { this.notifications.error(String(cause)); }
-      void this.views.openView('boxteam.mcp.view', true).catch((cause: unknown) => this.notifications.error(String(cause)));
+      void this.views.openView('backyard.mcp.view', true).catch((cause: unknown) => this.notifications.error(String(cause)));
     }
   }
 

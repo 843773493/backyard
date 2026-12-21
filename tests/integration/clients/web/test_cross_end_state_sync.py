@@ -11,7 +11,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.testing.model_stream import build_cassette, chat_completion_frames
@@ -38,7 +38,7 @@ def _prepare_workspace(context: TestRunContext, model_port: int, gateway_port: i
     workspace = prepare_test_workspace(
         workspace_root=context.workspace_root,
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
     config_path = install_test_workspace_config(
         workspace_root=workspace, config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
@@ -49,7 +49,7 @@ def _prepare_workspace(context: TestRunContext, model_port: int, gateway_port: i
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
     provider = workspace_settings["llm"]["providers"]["primary"]
     config["profiles"]["provider.primary"]["settings"]["model_options"].update(
-        {"endpoint": f"http://127.0.0.1:{model_port}/v1", "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}"})
+        {"endpoint": f"http://127.0.0.1:{model_port}/v1", "api_key": "${BACKYARD_TEST_MODEL_API_KEY}"})
     provider["models"]["default"]["model"] = "e2e-stub-model"
     workspace_settings["llm"]["model_plans"]["default"].update(primary={"provider_id": "primary", "model_id": "default"}, fallbacks=[])
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -58,7 +58,7 @@ def _prepare_workspace(context: TestRunContext, model_port: int, gateway_port: i
 
 @pytest.fixture
 def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file() and (assets / "out/main.js").is_file(), assets
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -86,8 +86,8 @@ async def test_cross_end_state_sync_through_two_gateways(
         async with open_communication_triad(
             context, _prepare_workspace, entry_nodes=("a", "c"),
             backend_asgi_app="tests.support.e2e_control.backend_app:app",
-            backend_environment={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true", "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key"},
-            gateway_environment={"BOXTEAM_WEB_ASSETS": str(state_sync_web_assets)},
+            backend_environment={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true", "BACKYARD_TEST_MODEL_API_KEY": "e2e-local-model-key"},
+            gateway_environment={"BACKYARD_WEB_ASSETS": str(state_sync_web_assets)},
         ) as nodes:
             source, target, secondary = nodes["a"], nodes["b"], nodes["c"]
             assert source.gateway is not None and target.gateway is not None and secondary.gateway is not None
@@ -114,7 +114,7 @@ async def test_cross_end_state_sync_through_two_gateways(
                 })
                 assert granted.status_code == 200, granted.text
                 assert granted.json()["data"]["edit"]["state"] == "active", granted.text
-            configuration = commentjson.loads((target.workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+            configuration = commentjson.loads((target.workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
             endpoint = configuration["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
             interactions = build_cassette(
                 asset_id="cross-end-state-sync", model="e2e-stub-model", url=endpoint + "/chat/completions",
@@ -125,24 +125,24 @@ async def test_cross_end_state_sync_through_two_gateways(
             ).raw["interactions"]
             environment = {
                 **os.environ, **replay.environment,
-                "BOXTEAM_SYNC_MODEL_INTERACTIONS": json.dumps(interactions),
-                "BOXTEAM_SYNC_MODEL_ENDPOINT": endpoint,
-                "BOXTEAM_SYNC_SCOPE": scope,
-                "BOXTEAM_SYNC_BASE_URL": f"http://127.0.0.1:{source.gateway.port}",
-                "BOXTEAM_SYNC_SECONDARY_URL": f"http://127.0.0.1:{secondary.gateway.port}",
-                "BOXTEAM_SYNC_TARGET_GATEWAY": target.gateway_id,
-                "BOXTEAM_SYNC_LOCAL_GATEWAY": source.gateway_id,
-                "BOXTEAM_SYNC_LOCAL_WORKSPACE": source.workspace_id,
-                "BOXTEAM_SYNC_WORKSPACE": target.workspace_id,
-                "BOXTEAM_SYNC_WORKSPACE_PATH": str(target.workspace),
-                "BOXTEAM_SYNC_ARTIFACTS": str(context.artifacts_dir),
+                "BACKYARD_SYNC_MODEL_INTERACTIONS": json.dumps(interactions),
+                "BACKYARD_SYNC_MODEL_ENDPOINT": endpoint,
+                "BACKYARD_SYNC_SCOPE": scope,
+                "BACKYARD_SYNC_BASE_URL": f"http://127.0.0.1:{source.gateway.port}",
+                "BACKYARD_SYNC_SECONDARY_URL": f"http://127.0.0.1:{secondary.gateway.port}",
+                "BACKYARD_SYNC_TARGET_GATEWAY": target.gateway_id,
+                "BACKYARD_SYNC_LOCAL_GATEWAY": source.gateway_id,
+                "BACKYARD_SYNC_LOCAL_WORKSPACE": source.workspace_id,
+                "BACKYARD_SYNC_WORKSPACE": target.workspace_id,
+                "BACKYARD_SYNC_WORKSPACE_PATH": str(target.workspace),
+                "BACKYARD_SYNC_ARTIFACTS": str(context.artifacts_dir),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
             }
-            if scope == "archive_route" and os.getenv("BOXTEAM_TEST_ARCHIVE_THEME_CONTRAST") == "1":
-                environment["BOXTEAM_SYNC_CHROMIUM_CDP_PORT"] = str(integration_service_ports.port("archive-theme-cdp"))
+            if scope == "archive_route" and os.getenv("BACKYARD_TEST_ARCHIVE_THEME_CONTRAST") == "1":
+                environment["BACKYARD_SYNC_CHROMIUM_CDP_PORT"] = str(integration_service_ports.port("archive-theme-cdp"))
             if scope == "composer_notices":
-                environment["BOXTEAM_SYNC_NATIVE_URL"] = f"http://127.0.0.1:{target.gateway.port}"
-                environment["BOXTEAM_SYNC_ENTRY_PRINCIPAL"] = principal_ref_for_gateway(source.gateway_id)
+                environment["BACKYARD_SYNC_NATIVE_URL"] = f"http://127.0.0.1:{target.gateway.port}"
+                environment["BACKYARD_SYNC_ENTRY_PRINCIPAL"] = principal_ref_for_gateway(source.gateway_id)
             command = [
                 *bounded_command_args(context.project_root),
                 "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route", "transcript"} else "240", "--",

@@ -1,11 +1,11 @@
 import { formatWithOptions } from "node:util";
 
-import { PluginChannelError } from "@boxteam/plugin-sdk/channels";
+import { PluginChannelError } from "@backyard/plugin-sdk/channels";
 import {
   failureMessage,
   formatFailureDiagnostic,
   redactFailureText,
-} from "@boxteam/plugin-sdk/failures";
+} from "@backyard/plugin-sdk/failures";
 import QRCode from "qrcode";
 
 export const failure = (code, message, retryable = false, deliveryOutcome = "unknown") =>

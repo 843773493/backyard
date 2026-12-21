@@ -96,10 +96,10 @@ def classify_provider_failure(error: BaseException) -> ProviderFailure:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if failures.is_provider_failure(current):
-            fact = getattr(current, "_boxteam_model_failure", None)
+            fact = getattr(current, "_backyard_model_failure", None)
             if fact is None:
                 fact = _provider_failure_fact(current)
-                current._boxteam_model_failure = fact
+                current._backyard_model_failure = fact
             return fact
         current = current.__cause__
     return ProviderFailure()

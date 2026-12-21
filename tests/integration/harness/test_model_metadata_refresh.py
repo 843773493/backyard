@@ -90,7 +90,7 @@ def test_late_http_catalog_is_adopted_next_request_and_restored_offline(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     environment = dict(os.environ)
     environment.pop("LITELLM_LOCAL_MODEL_COST_MAP", None)
-    environment["BOXTEAM_HOME"] = str(tmp_path / "boxteam-home")
+    environment["BACKYARD_HOME"] = str(tmp_path / "backyard-home")
     environment["LITELLM_MODEL_COST_MAP_URL"] = f"http://127.0.0.1:{server.server_port}/catalog.json"
     command = [sys.executable, "-c", _COLD_PROCESS]
     with subprocess.Popen(
@@ -148,7 +148,7 @@ def metadata_proxies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.delenv("LITELLM_LOCAL_MODEL_COST_MAP")
     monkeypatch.setattr(sdk, "model_cost_map_url", "http://metadata.invalid/catalog.json")
     monkeypatch.setenv("LITELLM_MODEL_COST_MAP_URL", sdk.model_cost_map_url)
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(litellm_runtime, "_runtime", None)
     monkeypatch.setattr(litellm_runtime, "_owner_runtimes", {})
     monkeypatch.setattr(litellm_runtime, "_retired_runtimes", {})

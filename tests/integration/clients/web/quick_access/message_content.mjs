@@ -8,7 +8,7 @@ import { testControl } from '../../../../support/e2e_control/browser_client.mjs'
 import { searchReceipt } from '../../../../support/workbench/search-observation.mjs';
 import { newOperationId } from '../../../../support/operation_ids.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
 if (!base || !output) throw new Error('消息正文验收缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_message_content.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], searches: [], nameSearches: [], around: [], queries: [], apiReceipts: [], workspaceRequests: [], executionRequests: [],
@@ -24,7 +24,7 @@ try {
   page = await context.newPage();
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   const queries = new Map(), observations = new Map();
-  const requestOwner = request => ({ gateway_id: request.headers()['x-boxteam-target-gateway-id'], workspace_id: request.headers()['x-boxteam-workspace-id'] });
+  const requestOwner = request => ({ gateway_id: request.headers()['x-backyard-target-gateway-id'], workspace_id: request.headers()['x-backyard-workspace-id'] });
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
     if (path.startsWith('/api/v1/')) result.workspaceRequests.push({ path, targetOwner: requestOwner(request) });
@@ -36,7 +36,7 @@ try {
     }
     if (['/api/gateway/search', '/api/v1/sessions/history/search', '/api/v1/search'].includes(path)) {
       const body = request.postDataJSON();
-      const observed = { path, body, targetOwner: path === '/api/gateway/search' ? undefined : requestOwner(request), deadline: request.headers()['x-boxteam-content-search-deadline'] };
+      const observed = { path, body, targetOwner: path === '/api/gateway/search' ? undefined : requestOwner(request), deadline: request.headers()['x-backyard-content-search-deadline'] };
       // 默认入口现在也使用联邦请求；按领域操作分别观察，继续捕获旧正文直连接口。
       const destination = path === '/api/gateway/search' && body.queries.every(query => query.operation === 'name') ? result.nameSearches : result.searches;
       destination.push(observed);
@@ -68,7 +68,7 @@ try {
       const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
       const response = await fetch(path, { method: data === undefined ? 'GET' : 'POST',
         headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-          'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id,
+          'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id,
         } : {}) }, body: data === undefined ? undefined : JSON.stringify(data) });
       const body = await response.json(), header = response.headers.get('X-Request-ID');
       if (!response.ok || !body.request_id || body.request_id !== header) throw new Error(JSON.stringify({ path, status: response.status, body }));
@@ -88,10 +88,10 @@ try {
   result.owner = owner;
   const session = await api('/api/v1/sessions', owner, { title: '消息原文定位验收' });
   const sessionId = session.session_id, main = (await api(`/api/v1/sessions/${sessionId}/main-thread`, owner)).thread_id;
-  const threadUri = thread => `boxteam-thread://${owner.gateway_id}/${owner.workspace_id}/${sessionId}/${thread}`;
-  const threadSelector = thread => `section.boxteam-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${sessionId}"][data-thread-id="${thread}"]`;
+  const threadUri = thread => `backyard-thread://${owner.gateway_id}/${owner.workspace_id}/${sessionId}/${thread}`;
+  const threadSelector = thread => `section.backyard-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${sessionId}"][data-thread-id="${thread}"]`;
   const messagePath = thread => `/api/v1/sessions/${sessionId}/threads/${thread}/messages`;
-  const interactions = JSON.parse(process.env.BOXTEAM_MESSAGE_SEARCH_INTERACTIONS);
+  const interactions = JSON.parse(process.env.BACKYARD_MESSAGE_SEARCH_INTERACTIONS);
   const send = async (thread, content) => {
     await testControl({ action: 'plan_model', session_id: sessionId, thread_id: thread,
       interactions: interactions.splice(0, interactions.length === 8 ? 2 : 1) });
@@ -103,7 +103,7 @@ try {
     }, { timeout: 30_000 }).toBe('completed');
     return accepted;
   };
-  const query = '定位😀词', toolQuery = process.env.BOXTEAM_TOOL_SEARCH_QUERY;
+  const query = '定位😀词', toolQuery = process.env.BACKYARD_TOOL_SEARCH_QUERY;
   const original = '起始😀\n' + 'a'.repeat(66_000) + query + '\n第二处' + query + '\n' + toolQuery + '\n尾';
   const first = await send(main, original);
   for (let index = 0; index < 6; index += 1) await send(main, `后续轮次 ${index}`);
@@ -143,7 +143,7 @@ try {
   const fileQuery = fileSearch.body.queries[0];
   expect(fileQuery).toMatchObject({ category: 'file', operation: 'name', match_mode: 'fuzzy', query });
   expect(fileQuery.file_targets).toHaveLength(1);
-  const rootUri = `boxteam://workspace/${owner.workspace_id}/resources/files/root`;
+  const rootUri = `backyard://workspace/${owner.workspace_id}/resources/files/root`;
   expect(fileQuery.file_targets[0]).toMatchObject({ owner, target: { uri: rootUri } });
   if (fileSearch.body.scope.mode === 'resume') {
     expect(fileSearch.body.continuations).toEqual([{ branch: { owner, category: 'file', operation: 'name', resource_uri: rootUri } }]);
@@ -297,7 +297,7 @@ try {
   await expect(toolThread).toBeVisible();
   const toolOriginal = toolThread.locator('.chat-tool-details .chat-message-location');
   await expect(toolOriginal.locator('mark')).toHaveText(toolQuery);
-  expect(createHash('sha256').update(await toolOriginal.locator('pre').textContent()).digest('hex')).toBe(process.env.BOXTEAM_TOOL_SEARCH_SHA256);
+  expect(createHash('sha256').update(await toolOriginal.locator('pre').textContent()).digest('hex')).toBe(process.env.BACKYARD_TOOL_SEARCH_SHA256);
   await expect(toolThread).toContainText('已定位消息原文');
   await expect.poll(() => toolOriginal.locator('mark').evaluate(element => {
     const bounds = element.getBoundingClientRect(), viewport = element.closest('[data-virtuoso-scroller]').getBoundingClientRect();

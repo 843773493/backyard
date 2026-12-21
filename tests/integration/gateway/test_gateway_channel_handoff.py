@@ -75,7 +75,7 @@ async def launcher_channel_case(
     ports = integration_ports_for_file(Path(request.node.path))
     gateway_url = f"http://127.0.0.1:{ports.port(20)}"
     workspace = _prepare_workspace(context, gateway_url)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     prepare_test_home(home)
     credential = home / "state/gateway/credentials/local-token"
     credential.parent.mkdir(parents=True, exist_ok=True)
@@ -98,21 +98,21 @@ async def launcher_channel_case(
         environment = {
             **os.environ,
             **replay.environment,
-            "BOXTEAM_HOME": str(home),
-            "BOXTEAM_PROJECT_ROOT": str(context.project_root),
-            "BOXTEAM_RUNTIME_MANIFEST": str(manifest),
-            "BOXTEAM_PYTHON_BIN": str(python),
-            "BOXTEAM_NODE_BIN": node,
-            "BOXTEAM_GATEWAY_PORT": str(ports.port(20)),
-            "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT": str(workspace),
-            "BOXTEAM_DEFAULT_BACKEND_URL": f"http://127.0.0.1:{ports.port(0)}",
+            "BACKYARD_HOME": str(home),
+            "BACKYARD_PROJECT_ROOT": str(context.project_root),
+            "BACKYARD_RUNTIME_MANIFEST": str(manifest),
+            "BACKYARD_PYTHON_BIN": str(python),
+            "BACKYARD_NODE_BIN": node,
+            "BACKYARD_GATEWAY_PORT": str(ports.port(20)),
+            "BACKYARD_DEFAULT_USER_WORKSPACE_ROOT": str(workspace),
+            "BACKYARD_DEFAULT_BACKEND_URL": f"http://127.0.0.1:{ports.port(0)}",
             "WORKSPACE_ROOT": str(workspace),
             "CHANNEL_MODEL_REPLAY_KEY": "replay-only-not-a-credential",
-            "BOXTEAM_DEVELOPMENT_RESTART_RUNNER": bun,
-            "BOXTEAM_DEVELOPMENT_RESTART_SCRIPT": str(
+            "BACKYARD_DEVELOPMENT_RESTART_RUNNER": bun,
+            "BACKYARD_DEVELOPMENT_RESTART_SCRIPT": str(
                 context.project_root / "scripts/launch/dev.mjs"
             ),
-            "BOXTEAM_DEVELOPMENT_RESTART_CWD": str(context.project_root),
+            "BACKYARD_DEVELOPMENT_RESTART_CWD": str(context.project_root),
         }
         backend = start_backend_process(
             workspace_root=str(workspace),
@@ -120,7 +120,7 @@ async def launcher_channel_case(
             log_name="channel-handoff",
             asgi_app="tests.support.e2e_control.backend_app:app",
             env_overrides=environment,
-            boxteam_home=home,
+            backyard_home=home,
             refresh_user_configuration=False,
             artifacts_dir=context.artifacts_dir / "backend",
         )
@@ -130,7 +130,7 @@ async def launcher_channel_case(
             ) as log:
                 launcher = await asyncio.to_thread(
                     subprocess.Popen,
-                    [node, "packages/launcher/bin/boxteam.mjs", "start", "--no-open"],
+                    [node, "packages/launcher/bin/bkyd.mjs", "start", "--no-open"],
                     cwd=context.project_root,
                     env=environment,
                     stdout=log,
@@ -162,9 +162,9 @@ async def launcher_channel_case(
                         assert active["workspace_id"] == backend.workspace_id
                         client.headers.update(
                             {
-                                "X-BoxTeam-Target-Gateway-Id": gateway_id,
-                                "X-BoxTeam-Gateway-Id": gateway_id,
-                                "X-BoxTeam-Workspace-Id": backend.workspace_id,
+                                "X-Backyard-Target-Gateway-Id": gateway_id,
+                                "X-Backyard-Gateway-Id": gateway_id,
+                                "X-Backyard-Workspace-Id": backend.workspace_id,
                             }
                         )
                         await install_plugin_async(
@@ -179,7 +179,7 @@ async def launcher_channel_case(
                         plugin_port, plugin_token = _plugin_control_identity(home)
                         yield ChannelGatewayCase(
                             context=context,
-                            boxteam_home=home,
+                            backyard_home=home,
                             client=client,
                             gateway_id=gateway_id,
                             workspace_id=backend.workspace_id,

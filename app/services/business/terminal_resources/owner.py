@@ -101,7 +101,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
 
     def _resolve_workdir(self, cwd: str | None) -> str:
         """目录 URI 复用固定文件 owner；原生 Shell 路径保持目标平台语义。"""
-        uri_input = cwd if cwd and cwd.startswith("boxteam://") else None
+        uri_input = cwd if cwd and cwd.startswith("backyard://") else None
         try:
             if uri_input is not None:
                 return str(self._file_paths.native(uri_input))

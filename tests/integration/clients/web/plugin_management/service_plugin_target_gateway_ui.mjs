@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { parse as parseJsonc } from 'jsonc-parser';
 
-const input = JSON.parse(process.env.BOXTEAM_TARGET_PLUGIN_UI_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_TARGET_PLUGIN_UI_FIXTURE);
 const result = {
   phase: 'initialization', pageErrors: [], externalRequests: [], inventoryA: [], inventoryB: [],
   detailOwners: [], runtimeStages: [], businessCall: null,
@@ -46,7 +46,7 @@ try {
     if (!holdNextBWrite || request.method() !== 'PUT') return route.continue();
     const body = JSON.parse(request.postData() ?? '{}');
     const headers = await request.allHeaders();
-    if (body.gateway_id !== input.gatewayB || headers['x-boxteam-target-gateway-id'] !== input.gatewayB) {
+    if (body.gateway_id !== input.gatewayB || headers['x-backyard-target-gateway-id'] !== input.gatewayB) {
       return route.continue();
     }
     holdNextBWrite = false;
@@ -82,7 +82,7 @@ try {
     const response = await fetch(path, { ...options, headers: {
       'X-Local-Token': credential.data.token,
       'Content-Type': 'application/json',
-      ...(targetGatewayId ? { 'X-BoxTeam-Target-Gateway-Id': targetGatewayId } : {}),
+      ...(targetGatewayId ? { 'X-Backyard-Target-Gateway-Id': targetGatewayId } : {}),
       ...(options.headers ?? {}),
     }, body: options.body && JSON.stringify(options.body) });
     const envelope = await response.json();
@@ -122,12 +122,12 @@ try {
   await expect(scopeSelector).toHaveText(firstLocalWorkspace.name);
   await expect(targetSelector).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await targetSelector.press('Enter');
-  const targetOptions = page.locator('.boxteam-search-dropdown').getByRole('listbox');
+  const targetOptions = page.locator('.backyard-search-dropdown').getByRole('listbox');
   await expect(targetOptions.getByRole('option', { name: '本地', exact: true })).toBeVisible();
   await expect(quick).toBeHidden();
   await expect(targetSelector).toHaveAttribute('aria-expanded', 'true');
   await expect.poll(async () => {
-    const [anchor, menu] = await Promise.all([targetSelector.boundingBox(), page.locator('.boxteam-search-dropdown').boundingBox()]);
+    const [anchor, menu] = await Promise.all([targetSelector.boundingBox(), page.locator('.backyard-search-dropdown').boundingBox()]);
     return Math.max(Math.abs(anchor.x - menu.x), Math.abs(anchor.y + anchor.height - menu.y));
   }, { message: '菜单应贴在运行目标按钮下方' }).toBeLessThan(12);
   await page.keyboard.press('Escape');
@@ -190,11 +190,11 @@ try {
   result.detailOwners.push(input.gatewayA);
 
   result.phase = 'independent-settings-target';
-  const selectingSettings = command('boxteam.settings.selectTarget');
+  const selectingSettings = command('backyard.settings.selectTarget');
   await pick(input.remoteName);
   assert.equal((await selectingSettings).gateway_id, input.gatewayB);
   await waitForTargetInventory([input.versionA]);
-  const openingSettings = command('boxteam.settings.openTarget');
+  const openingSettings = command('backyard.settings.openTarget');
   await expect(quick).toContainText(`Gateway ${input.gatewayB}`);
   await page.keyboard.press('Escape');
   await openingSettings;
@@ -271,7 +271,7 @@ try {
   })]);
   assert.equal(delayedWriteResponse.status, 200);
   assert.equal(delayedWriteResponse.body.gateway_id, input.gatewayB);
-  assert.equal(delayedWriteResponse.headers['x-boxteam-target-gateway-id'], input.gatewayB);
+  assert.equal(delayedWriteResponse.headers['x-backyard-target-gateway-id'], input.gatewayB);
 
   const savedB = await api('/api/gateway/config/sources/gateway_mutable_override', {}, input.gatewayB);
   const savedConfig = parseJsonc(savedB.jsonc);

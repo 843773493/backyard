@@ -37,7 +37,7 @@ function setRunning(key: string, sessionKey: string | null) {
   activityChanged.fire();
 }
 
-const tabKeyPrefix = 'boxteam-thread-key-';
+const tabKeyPrefix = 'backyard-thread-key-';
 
 export const threadAttention = {
   onDidChange: changed.event,

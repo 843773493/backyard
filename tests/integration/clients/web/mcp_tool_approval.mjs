@@ -4,8 +4,8 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, "需要显式浏览器产物目录");
 await mkdir(artifacts, { recursive: true });
 let browser;
@@ -27,7 +27,7 @@ try {
   const session = page.locator(`button[data-session-id="${fixture.sessionId}"]`);
   await expect(session).toHaveAccessibleName(`查看会话 ${fixture.sessionTitle}`);
   await session.dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
   await expect(thread).toBeVisible();
   const initialization = await page.evaluate(async (workspaceId) => {
     const tokenResponse = await fetch("/api/gateway/auth/local-credential");
@@ -40,8 +40,8 @@ try {
       const headers = { "X-Local-Token": token };
       if (url === "/api/v1/workspace") {
         if (!owner) throw new Error("缺少已注册的目标工作区");
-        headers["X-BoxTeam-Target-Gateway-Id"] = owner.gateway_id;
-        headers["X-BoxTeam-Workspace-Id"] = owner.workspace_id;
+        headers["X-Backyard-Target-Gateway-Id"] = owner.gateway_id;
+        headers["X-Backyard-Workspace-Id"] = owner.workspace_id;
       }
       const response = await fetch(url, { headers });
       const body = await response.json();
@@ -71,8 +71,8 @@ try {
   assert.equal(new URL(acceptance.url()).pathname, `/api/v1/sessions/${fixture.sessionId}/threads/${fixture.threadId}/messages`);
   const messageHeaders = await acceptance.request().allHeaders();
   const acceptedOwner = initialization.owner;
-  assert.equal(messageHeaders["x-boxteam-target-gateway-id"], acceptedOwner.gateway_id);
-  assert.equal(messageHeaders["x-boxteam-workspace-id"], acceptedOwner.workspace_id);
+  assert.equal(messageHeaders["x-backyard-target-gateway-id"], acceptedOwner.gateway_id);
+  assert.equal(messageHeaders["x-backyard-workspace-id"], acceptedOwner.workspace_id);
   await expect(thread).toHaveAttribute("data-workspace-id", fixture.workspaceId);
   const jobId = (await acceptance.json()).data.job_id;
   const trigger = thread.locator('.composer [data-status-section="approval"]');
@@ -95,8 +95,8 @@ try {
       headers: {
         "Content-Type": "application/json",
         "X-Local-Token": token,
-        "X-BoxTeam-Target-Gateway-Id": owner.gateway_id,
-        "X-BoxTeam-Workspace-Id": owner.workspace_id,
+        "X-Backyard-Target-Gateway-Id": owner.gateway_id,
+        "X-Backyard-Workspace-Id": owner.workspace_id,
       },
       body: JSON.stringify({ operation_id: crypto.randomUUID(), server_id: "secure", action: "connect" }),
     });
@@ -142,7 +142,7 @@ try {
   await trigger.click();
   await panel.getByRole("heading", { name: "确认工具操作" }).waitFor({ timeout: 60000 });
   // 刷新后从目标后端重新读取同一检查点，不依赖内存表单状态。
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(thread).toBeVisible({ timeout: 30_000 });
   await expect(trigger).toHaveAttribute("aria-expanded", "false", { timeout: 30_000 });
@@ -162,8 +162,8 @@ try {
   assert.equal(result.headers()["x-request-id"], body.request_id);
   assert.equal(body.data.status, "accepted");
   const approvalHeaders = await result.request().allHeaders();
-  assert.equal(approvalHeaders["x-boxteam-target-gateway-id"], acceptedOwner.gateway_id);
-  assert.equal(approvalHeaders["x-boxteam-workspace-id"], acceptedOwner.workspace_id);
+  assert.equal(approvalHeaders["x-backyard-target-gateway-id"], acceptedOwner.gateway_id);
+  assert.equal(approvalHeaders["x-backyard-workspace-id"], acceptedOwner.workspace_id);
   const request = result.request().postDataJSON();
   assert.equal(request.responses[0].decisions[0].type, "edit");
   assert.equal(request.responses[0].decisions[1].type, "reject");

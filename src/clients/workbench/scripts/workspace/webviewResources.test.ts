@@ -52,8 +52,8 @@ test.each(['http', 'https'])('允许根中的 %s 扩展文件走原 Worker，外
 });
 
 test('业务文件保留原 Gateway／工作区 URI 投影及远端文件语义', () => {
-  const resource = URI.parse('boxteam-file://gateway-a/workspace-a/root/style.css');
-  expect(asWebviewUri(resource, undefined).authority).toBe(`boxteam-file+gateway-002da.${webviewRootResourceAuthority}`);
+  const resource = URI.parse('backyard-file://gateway-a/workspace-a/root/style.css');
+  expect(asWebviewUri(resource, undefined).authority).toBe(`backyard-file+gateway-002da.${webviewRootResourceAuthority}`);
   expect(asWebviewUri(resource, undefined).path).toBe(resource.path);
   const remote = asWebviewUri(URI.file('/workspace/style.css'), { isRemote: true, authority: 'ssh-remote+target' });
   expect(remote.authority).toBe(`vscode-remote+ssh-002dremote-002btarget.${webviewRootResourceAuthority}`);
@@ -105,11 +105,11 @@ test('原 Worker 的 validator、owner MIME 和拒绝根沿同一读取链', asy
       return { value: undefined, etag: 'observed-version', mtime: 42, size: 10 };
     } }],
   ]);
-  for (const scheme of ['http', 'https', 'boxteam-file']) {
+  for (const scheme of ['http', 'https', 'backyard-file']) {
     const root = URI.parse(`${scheme}://target/extensions/markdown`);
     const result = await load({ get: id => services.get(id) }, URI.joinPath(root, 'media/pre.js'),
       { ifNoneMatch: 'old-version', roots: [root] }, {});
-    const isHttp = scheme !== 'boxteam-file';
+    const isHttp = scheme !== 'backyard-file';
     expect(reads.at(-1)?.options.etag).toBe(isHttp ? undefined : 'old-version');
     expect(result.etag).toBe(isHttp ? undefined : 'observed-version');
     expect(result.mtime).toBe(isHttp ? undefined : 42);
@@ -120,7 +120,7 @@ test('原 Worker 的 validator、owner MIME 和拒绝根沿同一读取链', asy
     { ifNoneMatch: 'old-version', roots: [URI.parse('http://target/extensions/markdown')] }, {});
   expect(denied.type).toBe(2);
   expect(reads).toHaveLength(count);
-  const root = URI.parse('boxteam-file://target/attachment');
+  const root = URI.parse('backyard-file://target/attachment');
   metadata = async resource => { expect(resource.path).toBe('/attachment/original/content'); return 'audio/wav'; };
   const media = await load({ get: id => services.get(id) }, URI.joinPath(root, 'original/content'),
     { ifNoneMatch: 'old-version', roots: [root] }, {});
@@ -143,7 +143,7 @@ test('原 Worker 响应保留真实字体 MIME，不影响脚本与 CSS', async 
     getMediaMime, Mimes, extname) as (resource: URI) => string;
   for (const [extension, expected] of [['ttf', 'font/ttf'], ['otf', 'font/otf'],
     ['woff', 'font/woff'], ['woff2', 'font/woff2'], ['css', 'text/css'], ['js', 'application/javascript']]) {
-    expect(mime(URI.parse(`boxteam-file://gateway/workspace/file.${extension}`))).toBe(expected!);
+    expect(mime(URI.parse(`backyard-file://gateway/workspace/file.${extension}`))).toBe(expected!);
   }
 });
 
@@ -183,7 +183,7 @@ test('原 WebviewService 在凭据或 Gateway 改变时释放受控展示，保�
   const warnings: string[] = [];
   const instance = new Service({ createInstance: (type: typeof View, info?: { contentOptions: View['contentOptions'] }) =>
     info ? new type(info.contentOptions) : {} }, { warn: (message: string) => warnings.push(message) });
-  const controlled = () => ({ contentOptions: { localResourceRoots: [URI.parse('boxteam-file://gateway/workspace/root')] } });
+  const controlled = () => ({ contentOptions: { localResourceRoots: [URI.parse('backyard-file://gateway/workspace/root')] } });
   try {
     const first = instance.createWebviewOverlay(controlled());
     const nested = instance.createWebviewElement(controlled());

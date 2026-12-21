@@ -16,9 +16,9 @@ from app.prompting.validation import parse_root_section
 
 SourceProtocolVersion = Literal[1, 2, 3]
 CURRENT_SOURCE_PROTOCOL_VERSION: SourceProtocolVersion = 3
-SOURCE_PROTOCOL = "boxteam-context-sources:v3"
+SOURCE_PROTOCOL = "backyard-context-sources:v3"
 SOURCE_PROTOCOLS: dict[SourceProtocolVersion, str] = {
-    1: "boxteam-context-sources:v1", 2: "boxteam-context-sources:v2", 3: SOURCE_PROTOCOL,
+    1: "backyard-context-sources:v1", 2: "backyard-context-sources:v2", 3: SOURCE_PROTOCOL,
 }
 
 

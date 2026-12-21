@@ -112,7 +112,7 @@ class ExecutionPause:
 
 
 _CURRENT_PAUSE: ContextVar[ExecutionPause | None] = ContextVar(
-    "boxteam_execution_pause", default=None,
+    "backyard_execution_pause", default=None,
 )
 
 

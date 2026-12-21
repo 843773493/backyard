@@ -1,37 +1,37 @@
 /* 顶层布局只在这里绑定语义表面角色，业务组件不自行决定背景图显露程度。 */
 html,
 body {
-  background-color: var(--bt-canvas-background);
+  background-color: var(--bkyd-canvas-background);
 }
 
-[data-bt-surface="chrome"],
+[data-bkyd-surface="chrome"],
 .agent-sessions-panel {
-  background: var(--bt-chrome-surface);
-  backdrop-filter: var(--bt-chrome-backdrop-filter);
+  background: var(--bkyd-chrome-surface);
+  backdrop-filter: var(--bkyd-chrome-backdrop-filter);
 }
 
-[data-bt-surface="workspace"],
+[data-bkyd-surface="workspace"],
 .thread-resource-panel,
 .workspace-preview-panel {
-  background: var(--bt-workspace-surface);
-  backdrop-filter: var(--bt-workspace-backdrop-filter);
+  background: var(--bkyd-workspace-surface);
+  backdrop-filter: var(--bkyd-workspace-backdrop-filter);
 }
 
 .workspace-editor-body > .thread-resource-panel,
 .workspace-editor-body > .workspace-preview-panel {
-  background: color-mix(in srgb, var(--bt-workspace-surface) 94%, var(--bt-panel-surface));
+  background: color-mix(in srgb, var(--bkyd-workspace-surface) 94%, var(--bkyd-panel-surface));
   backdrop-filter: none;
 }
 
-[data-bt-surface="layout"] {
+[data-bkyd-surface="layout"] {
   background: transparent;
 }
 
-[data-bt-surface="panel"],
+[data-bkyd-surface="panel"],
 .resource-panel,
 .gateway-local-connection-card,
 .gateway-remote-connection-list article {
-  background: var(--bt-panel-surface);
+  background: var(--bkyd-panel-surface);
 }
 
 /* 辅助区标签页与滚动列表是工作区的布局后代，不能重新铺满内容面板底色。 */
@@ -50,8 +50,8 @@ body {
 .compact-dialog,
 .warm-confirm-dialog,
 .gateway-connection-dialog {
-  background: var(--bt-floating-surface);
-  backdrop-filter: var(--bt-surface-backdrop-filter);
+  background: var(--bkyd-floating-surface);
+  backdrop-filter: var(--bkyd-surface-backdrop-filter);
 }
 
 /* 表面角色由宿主固定映射；主题只填写参数，未填写的继续使用原样式。 */
@@ -59,16 +59,16 @@ body {
 .warm-confirm-dialog,
 .compact-dialog,
 .gateway-connection-dialog {
-  background: var(--boxteam-theme-dialog-tint, var(--bt-floating-surface));
-  backdrop-filter: var(--boxteam-theme-dialog-filter, var(--bt-surface-backdrop-filter));
+  background: var(--backyard-theme-dialog-tint, var(--bkyd-floating-surface));
+  backdrop-filter: var(--backyard-theme-dialog-filter, var(--bkyd-surface-backdrop-filter));
 }
 
 .new-chat-input-area {
-  border-radius: var(--boxteam-theme-composer-radius, var(--bt-radius-large));
-  backdrop-filter: var(--boxteam-theme-composer-filter, none);
-  border-width: var(--boxteam-theme-composer-border-width, 1px);
-  border-color: var(--boxteam-theme-composer-border-color, var(--bt-chat-input-border));
-  box-shadow: var(--boxteam-theme-composer-shadow, none);
+  border-radius: var(--backyard-theme-composer-radius, var(--bkyd-radius-large));
+  backdrop-filter: var(--backyard-theme-composer-filter, none);
+  border-width: var(--backyard-theme-composer-border-width, 1px);
+  border-color: var(--backyard-theme-composer-border-color, var(--bkyd-chat-input-border));
+  box-shadow: var(--backyard-theme-composer-shadow, none);
 }
 
 .workspace-preview-code-scroll,
@@ -77,12 +77,12 @@ body {
 .workspace-preview-terminal-frame,
 .terminal-frame,
 pre code {
-  background-color: var(--bt-critical-surface);
+  background-color: var(--bkyd-critical-surface);
 }
 
 @media (max-width: 760px) {
   .agent-sessions-panel,
   .thread-resource-panel {
-    background: var(--bt-chrome-surface);
+    background: var(--bkyd-chrome-surface);
   }
 }

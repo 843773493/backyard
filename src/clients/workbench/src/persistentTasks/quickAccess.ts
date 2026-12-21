@@ -132,9 +132,9 @@ export class PersistentTasksQuickAccess extends PickerQuickAccessProvider<TaskPi
 
 Registry.as<IQuickAccessRegistry>(Extensions.Quickaccess).registerQuickAccessProvider({
   ctor: PersistentTasksQuickAccess, prefix: PersistentTasksQuickAccess.PREFIX, placeholder: t('quickAccess.persistentTasks.registeredPlaceholder'),
-  helpEntries: [{ description: t('quickAccess.persistentTasks.actionTitle'), commandId: 'boxteam.quickAccess.persistentTasks', commandCenterOrder: 45 }],
+  helpEntries: [{ description: t('quickAccess.persistentTasks.actionTitle'), commandId: 'backyard.quickAccess.persistentTasks', commandCenterOrder: 45 }],
 });
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.quickAccess.persistentTasks', title: { value: t('quickAccess.persistentTasks.actionTitle'), original: actionTitles['quickAccess.persistentTasks.actionTitle'] }, f1: true }); }
+  constructor() { super({ id: 'backyard.quickAccess.persistentTasks', title: { value: t('quickAccess.persistentTasks.actionTitle'), original: actionTitles['quickAccess.persistentTasks.actionTitle'] }, f1: true }); }
   run(accessor: ServicesAccessor): void { accessor.get(IQuickInputService).quickAccess.show(PersistentTasksQuickAccess.PREFIX); }
 });

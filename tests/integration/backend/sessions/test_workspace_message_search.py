@@ -146,7 +146,7 @@ async def test_workspace_search_discovers_exact_children_and_resumes_canonical_p
     assert len(found) == 3
     assert {hit["thread"]["thread_id"] for hit in found} == {child}
     assert all(hit["thread"]["session_id"] == session_id and hit["thread"]["kind"] == "child" for hit in found)
-    assert all(hit["thread"]["thread_uri"].startswith(f"boxteam://{COMPACTION_GATEWAY_ID}/") for hit in found)
+    assert all(hit["thread"]["thread_uri"].startswith(f"backyard://{COMPACTION_GATEWAY_ID}/") for hit in found)
     assert [hit["match"]["message_id"] for hit in found] == [accepted[child, 0]["message_id"]] * 2 + [accepted[child, 1]["message_id"]]
     assert all(hit["thread"]["thread_id"] != main for hit in found)
     for hit in found:
@@ -216,7 +216,7 @@ async def test_workspace_search_shares_body_and_thread_budgets_without_skips(
         assert not page["complete"] and page["limited_reason"] == "deadline"
         assert page["scanned_items"] == page["scanned_threads"] == 0
     expired = await workspace_query(json={"query": "定位词"},
-        headers={"X-BoxTeam-Content-Search-Deadline": str(time.time() - 1)})
+        headers={"X-Backyard-Content-Search-Deadline": str(time.time() - 1)})
     assert expired.status_code == 409, expired.text
 
 

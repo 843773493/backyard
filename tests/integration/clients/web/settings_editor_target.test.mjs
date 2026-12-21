@@ -92,8 +92,8 @@ const ITargetSettingsContext = evaluate(await source('src/settings/scope.ts', tr
   createDecorator: serviceIdentifier, registerSingleton() {}, InstantiationType: { Delayed: 0 },
 }).ITargetSettingsContext;
 const settingsHeaderRequests = [], settingsHeaderDirectory = {
-  sources: [{ source_key: 'workspace_user', uri: 'boxteam-source://gateway/workspace/source.jsonc' }],
-  schema_uri: 'boxteam-schema://gateway/workspace/schema.json',
+  sources: [{ source_key: 'workspace_user', uri: 'backyard-source://gateway/workspace/source.jsonc' }],
+  schema_uri: 'backyard-schema://gateway/workspace/schema.json',
 };
 const settingsHeaderSurfaces = [], settingsHeaderCommands = [];
 let headerLifetimes = 0;
@@ -403,8 +403,8 @@ scenario('后端默认入口选择实际父链最高优先级来源；Gateway �
     const gateway = await f.capture(undefined, { source_scope: 'gateway' });
     expect(gateway.location.workspace_id).toBeUndefined();
     expect(gateway.location.source_key).toBe('root');
-    expect(settingsSourceScope({ workspace_id: 'workspace-B' }, { layer: 'source', uri: 'boxteam://workspace/workspace-B/resources/config/custom' })).toBe('workspace');
-    expect(settingsSourceScope({ workspace_id: 'workspace-B' }, { layer: 'source', uri: 'boxteam://user/user-B/resources/config/custom' })).toBe('backend');
+    expect(settingsSourceScope({ workspace_id: 'workspace-B' }, { layer: 'source', uri: 'backyard://workspace/workspace-B/resources/config/custom' })).toBe('workspace');
+    expect(settingsSourceScope({ workspace_id: 'workspace-B' }, { layer: 'source', uri: 'backyard://user/user-B/resources/config/custom' })).toBe('backend');
   } finally { f.dispose(); }
 });
 
@@ -583,10 +583,10 @@ function makeSource(locationValue) {
     source_effective: { logging: { runtime: { level: 'effective' } } },
     source_inherited: { logging: { runtime: { level: 'inherited' } } },
     nodes: [
-      { node_id: 'workspace-user', source_key: locationValue.source_key, source_uri: 'boxteam-source://workspace/workspace.jsonc',
+      { node_id: 'workspace-user', source_key: locationValue.source_key, source_uri: 'backyard-source://workspace/workspace.jsonc',
         definition_path: '', reference: 'user:workspace_local' },
       { node_id: 'provider-primary', parent_id: 'workspace-user', source_key: locationValue.source_key,
-        source_uri: 'boxteam-source://workspace/workspace.jsonc', definition_path: '/profiles/provider.primary', reference: '#/profiles/provider.primary' },
+        source_uri: 'backyard-source://workspace/workspace.jsonc', definition_path: '/profiles/provider.primary', reference: '#/profiles/provider.primary' },
     ],
     layers: [
       { source_key: 'gateway_inline', precedence: 1, payload: { logging: { runtime: { level: 'inherited' } } } },
@@ -821,7 +821,7 @@ scenario('原设置过滤器按功能包含真实来源分组，不依赖伪造�
   const root = new SettingsTreeGroupElement('root', undefined, 'root', 0, false);
   const connections = new SettingsTreeGroupElement('workspaces', 1, '连接', 1, false);
   const logs = new SettingsTreeGroupElement('logging', 1, '日志', 1, false);
-  const category = new SettingsTreeGroupElement('boxteam.settings.category.connections', undefined, '连接与远程目标', 0, false);
+  const category = new SettingsTreeGroupElement('backyard.settings.category.connections', undefined, '连接与远程目标', 0, false);
   connections.parent = logs.parent = root;
   const setting = new Setting(); setting.setting = { key: 'workspaces' };
   connections.children = [setting]; category.children = [connections];
@@ -859,7 +859,7 @@ scenario('普通设置不读取业务来源；来源层和保存详情折叠在�
       expect(providerNode).toBeDefined();
       providerNode.props.onClick();
       await Promise.resolve();
-      expect(settingsHeaderCommands.slice(header.commandCount)).toEqual([['boxteam.settings.openSource', {
+      expect(settingsHeaderCommands.slice(header.commandCount)).toEqual([['backyard.settings.openSource', {
         location: { ...workspace.source.location, source_key: workspace.source.location.source_key },
         definitionPath: '/profiles/provider.primary',
       }]]);
@@ -878,7 +878,7 @@ scenario('普通设置不读取业务来源；来源层和保存详情折叠在�
       expect(header.quickCalls).toHaveLength(1);
       expect(header.quickCalls[0].options.title).toBe(t('settings.editor.sourceLocations'));
       expect(header.quickCalls[0].items.map(item => item.detail)).toEqual([
-        'boxteam-source://gateway/workspace/source.jsonc', 'boxteam-schema://gateway/workspace/schema.json',
+        'backyard-source://gateway/workspace/source.jsonc', 'backyard-schema://gateway/workspace/schema.json',
       ]);
       header.header.dispose();
     } finally { workspace.source.dispose(); }
@@ -895,7 +895,7 @@ scenario('创建同名 Agent 使用独立稳定 ID，取消选择方案不编辑
       model: { textEditorModel: { getVersionId: () => 1 } },
       document: { workspace_id: 'workspace', source_key: 'workspace', jsonc: JSON.stringify(draft),
         source_inherited_origins: [],
-        source_inherited: { llm: { model_plans }, agents: { coder: { name: '本层名称', instructions: { system_prompt_file: 'boxteam-source://gateway/prompt.md' } } } },
+        source_inherited: { llm: { model_plans }, agents: { coder: { name: '本层名称', instructions: { system_prompt_file: 'backyard-source://gateway/prompt.md' } } } },
       }, editDocumentPaths: paths => edits.push(...paths) };
     const view = Object.assign(new ConfigurationEntityView(), { kind: 'agents', visible: true, source, check() {}, render() {},
       lifetime: { token: CancellationToken.None }, input: async () => values.shift(), quick: { pick: async choices => {
@@ -1263,7 +1263,7 @@ scenario('Gateway v6 信封编辑业务与网络字段，保留 extends、profil
 
 scenario('设置行内 JSON 入口保留精确字段定位和发起组，不受等待期间焦点或来源切换影响', async () => {
   const pane = new SettingsEditor2(), opened = [], pending = Promise.withResolvers();
-  const resource = URI.parse('boxteam-config-source://gateway-A/workspace-A/source.jsonc');
+  const resource = URI.parse('backyard-config-source://gateway-A/workspace-A/source.jsonc');
   const selection = { startLineNumber: 5, startColumn: 4, endLineNumber: 5, endColumn: 12 };
   const source = { resource, settingSelection: (key, edit) => { expect(key).toBe('a%2Eb.c'); expect(edit).toBe(true); return selection; } };
   Object.assign(pane, { group: { id: 17 }, targetSettingsContext: { target: source },
@@ -1558,7 +1558,7 @@ scenario('配置声明沿冻结目标读取并拒绝错误 Gateway 或 workspace
   expect(await owner.configurationSchemas(abort.signal)).toBe(receipt);
   expect(calls[0].path).toBe('/api/gateway/service-plugins/configuration-schemas');
   expect(JSON.parse(calls[0].body)).toEqual(target);
-  expect(calls[0].headers['X-BoxTeam-Target-Gateway-Id']).toBe('gateway-B');
+  expect(calls[0].headers['X-Backyard-Target-Gateway-Id']).toBe('gateway-B');
   expect(calls[0].signal).toBe(abort.signal);
   await owner.watchConfigurationSchemas(abort.signal, () => {});
   expect(calls[1]).toEqual({ target, signal: abort.signal });
@@ -1571,7 +1571,7 @@ scenario('配置声明沿冻结目标读取并拒绝错误 Gateway 或 workspace
 
 scenario('同来源分屏共享声明订阅，最后视图关闭回收，异路由与错误不串用', async () => {
   const Files = evaluate(await source('src/settings/sources/sourceEditor.ts', true), ['ConfigurationSourceFiles'],
-    { Disposable, getErrorMessage: error => error.message, validationMarkerOwner: 'boxteam.configSourceValidation' },
+    { Disposable, getErrorMessage: error => error.message, validationMarkerOwner: 'backyard.configSourceValidation' },
     ['observeConfigurationSchemas', 'release', 'clearValidation']).ConfigurationSourceFiles;
   const files = Object.create(Files.prototype), requests = [], received = [[], [], []], errors = [];
   const markerRemovals = [];
@@ -1603,7 +1603,7 @@ scenario('同来源分屏共享声明订阅，最后视图关闭回收，异路�
   files.observeConfigurationSchemas(resource, owner, observer(0));
   files.release(resource);
   expect(requests[2].signal.aborted).toBe(true); expect(files.edits.size).toBe(0);
-  expect(markerRemovals).toEqual([['boxteam.configSourceValidation', [resource]]]);
+  expect(markerRemovals).toEqual([['backyard.configSourceValidation', [resource]]]);
 });
 
 scenario('Pane 取消来源准备后不绑定迟到模型，释放已取得的文本引用', async () => {

@@ -58,7 +58,7 @@ async def test_session_tree_context_menus_drive_physical_hierarchy(
         workspace_root=workspace_root,
         default_backend_url=None,
         port=port,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
     )
     try:
         async with httpx.AsyncClient(
@@ -146,13 +146,13 @@ async def test_session_tree_context_menus_drive_physical_hierarchy(
         environment = os.environ.copy()
         environment.update(
             {
-                "BOXTEAM_E2E_BASE_URL": f"http://127.0.0.1:{port}",
-                "BOXTEAM_E2E_FIXTURE": json.dumps(
+                "BACKYARD_E2E_BASE_URL": f"http://127.0.0.1:{port}",
+                "BACKYARD_E2E_FIXTURE": json.dumps(
                     session_tree_browser_input, ensure_ascii=False
                 ),
-                "BOXTEAM_E2E_RESULT_PATH": str(result_path),
-                "BOXTEAM_E2E_SCREENSHOT_PATH": str(screenshot_path),
-                "BOXTEAM_E2E_FORK_ARTIFACT_ROOT": str(artifacts),
+                "BACKYARD_E2E_RESULT_PATH": str(result_path),
+                "BACKYARD_E2E_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_E2E_FORK_ARTIFACT_ROOT": str(artifacts),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
             }
         )

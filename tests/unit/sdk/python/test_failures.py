@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from boxteam_plugin_sdk.failures import (
+from backyard_plugin_sdk.failures import (
     DIAGNOSTIC_BYTES,
     MAX_DESCENDANTS,
     MESSAGE_BYTES,

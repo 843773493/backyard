@@ -14,5 +14,5 @@
 
 # 规范
 
-- 迁移由正常初始化或 `configs.boxteam migrate` 等入口复用同一维护 owner，并校验目标 schema；未知版本或数据取舍由用户决定。
+- 迁移由正常初始化或 `configs.backyard migrate` 等入口复用同一维护 owner，并校验目标 schema；未知版本或数据取舍由用户决定。
 - 版本顺序在代码中显式维护，不扫描目录推断；保留从已核实支持来源到目标的必要链路。

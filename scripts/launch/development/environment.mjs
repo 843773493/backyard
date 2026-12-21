@@ -16,7 +16,7 @@ export function parseDevelopmentPortOffset(rawValue) {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 57000) {
     throw new Error(
-      `BOXTEAM_DEV_PORT_OFFSET 必须是 0 到 57000 的整数，实际为 ${value}`,
+      `BACKYARD_DEV_PORT_OFFSET 必须是 0 到 57000 的整数，实际为 ${value}`,
     );
   }
   return parsed;
@@ -35,22 +35,22 @@ export function resolveDevelopmentLayout({
     throw new Error("--backend-root 必须指定后端源码目录");
   }
   const frontendRoot = path.resolve(cwd,
-    environment.BOXTEAM_FRONTEND_ROOT?.trim() || environment.BOXTEAM_PROJECT_ROOT?.trim() || cwd);
+    environment.BACKYARD_FRONTEND_ROOT?.trim() || environment.BACKYARD_PROJECT_ROOT?.trim() || cwd);
   const projectRoot = path.resolve(
-    cwd, values["backend-root"] ?? (environment.BOXTEAM_PROJECT_ROOT?.trim() || cwd),
+    cwd, values["backend-root"] ?? (environment.BACKYARD_PROJECT_ROOT?.trim() || cwd),
   );
   const portOffset = parseDevelopmentPortOffset(
-    environment.BOXTEAM_DEV_PORT_OFFSET,
+    environment.BACKYARD_DEV_PORT_OFFSET,
   );
-  const configuredBoxteamHome = environment.BOXTEAM_HOME?.trim();
-  const boxteamHome = path.resolve(
-    configuredBoxteamHome ||
-      path.join(projectRoot, "out", "development-runtime", "boxteam-home"),
+  const configuredBackyardHome = environment.BACKYARD_HOME?.trim();
+  const backyardHome = path.resolve(
+    configuredBackyardHome ||
+      path.join(projectRoot, "out", "development-runtime", "backyard-home"),
   );
   const configuredWorkspaceRoot =
-    environment.BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT?.trim();
+    environment.BACKYARD_DEFAULT_USER_WORKSPACE_ROOT?.trim();
   const defaultWorkspaceRoot = path.resolve(
-    configuredWorkspaceRoot || path.join(boxteamHome, "boxteam_workspace"),
+    configuredWorkspaceRoot || path.join(backyardHome, "backyard_workspace"),
   );
   const ports = Object.fromEntries(
     Object.entries(DEVELOPMENT_BASE_PORTS).map(([name, port]) => [
@@ -61,7 +61,7 @@ export function resolveDevelopmentLayout({
   return {
     projectRoot,
     frontendRoot,
-    boxteamHome,
+    backyardHome,
     defaultWorkspaceRoot,
     portOffset,
     ports,
@@ -72,12 +72,12 @@ export function developmentSystemdUnitName(layout) {
   const digest = createHash("sha256")
     .update(layout.projectRoot)
     .update("\0")
-    .update(layout.boxteamHome)
+    .update(layout.backyardHome)
     .update("\0")
     .update(String(layout.portOffset))
     .digest("hex")
     .slice(0, 16);
-  return `boxteam-dev-${digest}`;
+  return `backyard-dev-${digest}`;
 }
 
 /**

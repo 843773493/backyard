@@ -26,14 +26,14 @@ from tests.support.service_plugin_probe import probe_dependency_wheel, probe_pyt
 def _plugin_source() -> str:
     return '''
 import asyncio, json, os, sys
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+sys.path.insert(0, os.environ['BACKYARD_PROJECT_ROOT'])
 from fastapi import FastAPI, Request
 import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import plugin_command_router
 from plugin_dependency import VALUE
 configure_application_logging(service='dependency-probe')
-identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
+identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])
 async def shutdown(): server.should_exit = True
 app = FastAPI()
 app.include_router(plugin_command_router({}, shutdown=shutdown))
@@ -41,7 +41,7 @@ app.include_router(plugin_command_router({}, shutdown=shutdown))
 async def echo(request: Request):
     return {'value': VALUE, 'instance_id': identity['instance_id'],
         'request_id': request.headers.get('X-Request-ID')}
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BACKYARD_PLUGIN_PORT']), log_config=None))
 asyncio.run(server.serve())
 '''
 
@@ -93,7 +93,7 @@ def plugin_control_environment() -> dict[str, str]:
         if entry and shutil.which("uv", path=entry) is None)
     if shutil.which("uv", path=path) is not None:
         raise RuntimeError("无法从 Gateway 测试 PATH 中移除 uv")
-    return {"PATH": path, "BOXTEAM_NODE_BIN": node}
+    return {"PATH": path, "BACKYARD_NODE_BIN": node}
 
 
 @pytest.fixture

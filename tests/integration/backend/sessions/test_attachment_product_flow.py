@@ -41,7 +41,7 @@ from tests.support.fork_deadline import ForkDeadlineRegistry
 def _sqlite_sidecar_boundary_workspace(context: TestRunContext, model_port: int, gateway_port: int) -> Path:
     if os.name == "nt":
         # 主库仍在 MAX_PATH 内，WAL/SHM 跨界；完整产品流不能靠缩短根目录绕过。
-        index = context.workspace_root / ".boxteam/sessions/1970/01/01" / ("s" * 36) / "threads" / ("t" * 36) / "rollout/index.sqlite"
+        index = context.workspace_root / ".bkyd/sessions/1970/01/01" / ("s" * 36) / "threads" / ("t" * 36) / "rollout/index.sqlite"
         padding = 258 - len(str(index))
         assert padding > 1, str(index)
         context = replace(context, workspace_root=context.workspace_root / ("x" * (padding - 1)))

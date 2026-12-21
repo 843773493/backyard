@@ -63,7 +63,7 @@ def _service(tmp_path: Path) -> NodeDebugService:
         config_service=ConfigService(workspace_root=workspace_root),
         session_store=NodeDebugSessionStore(
             _SessionCatalogResolverStub(tmp_path / "sessions"),
-            workspace_debug_directory=workspace_root / ".boxteam/debug/node",
+            workspace_debug_directory=workspace_root / ".bkyd/debug/node",
         ),
         session_admission=permissive_node_debug_session_admission(),
         external_resource_leases=ExternalResourceLeaseLedger(),

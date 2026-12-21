@@ -20,7 +20,7 @@ const PAGE_TURNS = 20;
 
 /** 只保留本次大纲的有界标题引用；正文与定位仍交原历史 owner。 */
 class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
-  readonly outlineKind = 'boxteam-thread';
+  readonly outlineKind = 'backyard-thread';
   private readonly changed = this._register(new Emitter<OutlineChangeEvent>());
   readonly onDidChange = this.changed.event;
   private readonly controller = new AbortController();
@@ -43,7 +43,7 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
     this._register(token.onCancellationRequested(() => this.dispose()));
     const compare = (a: ThreadOutlineEntry, b: ThreadOutlineEntry) => a.ordinal - b.ordinal;
     const renderer: ITreeRenderer<ThreadOutlineEntry, FuzzyScore, HTMLElement> = {
-      templateId: 'boxteam-thread-outline', renderTemplate: container => container,
+      templateId: 'backyard-thread-outline', renderTemplate: container => container,
       renderElement: (node, _index, container) => { container.textContent = node.element.label; },
       disposeTemplate: () => {},
     };

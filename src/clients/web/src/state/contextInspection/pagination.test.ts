@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionContextReadResultDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionContextReadResultDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { appendInspectionPage, emptyInspectionPage, type ContextItem } from "./pagination";
 
 const resource = { session_id: "ses_test", resource_identity: "test-session-identity",
-  uri: "boxteam://workspace/00000000-0000-0000-0000-000000000001/resources/session/ses_test", scope: "workspace" };
+  uri: "backyard://workspace/00000000-0000-0000-0000-000000000001/resources/session/ses_test", scope: "workspace" };
 function item(text: string): ContextItem {
   return { kind: "message", resource_identity: resource.resource_identity, uri: resource.uri, scope: resource.scope, text, tool_summary: [], tool_calls: [], tool_results: [], resource_refs: [] };
 }

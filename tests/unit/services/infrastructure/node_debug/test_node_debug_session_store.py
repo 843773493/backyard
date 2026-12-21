@@ -54,7 +54,7 @@ async def debug_store(tmp_path: Path) -> AsyncIterator[DebugStore]:
     with build_catalog_workspace(tmp_path) as workspace:
         session_id = await workspace.create_session("调试存储诊断")
         thread_id = workspace.resolver.main_thread_id(session_id)
-        workspace_debug = workspace.workspace_root / ".boxteam/debug/node"
+        workspace_debug = workspace.workspace_root / ".bkyd/debug/node"
         store = NodeDebugSessionStore(workspace.resolver, workspace_debug_directory=workspace_debug)
         now = datetime.now(UTC)
         store.write_configuration(NodeDebugConfigurationDTO(

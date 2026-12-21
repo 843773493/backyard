@@ -13,7 +13,7 @@ import pytest
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from PIL import Image
 
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.agents.workspace_backend import build_workspace_backend
 from app.core.resource_uri import resource_display_uri
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -77,7 +77,7 @@ async def test_three_read_inputs_share_fixed_owner_and_preserve_bytes(read_case,
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_skill_ls_file_uris_read_without_source_or_activation_writes(read_case, synchronous):
     workspace, _, tools = read_case
-    root = workspace / ".boxteam/skills/demo"
+    root = workspace / ".bkyd/skills/demo"
     (root / "references/scripts").mkdir(parents=True)
     names = ("中文 空格.txt", "%2e%2e.txt", ".hidden.txt")
     for name in names:
@@ -147,7 +147,7 @@ async def test_real_read_image_result_keeps_provider_projection(read_case, synch
     uri = owner.input_uri("image %.png")
     result = await _read(tools, uri, synchronous)
     original = result.model_copy(deep=True)
-    model = BoxteamLiteLLMChatModel(model="openai/test-model", api_key="test-key",
+    model = BackyardLiteLLMChatModel(model="openai/test-model", api_key="test-key",
         api_base="https://example.com/v1", provider_id="read-projection", image_input_replay=vision,
         **provider_with_direct_network)
     messages = model._convert_messages_to_dicts([result])
@@ -263,14 +263,14 @@ async def test_read_directory_guides_to_file_without_changing_error_code(read_ca
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_read_includes_dot_directory_and_alias_but_rejects_escaping_symlink(read_case, tmp_path, synchronous):
     workspace, owner, tools = read_case
-    private = workspace / ".boxteam/private.txt"
+    private = workspace / ".bkyd/private.txt"
     private.write_text("PRIVATE CONTENT")
     outside = tmp_path / "outside.txt"
     outside.write_text("OUTSIDE CONTENT")
     (workspace / "alias.txt").symlink_to(private)
     (workspace / "escape.txt").symlink_to(outside)
     uri = owner.input_uri(".")
-    for path in (".boxteam/private.txt", "alias.txt", uri + "/.boxteam/private.txt"):
+    for path in (".bkyd/private.txt", "alias.txt", uri + "/.bkyd/private.txt"):
         result = await _read(tools, path, synchronous)
         assert result.status == "success" and "PRIVATE CONTENT" in result.content
     for path in ("escape.txt", uri + "/escape.txt"):
@@ -302,9 +302,9 @@ async def test_existing_workspace_read_permission_applies_to_all_three_inputs(
 @pytest.mark.parametrize("name", ["glob", "read_file", "grep"])
 @pytest.mark.parametrize("uri,code", [
     ("file:///private/native-uri-marker/secret", "unknown_scheme"),
-    ("boxteam://workspace/root/resources/files/root/x?path=/native-uri-marker", "query_rejected"),
-    ("boxteam://workspace/root/resources/files/root/native-uri-marker%2Fsecret", "invalid_character"),
-    (r"boxteam://workspace/root/resources/files/root/native-uri-marker\secret", "backslash_rejected"),
+    ("backyard://workspace/root/resources/files/root/x?path=/native-uri-marker", "query_rejected"),
+    ("backyard://workspace/root/resources/files/root/native-uri-marker%2Fsecret", "invalid_character"),
+    (r"backyard://workspace/root/resources/files/root/native-uri-marker\secret", "backslash_rejected"),
 ])
 async def test_file_tool_grammar_error_preserves_code_without_input(read_case, synchronous, name, uri, code):
     workspace, _, tools = read_case

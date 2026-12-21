@@ -17,7 +17,7 @@ def load_fixture_skill(
     identity = descriptor.source_id.removeprefix("skill:")
     binding = SkillCatalogBinding(
         name=name, resource_id=f"{identity}:activation", entry_identity=identity,
-        display_uri=descriptor.resource_uri or f"boxteam://workspace/test/resources/skills/{name}/SKILL.md",
+        display_uri=descriptor.resource_uri or f"backyard://workspace/test/resources/skills/{name}/SKILL.md",
         activation_revision=_revision(body), body=body,
         description=descriptor.description,
     )

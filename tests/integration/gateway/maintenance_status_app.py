@@ -15,7 +15,7 @@ from app.gateway.server.maintenance_coordinator import MaintenanceTask
 
 def create_gateway_app():
     lifespan = app.router.lifespan_context
-    fixture = Path(os.environ["BOXTEAM_MAINTENANCE_TEST_FIXTURE"])
+    fixture = Path(os.environ["BACKYARD_MAINTENANCE_TEST_FIXTURE"])
 
     async def maintenance() -> None:
         # 首次遇到可恢复的外部故障，重试时通过原调度器写入同一目标。
@@ -29,8 +29,8 @@ def create_gateway_app():
         if request.url.path != "/api/internal/update-status" or not mismatch.exists():
             return
         expected, actual = mismatch.read_text(encoding="utf-8").split()
-        if request.headers.get("X-BoxTeam-Workspace-Id") == expected:
-            request.headers["X-BoxTeam-Workspace-Id"] = actual
+        if request.headers.get("X-Backyard-Workspace-Id") == expected:
+            request.headers["X-Backyard-Workspace-Id"] = actual
 
     @asynccontextmanager
     async def wrap(gateway):

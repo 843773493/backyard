@@ -26,7 +26,7 @@ from tests.unit.services.infrastructure.gateway_clients.test_gateway_session_con
 @pytest.mark.parametrize("invalid_uri", [
     "/private/context-marker/source.json", r"C:\private\context-marker\source.json",
     r"\\server\context-marker\source.json", "file:///private/context-marker/source.json",
-    "", "boxteam://workspace/ws_query/resources/files/root/../source.json",
+    "", "backyard://workspace/ws_query/resources/files/root/../source.json",
 ])
 async def test_context_client_rejects_non_resource_response_addresses(
     gateway_clients: list[GatewaySessionContextClient], monkeypatch: pytest.MonkeyPatch,

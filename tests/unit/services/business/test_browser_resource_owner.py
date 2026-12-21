@@ -191,7 +191,7 @@ async def test_failed_receipt_releases_lease_but_lost_receipt_survives_restart(b
     browser_owner.restart()
     assert (await browser_owner.owner.get_resource(rid))["reconciliation_status"] == "unknown"
     assert len(browser_owner.transport.calls) == calls
-    assert str(browser_owner.root) not in (browser_owner.root / ".boxteam" / "browser-resources.json").read_text(encoding="utf-8")
+    assert str(browser_owner.root) not in (browser_owner.root / ".bkyd" / "browser-resources.json").read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -213,7 +213,7 @@ async def test_cancelled_call_retains_lease_until_session_cleanup_verifies_stop(
     pending, = browser_owner.leases.leases_for_resource(browser["resource_id"])
     assert pending.status == "reconcile_required"
     assert (pending.turn_stream_id, pending.operation_id) == ("turn-c", "call-c")
-    saved = json.loads((browser_owner.root / ".boxteam" / "browser-resources.json").read_text())
+    saved = json.loads((browser_owner.root / ".bkyd" / "browser-resources.json").read_text())
     assert saved["records"][0]["reconciliation_status"] == "unknown"
     await browser_owner.owner.cleanup_session(SESSION_A)
     assert browser_owner.leases.get_lease(pending.lease_id).status == "settled"
@@ -395,7 +395,7 @@ async def test_verified_deleted_grant_rejects_before_network_and_keeps_terminal_
     ref = ThreadRef(SESSION_A, THREAD_A)
     detached = await browser_owner.command(rid, action="detach", expected_revision=1, thread=ref)
     deleted = await browser_owner.command(rid, action="delete", expected_revision=detached["owner_revision"])
-    before = (browser_owner.root / ".boxteam/browser-resources.json").read_bytes()
+    before = (browser_owner.root / ".bkyd/browser-resources.json").read_bytes()
     calls: list[str] = []
 
     async def forbidden(*args: object, **kwargs: object) -> dict[str, object]:
@@ -412,7 +412,7 @@ async def test_verified_deleted_grant_rejects_before_network_and_keeps_terminal_
     assert calls == []
     assert browser_owner.owner._require_owned_resource_record(rid).status == "deleted"
     assert browser_owner.owner._require_owned_resource_record(rid).reconciliation_status == "verified"
-    assert (browser_owner.root / ".boxteam/browser-resources.json").read_bytes() == before
+    assert (browser_owner.root / ".bkyd/browser-resources.json").read_bytes() == before
     assert browser_owner.leases.leases_for_resource(rid) == []
 
 

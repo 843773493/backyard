@@ -4,11 +4,11 @@
 
 本目录只做请求解析、参数校验、依赖注入与响应封装，不承载业务规则：
 
-- `deps.py`：工作区服务依赖提供者与产品 `verify_local_token`，按当前请求的挂载范围取得容器。请求 ID 直接使用 `boxteam_plugin_sdk.http.get_request_id`。
+- `deps.py`：工作区服务依赖提供者与产品 `verify_local_token`，按当前请求的挂载范围取得容器。请求 ID 直接使用 `backyard_plugin_sdk.http.get_request_id`。
 - `errors.py`：Workspace 业务异常到 HTTP 状态与响应正文的映射，由 `app/main.py` 注册统一异常处理入口。
 - canonical `session_id` / `thread_id` 的 `Annotated` 校验类型由 `app.schemas.canonical_params` 唯一定义，并复用 `app.core.session_catalog_store` 的唯一校验器。
 - 事件编码与心跳从 `app/protocol/` 读取；Gateway 和 Backend 不通过对方的 HTTP 路由模块访问这些规则。
-- Backend 与 Gateway 的进程级内部日志控制路由由 `boxteam_plugin_sdk.logging` 提供；不按工作区挂载，不依赖工作区容器，不按工作区复制共享 Backend 的日志设置。入口只接受无浏览器来源头的 loopback 请求，并核对原控制凭据；未显式配置凭据时拒绝管理，不接受固定开发 token。
+- Backend 与 Gateway 的进程级内部日志控制路由由 `backyard_plugin_sdk.logging` 提供；不按工作区挂载，不依赖工作区容器，不按工作区复制共享 Backend 的日志设置。入口只接受无浏览器来源头的 loopback 请求，并核对原控制凭据；未显式配置凭据时拒绝管理，不接受固定开发 token。
 - `workspace_file_response.py`：复用 Starlette 文件响应的 Range 与头部实现，协调延迟 I/O 错误、发头时点和临时下载清理；普通 raw 完整 GET 按稳定 owner／规范 URI／stat 生成弱 ETag，当前读取权限通过后才可304，下载、临时及Range仍no-store。文件解析与归档准备仍归 Workspace 文件 owner，stat校验器不代替保存CAS。
 - 其余 `*.py`：按业务域（`sessions`、`messages`、`workspace`、`jobs`、`tools`、`mcp`、`node_debug`、`runtime` 等）拆分的路由实现。
 - `messages.py` 与 `session_turns.py` 分别适配 `sessions/{session_id}/threads/{thread_id}/messages` 和同 thread 的 `/history`，复用消息准入和唯一历史 reader；Session-only 入口仍由业务 owner 解析 main thread。
@@ -59,7 +59,7 @@ app/api/
 - 不在本目录实现业务规则、会话状态计算或流程编排；这些属于 `app/services`，本目录只转发调用。
 - 不重复实现 canonical ID 校验：路径/查询/请求体中的 `session_id`、`thread_id` 只能复用 `app.schemas.canonical_params` 指向的唯一验证器，不得另写清洗、截断或旧 ID 别名逻辑。
 - 不得自行生成或补造 `request_id`：必须通过 `Depends(get_request_id)` 读取 TraceMiddleware 注入的权威值，禁止在响应里写入第二个请求 ID。
-- 不绕过服务层直接读写 `${workspace_abs_path}/.boxteam/` 业务数据，也不在此实现 Gateway 的工作区路由与代理（属于 `app/gateway/`）。
+- 不绕过服务层直接读写 `${workspace_abs_path}/.bkyd/` 业务数据，也不在此实现 Gateway 的工作区路由与代理（属于 `app/gateway/`）。
 
 # 规范
 

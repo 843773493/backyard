@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 
 import { TerminalSession, validateTerminalRecord } from "../../src/terminal/server/terminalSession.js";
 import { IsolatedPtyProcess } from "../../src/terminal/server/processes/isolatedPtyProcess.js";
-import { readProcessStat } from "@boxteam/plugin-sdk/process-lifecycle";
+import { readProcessStat } from "@backyard/plugin-sdk/process-lifecycle";
 
 const workspaceRunRoot = testWorkspace(import.meta.url);
 // 文件级清理兜住准备失败；用例结束优先释放本次创建的独占工作区。
@@ -800,14 +800,14 @@ test("没有运行中的模型命令时，PTY输出保留正文与序号但不�
   const exec = RegExp.prototype.exec;
   let scans = 0;
   t.mock.method(RegExp.prototype, "exec", function (input) {
-    if (this.source.includes("__BOXTEAM_CMD_DONE_") && this.global && this.lastIndex === 0) scans += 1;
+    if (this.source.includes("__BACKYARD_CMD_DONE_") && this.global && this.lastIndex === 0) scans += 1;
     return exec.call(this, input);
   });
   for (const commandStatus of [null, "completed", "exited", "terminated"]) {
     const session = completedSession(t, { last_command: null, last_command_status: commandStatus });
     await session.lifecycle.start();
     try {
-      const output = "\x1b[31m交互正文 中😀\x1b[0m\n__BOXTEAM_CMD_DONE_deadbeef__:9\n";
+      const output = "\x1b[31m交互正文 中😀\x1b[0m\n__BACKYARD_CMD_DONE_deadbeef__:9\n";
       session.lifecycle.ptyProcess.outputHandler(output);
       assert.equal(session.buffer, output);
       assert.equal(session.outputMultiplexer.readAfter(0).output, output);
@@ -832,12 +832,12 @@ test("模型命令仍解析跨块和ANSI标记，完成后停止扫描且只释�
   const exec = RegExp.prototype.exec;
   let scans = 0;
   t.mock.method(RegExp.prototype, "exec", function (input) {
-    if (this.source.includes("__BOXTEAM_CMD_DONE_") && this.global && this.lastIndex === 0) scans += 1;
+    if (this.source.includes("__BACKYARD_CMD_DONE_") && this.global && this.lastIndex === 0) scans += 1;
     return exec.call(this, input);
   });
   try {
-    session.write("__BOXTEAM_CMD_START_cafe__\n__BOXTEAM_CMD_DONE_cafe__", { source: "agent", command: "exit 7" });
-    const outputs = ["旧标记 __BOXTEAM_CMD_DONE_deadbeef__:9\n\x1b]0;旧标题\x1b\\", "\x1b[31m__BOXTEAM_CMD_DONE_ca", "fe__\x1b[0m:7\r\n\x1b]0;新标题\x1b\\", "尾部正文 __BOXTEAM_CMD_DONE_cafe__:8\n"];
+    session.write("__BACKYARD_CMD_START_cafe__\n__BACKYARD_CMD_DONE_cafe__", { source: "agent", command: "exit 7" });
+    const outputs = ["旧标记 __BACKYARD_CMD_DONE_deadbeef__:9\n\x1b]0;旧标题\x1b\\", "\x1b[31m__BACKYARD_CMD_DONE_ca", "fe__\x1b[0m:7\r\n\x1b]0;新标题\x1b\\", "尾部正文 __BACKYARD_CMD_DONE_cafe__:8\n"];
     for (const [index, output] of outputs.entries()) {
       session.lifecycle.ptyProcess.outputHandler(output);
       if (index < 2) assert.equal(session.lastCommandStatus, "running");

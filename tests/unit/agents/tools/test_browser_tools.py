@@ -281,7 +281,7 @@ async def test_transport_timeout_uses_real_client_error_contract(
         gateway_url="http://browser.test",
         config_service=Mock(),
         binding=PluginBinding(
-            package_id="boxteam.developer-tools", package_version="0.1.0", plugin_id="browser",
+            package_id="backyard.developer-tools", package_version="0.1.0", plugin_id="browser",
             enabled=True, workspace_id=WORKSPACE_ID,
         ),
     )

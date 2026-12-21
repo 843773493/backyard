@@ -6,7 +6,7 @@ import type { IConfig, IDebugSession } from '../../upstream/src/vs/workbench/con
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { getGatewayToken, onGatewayTokenInvalidated, type HttpFailureContext } from '../../../web/src/api/http.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
-import type { NodeDebugBindingSnapshotDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { NodeDebugBindingSnapshotDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { scopedBreakpointSessionData } from './breakpoints.js';
 import { withWorkspaceFileConnection, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
@@ -51,7 +51,7 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
     super();
     this.context = launchContext(session.configuration);
     this.resources.add(model.onDidChangeBreakpoints(change => {
-      if (change?.added?.some(point => 'originalUri' in point && point.originalUri.scheme === 'boxteam-file') && this.breakpointProjection.size) {
+      if (change?.added?.some(point => 'originalUri' in point && point.originalUri.scheme === 'backyard-file') && this.breakpointProjection.size) {
         this.projectBreakpoints();
       }
     }));
@@ -64,9 +64,9 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
     if (data) this.model.setBreakpointSessionData(this.session.getId(), this.session.capabilities, data);
   }
 
-  private rememberBreakpoint(value: { boxteamBreakpointId: string; breakpoint: DebugProtocol.Breakpoint; reason?: string }): void {
-    if (value.reason === 'removed') this.breakpointProjection.delete(value.boxteamBreakpointId);
-    else this.breakpointProjection.set(value.boxteamBreakpointId, value.breakpoint);
+  private rememberBreakpoint(value: { backyardBreakpointId: string; breakpoint: DebugProtocol.Breakpoint; reason?: string }): void {
+    if (value.reason === 'removed') this.breakpointProjection.delete(value.backyardBreakpointId);
+    else this.breakpointProjection.set(value.backyardBreakpointId, value.breakpoint);
   }
 
   async startSession(): Promise<void> {
@@ -90,7 +90,7 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
         const message = this.projectSources(value, true) as DebugProtocol.ProtocolMessage;
         if (message.type === 'event') {
           const { event, body } = message as DebugProtocol.Event;
-          if (event === 'breakpoint' && typeof body?.boxteamBreakpointId === 'string') {
+          if (event === 'breakpoint' && typeof body?.backyardBreakpointId === 'string') {
             this.rememberBreakpoint(body);
             this.projectBreakpoints();
             // 原生 adapter 的数值 ID 与配置断点 ID 不同，不能落入通用增删逻辑。
@@ -99,8 +99,8 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
         }
         if (message.type === 'response') {
           const { command, success, body } = message as DebugProtocol.Response;
-          if (success && command === 'configurationDone' && Array.isArray(body?.boxteamBreakpoints)) {
-            for (const point of body.boxteamBreakpoints) this.rememberBreakpoint(point);
+          if (success && command === 'configurationDone' && Array.isArray(body?.backyardBreakpoints)) {
+            for (const point of body.backyardBreakpoints) this.rememberBreakpoint(point);
             this.projectBreakpoints();
           }
         }
@@ -143,9 +143,9 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
         const threadId: unknown = request.arguments?.threadId;
         const thread = typeof threadId === 'number' ? this.session.getThread(threadId)
           : this.session.getAllThreads().find(candidate => candidate.stopped);
-        const observed = thread?.stoppedDetails as { boxteamPauseGeneration?: number } | undefined;
+        const observed = thread?.stoppedDetails as { backyardPauseGeneration?: number } | undefined;
         const scoped: DebugProtocol.Request = { ...request,
-          arguments: { ...request.arguments, boxteamPauseGeneration: observed?.boxteamPauseGeneration } };
+          arguments: { ...request.arguments, backyardPauseGeneration: observed?.backyardPauseGeneration } };
         message = scoped;
       }
     }
@@ -158,7 +158,7 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => {
       if (source && key === 'path' && typeof item === 'string') {
         if (incoming) {
-          if (!item.startsWith('boxteam://')) throw new Error(t('workbench.debug.sourceUriRequired'));
+          if (!item.startsWith('backyard://')) throw new Error(t('workbench.debug.sourceUriRequired'));
           const root = this.context.rootUris.find(root => item === root || item.startsWith(root + '/'));
           if (!root) throw new Error(t('workbench.debug.sourceRootMismatch'));
           const owner = this.context.owner;

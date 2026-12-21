@@ -8,8 +8,8 @@ from importlib.resources import files
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, get_args
 
-import boxteam_plugin_sdk.commands as _plugin_commands
-from boxteam_plugin_sdk.tool_ui import PluginServiceUi
+import backyard_plugin_sdk.commands as _plugin_commands
+from backyard_plugin_sdk.tool_ui import PluginServiceUi
 from pydantic import (
     AfterValidator,
     BaseModel,

@@ -31,7 +31,7 @@ clients/web/
 ## 规范
 
 - 每个测试使用 `out/tests/e2e/clients/web/<测试文件名>/workspace/` 和 `artifacts/`
-- 无模型请求的会话诊断场景只复制 `.boxteam/workspace-identity.json`；通用 `e2e_workspace_config_path` 会安装工作区配置。确需文件、Skill 或多媒体输入时，再显式复制对应 `template_items`，避免默认复制整个 `default_test_workspace` 和全部共享 Skill
+- 无模型请求的会话诊断场景只复制 `.bkyd/workspace-identity.json`；通用 `e2e_workspace_config_path` 会安装工作区配置。确需文件、Skill 或多媒体输入时，再显式复制对应 `template_items`，避免默认复制整个 `default_test_workspace` 和全部共享 Skill
 - 只参与会话或导航行为的附加工作区使用空模板；确需文件内容时，通过 `template_items` 只复制断言依赖的条目，避免复制无关资源
 - 性能测试必须输出机器可读 JSON，并在断言失败时保留截图
 - `test_interactive_latency.py`／`interactive_latency.mjs` 验真实Gateway下32会话目录导航、两个空历史Session打开和128KiB普通文件打开；API至少20个暖样本，不自动重跑。500ms API p95、1500ms单次、1000/2000ms导航组合与2000ms可用UI为独立断言，矩阵300秒只防进程挂死。数据准备／启动单列，不减掉交互内部校验。小目录场景不代替128Turn深历史或Electron验收。

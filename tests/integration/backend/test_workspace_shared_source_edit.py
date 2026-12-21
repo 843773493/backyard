@@ -71,7 +71,7 @@ def shared_source_environment(request: pytest.FixtureRequest) -> Iterator[Shared
             schema_path=schema_path,
         )
         if name == "a-shadowed":
-            workspace_config = root / ".boxteam/workspace.jsonc"
+            workspace_config = root / ".bkyd/workspace.jsonc"
             payload = commentjson.loads(workspace_config.read_text(encoding="utf-8"))
             cast(dict[str, object], payload.setdefault("ui", {}))["auto_summarize"] = True
             workspace_config.write_text(
@@ -83,8 +83,8 @@ def shared_source_environment(request: pytest.FixtureRequest) -> Iterator[Shared
     yield SharedSourceEnvironment(
         context=context,
         workspaces=workspaces,
-        home=runtime_root / "shared-boxteam-home",
-        other_home=runtime_root / "other-boxteam-home",
+        home=runtime_root / "shared-backyard-home",
+        other_home=runtime_root / "other-backyard-home",
         port_block=integration_ports_for_file(Path(request.node.path)),
     )
 
@@ -102,7 +102,7 @@ def _backend(
         workspace_root=str(workspace),
         port=port,
         log_name=f"shared-source-{name}",
-        boxteam_home=home,
+        backyard_home=home,
         refresh_user_configuration=False,
         artifacts_dir=artifacts_dir,
     )
@@ -111,8 +111,8 @@ def _backend(
             base_url=f"http://127.0.0.1:{process.port}",
             headers={
                 "X-Local-Token": "local-dev-token",
-                "X-BoxTeam-Workspace-Id": process.workspace_id,
-                "X-BoxTeam-Gateway-Id": _GATEWAY_ID,
+                "X-Backyard-Workspace-Id": process.workspace_id,
+                "X-Backyard-Gateway-Id": _GATEWAY_ID,
             },
             timeout=30,
         ) as client:

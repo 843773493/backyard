@@ -17,7 +17,7 @@ from uuid import uuid4
 import anyio
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import verify_runtime_control_token
+from backyard_plugin_sdk.http import verify_runtime_control_token
 from fastapi import FastAPI, HTTPException
 
 from app.api import resources as resources_api
@@ -78,7 +78,7 @@ async def file_case(request: pytest.FixtureRequest, integration_workspace_root_p
     await service.file_operations.start()
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://files.test",
-                                     headers={"X-BoxTeam-Navigation-Actor": "local"}) as client:
+                                     headers={"X-Backyard-Navigation-Actor": "local"}) as client:
             listed = await client.get("/api/v1/workspace/files", params={"path": str(directory)})
             assert listed.status_code == 200, listed.text
             yield SimpleNamespace(root=root, directory=directory, service=service, client=client,
@@ -90,7 +90,7 @@ async def file_case(request: pytest.FixtureRequest, integration_workspace_root_p
 
 
 def file_rows(case):
-    with closing(sqlite3.connect(case.root / ".boxteam/navigation/workspace-files.sqlite")) as db:
+    with closing(sqlite3.connect(case.root / ".bkyd/navigation/workspace-files.sqlite")) as db:
         return {name: db.execute(f"SELECT * FROM {name}").fetchall()
                 for name in ("owner", "directories", "operations", "events")}
 
@@ -176,7 +176,7 @@ async def test_native_control_invalid_reply_preserves_files_and_allows_original_
     external.mkdir()
     seed = external / "outside.txt"
     seed.write_bytes(b"external original\n")
-    uri = "boxteam://gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001"
+    uri = "backyard://gateway/gateway_01900000000070008000000000000001/resources/files/01900000000070008000000000000001"
     request_id = "req-native-" + operation + "-" + invalid
     requests, scanned = [], []
     broken = True

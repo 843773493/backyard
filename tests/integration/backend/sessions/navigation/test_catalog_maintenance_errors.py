@@ -49,7 +49,7 @@ async def test_maintenance_failure_keeps_product_history_and_explicit_backup_res
         path, files = _close_and_files(container)
     else:
         path = snapshot
-        root = container.workspace_root / ".boxteam"
+        root = container.workspace_root / ".bkyd"
         files = {str(p.relative_to(root)): p.read_bytes() for directory in ("sessions", "orphaned")
                  for p in (root / directory).rglob("*") if p.is_file()}
     with closing(sqlite3.connect(path)) as connection:

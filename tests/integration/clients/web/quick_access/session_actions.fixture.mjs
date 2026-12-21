@@ -33,7 +33,7 @@ export async function sessionActionContract(mode) {
   installSessionApiFetchMock(({ path, url, method, init }) => {
     const headers = new Headers(init.headers);
     requests.push({ path, method, query: new URL(url, location.origin).search,
-      gateway: headers.get('X-BoxTeam-Target-Gateway-Id'), workspace: headers.get('X-BoxTeam-Workspace-Id') });
+      gateway: headers.get('X-Backyard-Target-Gateway-Id'), workspace: headers.get('X-Backyard-Workspace-Id') });
     if (path === '/api/gateway/workspaces') return success({ items: mode === 'removed' ? [targets[0]] : targets });
     if (path !== `/api/v1/sessions/${sessionId}`) throw new Error(`会话命令出现额外读写：${method} ${path}`);
     if (mode === 'deleted') return Response.json({ request_id: 'session-deleted', detail: '原会话已删除' }, { status: 404, headers: { 'X-Request-ID': 'session-deleted' } });
@@ -43,7 +43,7 @@ export async function sessionActionContract(mode) {
   });
   const origin = new ThreadInput({ ...owners[1], workspaceKey: '旧展示路由', sessionId, threadId: `thr_${'d'.repeat(32)}`, title: 'child 标题' });
   const activeEditor = mode.startsWith('pick-') || mode === 'scope-cancel' ? undefined
-    : mode === 'corrupt-origin' ? { resource: URI.from({ scheme: 'boxteam-file', authority: owners[0].gatewayId, path: `/${owners[0].workspaceId}/%/bad` }) } : origin;
+    : mode === 'corrupt-origin' ? { resource: URI.from({ scheme: 'backyard-file', authority: owners[0].gatewayId, path: `/${owners[0].workspaceId}/%/bad` }) } : origin;
   const quick = {
     async pick() { picks.push({ scope: true }); return undefined; },
     quickAccess: { async pick(value, options) {

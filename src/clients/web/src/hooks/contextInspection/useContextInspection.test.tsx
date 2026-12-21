@@ -2,7 +2,7 @@ import React from "react";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import * as client from "../../api/session/sessionContext";
-import type { SessionContextReadResultDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionContextReadResultDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { ContextItem } from "../../state/contextInspection/pagination";
 import { useContextInspection, type InspectionOwner } from "./useContextInspection";
 
@@ -68,7 +68,7 @@ const owner: InspectionOwner = {
   session: {
     session_id: "session",
     resource_identity: "session-identity",
-    uri: "boxteam://workspace/backend-workspace/resources/session/session",
+    uri: "backyard://workspace/backend-workspace/resources/session/session",
     scope: "workspace",
   } as InspectionOwner["session"],
   active: true,

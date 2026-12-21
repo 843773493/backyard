@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from tests.harness.python.run_context import TestRunContext
@@ -32,9 +32,9 @@ from tests.support.workbench.metadata import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.fixture
@@ -111,13 +111,13 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
                      "--timeout-seconds", str(driver_timeout), "--", *driver]
         with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
             browser = await asyncio.to_thread(subprocess.run, protected, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": base,
-                     "BOXTEAM_HMR_SOURCE": str(development_snapshot / "src/clients/workbench/src/sessions/navigation/navigationView.tsx"),
-                     "BOXTEAM_HMR_BUTTON_CSS": str(development_snapshot / "packages/ui/src/action-button/button.css"),
-                     "BOXTEAM_HMR_SHARED_SOURCE": str(development_snapshot / "src/clients/web/src/api/http.ts"),
-                     "BOXTEAM_HMR_TRANSLATIONS": str(development_snapshot / "src/clients/workbench/resources/localization/zh-cn-upstream-main.json"),
-                     "BOXTEAM_HMR_SHARED_I18N_URL": shared_i18n_url,
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(context.artifacts_dir / "development-hmr.json"),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": base,
+                     "BACKYARD_HMR_SOURCE": str(development_snapshot / "src/clients/workbench/src/sessions/navigation/navigationView.tsx"),
+                     "BACKYARD_HMR_BUTTON_CSS": str(development_snapshot / "packages/ui/src/action-button/button.css"),
+                     "BACKYARD_HMR_SHARED_SOURCE": str(development_snapshot / "src/clients/web/src/api/http.ts"),
+                     "BACKYARD_HMR_TRANSLATIONS": str(development_snapshot / "src/clients/workbench/resources/localization/zh-cn-upstream-main.json"),
+                     "BACKYARD_HMR_SHARED_I18N_URL": shared_i18n_url,
+                     "BACKYARD_BROWSER_RESULT_PATH": str(context.artifacts_dir / "development-hmr.json"),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=driver_timeout + 15, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(browser.stdout, encoding="utf-8")

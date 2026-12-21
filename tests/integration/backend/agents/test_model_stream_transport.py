@@ -20,8 +20,8 @@ from langchain_core.messages import (
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.agents.providers import provider_http_client
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
     chat_wire_params,
     chat_wire_profile,
@@ -98,7 +98,7 @@ class SealedTransportOwner:
             name="协议测试说明", description="真实协议测试的系统说明",
             internal_locator="instruction-producer://transport", root_placement="root_eligible",
         ), tracking_status="tracked")
-        if isinstance(model, BoxteamOpenAIResponsesModel):
+        if isinstance(model, BackyardOpenAIResponsesModel):
             # Responses 的工具回放素材覆盖工作台请求中独立投影的上下文来源。
             self.manager.register(ContextSourceDescriptor(
                 source_id="instruction:transport-context", source_kind="agent_instructions",
@@ -153,7 +153,7 @@ class SealedTransportOwner:
                 {"source": "loop", "step": self.call_number, "parents": {}},
                 {"messages": str(self.call_number)},
             )
-            responses = isinstance(self.model, BoxteamOpenAIResponsesModel)
+            responses = isinstance(self.model, BackyardOpenAIResponsesModel)
             profile = responses_wire_profile(self.model) if responses else chat_wire_profile(self.model)
             params = responses_wire_params(self.model, kwargs={}) if responses else chat_wire_params(
                 self.model, stop=None, kwargs={}, stream=True,
@@ -206,7 +206,7 @@ async def transport_dispatch(tmp_path: Path, frozen_provider_activation):
             cleanup.push_async_callback(model.aclose)
             session_id = identity.session_id if identity is not None else "ses_" + create_uuid_hex()
             thread_id = identity.thread_id if identity is not None else "thr_" + create_uuid_hex()
-            sessions = tmp_path / ".boxteam/sessions"
+            sessions = tmp_path / ".bkyd/sessions"
             seed_catalog_session_bundle(sessions, session_id, main_thread_id=thread_id)
             saver = RolloutCheckpointSaver(sessions)
             return SealedTransportOwner(model, saver, MutationIntentOwner(session_id, thread_id), frozen_provider_activation)
@@ -214,8 +214,8 @@ async def transport_dispatch(tmp_path: Path, frozen_provider_activation):
         yield create
 
 
-def _model(*, api_key: str = "test-key", no_proxy: bool = False) -> BoxteamLiteLLMChatModel:
-    return BoxteamLiteLLMChatModel(
+def _model(*, api_key: str = "test-key", no_proxy: bool = False) -> BackyardLiteLLMChatModel:
+    return BackyardLiteLLMChatModel(
         model="openai/big-pickle",
         api_key=api_key,
         api_base="https://opencode.ai/zen/v1",
@@ -226,8 +226,8 @@ def _model(*, api_key: str = "test-key", no_proxy: bool = False) -> BoxteamLiteL
     )
 
 
-def _chat_tool_model() -> BoxteamLiteLLMChatModel:
-    return BoxteamLiteLLMChatModel(
+def _chat_tool_model() -> BackyardLiteLLMChatModel:
+    return BackyardLiteLLMChatModel(
         model="openai/big-pickle",
         api_key="test-key",
         api_base="https://opencode.ai/zen/v1",
@@ -238,8 +238,8 @@ def _chat_tool_model() -> BoxteamLiteLLMChatModel:
     )
 
 
-def _sequence_model() -> BoxteamLiteLLMChatModel:
-    return BoxteamLiteLLMChatModel(
+def _sequence_model() -> BackyardLiteLLMChatModel:
+    return BackyardLiteLLMChatModel(
         model="openai/test-model",
         api_key="test-key",
         api_base="https://provider.example/v1",
@@ -333,10 +333,10 @@ async def _responses_parallel_tool_calls(
     }
 
 
-def _responses_model(request: RequestSpec) -> BoxteamOpenAIResponsesModel:
+def _responses_model(request: RequestSpec) -> BackyardOpenAIResponsesModel:
     model_name = request.match["model"]
     assert isinstance(model_name, str)
-    return BoxteamOpenAIResponsesModel(
+    return BackyardOpenAIResponsesModel(
         model=model_name,
         api_key="test-key",
         api_base=request.url.removesuffix("/responses"),

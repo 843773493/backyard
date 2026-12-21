@@ -8,13 +8,13 @@ import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 import { testControl } from '../../../../../support/e2e_control/browser_client.mjs';
 import { newOperationId } from '../../../../../support/operation_ids.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_REMOTE_URI_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_REMOTE_URI_FIXTURE);
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_remote_gateway_uri.py');
 const host = createInterface({ input: process.stdin });
 const responses = host[Symbol.asyncIterator]();
 run.addCleanup('远端 URI 进程协调', () => host.close());
 const hostAction = async action => {
-  process.stdout.write(`BOXTEAM_REMOTE_ACTION ${action}\n`);
+  process.stdout.write(`BACKYARD_REMOTE_ACTION ${action}\n`);
   const response = await responses.next();
   if (response.done) throw new Error(`远端 URI 协调未返回 ${action}`);
   const receipt = JSON.parse(response.value);
@@ -81,8 +81,8 @@ try {
     const url = new URL(request.url()), { pathname: path } = url;
     if (!path.startsWith('/api/')) return;
     const headers = request.headers(), method = request.method();
-    const observed = { phase: result.phase, path, method, gatewayId: headers['x-boxteam-target-gateway-id'],
-      workspaceId: headers['x-boxteam-workspace-id'], connectionId: headers['x-boxteam-gateway-connection-id'],
+    const observed = { phase: result.phase, path, method, gatewayId: headers['x-backyard-target-gateway-id'],
+      workspaceId: headers['x-backyard-workspace-id'], connectionId: headers['x-backyard-gateway-connection-id'],
       body: ['GET', 'HEAD'].includes(method) ? undefined : request.postDataJSON() };
     result.requests.push(observed); records.set(request, observed);
     if (path === '/api/v1/workspace/git/comparison') observed.comparison = url.searchParams.get('comparison');
@@ -124,8 +124,8 @@ try {
     const credential = (await (await fetch('/api/gateway/auth/local-credential', { signal: AbortSignal.timeout(15_000) })).json()).data.token;
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', signal: AbortSignal.timeout(60_000),
       headers: { 'X-Local-Token': credential, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
-        ...(owner.connectionId ? { 'X-BoxTeam-Gateway-Connection-Id': owner.connectionId } : {}) } : {}) },
+        'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
+        ...(owner.connectionId ? { 'X-Backyard-Gateway-Connection-Id': owner.connectionId } : {}) } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body) });
     const payload = await response.json();
     if (!response.ok || !payload.request_id || payload.request_id !== response.headers.get('X-Request-ID')) {
@@ -178,8 +178,8 @@ try {
   expect((await api('/api/v1/workspace', { ...b, connectionId: fixture.connections[0].gateway_connection_id })).workspace_id).toBe(b.workspaceId);
   result.initialization = { health, active: registry.active_workspace, owners: [a, b] };
   await command('workbench.action.closeAllEditors');
-  const publicFile = owner => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/same-uri.txt`;
-  const publicSource = `boxteam://${b.gatewayId}/workspace/${b.workspaceId}/resources/agent-spec/root/AGENTS.md`;
+  const publicFile = owner => `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/same-uri.txt`;
+  const publicSource = `backyard://${b.gatewayId}/workspace/${b.workspaceId}/resources/agent-spec/root/AGENTS.md`;
   if (fixture.scenario === 'shared-working-copy') {
     const [primary, alternate] = fixture.connections;
     const first = primary.gateway_connection_id, second = alternate.gateway_connection_id;
@@ -191,10 +191,10 @@ try {
     };
     const selectWorkspace = async link => {
       const status = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/workspace/git/status'
-        && response.request().headers()['x-boxteam-gateway-connection-id'] === link.gateway_connection_id && response.ok());
+        && response.request().headers()['x-backyard-gateway-connection-id'] === link.gateway_connection_id && response.ok());
       await Promise.all([
-        command('boxteam.workspaceFiles.selectWorkspace'),
-        page.locator('.boxteam-search-dropdown').getByRole('option').filter({ has: page.getByText(link.name, { exact: true }) }).click(),
+        command('backyard.workspaceFiles.selectWorkspace'),
+        page.locator('.backyard-search-dropdown').getByRole('option').filter({ has: page.getByText(link.name, { exact: true }) }).click(),
       ]);
       await status;
       await expect(row).toBeVisible();
@@ -206,7 +206,7 @@ try {
       const receipt = await response;
       const body = await receipt.json();
       expect(receipt.status()).toBe(status);
-      expect(receipt.request().headers()['x-boxteam-gateway-connection-id']).toBe(first);
+      expect(receipt.request().headers()['x-backyard-gateway-connection-id']).toBe(first);
       expect(receipt.headers()['x-request-id']).toBe(body.request_id);
       return { status, requestId: body.request_id };
     };
@@ -219,7 +219,7 @@ try {
     await command('workbench.view.scm');
     await selectWorkspace(primary);
     const opening = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/workspace/files/raw'
-      && response.request().headers()['x-boxteam-gateway-connection-id'] === first && response.ok());
+      && response.request().headers()['x-backyard-gateway-connection-id'] === first && response.ok());
     const openedAt = performance.now();
     await scmAction(/^(打开文件|Open File)$/);
     await expect(text(0)).toContainText('REMOTE-TEXT-B');
@@ -242,7 +242,7 @@ try {
     const childOpened = context.waitForEvent('page');
     await page.evaluate(({ owner, root }) => {
       const { commands, URI } = globalThis.workbench;
-      const fileUri = URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
+      const fileUri = URI.from({ scheme: 'backyard-file', authority: owner.gatewayId,
         path: `/${owner.workspaceId}/${encodeURIComponent(root)}/same-uri.txt` });
       return commands.executeCommand('_files.windowOpen', [{ fileUri }], { forceNewWindow: true });
     }, { owner: b, root: roots.workspace_uri });
@@ -254,8 +254,8 @@ try {
       expect(reads.length).toBeGreaterThan(0);
       for (const read of reads) {
         expect(read.status).toBe(200);
-        expect(read.headers).toMatchObject({ 'x-boxteam-target-gateway-id': b.gatewayId,
-          'x-boxteam-workspace-id': b.workspaceId, 'x-boxteam-gateway-connection-id': first });
+        expect(read.headers).toMatchObject({ 'x-backyard-target-gateway-id': b.gatewayId,
+          'x-backyard-workspace-id': b.workspaceId, 'x-backyard-gateway-connection-id': first });
         expect(read.requestId).toBeTruthy();
       }
       result.newWindowWorkingCopyRoute = { connectionId: first, requestIds: reads.map(read => read.requestId) };
@@ -271,13 +271,13 @@ try {
     await expect(text(1)).toContainText('REMOTE-TEXT-B');
     await command('workbench.action.quickOpen', 'same-uri.txt');
     const reopened = quick.getByRole('option').filter({
-      has: page.locator(`[data-quick-input-id^="boxteam-file://${b.gatewayId}/"]`),
+      has: page.locator(`[data-quick-input-id^="backyard-file://${b.gatewayId}/"]`),
     }).filter({ hasText: 'same-uri.txt' }).first();
     await focusPick(reopened);
     await input.press('Enter');
     await expect(text(1)).toContainText('REMOTE-TEXT-B');
     await expect.poll(() => [...realtime.active.keys()].some(request => request.path.startsWith('/api/v1/workspace/files/events')
-      && request.headers['x-boxteam-gateway-connection-id'] === first)).toBe(true);
+      && request.headers['x-backyard-gateway-connection-id'] === first)).toBe(true);
     await typeAtEnd(1, 'SHARED MODEL');
     await expect(text(0)).toContainText('SHARED MODEL');
     await expect(text(1)).toContainText('SHARED MODEL');
@@ -288,13 +288,13 @@ try {
     await command('files.openTimeline');
     const timelineReply = await timeline;
     expect(timelineReply.status()).toBe(200);
-    expect(timelineReply.request().headers()['x-boxteam-gateway-connection-id']).toBe(first);
+    expect(timelineReply.request().headers()['x-backyard-gateway-connection-id']).toBe(first);
     const historyRead = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/v1/workspace/git/history/file');
     await page.locator('.timeline-tree-view').getByRole('treeitem').filter({ hasText: 'initial' }).click();
     await expect(page.locator('.monaco-diff-editor:visible .editor.modified .view-lines[role="presentation"]')).toContainText('GIT BASELINE B');
     const historyReply = await historyRead;
     expect(historyReply.status()).toBe(200);
-    expect(historyReply.request().headers()['x-boxteam-gateway-connection-id']).toBe(first);
+    expect(historyReply.request().headers()['x-backyard-gateway-connection-id']).toBe(first);
     await command('workbench.action.closeActiveEditor');
     await command('workbench.view.scm');
     await phase('git-diff-keeps-working-copy');
@@ -362,7 +362,7 @@ try {
     expect(result.browserProbe.requestId).toBe(result.browserProbe.header);
     expect(result.browserProbe.gatewayId).toBe(a.gatewayId); result.connectionCapacity = true;
   } else {
-  const filePick = quick.getByRole('option').filter({ has: page.locator(`[data-quick-input-id^="boxteam-file://${b.gatewayId}/"]`) }).filter({ hasText: 'same-uri.txt' });
+  const filePick = quick.getByRole('option').filter({ has: page.locator(`[data-quick-input-id^="backyard-file://${b.gatewayId}/"]`) }).filter({ hasText: 'same-uri.txt' });
   const sourcePick = quick.getByRole('option', { name: new RegExp(`^AGENTS\\.md, .*${b.gatewayId} · ${b.workspaceId} · `) });
 
   await phase('select-and-copy-remote-file');
@@ -373,7 +373,7 @@ try {
   await expect(text(0)).toContainText('REMOTE-TEXT-B'); await expect(text(0)).not.toContainText('REMOTE-TEXT-A');
   result.remoteText = true;
   await phase('select-and-copy-remote-source');
-  await command('boxteam.quickAccess.resources', a); await chooseB('选择来源所属工作区');
+  await command('backyard.quickAccess.resources', a); await chooseB('选择来源所属工作区');
   await copyPick(sourcePick, publicSource); await focusPick(sourcePick); await input.press('Enter');
   await expect(text(0)).toContainText('REMOTE-AGENTS-B');
   await text(0).click(); await page.keyboard.type('MUST-NOT-WRITE');
@@ -410,9 +410,9 @@ try {
   });
   expect(fork.session.session_id).toBe(session.session_id); expect(fork.thread_id).not.toBe(main.thread_id);
   result.session = { localSessionId: localSession.session_id, sessionId: session.session_id, main: main.thread_id, child: fork.thread_id };
-  const sessionUri = `boxteam://${b.gatewayId}/workspace/${b.workspaceId}/resources/session/${session.session_id}`;
+  const sessionUri = `backyard://${b.gatewayId}/workspace/${b.workspaceId}/resources/session/${session.session_id}`;
   const threadUri = id => `${sessionUri}/threads/${id}`;
-  const pane = id => page.locator(`section.boxteam-thread[data-workspace-id="${b.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${id}"]`);
+  const pane = id => page.locator(`section.backyard-thread[data-workspace-id="${b.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${id}"]`);
   await phase('open-remote-main-and-child');
   await command('workbench.action.closeAllEditors'); await command('workbench.action.joinAllGroups');
   await open(sessionUri); await expect(pane(main.thread_id).getByTestId('composer-input')).toBeEnabled({ timeout: 30_000 });
@@ -425,12 +425,12 @@ try {
   result.exactMainChild = true;
   for (const id of [main.thread_id, fork.thread_id]) {
     await phase(`copy-thread-${id}`); await command('workbench.action.quickOpen', '');
-    const row = quick.getByRole('option').filter({ has: page.locator(`[data-quick-input-id="boxteam-thread://${b.gatewayId}/${b.workspaceId}/${session.session_id}/${id}"]`) });
+    const row = quick.getByRole('option').filter({ has: page.locator(`[data-quick-input-id="backyard-thread://${b.gatewayId}/${b.workspaceId}/${session.session_id}/${id}"]`) });
     await copyPick(row, threadUri(id)); await input.press('Escape');
   }
   result.copyWithoutBody = true;
   await phase('normal-restore');
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: 'domcontentloaded' }); await ready();
   await expect(groups).toHaveCount(2);
   await expect(pane(main.thread_id).getByTestId('composer-input')).toHaveValue('B MAIN DRAFT', { timeout: 30_000 });

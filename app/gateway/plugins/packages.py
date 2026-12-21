@@ -362,7 +362,7 @@ class PluginPackageStore:
             metadata = {"digest": digest, "manifest": manifest.model_dump(mode="json")}
             if bundled_at_ns is not None:
                 metadata["bundled_at_ns"] = bundled_at_ns
-            metadata_path = staging / ".boxteam-plugin.json"
+            metadata_path = staging / ".backyard-plugin.json"
             with metadata_path.open("x", encoding="utf-8") as stream:
                 stream.write(json.dumps(metadata, ensure_ascii=False, separators=(",", ":")))
                 stream.flush()
@@ -466,7 +466,7 @@ def _zip_entries(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
             raise ValueError(f"插件 ZIP 不支持加密条目: {name}")
         entries[name] = info
     _validate_case_insensitive_paths(entries)
-    if any(name.casefold() == ".boxteam-plugin.json" for name in entries):
+    if any(name.casefold() == ".backyard-plugin.json" for name in entries):
         raise ValueError("包内不能包含安装器保留的元数据文件")
     return entries
 
@@ -481,7 +481,7 @@ def _directory_entries(source: Path, *, installed: bool = False) -> tuple[str, .
             raise ValueError(f"开发插件不能携带 Python 虚拟环境或 npm 凭据配置: {relative}")
         if item.is_symlink():
             raise ValueError(f"插件目录不允许符号链接: {relative}")
-        if installed and relative == ".boxteam-plugin.json" and item.is_file():
+        if installed and relative == ".backyard-plugin.json" and item.is_file():
             continue
         if item.is_file():
             entries.append(relative)
@@ -491,7 +491,7 @@ def _directory_entries(source: Path, *, installed: bool = False) -> tuple[str, .
         raise ValueError("插件目录文件数量超过限制")
     entries.sort()
     _validate_case_insensitive_paths(entries)
-    if any(entry.casefold() == ".boxteam-plugin.json" for entry in entries):
+    if any(entry.casefold() == ".backyard-plugin.json" for entry in entries):
         raise ValueError("包内不能包含安装器保留的元数据文件")
     return tuple(entries)
 
@@ -628,7 +628,7 @@ def _read_installed(path: Path) -> InstalledPluginPackage:
     if path.is_symlink() or path.parent.is_symlink() or not path.is_dir():
         raise FileNotFoundError(f"插件包版本不存在或不是普通目录: {path.parent.name}@{path.name}；"
                                 "请在目标 Gateway 安装此确切版本的兼容完整插件 ZIP，不会自动改用其他版本")
-    metadata_path = path / ".boxteam-plugin.json"
+    metadata_path = path / ".backyard-plugin.json"
     if metadata_path.is_symlink():
         raise RuntimeError("已安装插件元数据不能是符号链接")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))

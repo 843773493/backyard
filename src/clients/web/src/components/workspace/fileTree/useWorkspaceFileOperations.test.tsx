@@ -10,13 +10,13 @@ import { useWorkspaceFileOperations } from "./useWorkspaceFileOperations";
 
 test("存储故障停止自动重开；用户再次操作会释放失败 driver 并重新进入持久化写入", async () => {
   const owner = { gatewayId: "gateway-retry", workspaceId: "00000000-0000-4000-8000-000000000001" };
-  const root = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
+  const root = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
   installGatewayFetch(({ path }) => {
     if (path === "/api/v1/workspace") return apiSuccessResponse({ workspace_id: owner.workspaceId });
     if (path === "/api/v1/workspace/files/roots") return apiSuccessResponse({ workspace_uri: root });
     throw new Error(`恢复不应派发文件操作：${path}`);
   });
-  const unavailable = new LocalDatabaseError("boxteam-workspace-file-intents", "open", new Error("临时存储故障"));
+  const unavailable = new LocalDatabaseError("backyard-workspace-file-intents", "open", new Error("临时存储故障"));
   const store = new persistence.WorkspaceFileIntentStore({} as IDBDatabase);
   const open = spyOn(persistence, "openWorkspaceFileIntentStore").mockRejectedValueOnce(unavailable)
     .mockRejectedValueOnce(unavailable).mockResolvedValue(store);

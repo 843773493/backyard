@@ -3,7 +3,7 @@
 from typing import Annotated
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
@@ -40,7 +40,7 @@ async def read_session_catalog(
         try:
             result = catalog.browse_mirror(
                 target, path=["session-catalog", *segments], query=query, request_id=request_id,
-                known_catalog_view_revision=request.headers.get("X-BoxTeam-Catalog-Revision"),
+                known_catalog_view_revision=request.headers.get("X-Backyard-Catalog-Revision"),
             )
         except CatalogCursorError as error:
             raise HTTPException(409, detail=error.detail()) from error

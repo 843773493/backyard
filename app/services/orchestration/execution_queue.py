@@ -327,6 +327,19 @@ class ExecutionQueueService:
             version,
         )
 
+    async def source_entries(
+        self, session_id: str, source_owner: str,
+    ) -> AsyncIterator[ExecutionQueueRecord | ComposerPendingRecord]:
+        _, owners = await run_sync_shielded(self._scope, session_id)
+        for owner in owners:
+            after = 0
+            while page := await run_sync_shielded(
+                self._owner.execution_queue_source_page, session_id, owner.thread_id, source_owner,
+                after=after, limit=32,
+            ):
+                for after, entry in page:
+                    yield entry
+
     @asynccontextmanager
     async def deleting_thread_entries(
         self, session_id: str, thread_id: str,
@@ -440,8 +453,8 @@ class ExecutionQueueService:
             return None
         try:
             claimed = await run_sync_shielded(
-                take, session_id, thread_id, **identity,
-                claim_owner=self._claim_owner, completed_execution_id=completed_execution_id,
+                take, session_id, thread_id, **identity, claim_owner=self._claim_owner,
+                completed_execution_id=completed_execution_id,
             )
             admission = claimed.cursor.admission
             await observe_phase(admission.job_id, "execution.queue.claimed", details={

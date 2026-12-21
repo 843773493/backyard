@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from contextlib import ExitStack
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
@@ -105,7 +106,10 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             raise TypeError("assembly.checkpoint_ns 必须是字符串")
         if not snapshot.sealed:
             raise ValueError("ContextAssemblySnapshot 必须先 seal 再持久化")
-        with self._storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection:
+        with (
+            self._storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection,
+            ExitStack() as background_admission,
+        ):
             # 同一个写事务覆盖注册核验、快照/selection 和最终 plan 绑定。
             # 未注册的快照不能绕过 draft 生命周期进入 dispatch。
             connection.execute("BEGIN IMMEDIATE")
@@ -202,7 +206,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                     "assembly execution 不存在或不属于 snapshot session/thread/Turn"
                 )
             self._context.executions.require_first_background_result_seal(
-                connection, snapshot, checkpoint_ns=checkpoint_ns,
+                connection, snapshot, checkpoint_ns=checkpoint_ns, admission=background_admission,
             )
             prepared_refs = set()
             for prepared in prepared_details:
@@ -244,7 +248,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             # 同一事务先写 Canonical Item，再封存与其关联的请求。
             # 队列引用的 assembly 外键在同一提交末尾检查。
             self._context.executions.apply_composer_supplements(
-                connection, snapshot, composer_supplements, checkpoint_ns=checkpoint_ns,
+                connection, snapshot, composer_supplements, checkpoint_ns=checkpoint_ns, admission=background_admission,
             )
             snapshot_blob = store_snapshot(connection, json.loads(seal.snapshot_json))
             cursor = connection.execute(

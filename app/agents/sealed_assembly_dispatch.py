@@ -7,7 +7,7 @@ ContextVar 只承载本次 handler 的不可变绑定，不重建上下文、不
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -37,6 +37,7 @@ class SealedAssemblyDispatch:
     _snapshot: ContextAssemblySnapshot
     _resource_refs: tuple[SessionContextResourceDTO, ...]
     _provider_params: Mapping[str, object]
+    _authorize_send: Callable[[], None] | None = None
 
     @property
     def snapshot(self) -> ContextAssemblySnapshot:
@@ -67,6 +68,7 @@ def sealed_assembly_dispatch_scope(
     *,
     resource_refs: tuple[SessionContextResourceDTO, ...],
     provider_params: Mapping[str, object],
+    authorize_send: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """仅在本次 handler 内绑定 Saver snapshot；两协议都必须有真实封存。"""
     if not isinstance(reference, SealedContextDispatchRef):
@@ -86,14 +88,20 @@ def sealed_assembly_dispatch_scope(
     if snapshot.target_format not in {"responses", "chat_completions"}:
         raise ValueError("source-mismatch: sealed dispatch protocol 非法")
     binding = SealedAssemblyDispatch(
-        reference=reference, _snapshot=snapshot, _resource_refs=resource_refs,
-        _provider_params=provider_params,
+        reference=reference, _snapshot=copy.deepcopy(snapshot), _resource_refs=copy.deepcopy(resource_refs),
+        _provider_params=copy.deepcopy(provider_params), _authorize_send=authorize_send,
     )
-    token = _SEALED_ASSEMBLY_DISPATCH.set(copy.deepcopy(binding))
+    token = _SEALED_ASSEMBLY_DISPATCH.set(binding)
     try:
         yield
     finally:
         _SEALED_ASSEMBLY_DISPATCH.reset(token)
+
+
+def authorize_sealed_provider_send() -> None:
+    binding = _SEALED_ASSEMBLY_DISPATCH.get()
+    if binding is not None and binding._authorize_send is not None:
+        binding._authorize_send()
 
 
 def read_sealed_assembly_dispatch(

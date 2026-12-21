@@ -284,8 +284,9 @@ export function ModelOptionFields({ schema, parameterSchema, read, inherited, di
     <div className="configuration-model-options">
       {advanced}
       <details className="configuration-option-section"><summary>{t('configuration.options.capabilities')}</summary>
-      <div className="panel-feedback-host" style={{ paddingInlineEnd: 24 }}><p>{t('configuration.catalog.autoCapabilities')}</p>
-        <span className="feedback-corner">{capabilityFeedback}</span>
+      <div className="feedback-row">
+        <p>{t('configuration.catalog.autoCapabilities')}</p>
+        <span className="feedback-row-status">{capabilityFeedback}</span>
       </div>
       <div className="configuration-form-grid">
       {Object.entries(apiMode?.model_info.properties ?? {}).map(([key, field]) => {

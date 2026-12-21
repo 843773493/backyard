@@ -10,6 +10,7 @@ from functools import wraps
 import pytest
 
 from app.agents import agent_factory
+from app.agents.model_call_execution import ModelCallExecution
 from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
@@ -41,6 +42,62 @@ pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
 
 
 __all__ = ["runner_case", "runtime_case"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True], ids=["first-send", "retry"])
+async def test_team_disable_rechecks_sealed_resource_at_transport(
+    runtime_case: RuntimeCase, monkeypatch: pytest.MonkeyPatch, retry: bool,
+) -> None:
+    case = runtime_case
+    container = case.runner.container
+    lifecycle = container.team_lifecycle
+    session_id, thread_id = await _session(case.runner)
+    await container.team_service.create_team(
+        requester_session_id=session_id, requester_thread_id=thread_id, name="封存后停用",
+    )
+    await container.team_plugin.fanout.reconcile(session_id)
+    entered, release = asyncio.Event(), asyncio.Event()
+    invoke = ModelCallExecution._ainvoke
+
+    async def before_dispatch(owner, prepared, *args, **kwargs):
+        if not entered.is_set():
+            assert any(source.source_kind == "team_state" for source in prepared["snapshot"].contributions)
+            entered.set()
+            await release.wait()
+        return await invoke(owner, prepared, *args, **kwargs)
+
+    async def after_dispatch():
+        entered.set()
+        await release.wait()
+        raise TimeoutError("模拟上游返回前传输超时")
+
+    if retry:
+        case.before_model_reply = after_dispatch
+    else:
+        monkeypatch.setattr(ModelCallExecution, "_ainvoke", before_dispatch)
+    job = await _start_job(case.runner, "封存和派发之间停用", session_id, thread_id)
+    assert job.task is not None
+    try:
+        await asyncio.wait_for(entered.wait(), 20)
+        old_snapshot, = read_retained_request_snapshots(case.runner.saver._storage, session_id, thread_id)
+        with container.config_service.publication_lock:
+            lifecycle.publish(lifecycle.binding.model_copy(update={"enabled": False}))
+        assert lifecycle.ready is None
+        await asyncio.wait_for(asyncio.shield(lifecycle._transition), 20)
+    finally:
+        release.set()
+    await asyncio.wait_for(asyncio.shield(job.task), 25)
+    assert job.status == JobStatus.failed and "resource-source-withdrawn" in job.error_message
+    assert len(case.model_requests) == int(retry)
+    sealed, = read_retained_request_snapshots(case.runner.saver._storage, session_id, thread_id)
+    assert sealed.to_dict() == old_snapshot.to_dict()
+
+    case.before_model_reply = None
+    next_job = await _start_job(case.runner, "普通用户继续发送", session_id, thread_id)
+    await asyncio.wait_for(asyncio.shield(next_job.task), 25)
+    assert next_job.status == JobStatus.completed
+    assert len(case.model_requests) == int(retry) + 1
 
 
 @pytest.mark.asyncio

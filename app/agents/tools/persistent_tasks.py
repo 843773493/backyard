@@ -29,7 +29,9 @@ from app.schemas.internal_v2.persistent_task import (
 )
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.business.session_goal_service import GoalRequestRejected
-from app.services.orchestration.persistent_tasks.goal import require_goal_revision_for_model_call
+from app.services.orchestration.persistent_tasks.goal import (
+    require_goal_revision_for_model_call,
+)
 from app.services.orchestration.persistent_tasks.goal_control import (
     clear_goal,
     set_goal,
@@ -203,7 +205,8 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
                 "将返回的 thread_uri 原样用作 action.target_uri，不要写 current 或自行拼接。"
                 "delivery_mode=context_only 只发布上下文；context_and_run 会再启动一轮。"
                 "用户明确选择长期记忆作为完整历史任务的输出时，用 action.type_id=builtin.history_memory，"
-                "以当前 Thread 为 target_uri，memory_audience 用用户选定的 workspace 或 home。"
+                "以当前 Thread 为 target_uri，memory_audience 用用户选定的 workspace 或 home；"
+                "另选发布工作区时用 action.memory_target 指定 gateway_id、workspace_id 和所选 connection_id。"
                 "只需要首次成功投递时用 policies.completion=after_delivery。"
             )),
         ] = None,

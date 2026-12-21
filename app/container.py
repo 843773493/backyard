@@ -1,17 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 from collections.abc import Awaitable, Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from threading import RLock
 from types import TracebackType
 from typing import Self
-from uuid import uuid4
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
@@ -35,6 +33,7 @@ from app.agents.skill_catalog import (
 )
 from app.agents.tool_identity import WORKSPACE_TOOL_REGISTRATION_PREFIX
 from app.core.env import get_project_root
+from app.core.exceptions import NotFoundError
 from app.core.execution_identity import get_current_gateway_id
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.job_event_bus import JobEventBus
@@ -51,7 +50,10 @@ from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_resource_uri
 from app.core.session_catalog_components import build_session_catalog_components
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
-from app.core.session_lifecycle_gate import SessionLifecycleGate
+from app.core.session_lifecycle_gate import (
+    SessionDeletionPendingError,
+    SessionLifecycleGate,
+)
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.background_work import PersistentTaskEvaluationOwner
@@ -89,6 +91,7 @@ from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.business.resource_derivations.team import (
     TEAM_CONTEXT_SOURCES,
     TEAM_LEDGER_SOURCE_ID,
+    TEAM_RESOURCE_KIND,
 )
 from app.services.business.search.context import register_context_search
 from app.services.business.search.files import register_file_search
@@ -183,6 +186,7 @@ from app.services.infrastructure.resource_platform.bootstrap import (
 )
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
+    ResourceRegistryCapture,
 )
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
@@ -253,6 +257,7 @@ from app.services.orchestration.persistent_tasks.dispatch import (
 )
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 from app.services.orchestration.resource_activation import (
+    ResourceActivationContribution,
     ResourceActivationCoordinator,
 )
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
@@ -276,6 +281,7 @@ from app.services.orchestration.workspace_runtime_lifecycle import (
     WorkspaceRuntimeLifecycleService,
 )
 from app.tool_testing import ToolTestRegistry, ToolTestService, ToolTestStore
+from app.workspace_team_lifecycle import WorkspaceTeamLifecycle
 
 
 class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
@@ -515,12 +521,9 @@ class AppContainer:
     session_catalog_service: SessionCatalogService
     workspace_search_service: WorkspaceSearchService
     session_subagent_service: SessionSubagentService
-    team_plugin: WorkspaceTeamProtocol | None
-    team_plugin_instance_id: str | None
-    team_plugin_binding: PluginBinding | None
-    team_plugin_load_error: str | None
+    team_lifecycle: WorkspaceTeamLifecycle
     workspace_config_committed: asyncio.Event
-    settle_disabled_team: Callable[[], Awaitable[None]] | None
+    settle_previous_team_disable: Callable[[], Awaitable[None]] | None
     llm_request_log_reader: LLMRequestLogReader
     html_snapshot_store: HtmlSnapshotStore
     agent_tool_settings_service: AgentToolSettingsService
@@ -552,19 +555,18 @@ class AppContainer:
     agent_memory_service: AgentMemoryService
 
     @property
+    def team_plugin(self) -> WorkspaceTeamProtocol | None:
+        return self.team_lifecycle.instance
+
+    @property
     def team_service(self) -> TeamCoordinationProtocol | None:
-        return self.team_plugin.service if self.team_plugin is not None else None
+        plugin = self.team_lifecycle.ready
+        return plugin.service if plugin is not None else None
 
     def team_plugin_status(self) -> tuple[PluginState, str | None]:
         if not self.workspace_config_committed.is_set():
             return "starting", None
-        if self.team_plugin_load_error is not None:
-            return "failed", self.team_plugin_load_error
-        if self.settle_disabled_team is not None and self.team_plugin_binding is not None:
-            return ("starting" if self.team_plugin_binding.enabled else "stopping"), None
-        if self.team_plugin is not None:
-            return self.team_plugin.fanout.status()
-        return "stopped", None
+        return self.team_lifecycle.status()
 
 class WorkspaceContainerRegistry:
     """缓存按 workspace_id 装配的完整后端服务图。"""
@@ -810,9 +812,7 @@ def _build_app_container(
         config_service.get_snapshot().to_dict(), workspace_root=resolved_workspace_root,
     )
     team_binding = workspace_host_binding_for(bindings)
-    team_plugin: WorkspaceTeamProtocol | None = None
-    team_load_error = None
-    team_entry = None
+    team_lifecycle = WorkspaceTeamLifecycle(team_binding, config_service.publication_lock)
     workspace_config_committed = asyncio.Event()
     if startup_mount is None or startup_mount.config_candidate_ref is None:
         workspace_config_committed.set()
@@ -825,13 +825,6 @@ def _build_app_container(
             previous_team_binding = workspace_host_binding_for(workspace_plugin_bindings_for_root(
                 active.payload, workspace_root=resolved_workspace_root,
             ))
-    if team_binding is not None:
-        try:
-            entrypoint = verified_workspace_plugin_entrypoint(team_binding)
-            team_entry = load_workspace_plugin(entrypoint)
-        except Exception as error:
-            team_load_error = str(error)
-            logging.getLogger(__name__).exception("团队插件制品装配失败: workspace_id=%s", workspace_id)
     attachment_blob_store = AttachmentBlobStore(
         resolved_workspace_root, path_resolver=session_path_resolver, leases=external_resource_leases, clock=clock_ports.wall,
     )
@@ -1146,6 +1139,18 @@ def _build_app_container(
     dependency_provider.set_node_debug_service(node_debug_service)
 
     def prepare_thread_resources(session_id: str, thread_id: str, gateway_id: str | None, scope: LifetimeScope):
+        def capture_team():
+            plugin = team_lifecycle.ready
+            if plugin is None:
+                return ResourceRegistryCapture((), (), frozenset({TEAM_RESOURCE_KIND}))
+            return plugin.resource_contribution(session_id, thread_id).capture()
+
+        def authorize_team(bindings):
+            plugin = team_lifecycle.ready
+            if plugin is None:
+                return frozenset()
+            return plugin.resource_contribution(session_id, thread_id).authorize(bindings)
+
         registry = ResourceRegistry(
             publication_lock=config_service.publication_lock,
             capture_validator=mcp_catalog_owner.validate_resource_capture,
@@ -1153,7 +1158,7 @@ def _build_app_container(
         )
         activation = ResourceActivationCoordinator(
             registry=registry, saver=checkpointer, body_store=resource_activation_body,
-            contributions=(team_plugin.resource_contribution(session_id, thread_id),) if team_plugin else (),
+            contributions=(ResourceActivationContribution(capture_team, authorize_team),),
         )
         gateway_sources = resource_platform.gateway_skill_sources if gateway_id is not None else None
         configured_sources = resource_platform.configured_skill_sources
@@ -1209,6 +1214,17 @@ def _build_app_container(
         agent_execution_service=agent_execution_service,
         job_event_bus=job_event_bus,
     )
+
+    @contextmanager
+    def queue_claim_admission(record: ExecutionQueueRecord):
+        prerequisite = record.input.dispatch_prerequisite
+        if record.phase != "queued" or prerequisite is None or prerequisite.owner != TEAM_LEDGER_SOURCE_ID:
+            yield True
+            return
+        with config_service.publication_lock:
+            yield workspace_config_committed.is_set() and team_lifecycle.ready is not None
+
+    checkpointer.bind_queue_claim_admission(queue_claim_admission)
     execution_queue_service = ExecutionQueueService(
         sessions_dir=resolved_sessions_root, owner=checkpointer,
         input_reader=message_service.accepted_job_message,
@@ -1219,9 +1235,10 @@ def _build_app_container(
         if prerequisite is not None:
             if prerequisite.owner != TEAM_LEDGER_SOURCE_ID:
                 raise RuntimeError(f"未登记的派发条件 owner: {prerequisite.owner}")
-            if team_plugin is None:
+            plugin = team_lifecycle.ready
+            if plugin is None:
                 return None
-            return await team_plugin.service.wakeup_dispatch_reason(
+            return await plugin.service.wakeup_dispatch_reason(
                 job.session_id, job.thread_id, revision=prerequisite.operation_sequence,
                 job_id=job.job_id, turn_id=record.cursor.admission.turn_id,
             )
@@ -1234,14 +1251,15 @@ def _build_app_container(
             source = record.projection_input.required_source_revision if record.projection_input is not None else None
             if source is None or source[1] != TEAM_LEDGER_SOURCE_ID:
                 return None
-            if workspace_config_committed.is_set() and team_entry is not None and team_binding is not None and not team_binding.enabled:
+            if (workspace_config_committed.is_set() and team_lifecycle.binding is not None
+                    and not team_lifecycle.binding.enabled):
                 # 原队列可确认该团队结果已失去资格，并继续普通用户输入。
                 return None
         else:
             prerequisite = record.input.dispatch_prerequisite
-            if prerequisite is None or prerequisite.owner != TEAM_LEDGER_SOURCE_ID:
+            if record.phase != "queued" or prerequisite is None or prerequisite.owner != TEAM_LEDGER_SOURCE_ID:
                 return None
-        if team_plugin is None or team_plugin.fanout.status()[0] != "ready":
+        if team_lifecycle.ready is None:
             return "等待团队插件就绪"
         return None
 
@@ -1273,8 +1291,16 @@ def _build_app_container(
     dependency_provider.set_session_turn_history_service(session_turn_history_service)
     register_history_search(workspace_search_service, session_catalog_service, session_service, session_turn_history_service)
     dependency_provider.set_job_service(job_service)
+
+    def restore_wakeup(record: ExecutionQueueRecord) -> bool:
+        prerequisite = record.input.dispatch_prerequisite
+        if prerequisite is None or prerequisite.owner != TEAM_LEDGER_SOURCE_ID:
+            return True
+        binding = team_lifecycle.binding if workspace_config_committed.is_set() else previous_team_binding
+        return binding is not None and binding.enabled
+
     runtime_source_dispatcher = RuntimeSourceDispatcher(
-        saver=checkpointer, session_service=session_service, job_service=job_service,
+        saver=checkpointer, session_service=session_service, job_service=job_service, restore_wakeup=restore_wakeup,
     )
     mcp_connection_wait_handler.bind_dispatcher(runtime_source_dispatcher)
     session_orchestrator = SessionMessageOrchestrator(
@@ -1364,16 +1390,20 @@ def _build_app_container(
                 background_work_store, session_id, thread_id, source_id, agent_id,
             )
         if kind == "team_task_update":
-            if not workspace_config_committed.is_set() or team_entry is None or team_binding is None:
+            binding = team_lifecycle.binding
+            if not workspace_config_committed.is_set() or binding is None:
                 return None
-            if not team_binding.enabled:
+            if not binding.enabled:
                 return False
-            if team_plugin is None or team_plugin.fanout.status()[0] != "ready":
+            plugin = team_lifecycle.ready
+            if plugin is None:
                 return None
-            return team_plugin.fanout.result_is_current(session_id, thread_id, source_id)
+            return plugin.fanout.result_is_current(session_id, thread_id, source_id)
         return True
 
-    checkpointer.bind_background_result_guard(background_result_is_current)
+    checkpointer.bind_background_result_guard(
+        background_result_is_current, publication_lock=config_service.publication_lock,
+    )
 
     agent_service = AgentService(config_service=config_service)
     artifact_service = ArtifactService()
@@ -1453,34 +1483,61 @@ def _build_app_container(
         session_service.path_resolver, open_session_control, drain_thread_resources,
         checkpointer.execution_queue_revision, session_catalog_service.operations.covering_delete_receipt,
     )
-    settle_disabled_team = None
-    team_plugin_instance_id = None
-    if team_entry is not None and team_binding is not None and team_binding.enabled:
-        def publish_team_service(service: TeamCoordinationProtocol) -> Callable[[], None]:
-            dependency_provider.set_team_service(service)
-            return partial(dependency_provider.set_team_service, None)
+    def publish_team_service(service: TeamCoordinationProtocol) -> Callable[[], None]:
+        dependency_provider.set_team_service(service)
+        return partial(dependency_provider.set_team_service, None)
 
-        try:
-            instance_id = uuid4().hex
-            team_plugin = team_entry.mount(
-                sessions=session_service, dispatcher=runtime_source_dispatcher,
-                publication_lock=config_service.publication_lock, thread_factory=thread_creation_factory,
-                saver=checkpointer, jobs=job_service, controls=session_stop_service,
-                thread_deletion=thread_deletion, communication=session_communication_service,
-                publish_tools=partial(dependency_provider.register_tool_contribution, workspace_instance_id=instance_id),
-                publish_service=publish_team_service,
-            )
-            team_plugin_instance_id = instance_id
-        except Exception as error:  # 将团队贡献装配错误投影为插件故障。
-            team_load_error = str(error)
-            logging.getLogger(__name__).exception("团队插件贡献装配失败: workspace_id=%s", workspace_id)
-    if team_entry is not None and team_binding is not None and (
-        not team_binding.enabled or previous_team_binding is not None and not previous_team_binding.enabled
-    ):
-        settle_disabled_team = partial(
-            team_entry.settle_disabled, sessions=session_service, queue=execution_queue_service,
+    def team_settlement(settle):
+        return partial(
+            settle, sessions=session_service, queue=execution_queue_service,
             jobs=job_service, saver=checkpointer, dispatcher=runtime_source_dispatcher,
         )
+
+    def mount_team(entrypoint: Path, instance_id: str):
+        entry = load_workspace_plugin(entrypoint)
+        plugin = entry.mount(
+            sessions=session_service, dispatcher=runtime_source_dispatcher,
+            publication_lock=config_service.publication_lock, thread_factory=thread_creation_factory,
+            saver=checkpointer, jobs=job_service, controls=session_stop_service,
+            thread_deletion=thread_deletion, communication=session_communication_service,
+            publish_tools=partial(dependency_provider.register_tool_contribution, workspace_instance_id=instance_id),
+            publish_service=publish_team_service,
+        )
+        return plugin, team_settlement(entry.settle_disabled)
+
+    async def settle_disabled_team(binding: PluginBinding) -> None:
+        try:
+            entrypoint = await run_sync_shielded(verified_workspace_plugin_entrypoint, binding)
+            settle = load_workspace_plugin(entrypoint).settle_disabled
+        except (OSError, ValueError, RuntimeError, ImportError, AttributeError):
+            # 原账本和队列均无待结算项时，停止无需加载失效制品。
+            after = ""
+            while page := await run_sync_shielded(
+                session_path_resolver.catalog_store.maintenance_node_range, after=after, limit=32,
+            ):
+                for after, active in page:
+                    if not active:
+                        continue
+                    try:
+                        async with session_service.session_read_admission(after):
+                            with open_session_control(after, read_only=True) as control:
+                                unsettled = control.has_collaboration_settlement()
+                            if not unsettled:
+                                async for _ in execution_queue_service.source_entries(after, TEAM_LEDGER_SOURCE_ID):
+                                    unsettled = True
+                                    break
+                    except (NotFoundError, SessionDeletionPendingError):
+                        continue
+                    if unsettled:
+                        raise
+            return
+        await team_settlement(settle)()
+
+    team_lifecycle.wire(mount_team, settle_disabled_team, job_service.resume_deferred_dispatches)
+    settle_previous_team_disable = None
+    if (team_binding is not None and team_binding.enabled
+            and previous_team_binding is not None and not previous_team_binding.enabled):
+        settle_previous_team_disable = partial(settle_disabled_team, previous_team_binding)
     if isinstance(session_path_resolver, SessionCatalogPathResolver):
         session_path_resolver.bind_thread_deletion_drain(thread_deletion.drain_for_session_delete)
         # catalog deleting 已关闭准入；先在 gate 外排空运行，再短时结算原
@@ -1492,8 +1549,8 @@ def _build_app_container(
             async with SessionLifecycleGate(resolved_sessions_root).exclusive(session_id):
                 session_service.settle_abandoned_context_controls(session_id)
                 runtime_source_dispatcher.recover_context_publications(session_id)
-                if team_plugin is not None:
-                    team_plugin.fanout.forget_session(session_id)
+                if (plugin := team_lifecycle.instance) is not None:
+                    plugin.fanout.forget_session(session_id)
                 await run_sync_shielded(collaboration_maintenance.forget, session_id)
                 persistent_task_store.goal_clear(session_id)
                 # 原引用与 ingest/claim 必须先收敛，才允许后续 fence/物理隔离。
@@ -1616,12 +1673,9 @@ def _build_app_container(
         session_catalog_service=session_catalog_service,
         workspace_search_service=workspace_search_service,
         session_subagent_service=session_subagent_service,
-        team_plugin=team_plugin,
-        team_plugin_instance_id=team_plugin_instance_id,
-        team_plugin_binding=team_binding,
-        team_plugin_load_error=team_load_error,
+        team_lifecycle=team_lifecycle,
         workspace_config_committed=workspace_config_committed,
-        settle_disabled_team=settle_disabled_team,
+        settle_previous_team_disable=settle_previous_team_disable,
         llm_request_log_reader=llm_request_log_reader,
         html_snapshot_store=html_snapshot_store,
         agent_tool_settings_service=agent_tool_settings_service,

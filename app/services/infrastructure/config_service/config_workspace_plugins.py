@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 import httpx
 from boxteam_plugin_sdk.request_context import get_current_request_id
@@ -51,16 +51,50 @@ class ConfigWorkspacePluginsMixin:
         _CONFIG_DOMAIN: str
         _mcp_plugin_preparation: tuple[asyncio.Task[ConfigPublication], tuple[PluginBinding, ...]] | None
 
-    async def _prepare_workspace_plugin_dependencies(
-        self, config: Mapping[str, object], prepare: Callable[[], Coroutine[Any, Any, ConfigPublication]],
+    async def _prepare_workspace_plugin_candidates(
+        self, *, previous: ConfigSnapshot, candidate: ConfigSnapshot, candidate_id: str,
+        gateway_id: str | None, apply_id: str, attempt_id: str, fencing_token: str | None,
+        record: Callable[[dict[str, object]], None], prepare: Callable[[], Awaitable[ConfigPublication]],
     ) -> ConfigPublication:
-        """仅准备阶段可由关闭撤销，发布和已发布后的排空沿原结算。"""
-        bindings = mcp_plugin_bindings(config, workspace_root=self._workspace_root)
-        if not bindings:
+        """只把实际变更的 MCP 插件纳入可撤销准备。"""
+        previous_config, candidate_config = previous.to_dict(), candidate.to_dict()
+        bindings = workspace_plugin_bindings_for_root(candidate_config, workspace_root=self._workspace_root)
+        dependencies = mcp_plugin_bindings(candidate_config, workspace_root=self._workspace_root, bindings=bindings)
+        if not dependencies:
+            return await prepare()
+        old_by_key = {
+            (item.package_id, item.plugin_id): item
+            for item in workspace_plugin_bindings_for_root(previous_config, workspace_root=self._workspace_root)
+        }
+        old_parameters, new_parameters = plugin_parameters(previous_config), plugin_parameters(candidate_config)
+        changed = []
+        for binding in dependencies:
+            package, plugin = binding.package_id, binding.plugin_id
+            original = old_by_key.get((package, plugin))
+            parameters = new_parameters.get(package, {}).get(plugin, {})
+            if (original is not None and original.same_execution(binding)
+                    and old_parameters.get(package, {}).get(plugin, {}) == parameters):
+                continue
+            changed.append((binding, parameters))
+        if not changed:
+            return await prepare()
+        if fencing_token is None:
+            raise ConfigConflictError("插件参数替换需要原配置应用权")
+
+        async def prepare_changed() -> ConfigPublication:
+            for binding, parameters in changed:
+                operation = WorkspacePluginApplyIdentity(
+                    apply_id=apply_id, attempt_id=attempt_id, candidate_id=candidate_id,
+                    candidate_revision=candidate.revision, binding=binding,
+                )
+                await self._apply_gateway_workspace_plugin_candidate(
+                    operation=operation, fencing_token=fencing_token,
+                    parameters={binding.package_id: {binding.plugin_id: parameters}}, gateway_id=gateway_id, record=record,
+                )
             return await prepare()
 
-        task = asyncio.create_task(prepare(), name="workspace-mcp-plugin-candidate")
-        self._mcp_plugin_preparation = (task, bindings)
+        task = asyncio.create_task(prepare_changed(), name="workspace-mcp-plugin-candidate")
+        self._mcp_plugin_preparation = (task, tuple(binding for binding, _ in changed))
         try:
             return await task
         except asyncio.CancelledError:
@@ -70,39 +104,6 @@ class ConfigWorkspacePluginsMixin:
             raise
         finally:
             self._mcp_plugin_preparation = None
-
-    async def _prepare_workspace_plugin_candidates(
-        self, *, previous: ConfigSnapshot, candidate: ConfigSnapshot, candidate_id: str,
-        gateway_id: str | None, apply_id: str, attempt_id: str, fencing_token: str | None,
-        record: Callable[[dict[str, object]], None],
-    ) -> None:
-        previous_config, candidate_config = previous.to_dict(), candidate.to_dict()
-        bindings = workspace_plugin_bindings_for_root(candidate_config, workspace_root=self._workspace_root)
-        dependencies = mcp_plugin_bindings(candidate_config, workspace_root=self._workspace_root, bindings=bindings)
-        if not dependencies:
-            return
-        old_by_key = {
-            (item.package_id, item.plugin_id): item
-            for item in workspace_plugin_bindings_for_root(previous_config, workspace_root=self._workspace_root)
-        }
-        old_parameters, new_parameters = plugin_parameters(previous_config), plugin_parameters(candidate_config)
-        for binding in dependencies:
-            package, plugin = binding.package_id, binding.plugin_id
-            original = old_by_key.get((package, plugin))
-            parameters = new_parameters.get(package, {}).get(plugin, {})
-            if (original is not None and original.same_execution(binding)
-                    and old_parameters.get(package, {}).get(plugin, {}) == parameters):
-                continue
-            if fencing_token is None:
-                raise ConfigConflictError("插件参数替换需要原配置应用权")
-            operation = WorkspacePluginApplyIdentity(
-                apply_id=apply_id, attempt_id=attempt_id, candidate_id=candidate_id,
-                candidate_revision=candidate.revision, binding=binding,
-            )
-            await self._apply_gateway_workspace_plugin_candidate(
-                operation=operation, fencing_token=fencing_token,
-                parameters={package: {plugin: parameters}}, gateway_id=gateway_id, record=record,
-            )
 
     def authorize_workspace_plugin_preparation(self, authority: WorkspacePluginPrepareAuthorization) -> None:
         store = self._workspace_state_store
@@ -205,7 +206,7 @@ class ConfigWorkspacePluginsMixin:
         if host_binding is not None:
             if parameters.get(host_binding.package_id, {}).get(host_binding.plugin_id):
                 raise ConfigConflictError("团队插件不接收独立插件参数")
-            if host_binding != old_host_binding:
+            if host_binding != old_host_binding and (host_binding.enabled or old_host_binding is None):
                 await asyncio.to_thread(verified_workspace_plugin_entrypoint, host_binding)
         bindings = gateway_workspace_bindings(bindings)
         previous_bindings = gateway_workspace_bindings(previous_bindings)

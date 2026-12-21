@@ -16,5 +16,5 @@ class GatewayResourceSearchProtocol(Protocol):
     ) -> GatewayWorkspaceDiscoveryResultsDTO: ...
 
     def search(
-        self, request: FederatedSearchRequest, *, request_id: str,
+        self, request: FederatedSearchRequest, *, request_id: str, connection_id: str | None = None,
     ) -> AsyncIterator[FederatedSearchEventDTO]: ...

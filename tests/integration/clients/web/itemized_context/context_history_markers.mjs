@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../../support/e2e_control/browser_client.mjs';
+import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
 
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
 if (!artifacts) throw new Error('必须设置浏览器产物目录');
@@ -343,7 +344,32 @@ try {
   result.updated = updated;
   await page.screenshot({ path: join(artifacts, '02-second-running.png') });
   await viewSource(reminders[0], live);
-  await release(planned[2]);
+  const joiningPage = await context.newPage();
+  const joiningFrames = result.joiningFrames = [];
+  const joiningObservation = observeRealtime(joiningPage, { data: (subscription, frame) => {
+    if (new URL(subscription.url).pathname !== `${threadBase}/transcript/events` || frame.type !== 'event') return;
+    const { turn_id: turnId, event_seq: seq } = frame.data;
+    if (turnId === second.turn_id) joiningFrames.push({ event: frame.event, seq });
+  } });
+  try {
+    await joiningPage.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
+    await expect(joiningPage.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`))
+      .toBeVisible({ timeout: 30_000 });
+    await joiningPage.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri), uri);
+    await expect.poll(() => joiningFrames.find(frame => frame.event !== 'transcript.context_notices')?.event,
+      { timeout: 10_000 }).toBe('stream.snapshot');
+    const snapshot = joiningFrames.find(frame => frame.event === 'stream.snapshot');
+    expect(joiningFrames[0]).toEqual({ event: 'transcript.context_notices', seq: snapshot.seq });
+    await expect(joiningPage.locator(`[data-context-marker~="${updated.id}"]`)).toBeVisible();
+    await release(planned[2]);
+    await expect(joiningPage.getByText('续发已完成。', { exact: true })).toHaveCount(1);
+    await expect.poll(() => joiningFrames.some(frame => frame.event === 'stream.completed')).toBe(true);
+    const bodyFrames = joiningFrames.filter(frame => frame.event !== 'transcript.context_notices');
+    expect(bodyFrames.map(frame => frame.seq)).toEqual(bodyFrames.map((_, index) => snapshot.seq + index));
+  } finally {
+    joiningObservation.dispose();
+    await joiningPage.close();
+  }
   await expect.poll(async () => (await api(`/api/v1/jobs/${second.job_id}`, { headers })).status,
     { timeout: 30_000 }).toBe('completed');
   const frozen = markers(await history());

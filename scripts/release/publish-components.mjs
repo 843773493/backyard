@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { componentChannelObject, githubReleaseAssetName } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { publishComponentRelease } from "../../packaging/runtime/component-release.mjs";
-import { packRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
+import { packRuntimeNpmPackages, readPreviousNpmComponents } from "../../packaging/runtime/component-npm.mjs";
 import { assertReleaseSource, migrationComparison } from "./source-policy.mjs";
 import { repositoryContext } from "../launch/worktree/repository.mjs";
 
@@ -112,8 +112,9 @@ const signed = await publishComponentRelease({
 if (values.npm) {
   const directory = await mkdtemp(path.join(destination, ".npm-"));
   try {
+    const previous = await readPreviousNpmComponents(path.join(path.dirname(source), "build-result.json"));
     const { platformTarball, componentTarballs } = await packRuntimeNpmPackages({
-      projectRoot: root, directory, signed, storage: destination, channel: values.channel,
+      projectRoot: root, directory, signed, storage: destination, channel: values.channel, previous,
     }, path.join(destination, "npm", manifest.target));
     console.log(JSON.stringify({ commit: release.commit, version, platform_tarball: platformTarball, component_tarballs: componentTarballs }));
   } finally {

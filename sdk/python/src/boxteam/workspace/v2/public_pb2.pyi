@@ -7584,20 +7584,22 @@ class TaskContextDTO(_message.Message):
     def __init__(self, version: _Optional[str] = ..., type_id: _Optional[str] = ..., content: _Optional[str] = ..., mode: _Optional[str] = ...) -> None: ...
 
 class TaskActionDTO(_message.Message):
-    __slots__ = ("version", "type_id", "target_uri", "delivery_mode", "queue_dispatch_policy", "memory_audience")
+    __slots__ = ("version", "type_id", "target_uri", "delivery_mode", "queue_dispatch_policy", "memory_audience", "memory_target")
     VERSION_FIELD_NUMBER: _ClassVar[int]
     TYPE_ID_FIELD_NUMBER: _ClassVar[int]
     TARGET_URI_FIELD_NUMBER: _ClassVar[int]
     DELIVERY_MODE_FIELD_NUMBER: _ClassVar[int]
     QUEUE_DISPATCH_POLICY_FIELD_NUMBER: _ClassVar[int]
     MEMORY_AUDIENCE_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_TARGET_FIELD_NUMBER: _ClassVar[int]
     version: str
     type_id: str
     target_uri: str
     delivery_mode: str
     queue_dispatch_policy: str
     memory_audience: str
-    def __init__(self, version: _Optional[str] = ..., type_id: _Optional[str] = ..., target_uri: _Optional[str] = ..., delivery_mode: _Optional[str] = ..., queue_dispatch_policy: _Optional[str] = ..., memory_audience: _Optional[str] = ...) -> None: ...
+    memory_target: TaskHistoryTargetDTO
+    def __init__(self, version: _Optional[str] = ..., type_id: _Optional[str] = ..., target_uri: _Optional[str] = ..., delivery_mode: _Optional[str] = ..., queue_dispatch_policy: _Optional[str] = ..., memory_audience: _Optional[str] = ..., memory_target: _Optional[_Union[TaskHistoryTargetDTO, _Mapping]] = ...) -> None: ...
 
 class TaskPoliciesDTO(_message.Message):
     __slots__ = ("completion", "misfire", "match_mode")

@@ -4,7 +4,7 @@
 
 插件包 Plugin Package SHALL 是标准 .zip 包或同结构显式开发目录，根 plugin.jsonc 声明 manifest_version、package_id、version、名称说明、extension_contract_version、plugins 及目标制品兼容信息。每个插件 Plugin SHALL 声明包内唯一 id（外部绑定的 plugin_id，与 package_id 共同确定逻辑插件）、名称、固定 gateway／workspace instance_scope、requires 与 contributes；独立进程插件须声明 Python／Node runtime、相对包根入口及参数数组和 management_protocol_version。随附 Workspace 进程内插件须明确声明该执行方式、包内入口和适用的宿主合同。纯声明插件无运行入口。贡献 Contribution 全部归 plugins[].contributes；运行实例 Runtime Instance 属于精确插件绑定。系统 MUST NOT 保留根级 runtime／entrypoint／scope／contributes、components／component_id、modules／features 双套模型或开发格式兼容。名称不能代替稳定 ID，入口不能为 shell 字符串。
 
-包是整体安装／版本／卸载单位，插件是独立开启／关闭单位；独立进程插件可以单独重启，随附 Workspace 进程内插件沿 Workspace 重启应用。同包运行插件分别使用独立实例，插件内工具和 Skill 共用该插件生命周期，纯声明插件无运行入口。随附制品的版本及可用管理动作遵循 `plugin-source-packaging` 和 `mcp-installation-management` 的发行约束。系统 SHALL 删除项目接入的 VSIX、市场、用户 Extension Host／vscode API／RPC 和旧动态 Provider，保留原 Workbench、内置贡献及业务实现。
+包是整体安装／版本／卸载单位，插件是独立开启／关闭单位；独立进程插件可以单独重启，随附 Workspace 进程内插件由 Workspace 应用启停。同包运行插件分别使用独立实例，插件内工具和 Skill 共用该插件生命周期，纯声明插件无运行入口。随附制品的版本及可用管理动作遵循 `plugin-source-packaging` 和 `mcp-installation-management` 的发行约束。系统 SHALL 删除项目接入的 VSIX、市场、用户 Extension Host／vscode API／RPC 和旧动态 Provider，保留原 Workbench、内置贡献及业务实现。
 
 #### Scenario: 一个包内两个插件独立运行
 - **WHEN** 用户安装含终端与浏览器插件的合法包，只开启终端，再开启／重启浏览器
@@ -38,7 +38,7 @@ Workspace 配置 owner SHALL 向本地随附插件装配直接提供已提交绑
 
 #### Scenario: 同包跨范围和跨工作区隔离
 - **WHEN** 同包有一个 gateway 插件和一个 workspace 插件，A1／A2 均启用同一个独立进程型工作区插件
-- **THEN** Gateway 插件一个实例，workspace 插件两个实例；A1 关闭只停止 A1 对应实例和贡献，不能关闭 Gateway／A2，Backend 单独重启不替换实例
+- **THEN** Gateway 插件一个实例，workspace 插件两个实例。A1 关闭只停止 A1 对应实例和贡献。Backend 单独重启保留已核实的独立进程实例，Workspace 重新装配其进程内实例
 
 #### Scenario: 首次挂载仅有随附绑定时 Gateway 观察未完成
 
@@ -59,7 +59,7 @@ Workspace 配置 owner SHALL 向本地随附插件装配直接提供已提交绑
 
 ### Requirement: 插件启停必须只由开关和所属生命周期驱动
 
-enabled SHALL 是原配置 owner 持有的插件期望状态，实际 stopped／starting／ready／stopping／failed 单独报告。独立进程插件开启保存 true 并在所属范围运行时可用后启动。关闭保存 false 后停止新工具／命令／Skill 使用准入，在一个总期限内取消在途、关闭自有资源并核实进程退出。独立插件重启仅作用于已开启的独立进程插件，先核退出再启动新身份，保持 enabled。随附 Workspace 进程内插件的启停按原 Workspace 配置策略在所属 Workspace 重启时应用，保存后明确表示待生效，并继续报告现行实例实际状态。范围尚未运行显示等待，启动失败保留 enabled=true 和原错误。崩溃不循环拉起；显式 UI 重启或所属完整生命周期恢复才可再启动。
+enabled SHALL 是原配置 owner 持有的插件期望状态，实际 stopped／starting／ready／stopping／failed 单独报告。独立进程插件开启保存 true 并在所属范围运行时可用后启动。关闭保存 false 后停止新工具／命令／Skill 使用准入，在一个总期限内取消在途、关闭自有资源并核实进程退出。独立插件重启仅作用于已开启的独立进程插件，先核退出再启动新身份，保持 enabled。团队插件启停 SHALL 由目标 Workspace 在绑定修订提交后应用到本地实例，无须重启 Backend。范围尚未运行显示等待，启动失败保留 enabled=true 和原错误。崩溃不循环拉起；根据宿主类型支持显式恢复或所属完整生命周期恢复。
 
 插件绑定的开关／重启 SHALL 由原 owner 依配置 revision 串行处理；启动中关闭、停止中开启不得双起，旧 ready／回执不能复活已停用实例。纯声明插件开启只发布资源、关闭撤销新准入。工具／命令／Skill MUST NOT 隐式开启或启动插件，系统 MUST NOT 提供首次调用、automatic／on_demand／manual 多策略或要求普通调用者取得启停管理权限；未就绪直接返回实际状态。
 
@@ -145,26 +145,43 @@ UI SHALL 复用原管理列表／详情及目标选择器，包级按原生安�
 
 随附 Workspace 进程内插件 SHALL 使用现有安装库存、固定 Workspace scope、插件绑定和运行状态投影。只有当前应用认可的随附制品可以采用此执行方式。Gateway SHALL 复用现有目标、身份、权限与事件路由持有库存并投影原生 Workspace 的结果。Workspace 配置 owner SHALL 沿原工作区范围和修订提交期望 enabled。已安装、已保存待生效和当前运行状态 SHALL 分别展示，其他工作区及新建工作区模板不因当前工作区开关发生变化。
 
-Workspace SHALL 以原生目标、workspace_id、package_id、plugin_id、确切包版本及运行代次识别实例。旧运行未完成结算时不创建重叠实例。操作与状态推送绑定原工作区及修订，旧 ready、关闭回执或断线重连不得覆盖当前事实。失败显示实际阶段与可用恢复动作。列表沿既有接口和实时订阅刷新，不触发启动、逐插件探测或额外轮询。
+Workspace SHALL 以原生目标、workspace_id、package_id、plugin_id、确切包版本及运行代次识别实例。旧运行未完成结算时不创建重叠实例。配置提交修订确定操作所依据的启用期望。Workspace SHALL 在读取或校验制品之前为新的启动尝试分配运行代次。尚无实例的尝试只报告其代次、阶段与结果。停止失败仍归原停止操作及其代次。Gateway 和 Workbench SHALL 使用当前原生 Workspace 快照、提交修订、尝试或实例代次及现有事件顺序收敛运行状态，断线或事件断档沿既有快照恢复。配置内容摘要不能替代提交顺序。旧代次的 ready、失败和关闭回执不能覆盖当前事实。失败显示实际阶段与可用恢复动作。列表沿既有接口和实时订阅刷新，不触发启动、逐插件探测或额外轮询。
 
-插件页 SHALL 使用原受管 Backend 生命周期应用待重启修订。实际重启影响范围由该生命周期 owner 报告。共享 Backend 须展示并确认当前完整成员及 generation，按原权限和排空规则执行；原范围变化、确认缺失或安全排空失败时保留待应用状态并报告原结果。单个插件开关不得隐式触发整组重启或强制停止。确认后只应用发起工作区的匹配候选，其他成员以各自原 active 修订恢复，运行代次可随进程更替。对无权或无法管理的 Backend，界面保留待应用状态并显示原生目标提供的操作原因。
+显式恢复 SHALL 指向原生 Workspace 观察到的配置修订及待恢复尝试。Workspace 在接受新操作时核对该尝试仍是当前且请求的动作仍适用。重复发送同一个已接受操作沿用原身份和回执。同一待恢复尝试已有相同操作进行时可返回该操作，之后从旧尝试发起的新操作 SHALL 返回冲突，客户端从原状态订阅或重连快照取得当前状态。重试启动核验当前启用期望，继续停用结算核验当前停用期望，两者共用原实例转换入口和状态来源。
 
-#### Scenario: 插件页保存启停并在工作区重启后显示结果
+团队开关及失败后的显式恢复 SHALL 复用原插件管理入口和配置权限，作用于所选原生 Workspace 的确切绑定。插件页 SHALL 分别展示配置提交和实例切换结果，沿原实时订阅更新，不为团队开关或恢复动作要求 Backend 重启、整组确认或 Backend 进程管理权限。Workspace 不在线时报告原生目标的实际状态，管理读取不得启动 Backend。
 
-- **WHEN** A 和 B 分属独立 Backend，用户在 A 的插件页关闭一个随附 Workspace 插件，保存后切到 B，再重启 A
-- **THEN** A 保存回执同时显示待重启和现行状态，重启成功后显示实际停止结果。B 的绑定和实例继续运行，迟到的 A 回执不覆盖 B 的页面或 A 的新代次
+#### Scenario: 插件页保存团队开关后跟踪热启停
 
-#### Scenario: 共享 Backend 的申请范围和应用范围分别验证
+- **WHEN** 用户在 A 的插件页关闭团队，另一客户端观察 A，发起者随后切到 B
+- **THEN** 两端按同一已提交修订观察 A 从停止中到已停用。B 的绑定和实例继续运行，迟到的 A 回执不覆盖 B 的页面或 A 的新代次
 
-- **WHEN** A 和 B 共享 Backend，两个工作区各有待重启候选，用户从 A 的插件页申请应用 A 的候选
-- **THEN** 未确认完整成员及 generation 或安全排空被阻塞时，两边旧代次及 active 均保持。确认并成功重启后，只提交 A 的匹配候选，B 使用自身原 active 恢复且其待重启候选保留。回执区分受进程重启影响的工作区及实际提交的配置
+#### Scenario: 共享 Backend 中只有目标团队切换
+
+- **WHEN** A 和 B 共享 Backend，B 有活动执行和待重启候选，拥有 A 插件及配置管理权限的操作者单独切换 A 的团队开关
+- **THEN** Backend PID 和 generation 不变，只有 A 的团队绑定和实例发生相应变化。B 的活动执行、队列、团队代次和待重启候选保持原状态
 
 #### Scenario: Workspace 实例初始化失败或 Gateway 换代
 
 - **WHEN** 一个随附插件初始化失败，同一 Gateway 随后重新连接原生 Workspace
 - **THEN** 插件页显示精确工作区的原故障及真实恢复入口，不显示 ready，普通会话继续运行。Gateway 重新连接只恢复观察，不启动或替换 Workspace 实例
 
+#### Scenario: 修复制品后原地重试初始化
+
+- **WHEN** 启用期望已提交，团队实例初始化失败且本次注册已释放，操作者修复原因并显式重试
+- **THEN** Workspace 核对当前启用修订和本地制品后只启动一次，Backend PID、generation 和其他插件实例不变。新代次完成初始化和贡献登记后才发布 ready
+
 #### Scenario: 已接受的新修订使旧代次失效
 
 - **WHEN** 工作区应用新绑定修订，旧实例此时送达延迟的就绪或状态事件
 - **THEN** 只有当前确切制品和有效运行代次可以登记贡献，旧代次结果不覆盖当前状态，原生 owner 报告实际结算结果
+
+#### Scenario: 同一修订内的重试与过期事件
+
+- **WHEN** 同一启用修订下，第一次尝试在制品校验时失败。显式重试后第二次也失败，客户端重发原已接受操作，另一个仍显示第一次失败的客户端发送新的恢复请求。重连时又收到第一次的延迟状态
+- **THEN** 两次尝试均可识别。重发沿原操作返回结果，旧目标上的新请求被拒绝且不创建第三次尝试。针对第二次失败的显式操作可以发起新尝试。重连后沿当前 Workspace 快照及事件顺序显示实际结果，Backend 和兄弟工作区保持各自代次。
+
+#### Scenario: 多次切换回到相同绑定内容
+
+- **WHEN** 团队开启、停用完成后再次开启，最终绑定内容与第一次开启相同，随后连接补送第一次开启的事件
+- **THEN** 两次启用由各自的提交修订和运行代次区分，旧回执不会覆盖当前状态或赋予旧句柄授权。

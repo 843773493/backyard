@@ -86,6 +86,22 @@ try {
     await form(kind).getByRole('button', { name: '更多操作...', exact: true }).click();
     await page.locator('.monaco-menu-container:visible').getByText(label, { exact: true }).click({ delay: 150 });
   };
+  const checkContrast = async (name, selector) => {
+    if (process.env.BOXTEAM_ENTITIES_CONTRAST !== '1') return;
+    const [port] = (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+    await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
+    for (const [theme, cssClass] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+      const selecting = command('workbench.action.selectTheme');
+      await quick.locator('input').fill(theme);
+      await quick.locator('.monaco-list-row').filter({ hasText: theme }).first().click();
+      await selecting;
+      await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${cssClass}(?: |$)`));
+      const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+        '--cdp', `http://127.0.0.1:${port}`, '--selector', `.boxteam-react-surface >> ${selector}`], { timeout: 25_000 });
+      await writeFile(path.join(artifacts, `contrast-${name}-${cssClass}.log`), stdout + stderr);
+      expect(stdout + stderr).not.toContain('[低对比度]');
+    }
+  };
   const save = async kind => {
     await command('notifications.hideToasts');
     const response = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname === sourceUrl);
@@ -372,6 +388,65 @@ try {
   await expect(capacity).toBeFocused();
   await expect(capacity).toHaveValue('922,000');
   assert.equal(result.writes.length, writesBeforeAccept, '采用建议只改草稿');
+  result.phase = 'model-capacity-feedback-layout';
+  const status = capabilitySection(luna).locator('.feedback-row-status');
+  const loading = capabilitySection(luna).locator('.codicon-loading');
+  const failure = status.getByRole('button');
+  const matchesPreflight = url => url.pathname === sourceUrl + '/preflight'
+    && url.searchParams.get('provider_id') === providerId && url.searchParams.get('model_id') === 'gpt-6-luna';
+  await expect(loading).toHaveCount(0);
+  result.capacityFeedbackLayout = [];
+  for (const [width, reject] of [[1400, false], [560, true]]) {
+    await page.setViewportSize({ width, height: 840 });
+    const release = Promise.withResolvers();
+    const preflight = async route => {
+      await release.promise;
+      if (reject) await route.fulfill({ status: 422, json: { detail: '容量预检失败测试' } });
+      else await route.continue();
+    };
+    await page.route(matchesPreflight, preflight);
+    try {
+      await Promise.all([
+        page.waitForRequest(request => matchesPreflight(new URL(request.url()))),
+        capacity.fill(reject ? '920000' : '921000'),
+      ]);
+      await expect(loading).toBeVisible();
+      // 延迟所选模型的预检，逐帧检查完整一圈图标动画期间的真实滚动尺寸。
+      const metrics = await loading.evaluate(icon => new Promise(resolve => {
+        const panel = icon.closest('.configuration-entity-content');
+        const started = performance.now();
+        let maxOverflow = 0, frames = 0;
+        const sample = now => {
+          frames++;
+          maxOverflow = Math.max(maxOverflow, panel.scrollWidth - panel.clientWidth);
+          if (now - started < 1050) requestAnimationFrame(sample);
+          else resolve({ frames, maxOverflow, panelWidth: panel.clientWidth,
+            verticalOverflow: panel.scrollHeight - panel.clientHeight });
+        };
+        requestAnimationFrame(sample);
+      }));
+      result.capacityFeedbackLayout.push({ width, preflight: reject ? 'injected-422' : 'delayed-real', ...metrics });
+      assert(metrics.frames > 1 && metrics.verticalOverflow > 0, JSON.stringify(metrics));
+      assert.equal(metrics.maxOverflow, 0, '预检状态不能让设置滚动区横向溢出');
+      await page.screenshot({ path: path.join(artifacts, `model-capacity-loading-${width}.png`) });
+      release.resolve();
+      await expect(loading).toHaveCount(0);
+      if (reject) {
+        await failure.click();
+        const detail = page.getByRole('dialog').filter({ hasText: '容量预检失败测试' });
+        await expect(detail).toBeVisible();
+        await detail.getByRole('button', { name: '关闭', exact: true }).click();
+      }
+    } finally {
+      release.resolve();
+      await page.unroute(matchesPreflight, preflight);
+    }
+  }
+  await page.setViewportSize({ width: 1400, height: 950 });
+  await capacity.fill('922000');
+  await expect(failure).toHaveCount(0);
+  await expect(loading).toHaveCount(0);
+  await checkContrast('provider-capability-feedback', '[data-model-id="gpt-6-luna"] .feedback-row');
   await form('providers').getByRole('navigation', { name: '模型列表', exact: true }).getByText('entities-model', { exact: true }).click();
   result.emptyProviderSavedAndRestored = true;
   result.phase = 'same-jsonc-model';
@@ -429,6 +504,14 @@ try {
   await pickModel(/^entities-backup(?: · |$)/, 'entities-provider gpt-6-luna', 'gpt-6-luna');
   await expect(plansForm.locator('ol li').getByRole('button', { name: /^entities-model-edited(?: · |$)/ })).toBeVisible();
   await expect(plansForm.locator('ol li').getByRole('button', { name: /^gpt-6-luna(?: · |$)/ })).toBeVisible();
+  const memberSummary = plansForm.locator('summary').filter({ hasText: '模型请求覆盖' }).first();
+  const memberDetails = memberSummary.locator('..');
+  await memberSummary.press('Space');
+  await expect(memberDetails).toHaveAttribute('open', '');
+  await memberSummary.screenshot({ path: path.join(artifacts, 'model-plan-request-overrides.png') });
+  await checkContrast('plan-member-feedback', '.configuration-member-summary .feedback-row');
+  await memberSummary.press('Space');
+  await expect(memberDetails).not.toHaveAttribute('open');
   await save('modelPlans');
   const savedPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
   const createdPlan = Object.entries(savedPlans).find(([, plan]) => plan.name === planName);
@@ -781,21 +864,7 @@ try {
   await quick.locator('.monaco-list-row').filter({ hasText: '定义管理返回会话' }).click();
   await expect(thread.locator('.composer-agent-button')).toBeFocused();
   result.sessionSelection = { sessionId: session.session_id, threadId: mainThread.thread_id };
-  if (process.env.BOXTEAM_ENTITIES_CONTRAST === '1') {
-    const [port] = (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
-    await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
-    for (const [name, cssClass] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
-      const selecting = command('workbench.action.selectTheme');
-      await quick.locator('input').fill(name);
-      await quick.locator('.monaco-list-row').filter({ hasText: name }).first().click();
-      await selecting;
-      await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${cssClass}(?: |$)`));
-      const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
-        '--cdp', `http://127.0.0.1:${port}`, '--selector', '.boxteam-react-surface >> .composer-agent-button'], { timeout: 25_000 });
-      await writeFile(path.join(artifacts, `contrast-composer-agent-${cssClass}.log`), stdout + stderr);
-      expect(stdout + stderr).not.toContain('[低对比度]');
-    }
-  }
+  await checkContrast('composer-agent', '.composer-agent-button');
   result.phase = 'workspace-session-defaults';
   const settingsOptions = dropdown.getByRole('listbox');
   await command('boxteam.settings.agents', location, 'coder');

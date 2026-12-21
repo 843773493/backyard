@@ -305,7 +305,7 @@ async function main() {
     throw new Error("--prepare-install-payload 需要桌面打包入口提供 --install-staging-dir");
   }
   const buildResultPath = path.join(outputRoot, "build-result.json");
-  const previousNpm = prepareInstallPayload ? null : await readPreviousNpmComponents(buildResultPath);
+  const previousNpm = prepareInstallPayload ? null : await readPreviousNpmComponents(buildResultPath, values["reuse-components-from"]);
   const startingSourceFingerprint = prepareInstallPayload ? null : beginRuntimeBuild({
     projectRoot,
     targetPlatform: "windows-x64",

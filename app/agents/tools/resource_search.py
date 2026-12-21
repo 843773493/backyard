@@ -43,6 +43,9 @@ class SearchResourcesInput(BaseModel):
     ))
     continuations: tuple[FederatedSearchContinuationDTO, ...] = ()
     max_results: int = Field(default=200, ge=0, le=1000)
+    connection_id: str | None = Field(default=None, min_length=1, max_length=256, description=(
+        "明确选择一个远端工作区时可指定其 Gateway 连接；续页及读取该分支的历史沿用此连接。"
+    ))
 
 
 def create_discover_workspaces_tool(context: CustomToolFactoryContext) -> BaseTool:
@@ -69,6 +72,7 @@ def create_search_resources_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def search_resources(
         queries: tuple[FederatedSearchQueryDTO, ...], scope: GatewaySearchScopeRequest | None = None,
         continuations: tuple[FederatedSearchContinuationDTO, ...] = (), max_results: int = 200,
+        connection_id: str | None = None,
     ) -> str:
         if scope is None:
             scope = GatewaySearchScopeRequest(mode="origin", origin=GatewaySearchWorkspaceOwnerDTO(
@@ -79,6 +83,7 @@ def create_search_resources_tool(context: CustomToolFactoryContext) -> BaseTool:
         try:
             events = [event async for event in context.workspace_session_context_client.resource_search.search(
                 request, request_id=context.invocation_context.require_operation_id("search_resources"),
+                connection_id=connection_id,
             )]
         except WorkspaceSessionContextAccessError as error:
             raise ToolException(str(error)) from error

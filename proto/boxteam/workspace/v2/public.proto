@@ -4548,6 +4548,7 @@ message TaskActionDTO {
   optional string queue_dispatch_policy = 5;
   reserved 6;
   optional string memory_audience = 7;
+  optional TaskHistoryTargetDTO memory_target = 8;
 }
 
 message TaskPoliciesDTO {

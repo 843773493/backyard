@@ -4,10 +4,11 @@ import { spawnSync } from "node:child_process";
 import { accessSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createPublicKey } from "node:crypto";
 import { assertReleaseSource } from "../source-policy.mjs";
+import { openPackageCache, rememberPackageComponents } from "./package-cache.mjs";
 import { COMPONENT_PROTOCOL, DEFAULT_COMPONENT_ORIGIN, componentOrigin } from "../../../packages/launcher/src/configuration/component-manifest.mjs";
 import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
 
-export function packageProduct(product, args = process.argv.slice(2)) {
+export async function packageProduct(product, args = process.argv.slice(2)) {
   const started = performance.now();
   const { values } = parseArgs({ args, options: {
     help: { type: "boolean", short: "h" },
@@ -52,7 +53,8 @@ ${description}
   --development        根/实验 checkout 试装；制品及摘要就绪后返回
   --insiders           构建 BoxTeam Insiders；使用独立安装身份与 npm 包
 ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，保留 npm 包与后台 ZIP${installerHelp}
-  --reuse-components-from <目录>    复用另一目录中同目标的可信 component-release；当前输出目录自动复用
+  --reuse-components-from <目录>    手动选择同目标的可信 component-release
+                       正式构建默认复用当前输出或上次成功的组件，跨输出目录生效
   -h, --help           只显示帮助，不检查 Git 或创建产物
 
 正式构建须在干净且选定提交的 out/worktrees/release 中执行；此命令不发布到 npm。`);
@@ -140,26 +142,43 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
   function reportReady(result) {
     console.log(`[package:ready] ${JSON.stringify({ ms: Math.round(performance.now() - started), result, development })}`);
   }
-  // Windows 从短暂存路径直接构建，供 NSIS 与桌面组装消费，避免再复制展开后的运行时。
-  const installStagingDir = target === "windows-x64" && windowsArtifacts !== "portable"
-    ? mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"))
-    : null;
-  const installStagingArgs = installStagingDir ? ["--install-staging-dir", installStagingDir] : [];
+  const buildsRuntime = product === "runtime" || withStandaloneRuntimePackages;
+  const buildsWindowsDesktop = windowsDesktop && windowsArtifacts !== "portable";
+  const cache = !development && (buildsRuntime || buildsWindowsDesktop)
+    ? await openPackageCache(projectRoot, edition.id, target) : null;
+  let installStagingDir = null;
   const runtimeInstallerArgs = values["skip-runtime-installer"] ? ["--skip-runtime-installer"] : [];
   try {
-    const reuseArgs = reuseFrom ? ["--reuse-components-from", reuseFrom] : [];
+    // Windows 从短暂存路径直接构建，供 NSIS 与桌面组装消费，避免再复制展开后的运行时。
+    if (target === "windows-x64" && windowsArtifacts !== "portable") {
+      installStagingDir = mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"));
+    }
+    const installStagingArgs = installStagingDir ? ["--install-staging-dir", installStagingDir] : [];
+    const runtimeOutput = product === "runtime" ? outputRoot : path.join(outputRoot, "runtime");
+    const runtimeComponents = path.join(runtimeOutput, "component-release");
+    const runtimeReceipt = path.join(runtimeOutput, "build-result.json");
+    const siblingRuntime = windowsDesktop && reuseFrom
+      ? path.join(path.dirname(reuseFrom), "runtime", "component-release") : null;
+    const previousRuntime = siblingRuntime && existsSync(path.join(siblingRuntime, "manifest.unsigned.json"))
+      ? siblingRuntime : cache?.runtime.components;
+    const localRuntime = existsSync(path.join(runtimeComponents, "manifest.unsigned.json"));
+    const runtimeReuse = (windowsDesktop ? null : reuseFrom) ?? (localRuntime ? null : previousRuntime);
+    const runtimeReuseArgs = runtimeReuse ? ["--reuse-components-from", runtimeReuse] : [];
+    const runtimeTarget = target === "windows-x64" ? "windows-npm-x64" : target;
     if (product === "runtime") {
       const builder = target === "windows-x64" ? target : "posix";
-      run(`packaging/runtime/build-${builder}.mjs`, outputRoot, [...installStagingArgs, ...reuseArgs, ...runtimeInstallerArgs]);
+      run(`packaging/runtime/build-${builder}.mjs`, outputRoot, [...installStagingArgs, ...runtimeReuseArgs, ...runtimeInstallerArgs]);
       rmSync(path.join(outputRoot, "stage"), { recursive: true, force: true });
       if (installStagingDir) rmSync(installStagingDir, { recursive: true, force: true });
       reportReady(path.join(outputRoot, "build-result.json"));
       if (!development) run(`packaging/runtime/verification/verify-${builder}.mjs`, outputRoot);
+      if (cache) await rememberPackageComponents(cache.runtime, runtimeComponents, runtimeTarget, runtimeReceipt);
       return;
     }
     rmSync(path.join(outputRoot, "release.json"), { force: true });
-    const runtimeOutput = path.join(outputRoot, "runtime");
     const renderers = ["--desktop-renderer", path.join(outputRoot, "app", "renderer")];
+    let desktopReuseArgs = [];
+    let desktopComponents;
     if (installStagingDir) {
       const componentStore = path.join(outputRoot, "component-release");
       const offlineCache = path.join(outputRoot, "component-cache");
@@ -167,26 +186,35 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
       const onlineHasInputs = existsSync(path.join(componentStore, "manifest.unsigned.json"));
       const desktopCache = offlineHasInputs && (windowsArtifacts === "installer" || !onlineHasInputs)
         ? offlineCache : componentStore;
+      desktopComponents = windowsArtifacts === "installer" ? offlineCache : componentStore;
+      const desktopReuse = reuseFrom ?? (!offlineHasInputs && !onlineHasInputs ? cache?.desktop.components : null);
+      if (desktopReuse) desktopReuseArgs = ["--reuse-components-from", desktopReuse];
       run("packaging/runtime/build-windows-x64.mjs", runtimeOutput,
-        [...installStagingArgs, ...renderers, ...(withStandaloneRuntimePackages ? runtimeInstallerArgs :
-          ["--prepare-install-payload", "--desktop-component-cache", desktopCache, ...reuseArgs])]);
+        [...installStagingArgs, ...renderers, ...(withStandaloneRuntimePackages ? [...runtimeInstallerArgs, ...runtimeReuseArgs] :
+          ["--prepare-install-payload", "--desktop-component-cache", desktopCache, ...desktopReuseArgs])]);
       rmSync(path.join(runtimeOutput, "stage"), { recursive: true, force: true });
     } else if (withStandaloneRuntimePackages) {
       run("packaging/runtime/build-posix.mjs", runtimeOutput,
-        [...renderers, ...reuseArgs]);
+        [...renderers, ...runtimeReuseArgs]);
       rmSync(path.join(runtimeOutput, "stage"), { recursive: true, force: true });
     }
     run("packaging/electron/build-app.mjs", outputRoot,
       installStagingDir || withStandaloneRuntimePackages ? ["--prepared-renderer"] : []);
     run("packaging/electron/assemble-distribution.mjs", outputRoot, [
       ...installStagingArgs, ...(development ? ["--development"] : []), ...(windowsArtifacts ? ["--windows-artifacts", windowsArtifacts] : []),
-      ...(windowsDesktop ? reuseArgs : []),
+      ...desktopReuseArgs,
     ]);
     reportReady(path.join(outputRoot, "release.json"));
     if (!development && !installStagingDir && withStandaloneRuntimePackages) {
       run("packaging/runtime/verification/verify-posix.mjs", runtimeOutput);
     }
+    if (cache && desktopComponents) await rememberPackageComponents(cache.desktop, desktopComponents, target);
+    if (cache && buildsRuntime) await rememberPackageComponents(cache.runtime, runtimeComponents, runtimeTarget, runtimeReceipt);
   } finally {
-    if (installStagingDir) rmSync(installStagingDir, { recursive: true, force: true });
+    try {
+      if (installStagingDir) rmSync(installStagingDir, { recursive: true, force: true });
+    } finally {
+      await cache?.close();
+    }
   }
 }

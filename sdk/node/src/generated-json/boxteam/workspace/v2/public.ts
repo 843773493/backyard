@@ -4613,6 +4613,7 @@ export interface TaskActionDTO {
   delivery_mode?: string | undefined;
   queue_dispatch_policy?: string | undefined;
   memory_audience?: string | undefined;
+  memory_target?: TaskHistoryTargetDTO | undefined;
 }
 
 export interface TaskPoliciesDTO {
@@ -34331,6 +34332,7 @@ function createBaseTaskActionDTO(): TaskActionDTO {
     delivery_mode: undefined,
     queue_dispatch_policy: undefined,
     memory_audience: undefined,
+    memory_target: undefined,
   };
 }
 
@@ -34345,6 +34347,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
         ? globalThis.String(object.queue_dispatch_policy)
         : undefined,
       memory_audience: isSet(object.memory_audience) ? globalThis.String(object.memory_audience) : undefined,
+      memory_target: isSet(object.memory_target) ? TaskHistoryTargetDTO.fromJSON(object.memory_target) : undefined,
     };
   },
 
@@ -34368,6 +34371,9 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     if (message.memory_audience !== undefined) {
       obj.memory_audience = message.memory_audience;
     }
+    if (message.memory_target !== undefined) {
+      obj.memory_target = TaskHistoryTargetDTO.toJSON(message.memory_target);
+    }
     return obj;
   },
 
@@ -34382,6 +34388,9 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     message.delivery_mode = object.delivery_mode ?? undefined;
     message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
     message.memory_audience = object.memory_audience ?? undefined;
+    message.memory_target = (object.memory_target !== undefined && object.memory_target !== null)
+      ? TaskHistoryTargetDTO.fromPartial(object.memory_target)
+      : undefined;
     return message;
   },
 };

@@ -59,7 +59,7 @@ from app.agents.tool_confirmation_middleware import tool_approval_decision_notic
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.failures import report_failure
+from app.core.failures import mark_public_failure, report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import get_current_model_plan_binding
 from app.core.model_delta_context import get_current_model_delta_sink
@@ -130,6 +130,9 @@ from app.services.infrastructure.rollout_context.checkpoint.seal.preparation imp
 )
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    sealed_resource_source_ids,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
     MEMORY_CONTEXT_SOURCE,
@@ -386,6 +389,7 @@ class _PreparedModelCall(TypedDict):
     losses: tuple[str, ...]
     resource_refs: tuple[SessionContextResourceDTO, ...]
     provider_params: Mapping[str, object]
+    authorize_send: NotRequired[Callable[[], None]]
     extension_call_scope: NotRequired[AbstractContextManager[CallRetention]]
     compaction_target: NotRequired[Mapping[str, object]]
     model_name: NotRequired[str]
@@ -1375,6 +1379,19 @@ class ModelCallExecution:
         ):
             raise ValueError("source-mismatch: Saver assembly 与当前 prepared owner/plan 不一致")
         sealed_payload["snapshot"] = snapshot
+        source_ids = sealed_resource_source_ids(
+            snapshot, frozenset(family.source_kind for family in self._checkpointer.frozen_context_sources),
+        )
+        if source_ids:
+            bindings = tuple(binding for binding in activation.bindings if binding.resource_id in source_ids)
+
+            def authorize_send() -> None:
+                if not source_ids <= resource_activation.authorized_source_ids(bindings):
+                    raise mark_public_failure(RuntimeError(
+                        "resource-source-withdrawn: 封存请求含已撤回的来源，无法派发",
+                    ))
+
+            sealed_payload["authorize_send"] = authorize_send
         model_plan = get_current_model_plan_binding()
         if (enabled and generation is not None and isinstance(prepared_context, PreparedProviderContext)
                 and self._agent_id is not None and model_plan is not None):
@@ -1565,6 +1582,7 @@ class ModelCallExecution:
             with sealed_assembly_dispatch_scope(
                 prepared["dispatch_ref"], prepared["snapshot"], resource_refs=prepared["resource_refs"],
                 provider_params=prepared["provider_params"],
+                authorize_send=prepared.get("authorize_send"),
             ):
                 async def invoke() -> ModelResponse[Any]:
                     return await self._ainvoke(
@@ -1650,6 +1668,7 @@ class ModelCallExecution:
                     prepared["dispatch_ref"], prepared["snapshot"],
                     resource_refs=prepared["resource_refs"],
                     provider_params=prepared["provider_params"],
+                    authorize_send=prepared.get("authorize_send"),
                 ):
                     response = self._invoke(prepared, messages, tools)
                     return _bind_response_model_call(
@@ -1734,6 +1753,7 @@ class ModelCallExecution:
                     prepared["dispatch_ref"], prepared["snapshot"],
                     resource_refs=prepared["resource_refs"],
                     provider_params=prepared["provider_params"],
+                    authorize_send=prepared.get("authorize_send"),
                 ):
                     response = await self._ainvoke_with_steer(prepared, messages, tools, request=request, known_pending=known_pending)
                     return _bind_response_model_call(

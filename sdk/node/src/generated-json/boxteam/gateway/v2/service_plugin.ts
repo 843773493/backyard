@@ -408,6 +408,8 @@ export interface PluginSlotStatusDTO {
   instance_scope: string;
   log_id?: string | undefined;
   workspace_instance_id?: string | undefined;
+  workspace_attempt_id?: string | undefined;
+  workspace_config_revision?: string | undefined;
 }
 
 export interface PluginRuntimeStatusDTO {
@@ -521,6 +523,9 @@ export interface RestartPluginRequest {
   plugin_id: string;
   revision: string;
   workspace_id?: string | undefined;
+  workspace_attempt_id?: string | undefined;
+  workspace_config_revision?: string | undefined;
+  operation_id?: string | undefined;
 }
 
 /** 业务连接冻结的精确服务身份；不发布监听地址或管理凭据。 */
@@ -3215,6 +3220,8 @@ function createBasePluginSlotStatusDTO(): PluginSlotStatusDTO {
     instance_scope: "",
     log_id: undefined,
     workspace_instance_id: undefined,
+    workspace_attempt_id: undefined,
+    workspace_config_revision: undefined,
   };
 }
 
@@ -3232,6 +3239,12 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
       log_id: isSet(object.log_id) ? globalThis.String(object.log_id) : undefined,
       workspace_instance_id: isSet(object.workspace_instance_id)
         ? globalThis.String(object.workspace_instance_id)
+        : undefined,
+      workspace_attempt_id: isSet(object.workspace_attempt_id)
+        ? globalThis.String(object.workspace_attempt_id)
+        : undefined,
+      workspace_config_revision: isSet(object.workspace_config_revision)
+        ? globalThis.String(object.workspace_config_revision)
         : undefined,
     };
   },
@@ -3268,6 +3281,12 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
     if (message.workspace_instance_id !== undefined) {
       obj.workspace_instance_id = message.workspace_instance_id;
     }
+    if (message.workspace_attempt_id !== undefined) {
+      obj.workspace_attempt_id = message.workspace_attempt_id;
+    }
+    if (message.workspace_config_revision !== undefined) {
+      obj.workspace_config_revision = message.workspace_config_revision;
+    }
     return obj;
   },
 
@@ -3290,6 +3309,8 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
     message.instance_scope = object.instance_scope ?? "";
     message.log_id = object.log_id ?? undefined;
     message.workspace_instance_id = object.workspace_instance_id ?? undefined;
+    message.workspace_attempt_id = object.workspace_attempt_id ?? undefined;
+    message.workspace_config_revision = object.workspace_config_revision ?? undefined;
     return message;
   },
 };
@@ -4043,6 +4064,9 @@ function createBaseRestartPluginRequest(): RestartPluginRequest {
     plugin_id: "",
     revision: "",
     workspace_id: undefined,
+    workspace_attempt_id: undefined,
+    workspace_config_revision: undefined,
+    operation_id: undefined,
   };
 }
 
@@ -4058,6 +4082,13 @@ export const RestartPluginRequest: MessageFns<RestartPluginRequest> = {
       plugin_id: isSet(object.plugin_id) ? globalThis.String(object.plugin_id) : "",
       revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
+      workspace_attempt_id: isSet(object.workspace_attempt_id)
+        ? globalThis.String(object.workspace_attempt_id)
+        : undefined,
+      workspace_config_revision: isSet(object.workspace_config_revision)
+        ? globalThis.String(object.workspace_config_revision)
+        : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
@@ -4084,6 +4115,15 @@ export const RestartPluginRequest: MessageFns<RestartPluginRequest> = {
     if (message.workspace_id !== undefined) {
       obj.workspace_id = message.workspace_id;
     }
+    if (message.workspace_attempt_id !== undefined) {
+      obj.workspace_attempt_id = message.workspace_attempt_id;
+    }
+    if (message.workspace_config_revision !== undefined) {
+      obj.workspace_config_revision = message.workspace_config_revision;
+    }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -4099,6 +4139,9 @@ export const RestartPluginRequest: MessageFns<RestartPluginRequest> = {
     message.plugin_id = object.plugin_id ?? "";
     message.revision = object.revision ?? "";
     message.workspace_id = object.workspace_id ?? undefined;
+    message.workspace_attempt_id = object.workspace_attempt_id ?? undefined;
+    message.workspace_config_revision = object.workspace_config_revision ?? undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };

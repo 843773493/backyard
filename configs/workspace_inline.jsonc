@@ -491,10 +491,10 @@
           "tools": {
             "tool_choice": "auto",
             "timeout_ms": 10000,
-            "allowlist": ["skill_load", "search_tools", "read_context", "search_context", "read_thread_evidence", "read_memory", "extract_thread_memory", "manage_memory", "manage_task", "read_file", "write_file"],
+            "allowlist": ["skill_load", "search_tools", "read_context", "search_context", "discover_workspaces", "search_resources", "read_thread_evidence", "read_memory", "extract_thread_memory", "manage_memory", "manage_task", "read_file", "write_file"],
             "denylist": ["all"],
             "confirmation_required": [],
-            "custom": [{ "tool_id": "read_context" }, { "tool_id": "search_context" }]
+            "custom": [{ "tool_id": "read_context" }, { "tool_id": "search_context" }, { "tool_id": "discover_workspaces" }, { "tool_id": "search_resources" }]
           },
           "execution": {
             "stream": true,

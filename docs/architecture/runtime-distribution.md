@@ -235,11 +235,17 @@ Windows 一体桌面包包含本机运行时。传 `--with-standalone-runtime-pa
 
 联合构建共享 Workbench 的入口依赖、Worker、扩展和静态资源。在同一文件系统，公共文件通过硬链接进入桌面 renderer 和 Gateway Web 目录。构建结束清理后台展开目录。Windows 一体桌面打包在同一输出目录保留一份渲染构建结果。Workbench 源码、提交和构建工具一致时，直接复用校验后的渲染文件与 Gateway Web 归档。仅打离线 EXE 时，`component-cache/` 保留可按锁定输入复用的组件，以及按实际内容复用的后台应用和 Electron 运行时归档。新归档替换上一轮缓存，其余封装中间件随构建清理。
 
+Workbench 的内置扩展由构建入口单独复用。固定上游、依赖锁、扩展转换和构建工具一致时，Web 与桌面从同一份缓存恢复扩展及内置清单，发行版本和输出目录不参与匹配。每个 checkout 在 `out/packaging/.workbench-extensions/` 按本机平台保留最近成功的一份。修改过的上游输入直接构建，不读取或更新共享缓存。隔离验证可用 `--extension-cache` 指定私有目录。
+
+Workbench 的主包、Worker 和压缩后的静态资源按构建输入跨发行复用。`out/packaging/.workbench-bundles/` 为每个平台和 Web、桌面或联合构建方式保留最近成功的一代。发行版本、提交与日期由构建入口写入 `version.json`，并投影到首页供关于、更新和问题报告使用。Web 与桌面共享这份身份，浏览器启动时从首页取得。隔离验证可用 `--bundle-cache` 指定私有目录。
+
 构建日志分别记录 Windows Python 解包、后台 ZIP、Electron 壳组装、独立 ASAR 写入和 NSIS 的耗时。
 
 内置 MCP stdio 在同一 checkout 中按目标 Python 归档摘要、SDK 和锁定输入复用已准备依赖。候选更换暂存目录时沿用同一制品，避免把生成的解释器路径差异传播到应用组件。
 
-同一个 `component-release/` 使用已有清单复用未变归档。也可用 `--reuse-components-from <component-release 目录>` 指向同一目标的旧构建产物。Python 解释器、锁定的 Python 依赖、Node 和 Chromium 优先按构建输入匹配旧归档，命中时校验归档本身。Windows 桌面的 Python 依赖和 Chromium 可直接交给安装包与在线发行，无须展开到构建暂存目录。Linux 对已有体积记录的 Python 依赖和 Chromium 也直接复用归档，SQLite 探针运行在验收实例。macOS Chromium 验签和 Windows 独立后台包仍需实际文件。POSIX 后台单独构建时，源码快照、提交身份和构建工具一致的 Workbench 可直接复用已记录体积的归档。联合构建还会生成桌面 renderer。其余已有组件按构建结果的实际内容判断复用。组件归档按字节摘要命名，同卷的构建和发布目录共享物理文件，跨卷复制。构建输入只写未签名清单，各候选的版本、提交和签名独立。
+正式打包优先复用当前输出目录的组件。换用新输出目录时，默认读取固定 release checkout 的 `out/packaging/.component-cache/`，按发行类别和目标平台保留上次成功构建所需的组件归档、npm 组件包和回执。Windows 桌面和独立后台分别使用 `windows-x64` 和 `windows-npm-x64` 清单。新一代构建缓存就绪后切换并回收旧代。缓存不保存完整 EXE、ZIP 或签名发行物，按版本输出的成品由原发布流程保留。组件签发复用已通过摘要检查的 npm 组件包，包含新签名的平台包重新生成。开发试装继续使用当前输出目录。需要指定旧构建时可用 `--reuse-components-from <component-release 目录>`。
+
+Python 解释器、锁定的 Python 依赖、Node 和 Chromium 优先按构建输入匹配旧归档，命中时校验归档本身。Windows 桌面的 Python 依赖和 Chromium 可直接交给安装包与在线发行，无须展开到构建暂存目录。Linux 对已有体积记录的 Python 依赖和 Chromium 也直接复用归档，SQLite 探针运行在验收实例。macOS Chromium 验签和 Windows 独立后台包仍需实际文件。POSIX 后台单独构建时，源码快照、提交身份和构建工具一致的 Workbench 可直接复用已记录体积的归档。联合构建还会生成桌面 renderer。其余已有组件按构建结果的实际内容判断复用。组件归档按字节摘要命名，同卷的构建、缓存和发布目录共享物理文件，跨卷复制。构建输入只写未签名清单，各候选的版本、提交和签名独立。
 
 Windows 安装和启动验收在实际交互用户下执行。从 `releases/` 取完整 EXE，核对 SHA-256，并从真实桌面入口检查和安装下一固定候选。记录 Gateway、工作区、会话和组件传输。后台验收可独立读取原归档。发布签名前，各平台先完成对应原生验收。
 
@@ -283,4 +289,4 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。既有安装按其版本的规则校验渠道，完整 EXE 仍可用于升级。
 
-Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\BoxTeam`。「安装位置」页直接显示程序目录和 Home 的完整路径，首装可分别浏览选择，也可恢复默认。升级和修复沿用已登记的两个目录。系统盘可选当前用户的个人目录或 LocalAppData，其他本机固定磁盘可选当前用户可写的位置。安装器拒绝 Windows、Program Files、其子目录和需要提权的目录。旧系统级安装须从 Windows 设置卸载旧程序，再按用户安装并选回原 Home。桌面更新先下载、验签、解包并运行只读升级预检，成功后提醒「立即重启」或「稍后」。帮助菜单、管理菜单、标题栏和托盘共享该状态。桌面可后台准备，也可在托盘正常退出且后台空闲时应用。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。
+Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\BoxTeam`。「安装位置」页可分别选择程序和 Home 的上级文件夹，按发行版补齐目录名并显示完整路径。选择已带对应目录名的文件夹时直接使用，也可恢复默认。升级和修复沿用已登记的两个目录。系统盘可选当前用户的个人目录或 LocalAppData，其他本机固定磁盘可选当前用户可写的位置。安装器拒绝 Windows、Program Files、其子目录和需要提权的目录。旧系统级安装须从 Windows 设置卸载旧程序，再按用户安装并通过「使用已有数据目录…」选回原 Home。桌面更新先下载、验签、解包并运行只读升级预检，成功后提醒「立即重启」或「稍后」。帮助菜单、管理菜单、标题栏和托盘共享该状态。桌面可后台准备，也可在托盘正常退出且后台空闲时应用。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。

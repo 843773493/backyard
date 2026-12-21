@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_session_thread_uri
+from app.domain.agent_memory import HistoryMemory, MemorySource
 from app.domain.itemized.derived_execution import BoundedDerivedText, DerivedTextField
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.history_evidence import (
@@ -18,7 +19,6 @@ from app.schemas.internal_v2.persistent_task import (
     TaskDecisionDTO,
     TaskHistoryScopeDTO,
 )
-from app.services.infrastructure.agent_memory.store import HistoryMemory, MemorySource
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
 )

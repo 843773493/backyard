@@ -249,14 +249,14 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         handoff.textContent = input.workspace ? failureSummary(t('plugins.workspaceHandoff', input.workspace.workspace_id,
           handoffState ? pluginStateLabel(handoffState.state) : t('plugins.notReceived'), handoffState?.error ? ` · ${handoffState.error}` : '')) : '';
         const bundled = state.inventory?.packages.find(item => item.bundled_state === 'current' && item.manifest?.package_id === input.packageId)?.manifest;
-        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, state.pendingToggle(input.packageId, input.pluginId), bundled?.version, status?.revision, status?.error,
+        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, state.pendingToggle(input.packageId, input.pluginId), bundled?.version, status?.revision, status?.state, status?.workspace_attempt_id, status?.workspace_config_revision, status?.error,
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();
           const items = pluginActions(state, manifest, plugin, this.quickInput, this.notifications, this.commands);
           items.forEach(item => actionLifetime.add(item));
           const primary = items.filter(item => item.id === 'plugin.theme.select' || item.id === 'plugin.toggle'
-            || item.id === 'plugin.applyPending' || item.id === 'plugin.restartWorkspace');
+            || item.id === 'plugin.recover');
           for (const [index, item] of primary.entries()) {
             item.class = index === 0 ? 'extension-action label prominent' : 'extension-action label';
             actions.push(item, { icon: true, label: true });

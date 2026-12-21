@@ -432,6 +432,51 @@ class CollaborationFanoutMixin:
             "SELECT ledger_revision FROM collaboration_fanouts" + (" WHERE state='pending'" if pending_only else "") + " ORDER BY ledger_revision",
         ))
 
+    def pending_collaboration_fanout_page(
+        self, *, after: int, limit: int,
+    ) -> tuple[CollaborationFanoutRecord, ...]:
+        self._ensure_open()
+        return tuple(self.get_collaboration_fanout(row[0]) for row in self._connection.execute(
+            "SELECT ledger_revision FROM collaboration_fanouts WHERE state='pending' AND ledger_revision>? "
+            "ORDER BY ledger_revision LIMIT ?", (after, limit),
+        ))
+
+    def has_collaboration_settlement(self) -> bool:
+        """制品不可用时只判定原账本是否还可能需要插件结算。"""
+        self._ensure_open()
+        pending = self._connection.execute(
+            "SELECT 1 FROM collaboration_fanouts WHERE state='pending' LIMIT 1",
+        ).fetchone()
+        return pending is not None or bool(self.collaboration_settlement_assignments(after=("", ""), limit=1))
+
+    def collaboration_settlement_assignments(
+        self, *, after: tuple[str, str], limit: int,
+    ) -> tuple[tuple[str, str, str, str], ...]:
+        """分批投影仍可撤回的原任务及唤醒身份，跳过自行执行的任务。"""
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT b.team_id,json_extract(t.value,'$.task_id') AS task_id,f.ledger_revision,"
+            "json_extract(f.wakeup_json,'$.target_thread_id'),json_extract(f.wakeup_json,'$.idempotency_key') "
+            "FROM collaboration_boards b JOIN json_each(b.board_json,'$.tasks') t "
+            "LEFT JOIN collaboration_events e ON e.team_id=b.team_id "
+            "AND json_extract(e.event_json,'$.type')='task.assigned' "
+            "AND json_extract(e.event_json,'$.payload.task_id')=json_extract(t.value,'$.task_id') "
+            "LEFT JOIN collaboration_fanouts f ON f.ledger_revision=e.ledger_revision "
+            "WHERE (json_extract(t.value,'$.status') IN ('queued','in_progress','blocked') "
+            "OR (json_extract(t.value,'$.status')='failed' AND json_extract(t.value,'$.error') IS NOT NULL)) "
+            "AND (b.team_id,json_extract(t.value,'$.task_id'))>(?,?) "
+            "AND (f.wakeup_json IS NOT NULL OR f.ledger_revision IS NULL) "
+            "ORDER BY b.team_id,task_id LIMIT ?", (*after, limit),
+        )
+        assignments: list[tuple[str, str, str, str]] = []
+        for team_id, task_id, revision, thread_id, wakeup_key in rows:
+            if revision is None:
+                raise KeyError(f"团队任务缺少原派发登记: {task_id}")
+            if not isinstance(thread_id, str) or not isinstance(wakeup_key, str):
+                raise TypeError(f"团队任务缺少原唤醒身份: {task_id}")
+            assignments.append((team_id, task_id, thread_id, wakeup_key))
+        return tuple(assignments)
+
     def latest_collaboration_fanouts(self) -> tuple[tuple[CollaborationFanoutRecord, tuple[str, ...]], ...]:
         self._ensure_open()
         heads: dict[int, list[str]] = {}

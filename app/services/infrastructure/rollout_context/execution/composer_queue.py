@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack
 from dataclasses import asdict
+from threading import RLock
 from typing import TYPE_CHECKING
 
 from app.core.identifier import create_prefixed_id
@@ -51,6 +53,7 @@ _RESULTS_PER_BOUNDARY = 32
 class RolloutComposerQueueMixin:
     _storage: RolloutStorage
     background_result_guard: Callable[[str, str, str, str, str], bool | None] | None = None
+    background_result_publication_lock: RLock | None = None
 
     def _background_result_is_current(self, session_id: str, thread_id: str, frozen: ComposerQueueInput) -> bool | None:
         assert isinstance(frozen.payload, dict)
@@ -71,6 +74,7 @@ class RolloutComposerQueueMixin:
 
     def require_first_background_result_seal(
         self, connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str,
+        admission: ExitStack,
     ) -> None:
         if self.background_result_guard is None or checkpoint_ns or snapshot.turn_id is None:
             return
@@ -88,6 +92,8 @@ class RolloutComposerQueueMixin:
             connection, session_id=snapshot.session_id, thread_id=snapshot.thread_id,
             checkpoint_ns=checkpoint_ns, item_id=root[0],
         )
+        if self.background_result_publication_lock is not None:
+            admission.enter_context(self.background_result_publication_lock)
         # 已领取的结果保留原执行。恢复尚未分辨资格时，不写入失效终态。
         if self._allows_background_result(
             snapshot.session_id, snapshot.thread_id, item.extensions, item.payload["source_id"], root[1],
@@ -333,7 +339,7 @@ class RolloutComposerQueueMixin:
 
     def apply_composer_supplements(
         self, connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot,
-        items: tuple[CanonicalItemRecord, ...], *, checkpoint_ns: str,
+        items: tuple[CanonicalItemRecord, ...], *, checkpoint_ns: str, admission: ExitStack,
     ) -> None:
         if not items:
             return
@@ -344,6 +350,8 @@ class RolloutComposerQueueMixin:
         # 等待所需目录的后台结果可跳过。普通补充仍按原队首校验，不能跳过。
         candidates = self._composer_supplement_prefix(connection, snapshot.execution_id)
         prefix = tuple(islice((entry for entry in candidates if not entry[2] or f"item-{entry[1]}" in selected), len(items)))
+        if self.background_result_publication_lock is not None and any(entry[2] for entry in prefix):
+            admission.enter_context(self.background_result_publication_lock)
         if (
             checkpoint_ns or snapshot.model_call_id is None
             or tuple(f"item-{message_id}" for _, message_id, _ in prefix) != tuple(item.item_id for item in items)
@@ -397,7 +405,7 @@ class RolloutComposerQueueMixin:
     ) -> ExecutionQueueRecord:
         """已有 Thread holder 的调用方在一次写提交中提升队首并领取原执行。"""
 
-        with self._storage.write_connection(session_id, thread_id) as connection:
+        with self._storage.write_connection(session_id, thread_id) as connection, ExitStack() as admission:
             connection.execute("BEGIN IMMEDIATE")
             head = self._composer_head(connection)
             if head is None or head[0] != operation_id or self._read_queue_pause(connection, session_id, thread_id, ""):
@@ -415,6 +423,9 @@ class RolloutComposerQueueMixin:
             payload = self._composer_input(connection, receipt.received_commit_id)
             result_batch = head[6]
             if result_batch is not None:
+                # 在校验资格和原领取提交之间，配置发布不能撤销该来源。
+                if self.background_result_publication_lock is not None:
+                    admission.enter_context(self.background_result_publication_lock)
                 eligible = self._background_result_is_current(session_id, thread_id, payload)
                 if eligible is None:
                     raise QueueOrderConflictError("后台结果来源正在恢复，保留原队列")

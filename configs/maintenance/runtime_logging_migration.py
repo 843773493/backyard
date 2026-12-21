@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, cast
 
@@ -18,6 +18,7 @@ from boxteam_plugin_sdk.logging_contract import (
 
 from app.core.config_sources import (
     StableConfigFile,
+    config_revision,
     parse_stable_config_file,
     read_stable_config_file,
 )
@@ -35,6 +36,11 @@ from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
 )
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import (
     legacy_team_nodes,
+    # boxteam.migrations:workspace.config:7:7
+    # boxteam.plan:runtime-config
+    # boxteam.source:_CONFIG_0_0_83_SOURCE
+    # boxteam.artifact:jsonc
+    retain_removed_inline_models,
     without_legacy_team,
 )
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
@@ -195,10 +201,11 @@ class RuntimeLoggingMigrationPlan:
     workspace_v7_defaults: dict | None = None
     source_settlements: tuple[tuple[str, int, str], ...] = ()
     transfer_legacy_skills: bool = False
+    retained_model_files: dict[Path, dict[str, object]] = field(default_factory=dict)
 
     @property
     def requires_upgrade(self) -> bool:
-        return self.settings is not None or any(
+        return self.settings is not None or bool(self.retained_model_files) or any(
             (item.payload is not None or item.kind == "source_layer") and (
                 item.config_version != item.target_version
                 or item.retires_gateway_defaults
@@ -228,6 +235,7 @@ class RuntimeLoggingMigrationPlan:
             "target_config_versions": dict(TARGET_CONFIG_VERSIONS),
             "retired_gateway_fields": ["/features/session_generators", "/ui/theme", *RETIRED_GATEWAY_V6_PATHS],
             "transfer_legacy_skills": self.transfer_legacy_skills,
+            "retained_model_files": [str(path) for path in self.retained_model_files],
             "settings": self.settings,
             "preserve_gateway_layers": self.settings is None,
             "explicit_choices": self.choices,
@@ -523,6 +531,118 @@ def _workspace_dependencies(
     return list(found.values())
 
 
+# TODO：停止支持该固定来源后移除这段离线维护。发行包无需分发旧模板。
+_CONFIG_0_0_83_SOURCE = "05bf7059c5b0dcbae5c4351d874204f8896316fd"
+_CONFIG_0_0_83_INLINE = "9d9a91d40dae6198a32601b437be22034bd9472b0f2a82084a5f9bfd5fcca843"
+_CONFIG_0_0_83_FROZEN_INLINE = "14f18c3874aa02ef6008565857c83188b8509af8e8ff355347a7d2bc3819113c"
+# 原团队开关维护已经执行时，内置层的摘要改用转换后文档的修订号。
+_CONFIG_0_0_83_WITHOUT_TEAM = "46df31a07ae7facb77f21332603057d55444268ba9f0fc1ce548f6a534673370"
+
+
+def _retained_workspace_model_files(
+    inputs: list[LoggingMigrationInput], *, home: Path, project_root: Path | None,
+) -> dict[Path, dict[str, object]]:
+    recognized = {
+        _CONFIG_0_0_83_INLINE: _CONFIG_0_0_83_FROZEN_INLINE,
+        _CONFIG_0_0_83_WITHOUT_TEAM: _CONFIG_0_0_83_WITHOUT_TEAM,
+    }
+    old_scopes = [
+        (item.path.parents[2], inline)
+        for item in inputs if item.domain == "workspace" and item.kind == "active"
+        and isinstance(inline := (item.source_baseline or {}).get("inline"), dict)
+        and inline.get("layer_digest") in recognized
+    ]
+    if not old_scopes:
+        return {}
+
+    from app.core.workspace_identity import read_workspace_id
+    from app.services.infrastructure.config.state import (
+        restore_environment_secret_references,
+    )
+    from app.services.infrastructure.config_service import ConfigService
+    from configs.installer import resolve_config_resource_source
+    from configs.runtime import read_jsonc_object
+
+    source = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root).resolve()
+    current_document = read_jsonc_object(source)
+    current = current_document["settings"]["workspace"]["llm"]
+    live_profiles = set(current_document.get("profiles", {}))
+    schema = resolve_config_resource_source("workspace_schema.jsonc", project_root=project_root)
+    document_schema = read_jsonc_object(schema)
+    known = {item.path: item for item in inputs if item.domain == "workspace" and item.kind == "file"}
+    candidates: dict[Path, dict[str, object]] = {}
+
+    def read(path: Path, *, migrated: bool = False) -> StableConfigFile:
+        if path == source:
+            return read_stable_config_file(path)
+        item = known.get(path)
+        if item is None:
+            snapshot = read_stable_config_file(path)
+            item = known[path] = LoggingMigrationInput(
+                "workspace", path, "file", path.name, parse_stable_config_file(snapshot), snapshot.digest,
+            )
+        document = candidates.get(path, item.payload) if migrated else item.payload
+        return StableConfigFile(path, "absent", None, None) if document is None else StableConfigFile(
+            path, "present", json.dumps(without_legacy_team(document, source=str(path))).encode("utf-8"), None,
+        )
+
+    affected: list[ConfigService] = []
+    for root, frozen in old_scopes:
+        document = frozen.get("document")
+        if not isinstance(document, dict) or config_revision(document) != recognized[frozen["layer_digest"]]:
+            raise ValueError(f"Workspace 0.0.83 内置来源与冻结文档不符，保留原件: {root}")
+        old = without_legacy_team(cast(dict, restore_environment_secret_references(document)), source=str(root))
+        llm = old["settings"]["workspace"]["llm"]
+        retired = {key: {name: value for name, value in llm[key].items() if name not in current[key]}
+                   for key in ("providers", "model_plans")}
+        if not any(retired.values()) and old["profiles"].keys() <= live_profiles:
+            continue
+        retired["profiles"] = old["profiles"]
+        service = ConfigService(config_dir=home / "config", config_path=home / "config/workspace.jsonc",
+                                workspace_root=root, inline_config_path=source)
+        workspace_id = read_workspace_id(root)
+        previous = service._build_source_graph(
+            schema_path=schema, workspace_id=workspace_id, frozen_inline_uri=frozen["uri"],
+            document_overrides={frozen["uri"]: old}, read_source=read,
+        )
+        chain = previous.resolve_scope().chain
+        if all(node.location.path != source for node in chain):
+            continue
+        inherited: dict[str, set[str]] = {"providers": set(), "model_plans": set()}
+        for node in chain:
+            path = node.location.path
+            if path == source or node.location.pointer:
+                continue
+            original = known[path].payload
+            assert original is not None
+            before = candidates.get(path, original)
+            after = retain_removed_inline_models(before, retired=retired, inherited=inherited, schema=document_schema,
+                                                inline_uri=frozen["uri"], live_profiles=live_profiles)
+            if after != original:
+                candidates[path] = after
+            local_llm = cast(dict, after["settings"]).get("workspace", {}).get("llm", {})
+            for key, seen in inherited.items():
+                seen.update(local_llm.get(key, {}))
+        affected.append(service)
+
+    for service in affected:
+        service._schema = document_schema
+        candidate = service._build_candidate_snapshot(
+            import_sources=False, frozen_files={path: read(path, migrated=True) for path in known},
+        )
+        graph = candidate.graph
+        for uri, path in graph.source_locations.items():
+            if path != source and path not in known:
+                snapshot = graph.dependencies[path]
+                known[path] = LoggingMigrationInput("workspace", path, "file", graph.source_keys[uri],
+                                                    parse_stable_config_file(snapshot), snapshot.digest)
+    if candidates:
+        # CAS 与既有事务一起保护实际参与父链解析的来源，也覆盖显式引用文件。
+        existing = {item.path for item in inputs if item.kind == "file"}
+        inputs.extend(item for path, item in known.items() if path not in existing)
+    return candidates
+
+
 def preview_runtime_logging_migration(
     *, boxteam_home: Path, workspaces: tuple[Path, ...] = (),
     level: str | None = None, pretty: bool | None = None,
@@ -577,6 +697,9 @@ def preview_runtime_logging_migration(
         inputs.extend(stored)
         unsettled.extend(pending)
         recoveries.extend(recovery)
+    retained_model_files = _retained_workspace_model_files(inputs, home=home, project_root=project_root)
+    candidate_inputs = [replace(item, payload=retained_model_files[item.path])
+                        if item.kind == "file" and item.path in retained_model_files else item for item in inputs]
     transfer_legacy_skills = _transfers_gateway_skills(inputs)
     workspace_defaults = None
     if transfer_legacy_skills or any(item.domain == "workspace" and item.config_version == 6 for item in inputs):
@@ -592,7 +715,7 @@ def preview_runtime_logging_migration(
         ):
             raise ValueError("旧 Gateway default_skill_groups 缺少 Workspace 用户层，需要用户决定，保留原件")
         inputs.extend(_workspace_dependencies(
-            inputs, home=home, project_root=project_root, defaults=workspace_defaults,
+            candidate_inputs, home=home, project_root=project_root, defaults=workspace_defaults,
             transfer_legacy_skills=transfer_legacy_skills,
         ))
     elif any(
@@ -602,7 +725,7 @@ def preview_runtime_logging_migration(
         for item in inputs
     ):
         inputs.extend(_workspace_dependencies(
-            inputs, home=home, project_root=project_root, defaults=None, transfer_legacy_skills=False,
+            candidate_inputs, home=home, project_root=project_root, defaults=None, transfer_legacy_skills=False,
         ))
     shared_blockers, settlements = _read_shared_source_owner(home / "config/workspace-source.sqlite", workspaces)
     unsettled.extend(shared_blockers)
@@ -627,8 +750,8 @@ def preview_runtime_logging_migration(
                 raise ValueError(
                     f"配置版本不在日志迁移支持范围（实际 v{version}，目标 v{item.target_version}），保留原件: {item.identity}"
                 )
-        for field, value in item.settings(contract).items():
-            observed[field].append((item.identity, value))
+        for name, value in item.settings(contract).items():
+            observed[name].append((item.identity, value))
     has_legacy = any(item.domain == "workspace" and "logger" in (item.payload or {}) for item in inputs)
     conflicts: list[dict[str, object]] = []
     settings: dict[str, str | bool] | None = None
@@ -650,4 +773,5 @@ def preview_runtime_logging_migration(
         workspace_defaults,
         settlements,
         transfer_legacy_skills,
+        retained_model_files,
     )

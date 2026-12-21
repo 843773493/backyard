@@ -236,7 +236,7 @@ async function main() {
     );
   }
   const buildResultPath = path.join(outputRoot, "build-result.json");
-  const previousNpm = await readPreviousNpmComponents(buildResultPath);
+  const previousNpm = await readPreviousNpmComponents(buildResultPath, values["reuse-components-from"]);
   const startingSourceFingerprint = beginRuntimeBuild({
     projectRoot,
     targetPlatform,

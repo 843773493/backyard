@@ -5,6 +5,7 @@ import json
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import closing
+from uuid import uuid4
 from xml.etree import ElementTree
 
 import commentjson
@@ -16,6 +17,7 @@ from boxteam_plugin_sdk.request_context import (
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
 from app.core.resource_uri import thread_resource_uri
+from app.domain.agent_memory import MemorySource
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.history_evidence import (
     HistorySourceDirectoryPage,
@@ -23,7 +25,6 @@ from app.schemas.internal_v2.history_evidence import (
 )
 from app.services.infrastructure.agent_memory.store import (
     AgentMemoryStore,
-    MemorySource,
 )
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
@@ -225,6 +226,51 @@ async def test_history_evidence_uses_the_selected_route_and_checks_read_permissi
     read = await use_evidence("remote-evidence", discover=True)
     assert json.loads(read["content"]) == second_data
 
+    await create_session(entrance.client, "历史证据")
+    assert target.gateway is not None
+    registered = await entrance.client.post("/api/gateway/remote-gateways", json={
+        "name": "同一远端的第二条连接", "connection_id": "rgw_c3_c", "remote_gateway_port": target.gateway.port,
+    })
+    owner = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id}
+    [remote] = [item for item in registered.raise_for_status().json()["data"]["items"]
+                if {key: item[key] for key in owner} == owner]
+    [explicit] = [route["gateway_connection_id"] for route in remote["remote_gateways"]
+                  if route["gateway_connection_id"] != "rgw_c3_c"]
+    selected = (await entrance.client.post("/api/v1/sessions", json={
+        "title": "记忆助手按选定连接取材", "agent_id": "memory",
+    })).raise_for_status().json()["data"]["session_id"]
+    discover, search, evidence, _ = await case.plan(entrance, selected, [
+        _tool("invoke_extension_tool", {"tool_name": "discover_workspaces", "arguments": {}}, "discover-target"),
+        _tool("invoke_extension_tool", {"tool_name": "search_resources", "arguments": {
+            "scope": {"mode": "selected", "owners": [owner]},
+            "queries": [{"category": "thread", "query": "历史证据"}, {
+                "category": "message", "operation": "content", "query": dialogues[0][1], "match_mode": "literal",
+            }],
+            "connection_id": explicit,
+        }}, "search-target"),
+        _tool("invoke_extension_tool", {"tool_name": "read_thread_evidence", "arguments": {
+            **tool_arguments, "connection_id": explicit,
+        }}, "read-target"),
+        {"content": "已定位你指定的远端会话"},
+    ])
+    ran = await entrance.client.post(f"/api/v1/sessions/{selected}/messages", json=with_message_run_operation_id({
+        "message": {"content": "找出远端同名会话的那段对话"}, "run": {"mode": "single_agent", "agent_id": "memory"},
+    }))
+    await _completed(entrance.client, ran.raise_for_status().json()["data"]["job_id"])
+    found = json.loads(case.tool_result(selected, f"{discover}:tool-call:discover-target")["content"])
+    assert owner in [item["owner"] for item in found["items"]]
+    searched = json.loads(case.tool_result(selected, f"{search}:tool-call:search-target")["content"])
+    page_events = [event for event in searched if event["type"] == "page"]
+    assert len(page_events) == 2 and all(event["branch"]["branch"]["owner"] == owner for event in page_events)
+    pages = [event["page"] for event in page_events]
+    [matching] = [item for page in pages if page.get("threads") for item in page["threads"]["items"]
+                  if item["thread_uri"] == thread_uri]
+    assert matching["session_id"] == session
+    [message] = [item for page in pages if page.get("messages") for item in page["messages"]["items"]]
+    assert message["thread"]["thread_uri"] == thread_uri and dialogues[0][1] in message["match"]["preview"]
+    selected_read = json.loads(case.tool_result(selected, f"{evidence}:tool-call:read-target")["content"])
+    assert selected_read == second_data
+
     assert target.gateway_home is not None
     config_path = target.gateway_home / "config/gateway.jsonc"
     configuration = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -252,6 +298,155 @@ async def test_history_evidence_uses_the_selected_route_and_checks_read_permissi
     rejected = await use_evidence("remote-evidence-revoked")
     assert "status=403" in rejected["content"]
     assert "真实历史取材回答" not in rejected["content"]
+
+
+@pytest.mark.asyncio
+async def test_approved_memory_write_and_receipt_use_target_home(communication_triad: FederatedCommunicationCase) -> None:
+    case = communication_triad
+    entrance, target = case.nodes["a"], case.nodes["c"]
+    assert entrance.gateway_home is not None and target.gateway_home is not None
+    assert target.gateway is not None
+    registered = await entrance.client.post("/api/gateway/remote-gateways", json={
+        "name": "记忆写入的显式连接", "connection_id": "rgw_c3_c", "remote_gateway_port": target.gateway.port,
+    })
+    assert registered.is_success, registered.text
+    [remote] = [item for item in registered.json()["data"]["items"]
+                if (item["gateway_id"], item["workspace_id"]) == (target.gateway_id, target.workspace_id)]
+    [connection] = [route["gateway_connection_id"] for route in remote["remote_gateways"]
+                    if route["gateway_connection_id"] != "rgw_c3_c"]
+    owner = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id, "connection_id": connection}
+    headers = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id,
+               "X-BoxTeam-Gateway-Connection-Id": connection}
+    body = {"action": "create", "audience": "home", "text": "目标 Home 中的工作约定"}
+    created = await entrance.client.post("/api/v1/sessions", json={"title": "跨端记忆审批", "agent_id": "memory"})
+    assert created.is_success, created.text
+    session = created.json()["data"]["session_id"]
+    write, read, local, _ = await case.plan(entrance, session, [
+        _tool("invoke_extension_tool", {"tool_name": "manage_memory", "arguments": {**body, "target": owner}}, "create-memory"),
+        _tool("invoke_extension_tool", {"tool_name": "read_memory", "arguments": {"target": owner}}, "read-memory"),
+        _tool("invoke_extension_tool", {"tool_name": "read_memory", "arguments": {}}, "read-local-memory"),
+        {"content": "已核对目标记忆"},
+    ])
+    accepted = await entrance.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+        "message": {"content": "把约定记在指定工作区所属的 Home"}, "run": {"mode": "single_agent", "agent_id": "memory"},
+    }))
+    job = accepted.raise_for_status().json()["data"]["job_id"]
+    approval_path = f"/api/v1/jobs/{job}/approvals"
+    async with asyncio.timeout(45):
+        while not (approvals := (await entrance.client.get(approval_path)).raise_for_status().json()["data"]):
+            await asyncio.sleep(0.05)
+    [approval] = approvals
+    [action] = approval["actions"]
+    serialized = json.dumps(action, ensure_ascii=False)
+    assert all(value in serialized for value in (*owner.values(), body["audience"], body["text"]))
+    endpoint = "/api/v1/agent-memory"
+    assert (await entrance.client.post(endpoint + "/read", json={}, headers=headers)).raise_for_status().json()["data"]["entries"] == []
+    confirmed = await entrance.client.post(approval_path, json={
+        "command_id": "approve-cross-home-memory", "checkpoint_id": approval["checkpoint_id"],
+        "responses": [{"approval_id": approval["approval_id"], "decisions": [
+            {"tool_call_id": action["tool_call_id"], "type": "approve"},
+        ]}],
+    })
+    confirmed.raise_for_status()
+    await _completed(entrance.client, job)
+    committed = json.loads(case.tool_result(session, write + ":tool-call:create-memory")["content"])
+    assert committed["text"] == body["text"]
+    seen = json.loads(case.tool_result(session, read + ":tool-call:read-memory")["content"])
+    assert seen["entries"] == [{"memory_id": committed["memory_id"], "text": body["text"]}]
+    assert json.loads(case.tool_result(session, local + ":tool-call:read-local-memory")["content"])["entries"] == []
+
+    with closing(sqlite3.connect(entrance.gateway_home / "state/agent-memory.sqlite")) as database:
+        [(identity,)] = database.execute("SELECT operation_id FROM memory_write_routes")
+    original = endpoint + "/writes/" + identity
+    responses = await asyncio.gather(*(entrance.client.post(original, headers=headers, json=body) for _ in range(2)))
+    assert [response.raise_for_status().json()["data"] for response in responses] == [committed, committed]
+    conflict = await entrance.client.post(original, headers=headers, json={**body, "text": "冲突正文"})
+    assert conflict.status_code == 409, conflict.text
+    bad_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_b"}
+    rejected = await entrance.client.post(original, headers=bad_headers, json=body)
+    assert rejected.status_code == 404, rejected.text
+    local_headers = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id}
+    forged = await target.client.get(original, headers={**local_headers, "X-BoxTeam-Memory-Actor": entrance.gateway_id})
+    assert forged.raise_for_status().json()["data"] == {"status": "unknown"}
+    assert (await entrance.client.get(original, headers=headers)).raise_for_status().json()["data"] == committed
+    await asyncio.to_thread(target.restart_backend)
+    assert (await entrance.client.get(original, headers=headers)).raise_for_status().json()["data"] == committed
+
+    for operation in ({"action": "update", "text": "修正后的工作约定"}, {"action": "delete"}):
+        changed = await entrance.client.post(endpoint + "/writes/" + uuid4().hex, headers=headers,
+                                             json={**operation, "memory_id": committed["memory_id"]})
+        assert changed.raise_for_status().json()["data"]["memory_id"] == committed["memory_id"]
+        reread = await entrance.client.post(endpoint + "/read", json={"memory_id": committed["memory_id"]}, headers=headers)
+        if operation["action"] == "update":
+            assert reread.raise_for_status().json()["data"]["text"] == operation["text"]
+        else:
+            assert reread.status_code == 404, reread.text
+
+    interruption = "target-stopped-after-memory-commit"
+    control = case.replay.control
+    control.arm_match(interruption, "memory.write.committed_before_receipt", {"workspace_id": target.workspace_id})
+    fault_write, _ = await case.plan(entrance, session, [
+        _tool("invoke_extension_tool", {"tool_name": "manage_memory", "arguments": {**body, "target": owner}}, "interrupted-memory"),
+        {"content": "等待核验原记忆回执"},
+    ])
+    submitted = await entrance.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+        "message": {"content": "再保存一条测试约定"}, "run": {"mode": "single_agent", "agent_id": "memory"},
+    }))
+    fault_job = submitted.raise_for_status().json()["data"]["job_id"]
+    path = f"/api/v1/jobs/{fault_job}/approvals"
+    async with asyncio.timeout(45):
+        while not (approvals := (await entrance.client.get(path)).raise_for_status().json()["data"]):
+            await asyncio.sleep(0.05)
+    [approval] = approvals
+    [action] = approval["actions"]
+    approved = await entrance.client.post(path, json={
+        "command_id": "approve-memory-before-target-stops", "checkpoint_id": approval["checkpoint_id"],
+        "responses": [{"approval_id": approval["approval_id"], "decisions": [
+            {"tool_call_id": action["tool_call_id"], "type": "approve"},
+        ]}],
+    })
+    approved.raise_for_status()
+    stopped = await asyncio.to_thread(control.acknowledged_match, interruption)
+    await asyncio.to_thread(target.restart_backend, "kill")
+    control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        "action": "release_match", "barrier_id": interruption,
+    })
+    await _completed(entrance.client, fault_job)
+    unknown = json.loads(case.tool_result(session, fault_write + ":tool-call:interrupted-memory")["content"])
+    assert unknown["status"] == "unknown" and unknown["operation_id"] == stopped["operation_id"]
+    await asyncio.to_thread(target.restart_backend, "start")
+    lookup, _ = await case.plan(entrance, session, [
+        _tool("invoke_extension_tool", {"tool_name": "read_memory", "arguments": {
+            "write_operation_id": unknown["operation_id"],
+        }}, "reconcile-memory"),
+        {"content": "已找到原提交回执"},
+    ])
+    checked = await entrance.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+        "message": {"content": "核实上次的记忆提交"}, "run": {"mode": "single_agent", "agent_id": "memory"},
+    }))
+    await _completed(entrance.client, checked.raise_for_status().json()["data"]["job_id"])
+    recovered = json.loads(case.tool_result(session, lookup + ":tool-call:reconcile-memory")["content"])
+    assert recovered["status"] == "committed" and recovered["text"] == body["text"]
+    view = (await entrance.client.post(endpoint + "/read", headers=headers, json={})).raise_for_status().json()["data"]
+    assert view["entries"] == [{"memory_id": recovered["memory_id"], "text": body["text"]}]
+
+    removed = await entrance.client.delete(f"/api/gateway/remote-gateways/{connection}")
+    removed.raise_for_status()
+    alternate_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c"}
+    assert (await entrance.client.get(original, headers=headers)).status_code == 404
+    assert (await entrance.client.get(original, headers=alternate_headers)).raise_for_status().json()["data"] == committed
+    lookup, _ = await case.plan(entrance, session, [
+        _tool("invoke_extension_tool", {"tool_name": "read_memory", "arguments": {
+            "write_operation_id": unknown["operation_id"],
+        }}, "read-after-unbind"),
+        {"content": "原连接已移除"},
+    ])
+    checked = await entrance.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+        "message": {"content": "通过原路由核实回执"}, "run": {"mode": "single_agent", "agent_id": "memory"},
+    }))
+    await _completed(entrance.client, checked.raise_for_status().json()["data"]["job_id"])
+    unbound = json.loads(case.tool_result(session, lookup + ":tool-call:read-after-unbind")["content"])
+    assert unbound["status"] == "unknown" and unbound["operation_id"] == unknown["operation_id"]
 
 
 @pytest.mark.asyncio
@@ -633,3 +828,113 @@ async def test_published_history_follows_connection_retirement(communication_tri
     with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
         assert memories.history_publication_revision(failed_run["run_id"]) is None
         assert not memories.read_view(entrance.workspace_id).entries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalidation", ["delete", "rewind", "revoke"])
+async def test_cross_home_history_withdrawal_survives_target_outage_and_source_restart(
+    communication_triad: FederatedCommunicationCase, invalidation: str,
+) -> None:
+    case = communication_triad
+    entrance, source, target = (case.nodes[name] for name in ("a", "b", "c"))
+    assert entrance.gateway_home is not None and target.gateway_home is not None
+    assert all(peer != source.gateway_id for peer, _ in target.channels())
+    source_route = {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id, "connection_id": "rgw_c3_b"}
+    target_route = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id, "connection_id": "rgw_c3_c"}
+    window = {"start": "2000-01-01T00:00:00Z", "end": "2100-01-01T00:00:00Z"}
+    titles = ("将撤回的来源摘要", "继续有效的来源摘要")
+    sources, responses = [], []
+    for node, title in zip((source, entrance), titles, strict=True):
+        session = await create_session(node.client, title)
+        [call] = await case.plan(node, session, [{"content": f"{title}的原始答复"}])
+        thread = case.planned_calls[call]["thread_id"]
+        path = f"/api/v1/sessions/{session}/threads/{thread}"
+        accepted = await node.client.post(path + "/messages", json=with_message_run_operation_id({
+            "message": {"content": "核实工作约定"}, "run": {"mode": "single_agent", "agent_id": "default"},
+        }))
+        submitted = accepted.raise_for_status().json()["data"]
+        await _completed(node.client, submitted["job_id"])
+        page = await node.client.post(path + "/history/evidence", json={"mode": "time_range", **window})
+        frozen = page.raise_for_status().json()["data"]
+        uri = thread_resource_uri(node.workspace_id, session, thread, gateway_authority=node.gateway_id)
+        batch = sha256_jcs({"source": uri, "boundary": frozen["boundary"], "input": frozen["input_id"], "cursor": None})
+        responses.append({"content": json.dumps({"batch_key": batch, "summary": title})})
+        sources.append((session, thread, submitted["turn_id"]))
+
+    owner = await create_session(entrance.client, "历史任务运行 Thread")
+    thread = (await entrance.client.get(f"/api/v1/sessions/{owner}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    uri = thread_resource_uri(entrance.workspace_id, owner, thread, gateway_authority=entrance.gateway_id)
+    output = await create_session(entrance.client, "历史发布动作 Thread")
+    output_thread = (await entrance.client.get(f"/api/v1/sessions/{output}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    output_uri = thread_resource_uri(entrance.workspace_id, output, output_thread, gateway_authority=entrance.gateway_id)
+    checks = await case.plan(entrance, owner, responses)
+    configuration = _configuration(output_uri)
+    configuration["condition"] = {"version": "1", "type_id": "builtin.model", "model": {
+        "thread_uri": uri, "instruction": "提取已确认的工作约定", "history": {"range": "absolute", **window, "targets": [
+            source_route, {"gateway_id": entrance.gateway_id, "workspace_id": entrance.workspace_id},
+        ]},
+    }}
+    configuration["action"] = {"type_id": "builtin.history_memory", "version": "1", "target_uri": output_uri,
+                               "memory_target": target_route, "memory_audience": "home"}
+    task = await _create(entrance, configuration, "history-cross-home")
+    started = await _check(entrance, task, "history-cross-home")
+    settled = await _run(entrance, task, started)
+    revision = settled["delivery"]["source_revision"]
+    assert all(case.request(call) for call in checks)
+    local = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id}
+    with closing(AgentMemoryStore(entrance.gateway_home)) as origin, closing(AgentMemoryStore(target.gateway_home)) as store:
+        assert not origin.read_view(entrance.workspace_id).entries
+        assert {entry.text for entry in store.read_view(target.workspace_id).entries} == set(titles)
+        assert store.history_publication_revision(started["run_id"]) == revision
+        created = await target.client.post("/api/v1/agent-memory/writes/" + uuid4().hex, headers=local,
+                                          json={"action": "create", "text": "用户独立记忆"})
+        created.raise_for_status()
+
+        target_session = await create_session(target.client, "发布后首次查看")
+        async def provider_wire(question: str) -> str:
+            [call] = await case.plan(target, target_session, [{"content": "已核对实际输入"}])
+            sent = await target.client.post(f"/api/v1/sessions/{target_session}/messages", json=with_message_run_operation_id({
+                "message": {"content": question}, "run": {"mode": "single_agent", "agent_id": "default"},
+            }))
+            await _completed(target.client, sent.raise_for_status().json()["data"]["job_id"])
+            return _wire_text(case.request(call)["messages"])
+
+        before = await provider_wire("第一次核对")
+        assert all(title in before for title in titles)
+        await asyncio.to_thread(target.restart_backend, "kill")
+        source_session, source_thread, source_turn = sources[0]
+        if invalidation == "delete":
+            deleted = await submit_navigation_operation(
+                source.client, "delete_session", target_node_id=source_session, wait_for_settlement=True,
+            )
+            assert deleted["state"] == "committed" and deleted["settlement"] == "settled"
+        elif invalidation == "rewind":
+            await case.plan(source, source_session, [{"content": "修订后的答复"}])
+            replay = await source.client.post(
+                f"/api/v1/sessions/{source_session}/threads/{source_thread}/turns/{source_turn}/replay",
+                json={"action": "edit_and_continue", "operation_id": uuid4().hex, "content": "改用修订后的工作约定",
+                      "acknowledge_context_only": True},
+            )
+            await _completed(source.client, replay.raise_for_status().json()["data"]["job_id"])
+        else:
+            assert source.gateway_home is not None
+            path = source.gateway_home / "config/gateway.jsonc"
+            config = commentjson.loads(path.read_text(encoding="utf-8"))
+            permissions = config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
+            permissions.setdefault("federation", {})["rules"] = [{"capability": "read", "effect": "deny"}]
+            path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        route = (source.gateway_id, source.workspace_id, "rgw_c3_b")
+        async with asyncio.timeout(35):
+            while not any(entry.invalidated for entry in origin.forwarded_history_sources(
+                entrance.workspace_id, route, session_id=None, after=("", ""), limit=8,
+            )):
+                await asyncio.sleep(0.1)
+        await asyncio.to_thread(entrance.restart_backend)
+        await asyncio.to_thread(target.restart_backend, "start")
+        async with asyncio.timeout(35):
+            while {entry.text for entry in store.read_view(target.workspace_id).entries} != {titles[1], "用户独立记忆"}:
+                await asyncio.sleep(0.1)
+        assert store.history_publication_revision(started["run_id"]) == revision
+        assert await _run(entrance, task, started) == settled
+        after = await provider_wire("再次核对")
+        assert titles[0] not in after and titles[1] in after and "用户独立记忆" in after

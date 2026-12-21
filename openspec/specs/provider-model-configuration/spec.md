@@ -278,6 +278,14 @@ active 请求 SHALL 携页面所见 active revision／digest；draft SHALL 携�
 - **WHEN** 用户取消当前慢请求、关闭测试面板、切换管理目标，或停止尚有未派发模型的批量测试
 - **THEN** 本页临时请求停止且迟到结果不回写新页面；批量未派发项零请求，保留已知结果并标取消／未运行，不把此规则套到后台工具准确率任务
 
+### Requirement: ChatGPT OAuth 可以选择 Codex 凭据来源
+
+ChatGPT OAuth 的 `settings.model_options.auth.codex_home` SHALL 接受 Workspace 后端所在机器的绝对目录或 `~/` 路径，遵循模型选项的单父继承。后端 SHALL 从所选目录的 `auth.json` 导入凭据，并在 BoxTeam Home 下按规范来源隔离凭据副本。配置预检、模型测试、正式请求及其凭据续期 SHALL 使用各自候选所选的来源和对应副本。省略该字段时 SHALL 沿用 `CODEX_HOME`／`~/.codex` 及 `CHATGPT_TOKEN_DIR`／`CHATGPT_AUTH_FILE` 的既有默认行为。
+
+#### Scenario: 两个模型使用不同的 Codex Home
+- **WHEN** 两个 OAuth 模型各自解析到一个 Codex Home，且两处登录了不同账号
+- **THEN** 各自以对应账号预检与发送，凭据续期保持来源隔离，任一显式来源缺少可用凭据时报告该来源的失败
+
 ### Requirement: 临时操作必须具有明确的 HTTP 与流式终态合同
 
 `POST /api/v1/config/llm/discover` SHALL 返回原 APIResponse JSON，客户端仅为本入口使用20秒完整请求期限，覆盖15秒发现预算和5秒传输收尾余量，不修改普通请求默认值。`POST /api/v1/config/llm/test` SHALL 始终通过现有带凭据的原始 Response POST fetch 返回 text/event-stream，包括上游非流式测试；不使用 EventSource、JSON 最终摘要或恢复型订阅器。事件 DTO／Protobuf／生成客户端 SHALL 随接口同步定义，响应头和各事件沿用同一个 request_id。

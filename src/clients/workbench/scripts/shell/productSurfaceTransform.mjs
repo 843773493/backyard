@@ -27,7 +27,7 @@ const workbenchConfiguration = 'src/vs/workbench/browser/workbench.contribution.
 const editorAccessibilityHelp = 'src/vs/workbench/contrib/accessibility/browser/editorAccessibilityHelp.ts';
 const standaloneStrings = 'src/vs/editor/common/standaloneStrings.ts';
 const chatSessionStore = 'src/vs/workbench/contrib/chat/common/model/chatSessionStore.ts';
-const issueProductIdentity = "declare const __BOXTEAM_PRODUCT__: { version: string; commit: string; date: string };\n";
+const releaseIdentity = "declare const __BOXTEAM_RELEASE__: { version: string; commit: string; date: string };\n";
 
 export const productSurfaceSourcePaths = [
   commonMain, webMain, helpActions, editorConfiguration, issueService, issueReporterOverlay, issueReporterModel, baseIssueReporterService,
@@ -134,7 +134,7 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
     case updateTooltip: {
       const service = JSON.stringify(resolve(upstream, '../src/host/code-oss/installedUpdates.js'));
       source = replaceOnce(source, 'const productVersion = this.productService.version;',
-        'const product = hasInstalledUpdates() ? __BOXTEAM_PRODUCT__ : this.productService;\n\t\tconst productVersion = product.version;');
+        'const product = hasInstalledUpdates() ? __BOXTEAM_RELEASE__ : this.productService;\n\t\tconst productVersion = product.version;');
       source = replaceOnce(source, 'const currentCommitId = this.productService.commit?.substring(0, 7);',
         'const currentCommitId = product.commit?.substring(0, 7);');
       source = replaceOnce(source, '${productVersion} (${this.productService.commit})', '${productVersion} (${product.commit})');
@@ -174,7 +174,7 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
           this.renderActionButton(localize('boxteamRestartNow', "Restart Now"), 'update.restart');
           return;
         }`);
-      return issueProductIdentity + `import { hasInstalledUpdates, installedUpdateDetails } from ${service};\n` + source;
+      return releaseIdentity + `import { hasInstalledUpdates, installedUpdateDetails } from ${service};\n` + source;
     }
     case browserDialog: {
       // 原弹窗只展示本产品的构建身份；扩展宿主的上游 API 版本不变。
@@ -184,9 +184,10 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
       const end = source.indexOf('\n}', start);
       if (start < 0 || end < start) throw new Error('上游 About 函数边界已变化');
       return replaceOnce(source, source.slice(start, end + 2),
-        `declare const __BOXTEAM_PRODUCT__: Pick<IProductService, 'nameLong' | 'version' | 'commit' | 'date'>;
+        `${releaseIdentity}declare const __BOXTEAM_PRODUCT__: Pick<IProductService, 'nameLong'>;
 ${entry}_productService: IProductService): { title: string; details: string; detailsToCopy: string } {
-  const { nameLong: title, version, commit, date } = __BOXTEAM_PRODUCT__;
+  const title = __BOXTEAM_PRODUCT__.nameLong;
+  const { version, commit, date } = __BOXTEAM_RELEASE__;
   const userAgent = navigator.userAgent;
   const electron = userAgent.match(/\\bElectron\\/([^\\s]+)/)?.[1];
   const client = electron
@@ -206,22 +207,22 @@ ${entry}_productService: IProductService): { title: string; details: string; det
 		},
 `, '');
     case issueService:
-      source = replaceOnce(source, 'Version: ${this.productService.version}', 'Version: ${__BOXTEAM_PRODUCT__.version}');
-      return issueProductIdentity + replaceOnce(source, "Commit: ${this.productService.commit ?? 'unknown'}", 'Commit: ${__BOXTEAM_PRODUCT__.commit}');
+      source = replaceOnce(source, 'Version: ${this.productService.version}', 'Version: ${__BOXTEAM_RELEASE__.version}');
+      return releaseIdentity + replaceOnce(source, "Commit: ${this.productService.commit ?? 'unknown'}", 'Commit: ${__BOXTEAM_RELEASE__.commit}');
     case issueReporterOverlay:
       source = replaceOnce(source, "\t\t\t{ label: localize('agentsWindow', \"Agents Window\"), value: IssueSource.AgentsWindow },\n", '');
       source = replaceOnce(source, "\t\t\t{ label: localize('marketplace', \"Extensions Marketplace\"), value: IssueSource.Marketplace },\n", '');
       source = replaceOnce(source, "this.addDiagRow(sysTable, 'VS Code', modelData.versionInfo.vscodeVersion)",
         "this.addDiagRow(sysTable, 'Product version', modelData.versionInfo.vscodeVersion)");
       source = replaceOnce(source, "['VS Code Version', modelData.versionInfo.vscodeVersion]", "['Product version', modelData.versionInfo.vscodeVersion]");
-      return issueProductIdentity + replaceOnce(source, "['VS Code Version', modelData.versionInfo?.vscodeVersion ?? product.version]",
-        "['Product version', modelData.versionInfo?.vscodeVersion ?? __BOXTEAM_PRODUCT__.version]");
+      return releaseIdentity + replaceOnce(source, "['VS Code Version', modelData.versionInfo?.vscodeVersion ?? product.version]",
+        "['Product version', modelData.versionInfo?.vscodeVersion ?? __BOXTEAM_RELEASE__.version]");
     case issueReporterModel:
       return replaceOnce(source, 'VS Code version: ${this._data.versionInfo', 'Product version: ${this._data.versionInfo');
     case baseIssueReporterService:
       source = replaceOnce(source, "${!!product.darwinUniversalAssetId ? `${product.version} (Universal)` : product.version} (${product.commit || 'Commit unknown'}, ${product.date || 'Date unknown'})",
-        '${__BOXTEAM_PRODUCT__.version} (${__BOXTEAM_PRODUCT__.commit}, ${__BOXTEAM_PRODUCT__.date})');
-      return issueProductIdentity + replaceOnce(source, 'this.makeOption(IssueSource.VSCode, localize(\'vscode\', "Visual Studio Code"), false)',
+        '${__BOXTEAM_RELEASE__.version} (${__BOXTEAM_RELEASE__.commit}, ${__BOXTEAM_RELEASE__.date})');
+      return releaseIdentity + replaceOnce(source, 'this.makeOption(IssueSource.VSCode, localize(\'vscode\', "Visual Studio Code"), false)',
         'this.makeOption(IssueSource.VSCode, this.product.nameLong, false)');
     case startupPage: {
       for (const line of [

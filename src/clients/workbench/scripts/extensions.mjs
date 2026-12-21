@@ -1,10 +1,87 @@
-import { cp, mkdir, readdir, readFile, writeFile, symlink, rm, lstat, rename } from 'node:fs/promises';
+import { cp, copyFile, mkdir, readdir, readFile, writeFile, symlink, rm, lstat, rename } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { availableParallelism } from 'node:os';
+import { Lock, openLock } from '@lickle/lock';
 import { extensionDependencies, isBuiltinExtensionFolder } from './dependencies.mjs';
 import { transformedSourcePaths } from './sourceTransform.mjs';
 import { projectGitManifest } from './workspace/gitTransform.mjs';
+import { copyWorkbenchAssets } from './bundleCache.mjs';
+
+const manifestName = 'builtin-extensions.json';
+// 内置 Git 只发布投影清单和图标，Git 源码转换仍由类型检查使用。
+const extensionTransforms = transformedSourcePaths.filter(path => path.startsWith('extensions/') && !path.startsWith('extensions/git/'));
+const upstreamInputs = ['extensions', 'build/lib/buildEvents.ts', 'src/tsconfig.json', 'src/tsconfig.base.json', 'remote/web/package.json'];
+
+async function extensionCacheKey(root, repository, commit, transformSource, upstreamClean = false) {
+  if (process.env.ESBUILD_BINARY_PATH) return null;
+  // Git 已标识固定上游内容。发现本地输入时仍可构建，但不使用或更新共享缓存。
+  const upstream = join(root, 'upstream');
+  if (!upstreamClean) {
+    const status = execFileSync('git', ['status', '--porcelain=v2', '--branch', '--untracked-files=normal',
+      '--ignored=matching', '--', ...upstreamInputs], { cwd: upstream, encoding: 'utf8', windowsHide: true });
+    const lines = status.trim().split(/\r?\n/);
+    if (!lines.includes(`# branch.oid ${commit}`) || lines.some(line => !line.startsWith('# '))) return null;
+  }
+  const hash = createHash('sha256').update(JSON.stringify([commit, process.platform, process.arch, process.versions.bun]));
+  const inputs = await Promise.all([
+    readFile(join(repository, 'bun.lock')),
+    readFile(join(root, 'package.json')),
+    ...['extensions.mjs', 'dependencies.mjs', 'browserEncoding.mjs', 'workspace/gitTransform.mjs']
+      .map(name => readFile(new URL(name, import.meta.url))),
+    ...extensionTransforms.map(async path => {
+      const source = join(upstream, path);
+      return Buffer.from(await transformSource(source, await readFile(source, 'utf8')));
+    }),
+  ]);
+  for (const input of inputs) hash.update(JSON.stringify(input.length)).update(input);
+  return hash.digest('hex');
+}
+
+export async function buildExtensions(root, dist, transformSource, cache) {
+  if (!cache) return compileExtensions(root, dist, transformSource);
+  const directory = join(cache.directory, `${process.platform}-${process.arch}`);
+  await mkdir(directory, { recursive: true });
+  const guard = await openLock(join(directory, '.lock'), Lock.Exclusive, { timeout: 120_000 });
+  try {
+    const key = await extensionCacheKey(root, cache.repository, cache.commit, transformSource, cache.upstreamClean);
+    if (!key) {
+      console.log('[package:workbench-extensions] cache=bypass');
+      return await compileExtensions(root, dist, transformSource);
+    }
+    const started = performance.now();
+    const cached = join(directory, key);
+    const pending = join(directory, 'pending');
+    await rm(pending, { force: true, recursive: true });
+    const files = await readdir(directory);
+    const hit = files.includes(key);
+    let extensions;
+    if (hit) {
+      await copyWorkbenchAssets(cached, dist);
+      extensions = JSON.parse(await readFile(join(dist, manifestName), 'utf8'));
+    } else {
+      extensions = await compileExtensions(root, dist, transformSource);
+      if (await extensionCacheKey(root, cache.repository, cache.commit, transformSource) !== key) {
+        throw new Error('内置扩展输入在编译期间发生变化');
+      }
+      try {
+        await copyWorkbenchAssets(join(dist, 'extensions'), join(pending, 'extensions'));
+        await copyFile(join(dist, manifestName), join(pending, manifestName));
+        await rename(pending, cached);
+      } finally {
+        await rm(pending, { force: true, recursive: true });
+      }
+    }
+    for (const entry of files) {
+      if (entry !== key && /^[0-9a-f]{64}$/.test(entry)) await rm(join(directory, entry), { recursive: true });
+    }
+    console.log(`[package:workbench-extensions] cache=${hit ? 'hit' : 'build'} ms=${Math.round(performance.now() - started)}`);
+    return extensions;
+  } finally {
+    await guard.drop();
+  }
+}
 
 async function removeExtensionBuildDependencies(directory) {
   for (const item of await readdir(directory, { withFileTypes: true })) {
@@ -15,7 +92,7 @@ async function removeExtensionBuildDependencies(directory) {
 }
 
 // 在构建目录运行官方扩展脚本，绝不向固定上游子模块写入生成文件。
-export async function buildExtensions(root, dist, transformSource) {
+async function compileExtensions(root, dist, transformSource) {
   const stage = join(dist, '.build/upstream');
   const extensionOutput = join(dist, 'extensions');
   await mkdir(extensionOutput, { recursive: true });
@@ -47,7 +124,7 @@ export async function buildExtensions(root, dist, transformSource) {
       throw error;
     });
     if (!items.some(item => item.name === 'package.json')) return;
-    for (const sourcePath of transformedSourcePaths.filter(path => path.startsWith(`extensions/${name}/`))) {
+    for (const sourcePath of extensionTransforms.filter(path => path.startsWith(`extensions/${name}/`))) {
       const path = join(stage, sourcePath);
       await writeFile(path, await transformSource(join(source, sourcePath), await readFile(path, 'utf8')));
     }
@@ -82,9 +159,9 @@ export async function buildExtensions(root, dist, transformSource) {
     for (const script of scripts) {
       console.log(`[extension] ${name}/${script.name}`);
       await new Promise((fulfill, reject) => {
-        const process = spawn('bun', [join(folder, script.name)], { cwd: root, stdio: 'inherit' });
-        process.on('error', reject);
-        process.on('exit', code => code === 0 ? fulfill() : reject(new Error(`扩展编译失败：${name}/${script.name} (${code})`)));
+        const child = spawn(process.execPath, [join(folder, script.name)], { cwd: root, stdio: 'inherit' });
+        child.on('error', reject);
+        child.on('exit', code => code === 0 ? fulfill() : reject(new Error(`扩展编译失败：${name}/${script.name} (${code})`)));
       });
     }
     manifest = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'));
@@ -101,7 +178,7 @@ export async function buildExtensions(root, dist, transformSource) {
     // 扩展已在本次输出的暂存目录内完成编译，移除构建依赖后直接移入交付目录。
     await removeExtensionBuildDependencies(folder);
     await rename(folder, join(extensionOutput, name));
-    return { extensionPath: name, packageJSON: manifest, packageNLS };
+    return { extensionPath: name, packageJSON: manifest, ...(packageNLS && { packageNLS }) };
   }
   // 每个扩展独占构建目录。同一扩展的多条脚本和最终清单保留既有顺序。
   const names = (await readdir(join(stage, 'extensions'))).filter(name => name !== 'node_modules');
@@ -124,5 +201,7 @@ export async function buildExtensions(root, dist, transformSource) {
   const failure = workers.find(worker => worker.status === 'rejected');
   if (failure) throw failure.reason;
   await rm(join(dist, '.build'), { recursive: true });
-  return extensions.filter(Boolean);
+  const built = extensions.filter(Boolean);
+  await writeFile(join(dist, manifestName), JSON.stringify(built));
+  return built;
 }

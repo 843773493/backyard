@@ -19600,6 +19600,11 @@ export declare type TaskActionDTO = Message<"boxteam.workspace.v2.TaskActionDTO"
    * @generated from field: optional string memory_audience = 7;
    */
   memoryAudience?: string | undefined;
+
+  /**
+   * @generated from field: optional boxteam.workspace.v2.TaskHistoryTargetDTO memory_target = 8;
+   */
+  memoryTarget?: TaskHistoryTargetDTO | undefined;
 };
 
 /**

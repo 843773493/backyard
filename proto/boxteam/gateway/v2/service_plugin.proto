@@ -381,6 +381,8 @@ message PluginSlotStatusDTO {
   string instance_scope = 8;
   optional string log_id = 9;
   optional string workspace_instance_id = 10;
+  optional string workspace_attempt_id = 11;
+  optional string workspace_config_revision = 12;
 }
 
 message PluginRuntimeStatusDTO {
@@ -489,6 +491,9 @@ message RestartPluginRequest {
   string plugin_id = 5;
   string revision = 6;
   optional string workspace_id = 7;
+  optional string workspace_attempt_id = 8;
+  optional string workspace_config_revision = 9;
+  optional string operation_id = 10;
 }
 
 // 业务连接冻结的精确服务身份；不发布监听地址或管理凭据。

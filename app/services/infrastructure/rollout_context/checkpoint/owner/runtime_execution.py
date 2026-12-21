@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from dataclasses import asdict
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -102,14 +102,17 @@ from app.services.mapping.itemized.thread_seed import (
 )
 
 if TYPE_CHECKING:
+    from threading import RLock
+
     from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
 
 class RuntimeExecutionOwnerMixin:
     def bind_background_result_guard(
-        self, guard: Callable[[str, str, str, str, str], bool | None],
+        self, guard: Callable[[str, str, str, str, str], bool | None], *, publication_lock: RLock,
     ) -> None:
         self._storage.executions.background_result_guard = guard
+        self._storage.executions.background_result_publication_lock = publication_lock
 
     def enqueue_background_result(
         self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
@@ -318,6 +321,13 @@ class RuntimeExecutionOwnerMixin:
     def execution_queue_activity(self, session_id: str, thread_id: str, *, limit: int) -> dict[str, object]:
         return self._storage.executions.execution_queue_activity(session_id, thread_id, limit=limit)
 
+    def execution_queue_source_page(
+        self, session_id: str, thread_id: str, source_owner: str, *, after: int, limit: int,
+    ) -> tuple[tuple[int, ExecutionQueueRecord | ComposerPendingRecord], ...]:
+        return self._storage.executions.execution_queue_source_page(
+            session_id, thread_id, source_owner, after=after, limit=limit,
+        )
+
     def execution_queue_phase(self, session_id: str, thread_id: str, job_id: str) -> str:
         return self._storage.executions.execution_queue_phase(session_id, thread_id, job_id)
 
@@ -344,6 +354,11 @@ class RuntimeExecutionOwnerMixin:
             session_id, thread_id, job_id=job_id, claim_owner=claim_owner,
             previous_generation=previous_generation, completed_execution_id=completed_execution_id,
         )
+
+    def bind_queue_claim_admission(
+        self, admission: Callable[[ExecutionQueueRecord], AbstractContextManager[bool]],
+    ) -> None:
+        self._storage.executions.queue_claim_admission = admission
 
     def reorder_execution_queue(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], expected_revision: int) -> ExecutionQueueSnapshot:
         return self._storage.executions.reorder_execution_queue(session_id, thread_id, message_ids=message_ids, expected_revision=expected_revision)

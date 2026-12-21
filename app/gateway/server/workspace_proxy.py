@@ -80,7 +80,11 @@ from app.gateway.server.file_transfer_proxy import (
 from app.gateway.server.file_transfer_proxy import router as file_transfer_router
 from app.protocol.event_stream import EVENT_MEDIA_TYPE, encode_event
 from app.protocol.federation import FederationError
-from app.protocol.gateway_http import NAVIGATION_ACTOR_HEADER, TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import (
+    MEMORY_ACTOR_HEADER,
+    NAVIGATION_ACTOR_HEADER,
+    TARGET_GATEWAY_ID_HEADER,
+)
 from app.protocol.realtime import (
     REALTIME_ERROR_EVENT,
     REALTIME_STALL_SECONDS,
@@ -93,6 +97,7 @@ from app.schemas.canonical_params import (
     CanonicalWorkspaceId,
 )
 from app.schemas.gateway.federation_targets import ContextGrantTarget
+from app.schemas.internal_v2.agent_memory import MemoryTarget
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import ContextQueryRequest
 from app.schemas.internal_v2.session_context import (
@@ -117,6 +122,7 @@ PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
     "x-boxteam-service-plugin-runtime-manage",
     "x-boxteam-backend-workspace-id",
     "x-boxteam-communication-origin",
+    MEMORY_ACTOR_HEADER.lower(),
     "cookie",
     *RECEIVER_HEADERS,
 }
@@ -437,6 +443,9 @@ async def _proxy_workspace_request(
             raise HTTPException(404, detail=str(error)) from error
 
     segments = _workspace_path_segments(path)
+    memory_request = segments[:1] == ["agent-memory"]
+    if memory_request and (auth is None or requested_gateway_id is None or requested_workspace_id is None):
+        raise HTTPException(400, "记忆代理需要明确的 Gateway 和工作区")
     private_input_request = request.method == "POST" and segments == ["mcp", "private-headers"]
     configuration_request = (bool(segments) and segments[0] == "config") or private_input_request
     history_evidence = (
@@ -600,6 +609,9 @@ async def _proxy_workspace_request(
             navigation_actor=navigation_actor,
             gateway_connection_id=connection_id,
         )
+        if memory_request and target.connection_kind == "local":
+            assert auth is not None
+            headers[MEMORY_ACTOR_HEADER] = auth.peer_gateway_id or local_gateway_id
         if configuration_request and target.connection_kind == "local":
             assert auth is not None  # 配置准入已在取得路由前核验。
             headers["X-BoxTeam-Service-Plugin-Runtime-Manage"] = (
@@ -942,6 +954,28 @@ async def proxy_workspace_api(
         auth=auth,
         include_credentials=True,
     )
+
+
+@router.post("/api/gateway/internal/agent-memory/route", include_in_schema=False)
+def resolve_agent_memory_route(
+    payload: MemoryTarget,
+    request: Request,
+    _: Annotated[str, Depends(verify_gateway_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[MemoryTarget]:
+    registry = get_registry(request)
+    try:
+        target = registry.resolve_request_target(payload.workspace_id, payload.gateway_id)
+        if target.connection_kind == "remote_gateway":
+            connection = registry.remote_connection_for_target(target, connection_id=payload.connection_id)
+            payload = payload.model_copy(update={"connection_id": connection.connection_id})
+        elif payload.connection_id is not None:
+            raise ValueError("本地工作区不接受远端 Gateway 连接")
+    except LookupError as error:
+        raise HTTPException(404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+    return APIResponse(data=payload, request_id=request_id)
 
 
 @router.websocket("/api/v1/debug/node/runs/{run_id}/dap")

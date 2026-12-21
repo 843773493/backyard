@@ -42,6 +42,11 @@ from app.schemas.gateway.workspaces import (
     WorkspaceCopyRoutes,
     WorkspaceCopySourceBinding,
 )
+from app.schemas.internal_v2.agent_memory import (
+    MemoryResult,
+    MemoryTarget,
+    MemoryWriteReceipt,
+)
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import ContextQueryRequest
 from app.schemas.internal_v2.history_evidence import (
@@ -139,6 +144,25 @@ class GatewaySessionContextClient:
     ) -> SessionContextReadResultDTO:
         return await self._resource_query(request, SessionContextReadResultDTO)
 
+    async def resolve_memory_target(self, target: MemoryTarget) -> MemoryTarget:
+        return await self._request(
+            "POST", "/api/gateway/internal/agent-memory/route", response_type=MemoryTarget,
+            json_body=target.model_dump(mode="json"),
+        )
+
+    async def memory_request(
+        self, target: MemoryTarget, action: str, payload: BaseModel | None = None,
+    ) -> dict[str, object]:
+        response_type: type[MemoryWriteReceipt | MemoryResult] = (
+            MemoryWriteReceipt if action.startswith("writes/") else MemoryResult
+        )
+        result = await self._request(
+            "POST" if payload is not None else "GET", f"/api/v1/agent-memory/{action}", response_type=response_type,
+            json_body=payload.model_dump(mode="json") if payload is not None else None,
+            target_headers=self._history_target_headers(target.gateway_id, target.workspace_id, target.connection_id),
+        )
+        return result.root if isinstance(result, MemoryResult) else result.model_dump(mode="json", exclude_unset=True)
+
     async def read_history_evidence(
         self, thread_uri: str, request: HistoryEvidenceRequest, connection_id: str | None,
     ) -> HistoryEvidencePage:
@@ -154,7 +178,7 @@ class GatewaySessionContextClient:
             HistoryEvidenceBoundaryStatus, suffix="/validate",
         )
 
-    async def history_evidence_changes(self, gateway_id: str, workspace_id: str, connection_id: str) -> AsyncIterator[str | None]:
+    async def history_evidence_changes(self, gateway_id: str, workspace_id: str, connection_id: str | None) -> AsyncIterator[str | None]:
         path = "/api/v1/sessions/history/evidence/events"
         headers = self._history_target_headers(gateway_id, workspace_id, connection_id)
         headers["X-Local-Token"] = self._local_token_supplier()
@@ -349,13 +373,18 @@ class GatewaySessionContextClient:
                                response_type=response_type)
         try:
             return self._decode_response(response, path=path, request_id=request_id, response_type=response_type)
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, RuntimeError) as error:
+            memory_response = response_type in {MemoryWriteReceipt, MemoryResult, MemoryTarget}
+            if isinstance(error, RuntimeError) and not memory_response:
+                raise
             detail = (
                 "Gateway 上下文查询回执协议无效: "
                 f"method={method}, path={path}, request_id={request_id}, "
                 f"stage=response_validation, error_type={type(error).__name__}"
             )
             logger.error("%s；完整诊断见异常链", detail, exc_info=error)
+            if memory_response:
+                raise WorkspaceSessionContextAccessError(detail) from error
             raise RuntimeError(detail) from error
 
     @staticmethod
@@ -402,7 +431,7 @@ class GatewaySessionContextClient:
     ) -> tuple[httpx.Response, str | None]:
         headers = {**(target_headers or {}), "X-Local-Token": self._local_token_supplier()}
         request_id = None
-        if target_headers or path == "/api/gateway/federation/relay" or path.startswith(WORKSPACE_COPY_SOURCE_PATH + "/"):
+        if target_headers or path in {"/api/gateway/federation/relay", "/api/gateway/internal/agent-memory/route"} or path.startswith(WORKSPACE_COPY_SOURCE_PATH + "/"):
             request_id = require_current_request_id("上下文资源 relay")
             headers["X-Request-ID"] = request_id
         if copy_routes is not None:
@@ -482,7 +511,7 @@ class GatewaySessionContextClient:
                     revision_error = SessionContextRevisionChangedError(expected_revision=expected, actual_revision=actual)
                     revision_error.add_note(message)
                     raise revision_error
-            if response.status_code in MODEL_RECOVERABLE_HTTP_STATUSES or (
+            if response_type in {MemoryResult, MemoryTarget, MemoryWriteReceipt} or response.status_code in MODEL_RECOVERABLE_HTTP_STATUSES or (
                 response.status_code == 408 and response_type in {HistoryEvidencePage, HistoryEvidenceBoundaryStatus}
             ):
                 raise WorkspaceSessionContextAccessError(

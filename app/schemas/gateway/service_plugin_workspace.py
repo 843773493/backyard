@@ -66,6 +66,10 @@ class WorkspacePluginPrepareApproval(WorkspacePluginOwnerIdentity):
     operation: WorkspacePluginApplyIdentity
 
 
+class WorkspacePluginRecoveryReceipt(WorkspacePluginOwnerIdentity):
+    status: PluginSlotStatusDTO
+
+
 class WorkspacePluginPackageReference(PluginCleanupVersion):
     plugin_id: str
     candidate_id: str | None = None

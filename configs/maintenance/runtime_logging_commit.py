@@ -189,7 +189,8 @@ def validate_runtime_logging_plan(
     }
     connection_entries = list(next((cast(list[dict[str, object]], item.payload["entries"])
                                     for item in plan.inputs if item.kind == "connection_identity" and item.payload), []))
-    files = {item.path: migrated_payload(item.payload or {}, item.domain, plan, connection_entries, source_key=item.key)
+    files = {item.path: migrated_payload(plan.retained_model_files.get(item.path, item.payload or {}),
+                                        item.domain, plan, connection_entries, source_key=item.key)
              for item in plan.inputs if item.kind == "file" and (
                  item.payload is not None or item.domain == "gateway" and item.key == "gateway.jsonc" and plan.settings is not None
              )}
@@ -251,9 +252,11 @@ def validate_runtime_logging_plan(
         )
     for item in plan.inputs:
         if item.domain == "workspace" and item.kind in {"file", "source_layer"} and item.payload is not None:
-            candidate = migrated_payload(item.payload, item.domain, plan, source_key=item.key)
             if item.kind == "source_layer":
+                candidate = migrated_payload(item.payload, item.domain, plan, source_key=item.key)
                 candidate = cast(dict[str, object], restore_environment_secret_references(candidate))
+            else:
+                candidate = files[item.path]
             validate_config_document_payload(candidate, schema=schemas["workspace"])
     if any(item.domain == "workspace" and item.config_version == 3 for item in plan.inputs):
         from app.services.infrastructure.config_service import ConfigService
@@ -330,7 +333,8 @@ def _prepare(
             raise RuntimeError(f"迁移预览后配置文件已变化: {item.path}")
         if item.payload is None and not (item.domain == "gateway" and item.key == "gateway.jsonc" and plan.settings is not None):
             continue
-        payload = migrated_payload(item.payload or {}, item.domain, plan, connection_entries, source_key=item.key)
+        payload = migrated_payload(plan.retained_model_files.get(item.path, item.payload or {}),
+                                   item.domain, plan, connection_entries, source_key=item.key)
         content = _json_bytes(payload) if payload != item.payload or original.raw_bytes is None else original.raw_bytes
         assert content is not None
         before = migration_root / f"file-{index}.before"

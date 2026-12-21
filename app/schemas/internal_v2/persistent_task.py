@@ -22,6 +22,7 @@ from pydantic import (
 from app.core.resource_uri import parse_session_thread_uri
 from app.core.time_schedule import MisfirePolicy, TimeSchedule
 from app.schemas.canonical_params import CanonicalGatewayId, CanonicalWorkspaceId
+from app.schemas.internal_v2.agent_memory import MemoryTarget
 from app.schemas.internal_v2.goal import SessionGoalDTO, SessionGoalSnapshotDTO
 from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.schemas.internal_v2.task_usage import TaskUsageDTO
@@ -189,6 +190,7 @@ class HistoryMemoryActionDTO(TaskComponentDTO):
     type_id: Literal["builtin.history_memory"]
     target_uri: _TaskThreadURI
     memory_audience: Literal["workspace", "home"]
+    memory_target: MemoryTarget | None = None
 
 
 TaskActionDTO = Annotated[RuntimeSourceActionDTO | HistoryMemoryActionDTO, Field(discriminator="type_id")]

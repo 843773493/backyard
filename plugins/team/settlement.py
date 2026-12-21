@@ -1,6 +1,7 @@
 """仅在 Workspace 停用修订提交后结算原团队的待领取输入。"""
 
 import json
+from collections.abc import AsyncIterator
 from functools import partial
 
 from app.core.exceptions import NotFoundError
@@ -24,10 +25,37 @@ from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 from .board_manager import TeamBoardManager
-from .rules import task_can_be_cancelled
 from .store import TeamStore, deliver_recipient
 
 _DISABLED = "workspace_team_disabled"
+
+
+async def _sessions(sessions: SessionService) -> AsyncIterator[str]:
+    after = ""
+    while page := await run_sync_shielded(
+        sessions.path_resolver.catalog_store.maintenance_node_range, after=after, limit=32,
+    ):
+        for after, active in page:
+            if active:
+                yield after
+
+
+async def _pending_fanouts(
+    sessions: SessionService, store: TeamStore, session_id: str,
+) -> AsyncIterator[CollaborationFanoutRecord]:
+    def read_page(after: int) -> tuple[CollaborationFanoutRecord, ...]:
+        with store.control(session_id, read_only=True) as control, control.read_transaction():
+            return control.pending_collaboration_fanout_page(after=after, limit=32)
+
+    after = 0
+    while True:
+        async with sessions.session_read_admission(session_id):
+            page = await run_sync_shielded(read_page, after)
+        if not page:
+            return
+        for fanout in page:
+            after = fanout.ledger_revision
+            yield fanout
 
 
 async def settle_disabled(
@@ -48,46 +76,41 @@ async def settle_disabled(
     boards = TeamBoardManager(store=store)
     withdraw = partial(jobs.withdraw_collaboration_job, reason=_DISABLED, message="工作区已停用团队协作，原输入在领取前取消")
 
-    def read_assignments(session_id: str) -> list[tuple[str, str, CollaborationFanoutRecord]]:
+    def read_assignments(session_id: str, after: tuple[str, str]) -> tuple[tuple[str, str, str, str], ...]:
         with store.control(session_id, read_only=True) as control, control.read_transaction():
             # 已完成的 outbox 也可能有队列撤回成功、任务面板尚未收据的窗口。
-            return [
-                (board.team_id, task.task_id, control.get_collaboration_fanout(
-                    control.collaboration_assignment_revision(board.team_id, task.task_id),
-                ))
-                for board in store.list(session_id) for task in board.tasks if task_can_be_cancelled(task)
-            ]
+            return control.collaboration_settlement_assignments(after=after, limit=32)
 
-    _, nodes = await run_sync_shielded(resolver.catalog_store.read_nodes_snapshot, kind="session")
-    for node in nodes:
-        if node.state != "active":
-            continue
-        session_id = node.node_id
+    async for session_id in _sessions(sessions):
         try:
-            async with holder.lock_for(session_id):
-                async with sessions.session_read_admission(session_id):
-                    assignments = await run_sync_shielded(read_assignments, session_id)
-                    loaded = await queue.load(session_id, include_composer_payloads=True)
-                for entry in loaded.entries:
-                    if isinstance(entry, ComposerPendingRecord):
-                        source = entry.projection_input.required_source_revision if entry.projection_input else None
-                        if entry.background_result and source is not None and source[1] == TEAM_LEDGER_SOURCE_ID:
-                            async with sessions.session_write_admission(session_id):
-                                await queue.withdraw_composer_inputs(session_id, entry.thread_id, (entry.message_id,))
-                    elif (prerequisite := entry.input.dispatch_prerequisite) is not None and prerequisite.owner == TEAM_LEDGER_SOURCE_ID:
-                        await withdraw(entry)
+            # 已领取执行可能还在退出一个持有团队锁的调用。等原 Job 时不占用它的锁。
+            async for entry in queue.source_entries(session_id, TEAM_LEDGER_SOURCE_ID):
+                if isinstance(entry, ComposerPendingRecord):
+                    async with sessions.session_write_admission(session_id):
+                        await queue.withdraw_composer_inputs(session_id, entry.thread_id, (entry.message_id,))
+                    await jobs.dispatch_composer_input(session_id, entry.thread_id)
+                elif not await withdraw(entry):
+                    admission = entry.cursor.admission
+                    if await run_sync_shielded(saver.execution_terminal_result, admission) is None:
+                        await jobs.settle_jobs([admission.job_id])
+                        if await run_sync_shielded(saver.execution_terminal_result, admission) is None:
+                            raise RuntimeError(f"原团队 Job 缺少结算终态: {admission.job_id}")
 
-                for team_id, task_id, fanout in assignments:
-                    if fanout.wakeup_json is None:
-                        # 用户登记的自行执行任务没有待领取的团队输入。
-                        continue
-                    wakeup = json.loads(fanout.wakeup_json)
-                    submitted = dispatcher.submitted(
-                        session_id, wakeup["target_thread_id"], idempotency_key=wakeup["idempotency_key"],
-                    )
-                    if submitted is None:
-                        await boards.record_task_cancelled(session_id, team_id, task_id, None, reason=_DISABLED)
-                    else:
+            async with holder.lock_for(session_id):
+                after = "", ""
+                while True:
+                    async with sessions.session_read_admission(session_id):
+                        assignments = await run_sync_shielded(read_assignments, session_id, after)
+                    if not assignments:
+                        break
+                    for team_id, task_id, thread_id, wakeup_key in assignments:
+                        after = team_id, task_id
+                        submitted = await run_sync_shielded(
+                            dispatcher.submitted, session_id, thread_id, idempotency_key=wakeup_key,
+                        )
+                        if submitted is None:
+                            await boards.record_task_cancelled(session_id, team_id, task_id, None, reason=_DISABLED)
+                            continue
                         record = await queue.record(session_id, submitted.thread_id, submitted.job_id)
                         if await withdraw(record):
                             await boards.record_task_cancelled(
@@ -95,10 +118,7 @@ async def settle_disabled(
                             )
 
                 # 任务面板提交的取消也会产生一个原 fanout，一并结清。
-                async with sessions.session_read_admission(session_id):
-                    with store.control(session_id, read_only=True) as control:
-                        pending = control.list_collaboration_fanouts(pending_only=True)
-                for fanout in pending:
+                async for fanout in _pending_fanouts(sessions, store, session_id):
                     receipt, cancelled = await _settle_wakeup(fanout, dispatcher=dispatcher, saver=saver)
                     if (receipt is not None and not cancelled and fanout.wakeup_json is not None
                             and json.loads(fanout.wakeup_json)["metadata"]["source"] == "team_task_assignment"):
@@ -146,10 +166,10 @@ async def _settle_wakeup(
     submitted = dispatcher.submitted(fanout.session_id, thread_id, idempotency_key=key)
     if submitted is None:
         return None, True
-    record = saver.execution_queue_record(fanout.session_id, thread_id, submitted.job_id)
+    record = await run_sync_shielded(saver.execution_queue_record, fanout.session_id, thread_id, submitted.job_id)
     receipt = fanout.wakeup_receipt_json or saver.runtime_wakeup_dispatch_receipt(submitted)
     if receipt is None:
-        receipt = (await dispatcher.dispatch(submitted)).model_dump_json()
+        receipt = (await dispatcher.settle_terminal_wakeup(submitted)).model_dump_json()
     accepted = MessageRunAccepted.model_validate_json(receipt)
     if accepted.job_id != submitted.job_id:
         raise RuntimeError("团队 outbox 回执与原队列身份不一致")

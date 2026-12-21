@@ -26,6 +26,7 @@ from app.schemas.gateway.plugin_private_inputs import (
 from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginSlotStatusDTO,
+    RestartPluginRequest,
     WorkspacePluginConfigurationDTO,
 )
 from app.schemas.gateway.service_plugin_workspace import (
@@ -36,6 +37,7 @@ from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginOwnerIdentity,
     WorkspacePluginPackageReferences,
     WorkspacePluginPrepareApproval,
+    WorkspacePluginRecoveryReceipt,
     WorkspacePluginSnapshot,
 )
 from app.schemas.internal_v2.common import APIResponse
@@ -326,8 +328,16 @@ class WorkspacePluginBindings:
             previous is None or previous.referenced_bindings != snapshot.referenced_bindings
         ):
             self.on_references_changed()
+        bindings = gateway_workspace_bindings(snapshot.bindings)
+        current_state = self.states.get(workspace_id)
+        if (startup_generation is None and previous is not None
+                and (previous.backend_id, previous.backend_generation) == (snapshot.backend_id, snapshot.backend_generation)
+                and current_state is not None and current_state.state in {"ready", "failed"}
+                and previous.parameters == snapshot.parameters and gateway_workspace_bindings(previous.bindings) == bindings):
+            self._set_state(current_state.model_copy(update={"revision": snapshot.revision}))
+            return
         try:
-            results = await self.runtime.apply_scope(gateway_workspace_bindings(snapshot.bindings), revision=snapshot.revision, workspace_id=workspace_id,
+            results = await self.runtime.apply_scope(bindings, revision=snapshot.revision, workspace_id=workspace_id,
                                                      parameters=snapshot.parameters)
         except (ValueError, RuntimeError) as error:
             self._set_state(WorkspacePluginConfigurationDTO(
@@ -400,6 +410,29 @@ class WorkspacePluginBindings:
             raise ValueError("工作区插件配置回执来自已失效 Backend generation")
         self.registry.confirm_backend_management_identity(route, receipt.backend_id)
         return receipt
+
+    async def recover_host_plugin(self, payload: RestartPluginRequest, request_id: str) -> PluginSlotStatusDTO:
+        workspace_id = payload.workspace_id
+        if workspace_id is None:
+            raise ValueError("进程内插件恢复缺少 Workspace 身份")
+        with self.registry.backend_management_routes(workspace_ids=(workspace_id,)) as routes:
+            route, = routes
+            response = await self.runtime.client.post(
+                route.base_url + "/api/internal/service-plugins/recover",
+                json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}),
+                headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
+                         "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": self.registry.gateway_id},
+            )
+            if response.status_code == 409:
+                raise ValueError(str(response.json()["detail"]))
+            response.raise_for_status()
+            result = APIResponse[WorkspacePluginRecoveryReceipt].model_validate_json(response.content)
+            status = self._confirm_owner_receipt(route, result, workspace_id=workspace_id, request_id=request_id).status
+            if (status.gateway_id, status.binding.workspace_id, status.binding.package_id,
+                    status.binding.plugin_id, status.binding.package_version) != (
+                    payload.gateway_id, workspace_id, payload.package_id, payload.plugin_id, payload.package_version):
+                raise ValueError("Workspace 插件恢复回执归属不符")
+        return status
 
     async def deliver_parameters(self, binding: PluginBinding, revision: str) -> dict[str, JsonValue]:
         """只在新实例启动时读取原 owner；不缓存或写入接管材料。"""

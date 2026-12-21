@@ -14,7 +14,7 @@ import { createManagementTargetLifecycle, managementGateway } from '../../worksp
 import type { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { manageConfig, readPluginBindingState, writeOnlyFields, type Scope } from '../../settings/sources/pluginConfiguration.js';
-import { managedBackendCommands } from '../../workspace/managedBackendCommands.js';
+import { generateUuid } from '../../../upstream/src/vs/base/common/uuid.js';
 import { errorDiagnostic, errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import { copyTextToClipboard } from '../../../../web/src/utils/clipboard.js';
 
@@ -184,7 +184,10 @@ export class PluginScope extends Disposable {
     const binding = this.binding(packageId, pluginId), status = this.slot(packageId, pluginId);
     if (this.scope === 'defaults') return t(binding ? binding.enabled ? 'plugins.enabledOnCreate' : 'plugins.disabledOnCreate' : 'plugins.notInDefaults');
     const pending = this.pendingToggle(packageId, pluginId);
-    if (pending !== undefined) return t(pending ? 'plugins.pendingEnable' : 'plugins.pendingDisable');
+    if (pending !== undefined) {
+      const saved = t(pending ? 'plugins.pendingEnable' : 'plugins.pendingDisable');
+      return runtime ? `${saved} · ${status ? pluginStateLabel(status.state) : t('plugins.notRunning')}` : saved;
+    }
     const configuration = t(binding ? binding.enabled ? 'plugins.enabledState' : 'plugins.disabledState' : 'plugins.notEnabled');
     const mismatch = binding && status?.instance && binding.package_version !== status.instance.package_version;
     if (!runtime || (binding?.enabled && status?.state === 'ready' && !mismatch)) return configuration;
@@ -241,12 +244,14 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
       action('plugin.toggle', t(scope === 'defaults'
         ? binding?.enabled ? 'plugins.disableOnCreate' : 'plugins.enableOnCreate'
         : binding?.enabled ? 'plugins.disableScope' : 'plugins.enableScope'), () => configure(!binding?.enabled));
-      if (workspace && state.pendingToggle(manifest.package_id, plugin.id) !== undefined) {
-        action('plugin.applyPending', t('plugins.applyPending'), () =>
-          commands.executeCommand(managedBackendCommands.safeRestart.id, workspace));
-      } else if (workspace && status?.state === 'failed') {
-        action('plugin.restartWorkspace', t(managedBackendCommands.safeRestart.label), () =>
-          commands.executeCommand(managedBackendCommands.safeRestart.id, workspace));
+      if (workspace && status?.state === 'failed' && status.binding?.package_version === manifest.version
+        && status.workspace_attempt_id && status.workspace_config_revision) {
+        const envelope = { ...target, package_id: manifest.package_id, package_version: manifest.version,
+          plugin_id: plugin.id, workspace_id: workspace.workspace_id, revision: status.revision,
+          workspace_attempt_id: status.workspace_attempt_id, workspace_config_revision: status.workspace_config_revision,
+          operation_id: generateUuid() };
+        action('plugin.recover', t(status.binding.enabled ? 'plugins.retryStart' : 'plugins.retryStop'), () =>
+          gateway.request('/api/gateway/service-plugins/restart', { method: 'POST', body: JSON.stringify(envelope) }), false);
       }
     }
     return actions;

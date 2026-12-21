@@ -11,7 +11,7 @@ import {
 } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
 import { linkArchive, publishComponentRelease } from "./component-release.mjs";
 
-export async function readPreviousNpmComponents(buildResultPath) {
+async function readNpmComponentReceipt(buildResultPath) {
   const text = await readFile(buildResultPath, "utf8").catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
@@ -24,7 +24,17 @@ export async function readPreviousNpmComponents(buildResultPath) {
     console.warn(`[package:npm] 上次构建回执不可读，重新封装组件：${buildResultPath}`);
   }
   const components = receipt?.npm_components;
-  return new Map(Array.isArray(components) ? components.map(entry => [entry?.filename, entry?.sha256]) : []);
+  const tarballs = path.join(path.dirname(buildResultPath), "tarballs");
+  return new Map(Array.isArray(components) ? components.filter(entry => typeof entry?.filename === "string").map(entry => [
+    entry.filename, { sha256: entry.sha256, file: path.join(tarballs, entry.filename) },
+  ]) : []);
+}
+
+export async function readPreviousNpmComponents(buildResultPath, previousComponents) {
+  const current = await readNpmComponentReceipt(buildResultPath);
+  if (!previousComponents) return current;
+  const cached = await readNpmComponentReceipt(path.join(path.dirname(previousComponents), "build-result.json"));
+  return new Map([...cached, ...current]);
 }
 
 async function stageComponentNpmPackage({ projectRoot, directory, storage, signed, channel, previous, destination }) {
@@ -45,17 +55,30 @@ async function stageComponentNpmPackage({ projectRoot, directory, storage, signe
       // npm 组件版本包含原归档摘要。沿用上次构建回执中同名外层包的完整摘要。
       const filename = `${name.slice(1).replace("/", "-")}-${version}.tgz`;
       const file = path.join(destination, filename);
-      const expected = previous?.get(filename);
-      if (expected) {
+      const candidate = previous?.get(filename);
+      if (candidate?.sha256) {
         const actual = await sha256File(file).catch(error => {
           if (error.code !== "ENOENT") throw error;
         });
-        if (actual === expected) {
+        if (actual === candidate.sha256) {
           componentParts.push({ file, sha256: actual });
           continue;
         }
+        if (candidate.file !== file) {
+          const cached = await sha256File(candidate.file).catch(error => {
+            if (error.code !== "ENOENT") throw error;
+          });
+          if (cached === candidate.sha256) {
+            if (actual) await rm(file);
+            await linkArchive(candidate.file, file);
+            componentParts.push({ file, sha256: cached });
+            continue;
+          }
+        }
         if (actual) console.error(`[package:npm] 本地组件包摘要变化，将重新封装 ${filename}`);
       }
+      // 重新封装前释放旧文件名，避免覆盖从构建缓存硬链接的内容。
+      await rm(file, { force: true });
       const root = path.join(directory, name.split("/")[1]);
       await mkdir(root, { recursive: true });
       await writeFile(path.join(root, "package.json"), JSON.stringify({
@@ -116,6 +139,7 @@ export async function packComponentNpmPackage(root, destination) {
 
 export async function packRuntimeNpmPackages(options, destination) {
   const started = performance.now();
+  await mkdir(destination, { recursive: true });
   const { root, componentParts } = await stageComponentNpmPackage({ ...options, destination });
   const componentTarballs = [];
   const reused = new Map();

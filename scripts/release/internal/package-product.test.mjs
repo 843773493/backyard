@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const projectRoot = process.cwd();
@@ -23,6 +23,7 @@ function fixture(name, git = true) {
 
 function releaseFixture(name) {
   const { workspace: primary, artifacts } = fixture(name);
+  writeFileSync(path.join(primary, ".git/info/exclude"), "/out/\n");
   const workspace = path.join(primary, "out/worktrees/release");
   const git = (cwd, args) => {
     const result = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 5_000 });
@@ -36,9 +37,10 @@ function releaseFixture(name) {
   return { workspace, artifacts };
 }
 
-function runEntry(probe, { product, platform = process.platform, arch = "x64", args = [], failure = null }) {
+function runEntry(probe, { product, platform = process.platform, arch = "x64", args = [], failure = null,
+  outputName = "产物 with spaces", mockVersion = null }) {
   const entry = path.join(projectRoot, `scripts/release/package-${product}.mjs`);
-  const output = path.join(probe.workspace, "产物 with spaces");
+  const output = path.join(probe.workspace, outputName);
   const callsPath = path.join(probe.artifacts, "calls.json");
   const driver = path.join(probe.artifacts, "driver.mjs");
   writeFileSync(driver, `import childProcess from 'node:child_process';
@@ -46,11 +48,33 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { COMPONENT_PROTOCOL, componentObject, componentTargets, sha256 } from ${JSON.stringify(new URL("../../../packages/launcher/src/configuration/component-manifest.mjs", import.meta.url).href)};
 const original = childProcess.spawnSync;
 const calls = [];
 const workspace = ${JSON.stringify(probe.workspace)};
+const version = ${JSON.stringify(mockVersion)};
 const mkdtemp = fs.mkdtempSync;
-fs.mkdtempSync = (prefix) => mkdtemp(path.join(workspace, path.basename(prefix)));
+fs.mkdtempSync = (prefix) => mkdtemp(path.basename(prefix) === 'bt-' ? path.join(workspace, 'bt-') : prefix);
+function writeComponentBuild(output, target, env) {
+  const source = path.join(output, 'component-release');
+  const bytes = target + version;
+  const digest = sha256(bytes);
+  const archive = componentObject(digest);
+  mkdirSync(path.join(source, 'components'), { recursive: true });
+  writeFileSync(path.join(source, archive), bytes);
+  writeFileSync(path.join(source, 'manifest.unsigned.json'), JSON.stringify({
+    protocol: COMPONENT_PROTOCOL, ...componentTargets[target], target, version,
+    commit: env.BOXTEAM_RELEASE_COMMIT, edition: env.BOXTEAM_PACKAGE_EDITION,
+    components: [{ id: 'application', layout: 1, paths: ['application'], archive, archive_sha256: digest,
+      archive_bytes: bytes.length, content_sha256: digest, content_bytes: bytes.length }],
+  }));
+  if (target === 'windows-npm-x64') {
+    const filename = 'component-' + version + '.tgz';
+    mkdirSync(path.join(output, 'tarballs'));
+    writeFileSync(path.join(output, 'tarballs', filename), bytes);
+    writeFileSync(path.join(output, 'build-result.json'), JSON.stringify({ npm_components: [{ filename, sha256: digest }] }));
+  }
+}
 childProcess.spawnSync = (command, args, options) => {
   if (args[0]?.startsWith(path.join(workspace, 'packaging'))) {
     const script = path.relative(workspace, args[0]).replaceAll('\\\\', '/');
@@ -65,6 +89,8 @@ childProcess.spawnSync = (command, args, options) => {
     writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify(calls));
     if (script === ${JSON.stringify(failure)}) return { status: 23, signal: null };
     if (script.includes('build-windows')) mkdirSync(path.join(args[2], 'stage'), { recursive: true });
+    if (version && script.endsWith('build-windows-x64.mjs')) writeComponentBuild(args[2], 'windows-npm-x64', options.env);
+    if (version && script.endsWith('assemble-distribution.mjs')) writeComponentBuild(args[2], 'windows-x64', options.env);
     return { status: 0, signal: null };
   }
   return original(command, args, options);
@@ -148,6 +174,37 @@ test("正式构建可显式同时生成独立 Windows 后台产物", () => {
   expect(calls[0].args.slice(3)).toEqual(["--install-staging-dir", calls[0].args[4],
     "--desktop-renderer", path.join(output, "app", "renderer")]);
   expect(calls.at(-1).script).toBe("packaging/electron/assemble-distribution.mjs");
+});
+
+test("Windows 正式联合打包默认跨目录复用桌面和后台，失败保留缓存且成功只保留一代", () => {
+  const probe = releaseFixture("windows-cross-candidate-reuse");
+  const options = { product: "desktop", platform: "win32", args: ["--with-standalone-runtime-packages"] };
+  const first = runEntry(probe, { ...options, outputName: "out/packaging/release-1", mockVersion: "0.0.1" });
+  expect(first.result.status).toBe(0);
+  const root = path.join(probe.workspace, "out/packaging/.component-cache/stable/windows-x64");
+  const generation = slot => JSON.parse(readFileSync(path.join(root, slot, "current.json"), "utf8")).generation;
+  const runtime = generation("runtime");
+  const desktop = generation("desktop");
+  const receipt = path.join(root, "runtime", runtime, "tarballs", "component-0.0.1.tgz");
+  expect(statSync(receipt).nlink).toBe(2);
+  const failed = runEntry(probe, { ...options, outputName: "out/packaging/failed",
+    mockVersion: "0.0.2", failure: "packaging/electron/assemble-distribution.mjs" });
+  expect(failed.result.status).toBe(1);
+  expect(generation("runtime")).toBe(runtime);
+  expect(generation("desktop")).toBe(desktop);
+  const next = runEntry(probe, { ...options, outputName: "out/packaging/release-2", mockVersion: "0.0.2" });
+  expect(next.result.status).toBe(0);
+  expect(next.calls[0].args.slice(-2)).toEqual([
+    "--reuse-components-from", path.join(root, "runtime", runtime, "component-release"),
+  ]);
+  expect(next.calls.at(-1).args.slice(-2)).toEqual([
+    "--reuse-components-from", path.join(root, "desktop", desktop, "component-release"),
+  ]);
+  for (const slot of ["runtime", "desktop"]) {
+    expect(readdirSync(path.join(root, slot)).sort()).toEqual([generation(slot), "current.json"]);
+  }
+  expect(existsSync(receipt)).toBe(false);
+  expect(statSync(path.join(first.output, "runtime/tarballs/component-0.0.1.tgz")).nlink).toBe(1);
 });
 
 test("Windows CI 可跳过后台 EXE，仍以 release 模式组装桌面", () => {

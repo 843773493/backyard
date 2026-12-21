@@ -14,7 +14,7 @@
 
 仅随应用发行的 Workspace 进程内插件 SHALL 由目标发行装配发布当前制品，插件绑定与新建模板仅支持 `@bundled`。原生安装和配置 owner 在各自写入边界拒绝独立安装、切版、固定、移除有效绑定或卸载当前随附制品的请求，返回可操作原因。手工来源文件、直调 API 与批量入口采用同一约束。清除来源中的显式覆盖沿原配置恢复默认规则生效。「更新全部」预览列出该类绑定和排除原因，继续处理其他合格项。启停沿原绑定写入，应用升级沿原 Launcher 选择确切制品，历史制品清理沿既有引用检查。
 
-缺少对应确切版本、目标平台制品或所需运行时／ABI 时 SHALL 不生效，原生 Gateway 返回具体缺失／差异及获取兼容完整包或受支持应用版本的提示；Relay 使用目标机器的实际环境，不用发起端平台选包。预检失败不改变原绑定或停止仍可用的旧实例，不自动替代版本、现场下载环境或编译，沿 multi-target-extension-hosts 的完整制品合同执行。
+安装、切版或启用缺少对应确切版本、目标平台制品或所需运行时／ABI 时 SHALL 不生效，原生 Gateway 返回具体缺失／差异及获取兼容完整包或受支持应用版本的提示；Relay 使用目标机器的实际环境，不用发起端平台选包。预检失败不改变原绑定或停止仍可用的旧实例，不自动替代版本、现场下载环境或编译，沿 multi-target-extension-hosts 的完整制品合同执行。停用已绑定的团队插件沿 configuration-domains 的配置提交规则，实际结算沿 session-team-control 报告。
 
 包内 plugins[].contributes.skills 资源与工具合同关联 SHALL 随同版本安装校验和原子发布；安装不自动向工作区启用贡献或注入 Skill，纯 Skill 插件无运行时依赖。需要配套说明的 MCP 使用 SHALL 沿原 Skill 来源／SkillCatalog／skill_load 和工具目录 owner 关联，不将 MCP prompts 当作已激活 Skill，不为 Skill 加载另建 MCP client 或绕过原工具策略。
 

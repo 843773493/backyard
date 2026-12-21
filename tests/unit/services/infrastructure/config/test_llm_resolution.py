@@ -295,7 +295,8 @@ def test_oauth_inspection_does_not_load_authentication_sdk(model_config, resolve
     from app.runtime import litellm_runtime
     monkeypatch.setattr(litellm_runtime, "_import_litellm", lambda: pytest.fail("OAuth 只读预检不能加载 SDK"))
     options = model_config["profiles"]["provider"]["settings"]["model_options"]
-    options.update(endpoint="https://chatgpt.com/backend-api/codex/", custom_llm_provider="chatgpt", auth={"type": "oauth", "method": "chatgpt"})
+    options.update(endpoint="https://chatgpt.com/backend-api/codex/", custom_llm_provider="chatgpt",
+                   auth={"type": "oauth", "method": "chatgpt", "codex_home": "~/.codex2"})
     options.pop("api_key")
     options.pop("request_options")
     model_config["profiles"]["model"]["settings"]["model_options"].pop("request_options")
@@ -305,6 +306,8 @@ def test_oauth_inspection_does_not_load_authentication_sdk(model_config, resolve
     assert result.options["endpoint"] == "https://chatgpt.com/backend-api/codex/"
     assert result.options["api_mode"]["protocol"] == "responses"
     assert result.catalog_url is None
+    assert result.options["auth"] == options["auth"]
+    assert resolver.resolve_model_reference(graph, REF, expand_credentials=False)["auth"] == options["auth"]
 
 
 def test_proxy_credentials_prepare_late_even_without_model_api_key(model_config, resolver_factory, monkeypatch):

@@ -13,7 +13,7 @@ import { acceptNpmUpdate, cleanRuntimeInstallations, enabledNpmRelease, enableNp
 import { scheduleComponentUpdate } from "../../packages/launcher/src/configuration/component-update-schedule.mjs";
 import { checkWindowsUpdate, readWindowsComponentInstallation, stageWindowsUpdate, validateWindowsUpdate } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { installedUpdates } from "../../src/clients/electron/main/installed-updates.mjs";
-import { packComponentNpmPackage, packRuntimeNpmPackages } from "./component-npm.mjs";
+import { packComponentNpmPackage, packRuntimeNpmPackages, readPreviousNpmComponents } from "./component-npm.mjs";
 import { buildComponentRelease, publishComponentRelease, storeWindowsDesktopComponentCache } from "./component-release.mjs";
 import { npmRegistry } from "../../packages/launcher/src/configuration/npm-registry.mjs";
 import { npmComponentPackages, npmRuntimePackage } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
@@ -168,26 +168,38 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
     chromium_executable: "chromium/chromium-1273/chrome", ...(edition.id === "insiders" && { edition: edition.id }),
   }));
   await writeFile(path.join(root, "THIRD_PARTY_LICENSES.json"), JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
-  const tarballs = path.join(workspace, "tarballs");
-  async function build(version, commit, sequence, previous) {
+  const originalOutput = path.join(workspace, "first");
+  const nextOutput = editionId === "insiders" ? path.join(workspace, "next") : originalOutput;
+  async function build(version, commit, sequence, output, previous) {
     const source = path.join(workspace, version);
     await buildComponentRelease({ root, output: source, target, version, commit });
     const signed = await publishComponentRelease({ source, destination: storage, privateKey: key, channel: { ...channel, sequence } });
     const packages = await packRuntimeNpmPackages({
       projectRoot: process.cwd(), directory: path.join(source, "npm"), signed, storage, channel: channel.name, previous,
-    }, tarballs);
+    }, path.join(output, "tarballs"));
     return { signed, ...packages };
   }
-  const original = await build(first, channel.sources[0], 1);
-  const receipts = new Map(await Promise.all(original.componentTarballs.map(async file =>
-    [path.basename(file), sha256(await readFile(file))])));
+  const original = await build(first, channel.sources[0], 1, originalOutput);
+  const receipts = await Promise.all(original.componentTarballs.map(async file =>
+    ({ filename: path.basename(file), sha256: sha256(await readFile(file)) })));
+  await writeFile(path.join(originalOutput, "build-result.json"), JSON.stringify({ npm_components: receipts }));
+  const reusable = await readPreviousNpmComponents(path.join(nextOutput, "build-result.json"),
+    path.join(originalOutput, "component-release"));
   const damaged = original.componentTarballs.find(file => path.basename(file).includes("-node-"));
   await writeFile(damaged, "损坏的 npm 外层包");
   await writeFile(path.join(root, "web/index.html"), "新版工作台");
-  const next = await build(second, "b".repeat(40), 2, receipts);
+  const next = await build(second, "b".repeat(40), 2, nextOutput, reusable);
   expect(next.reused.size).toBe(original.componentTarballs.length - 2);
-  expect(next.reused.has(damaged)).toBe(false);
-  expect(sha256(await readFile(damaged))).toBe(receipts.get(path.basename(damaged)));
+  const repaired = next.componentTarballs.find(file => path.basename(file) === path.basename(damaged));
+  expect(next.reused.has(repaired)).toBe(false);
+  expect(sha256(await readFile(repaired))).toBe(reusable.get(path.basename(damaged)).sha256);
+  if (nextOutput !== originalOutput) {
+    expect(await readFile(damaged, "utf8")).toBe("损坏的 npm 外层包");
+    for (const file of next.reused.keys()) {
+      const old = reusable.get(path.basename(file)).file;
+      expect((await stat(file)).ino).toBe((await stat(old)).ino);
+    }
+  }
   const records = new Map();
   const archives = new Map();
   let latest = first;
@@ -204,7 +216,8 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
     return Response.json({ name: object, "dist-tags": { latest: version }, versions });
   } });
   try {
-    for (const archive of new Set([original.platformTarball, next.platformTarball, ...original.componentTarballs, ...next.componentTarballs])) {
+    for (const archive of new Set([original.platformTarball, next.platformTarball,
+      ...original.componentTarballs.filter(file => file !== damaged), ...next.componentTarballs])) {
       let body = "";
       await listTar({ file: archive, onReadEntry(entry) {
         entry.on("data", bytes => { body += bytes; });
@@ -225,7 +238,7 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
       const directory = path.join(workspace, name);
       await mkdir(directory, { recursive: true });
       await writeFile(path.join(directory, "package.json"), JSON.stringify({ name, version }));
-      const archive = await packComponentNpmPackage(directory, tarballs);
+      const archive = await packComponentNpmPackage(directory, path.join(workspace, "registry-tarballs"));
       const object = "packages/" + path.basename(archive);
       const bytes = await readFile(archive);
       archives.set(object, bytes);

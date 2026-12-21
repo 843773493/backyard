@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 const sourceRoots = [
-  "package.json", "bun.lock", "LICENSE", "resources/branding/", "src/shared/",
+  "bun.lock", "LICENSE", "resources/branding/", "src/shared/",
   "src/clients/web/", "src/clients/shared/core/", "src/clients/shared/web-ui/",
   "src/clients/workbench/", "packages/ui/", "packages/launcher/src/configuration/product-edition.mjs",
   "sdk/node/package.json", "sdk/node/build.mjs", "sdk/node/src/",
@@ -34,10 +34,20 @@ function hashFiles(root, entries, exclude) {
 }
 
 export function workbenchSourceDigest(root, withDesktop = false) {
+  return workbenchSourceDigests(root, withDesktop).source;
+}
+
+export function workbenchSourceDigests(root, withDesktop) {
   const roots = withDesktop ? [...sourceRoots, "src/clients/electron-web/"] : sourceRoots;
-  return hashFiles(root, roots,
+  const files = hashFiles(root, roots,
     name => ignored.has(name) || name.startsWith(".") || name.endsWith(".tsbuildinfo")
       || /\.test\.[cm]?[jt]sx?$/.test(name));
+  const manifest = readFileSync(path.join(root, "package.json"));
+  const { version: _version, ...buildManifest } = JSON.parse(manifest);
+  return {
+    source: createHash("sha256").update(files).update(manifest).digest("hex"),
+    bundle: createHash("sha256").update(files).update(JSON.stringify(buildManifest)).digest("hex"),
+  };
 }
 
 export function workbenchAssetsDigest(root) {

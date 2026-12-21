@@ -4,6 +4,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buildComponentRelease } from "../../packaging/runtime/component-release.mjs";
+import { packLocalRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
 import { COMPONENT_PROTOCOL, componentChannelObject, readComponentChannel, sha256,
   windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
@@ -72,6 +73,11 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
     return manifest;
   }
   await components("linux-x64", path.join(linuxFixture, "component-release"));
+  const { npmComponents } = await packLocalRuntimeNpmPackages({
+    projectRoot, source: path.join(linuxFixture, "component-release"), stage: path.join(workspace, "linux-npm-stage"),
+    destination: path.join(linuxFixture, "tarballs"), launcherTarball: path.join(linuxFixture, "tarballs", "launcher.tgz"),
+  });
+  await put(path.join(linuxFixture, "build-result.json"), JSON.stringify({ npm_components: npmComponents }));
   await components("windows-npm-x64", path.join(windows, "runtime/component-release"));
   const manifest = await components(desktopTarget, windowsComponents);
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -117,8 +123,11 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
 
   await writeFile(archive, original);
   const successful = run("--signing-key", signingKey, "--linux", linux);
-  expect(successful.stderr).toBe("");
   expect(successful.status).toBe(0);
+  expect(successful.stderr.trim().split("\n")).toEqual([
+    expect.stringMatching(new RegExp(`^\\[package:npm\\] reused=${npmComponents.length} packed=0 ms=\\d+$`)),
+    expect.stringMatching(/^\[package:npm\] reused=0 packed=[1-9]\d* ms=\d+$/),
+  ]);
   const result = JSON.parse(successful.stdout);
   expect(result.desktop.destination).toBe(destination);
   expect(result.npm.every(record => record.platform_tarball.startsWith(destination + path.sep))).toBe(true);

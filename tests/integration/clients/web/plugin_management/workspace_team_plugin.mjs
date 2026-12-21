@@ -8,7 +8,7 @@ import { expect } from 'playwright/test';
 import { selectPluginWorkspace, waitForPluginWorkbench } from '../../../../support/workbench/service_plugin_controls.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_TEAM_WORKBENCH_INPUT);
-const result = { phase: 'open', pluginLists: [], restarts: [], sessions: [], contrast: [], pageErrors: [] };
+const result = { phase: 'open', pluginLists: [], restarts: [], transitions: [], sessions: [], contrast: [], pageErrors: [] };
 const browser = await chromium.launch({
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   headless: true,
@@ -100,6 +100,47 @@ async function teamAction(page, label) {
   await page.getByRole('menuitem', { name: label, exact: true }).click({ delay: 150 });
 }
 
+async function toggle(page, observer, enabled) {
+  await teamAction(page, enabled ? '启用此范围' : '停用此范围');
+  const label = enabled ? /确认保存工作区插件绑定.*boxteam\.team\/team.*启用/ : /确认保存工作区插件绑定.*boxteam\.team\/team.*停用/;
+  const started = performance.now();
+  const confirmed = page.waitForResponse(response => {
+    const request = response.request();
+    return request.method() === 'PUT' && new URL(response.url()).pathname.includes('/config/sources/');
+  });
+  await page.locator('.quick-input-widget:visible .monaco-list-row').filter({ hasText: label }).click();
+  const response = await confirmed;
+  const confirmationMs = performance.now() - started;
+  const receipt = (await response.json()).data;
+  assert.equal(response.status(), 200, JSON.stringify(receipt));
+  assert.equal(receipt.edit.state, 'active', JSON.stringify(receipt));
+  const rendered = enabled ? /^已启用$/ : /已停用.*已停止/;
+  await Promise.all([
+    expect(status(page)).toHaveText(rendered, { timeout: 30_000 }),
+    expect(status(observer)).toHaveText(rendered, { timeout: 30_000 }),
+  ]);
+  result.transitions.push({ enabled, requestId: response.headers()['x-request-id'],
+    confirmationMs, bothVisibleMs: performance.now() - started });
+}
+
+async function assertIdleSubscription(pages) {
+  // 只采集两个同时观察同一 Workspace 的空闲窗口。
+  const reads = [];
+  const observe = request => {
+    const path = new URL(request.url()).pathname;
+    if (/\/api\/gateway\/service-plugins\/(status|inventory)$/.test(path)) reads.push(path);
+  };
+  for (const page of pages) page.on('request', observe);
+  const sampleMs = 2500;
+  try {
+    await new Promise(resolve => setTimeout(resolve, sampleMs));
+  } finally {
+    for (const page of pages) page.off('request', observe);
+  }
+  result.idle = { sampleMs, reads };
+  assert.deepEqual(reads, []);
+}
+
 async function verifyScopeAndSync() {
   const [firstName, secondName] = input.names;
   const first = await openPage('light', firstName);
@@ -108,56 +149,23 @@ async function verifyScopeAndSync() {
   await expect(status(first)).toHaveText('已启用');
   await expect(status(observer)).toHaveText('已启用');
 
-  result.phase = 'pending';
-  await teamAction(first, '停用此范围');
-  await first.locator('.quick-input-widget:visible .monaco-list-row')
-    .filter({ hasText: /确认保存工作区插件绑定.*boxteam\.team\/team.*停用/ }).click();
-  await expect(status(first)).toHaveText('待重启停用', { timeout: 30_000 });
-  await expect(status(observer)).toHaveText('待重启停用', { timeout: 30_000 });
-  await first.screenshot({ path: join(input.artifacts, 'team-plugin-pending.png') });
+  result.phase = 'hot-disable';
+  await toggle(first, observer, false);
+  await first.screenshot({ path: join(input.artifacts, 'team-plugin-stopped-light.png') });
   await checkContrast(first, 'light');
   await selectPluginWorkspace(observer, secondName);
   await expect(status(observer)).toHaveText('已启用');
-
-  result.phase = 'confirmation';
-  const confirmation = first.locator('.monaco-dialog-box');
-  await teamAction(first, '重启并应用');
-  await expect(confirmation).toContainText(firstName);
-  await first.keyboard.press('Escape');
-  await expect(confirmation).toBeHidden();
-  assert.equal(result.restarts.length, 0);
-  await expect(status(first)).toHaveText('待重启停用');
-
-  result.phase = 'blocked';
-  await teamAction(first, '重启并应用');
-  await expect(confirmation).toContainText(firstName);
-  await confirmation.getByRole('button', { name: '安全重启后端', exact: true }).click();
-  await expect.poll(() => result.restarts.length, { timeout: 75_000 }).toBe(1);
-  assert.equal(result.restarts[0].status, 200);
-  assert.equal(result.restarts[0].value.status, 'blocked');
-  assert(result.restarts[0].value.blockers.some(blocker => blocker.kind === 'proxy_stream'));
-  assert.equal(result.restarts[0].value.committed_config_candidate_id, null);
-  await expect(status(first)).toHaveText('待重启停用');
   await observer.context().close();
-
-  result.phase = 'commit';
-  await teamAction(first, '重启并应用');
-  await expect(confirmation).toContainText(secondName);
-  await confirmation.getByRole('button', { name: '安全重启后端', exact: true }).click();
-  await expect.poll(() => result.restarts.length, { timeout: 75_000 }).toBe(2);
-  const [blocked, applied] = result.restarts;
-  assert.equal(applied.status, 200);
-  assert.equal(applied.value.status, 'restarted', JSON.stringify(applied.value.blockers));
-  assert(applied.requestId && applied.value.committed_config_candidate_id);
-  assert.notEqual(applied.value.backend_generation, blocked.value.backend_generation);
-  await expect(status(first)).toHaveText(/已停用.*已停止/, { timeout: 30_000 });
-  const reconnected = await openPage('dark', secondName);
-  await expect(status(reconnected)).toHaveText('已启用');
-  await selectPluginWorkspace(reconnected, firstName);
+  result.phase = 'reconnect';
+  const reconnected = await openPage('dark', firstName);
   await expect(status(reconnected)).toHaveText(/已停用.*已停止/);
   await reconnected.screenshot({ path: join(input.artifacts, 'team-plugin-stopped.png') });
   await checkContrast(reconnected, 'dark');
   await openSession(reconnected);
+  result.phase = 'hot-enable';
+  await toggle(first, reconnected, true);
+  await assertIdleSubscription([first, reconnected]);
+  assert.deepEqual(result.restarts, []);
 }
 
 async function verifyArtifactRecovery() {
@@ -173,19 +181,19 @@ async function verifyArtifactRecovery() {
   await checkContrast(page, 'dark');
 
   result.phase = 'artifact-recovery';
-  await teamAction(page, '安全重启后端');
-  const confirmation = page.locator('.monaco-dialog-box');
-  await expect(confirmation).toContainText(name);
-  await confirmation.getByRole('button', { name: '安全重启后端', exact: true }).click();
-  await expect.poll(() => result.restarts.length, { timeout: 75_000 }).toBe(1);
-  const [restarted] = result.restarts;
-  assert.equal(restarted.status, 200);
-  assert.equal(restarted.value.status, 'restarted', JSON.stringify(restarted.value.blockers));
-  assert(restarted.requestId);
-  assert.notEqual(restarted.value.backend_generation, input.failedBackendGeneration);
-  assert.equal(restarted.value.committed_config_candidate_id, null);
+  const recover = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/gateway/service-plugins/restart');
+  const started = performance.now();
+  await teamAction(page, '重试启动');
+  const response = await recover;
+  const confirmationMs = performance.now() - started;
+  const receipt = (await response.json()).data;
+  assert.equal(response.status(), 200, JSON.stringify(receipt));
+  assert.equal(receipt.state, 'starting');
   await expect(status(page)).toHaveText('已启用', { timeout: 30_000 });
   await expect(failure).toBeHidden();
+  assert.deepEqual(result.restarts, []);
+  result.recovery = { requestId: response.headers()['x-request-id'], confirmationMs, readyMs: performance.now() - started };
   await openSession(page);
 }
 
@@ -208,6 +216,8 @@ try {
   result.budgets = Object.fromEntries(Object.entries({
     pluginList: result.pluginLists.map(sample => sample.actionableMs),
     session: result.sessions.map(sample => sample.composerEditableMs),
+    configurationConfirmation: result.transitions.map(sample => sample.confirmationMs),
+    stateVisibleInBoth: result.transitions.map(sample => sample.bothVisibleMs),
   }).filter(([, samples]) => samples.length).map(([name, samples]) => {
     samples.sort((a, b) => a - b);
     return [name, { samples: samples.length, p95Ms: samples[Math.ceil(samples.length * 0.95) - 1], maxMs: samples.at(-1) }];

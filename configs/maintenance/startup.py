@@ -7,7 +7,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -18,12 +18,17 @@ from app.core.config_migration_guard import require_settled_migration_journal
 from app.core.sqlite_state import Migration, SQLiteStateDatabase, sqlite_file_uri
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.control.gateway_state import _GATEWAY_MIGRATIONS
+from app.services.infrastructure.agent_memory.store import _DATABASE as _MEMORY_DATABASE
+from app.services.infrastructure.agent_memory.store import (
+    _MIGRATIONS as _MEMORY_MIGRATIONS,
+)
 from app.services.infrastructure.config.recovery import live_gateway_generations
 from app.services.infrastructure.external_resource_leases.database import (
     retire_empty_legacy_ledger,
 )
 from app.services.infrastructure.workspace_state_store import _WORKSPACE_MIGRATIONS
 from configs.maintenance.runtime_logging_commit import (
+    _lock_databases,
     commit_runtime_logging_migration,
     validate_runtime_logging_plan,
 )
@@ -153,6 +158,9 @@ def prepare_startup_migrations(
     roots = list(dict.fromkeys(path.expanduser().resolve() for path in roots))
     gateway_database = (gateway_root / "gateway.sqlite", _GATEWAY_MIGRATIONS)
     gateway_upgrade = _sqlite_upgrade(*gateway_database)
+    memory_database = boxteam_home / _MEMORY_DATABASE
+    memory_upgrade = _sqlite_upgrade(memory_database, _MEMORY_MIGRATIONS)
+    memory_owner_databases = [gateway_database[0], *(root / ".boxteam/state/workspace.sqlite" for root in roots)]
     session_upgrades: list[Path] = []
     session_recoveries: list[Path] = []
     # 旧索引阶段只恢复已经冻结的 journal，不以中间版本作为本次启动目标。
@@ -365,6 +373,15 @@ def prepare_startup_migrations(
             reports["workspace_identity"] = commit_workspace_identity_migration(
                 gateway_root=gateway_root, project_root=project_root, verified_preview=identity,
             )
+    if memory_upgrade is not None:
+        if not preview:
+            with ExitStack() as stack:
+                # 共享 Home 记忆的 writer 隶属已登记的 Workspace，先排除尚存的运行代。
+                _lock_databases(memory_owner_databases, stack)
+                stack.enter_context(closing(SQLiteStateDatabase(
+                    path=memory_database, schema_version=len(_MEMORY_MIGRATIONS), migrations=_MEMORY_MIGRATIONS,
+                )))
+        reports["agent_memory"] = {**memory_upgrade, "state": "migration_required" if preview else "completed"}
     if not preview and ("configuration" in reports or "workspace_identity" in reports):
         # 前序 owner 可能已推进 SQL 账本；只报告服务启动时仍待执行的部分。
         remaining = [upgrade for path, target in databases if (upgrade := _sqlite_upgrade(path, target)) is not None]

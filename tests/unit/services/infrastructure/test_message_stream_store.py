@@ -580,6 +580,71 @@ async def test_thread_observer_rechecks_transitions_during_initial_history_read(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("after_seq", "snapshot_fits", "use_snapshot"),
+    [(0, True, True), (1, True, True), (2, True, False), (0, False, False)],
+    ids=["initial-snapshot", "long-gap", "short-gap", "snapshot-oversize"],
+)
+async def test_thread_transcript_selects_snapshot_and_preserves_the_live_tail(
+    message_stream_store: MessageStreamStoreCase,
+    monkeypatch: pytest.MonkeyPatch,
+    after_seq: int,
+    snapshot_fits: bool,
+    use_snapshot: bool,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="active")
+    text_events = message_stream_store_module.MESSAGE_STREAM_TRANSCRIPT_REPLAY_EVENTS + 1
+    delta = {"block_id": "block", "operation": "append", "text": "字"}
+    for _ in range(text_events):
+        await writer.commit("block.delta", delta)
+
+    replay = AsyncMock(wraps=store.list_events)
+    monkeypatch.setattr(store, "list_events", replay)
+    appended = None
+
+    async def accepts_snapshot(_snapshot):
+        nonlocal appended
+        appended = await writer.commit("block.delta", {**delta, "text": "尾"})
+        return snapshot_fits
+
+    version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    read_version = AsyncMock(return_value=version)
+    high_water = text_events + 1
+    async with asyncio.timeout(5), aclosing(store.thread_records(
+        session_id=session_id, thread_id=thread_id,
+        turn_stream_id=writer.turn_stream_id if after_seq else None, after_seq=after_seq,
+        read_history_version=read_version, accepts_snapshot=accepts_snapshot,
+    )) as records:
+        assert await anext(records) == TranscriptPositionDTO(
+            **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+        )
+        if not after_seq:
+            updated = version.model_copy(update={"history_view_revision": 1})
+            read_version.return_value = updated
+            store.publish_history_changed(session_id, thread_id)
+            assert await anext(records) == TranscriptPositionDTO(
+                **updated.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+            )
+        if use_snapshot:
+            snapshot = await anext(records)
+            assert isinstance(snapshot, dict) and snapshot["type"] == "stream.snapshot"
+            assert snapshot["event_seq"] == high_water
+            assert snapshot["payload"]["blocks"][0]["text"] == "字" * text_events
+        else:
+            for seq in range(after_seq + 1, high_water + 1):
+                event = await anext(records)
+                assert isinstance(event, dict) and event["event_seq"] == seq
+                assert event["type"] == ("stream.opened" if seq == 1 else "block.delta")
+        if appended is None:
+            appended = await writer.commit("block.delta", {**delta, "text": "尾"})
+        assert appended["event_seq"] == high_water + 1
+        assert await anext(records) == appended
+        assert replay.await_count == (0 if use_snapshot else 1)
+
+
+@pytest.mark.asyncio
 async def test_thread_context_projection_shares_reads_and_replays_at_body_cursor(
     message_stream_store: MessageStreamStoreCase,
 ) -> None:
@@ -608,17 +673,19 @@ async def test_thread_context_projection_shares_reads_and_replays_at_body_cursor
     async with asyncio.timeout(5), aclosing(observe()) as first, aclosing(observe()) as second:
         for records in (first, second):
             assert await anext(records) == position
-            opened = await anext(records)
-            assert isinstance(opened, dict) and opened["type"] == "stream.opened"
             assert await anext(records) == marker
-        read.assert_awaited_once_with(start)
+        read.assert_awaited_once()
+        assert read.await_args.args[0]["type"] == "stream.snapshot"
         await first.aclose()
-        assert await anext(second) == start
+        snapshot = await anext(second)
+        assert isinstance(snapshot, dict) and snapshot["event_seq"] == start["event_seq"]
+        assert snapshot["type"] == "stream.snapshot"
         async with aclosing(observe(after_seq=1)) as reconnected:
             assert await anext(reconnected) == position
             assert await anext(reconnected) == marker
             assert await anext(reconnected) == start
-        read.assert_awaited_once()
+        assert read.await_count == 2
+        assert read.await_args.args == (start,)
 
 
 @pytest.mark.asyncio
@@ -640,12 +707,12 @@ async def test_thread_settled_follows_terminal_records_and_survives_resubscripti
             **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
         )
         opened = await anext(records)
-        assert isinstance(opened, dict) and opened["type"] == "stream.opened"
+        assert isinstance(opened, dict) and opened["type"] == "stream.snapshot"
         await writer.commit("stream.completed", {"status": "completed"})
         store.publish_thread_settled(session_id, thread_id, "job_first")
         terminal = await anext(records)
-        assert isinstance(terminal, dict) and terminal["type"] == "stream.snapshot"
-        assert terminal["payload"]["stream_status"] == "completed" and terminal["job_id"] == "job_first"
+        assert isinstance(terminal, dict) and terminal["type"] == "stream.completed"
+        assert terminal["payload"]["status"] == "completed" and terminal["job_id"] == "job_first"
         assert await anext(records) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
         assert await anext(records) == TranscriptSettledDTO(job_id="job_first")
     async with asyncio.timeout(5), aclosing(observe()) as reconnected:

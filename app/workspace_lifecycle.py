@@ -229,16 +229,15 @@ class WorkspaceLifespan:
         self._business_ready: asyncio.Future[None] | None = None
         self._closing_before_activation = False
         self._owner: asyncio.Task[None] | None = None
-        team_plugin = container.team_plugin
         self._steps: deque[tuple[str, CloseAction]] = deque([
+            ("team.close_admission", container.team_lifecycle.close_admission),
             ("search.close", container.workspace_search_service.aclose),
             ("navigation_operations.stop", container.session_catalog_service.operations.stop),
             ("thread_archives.close", container.session_service.close_thread_archives),
             ("thread_deletion.close", container.thread_deletion.close),
-            *([("team.close_admission", team_plugin.close_admission)] if team_plugin is not None else []),
             ("jobs.close_admission", partial(_drain_workspace_jobs, container)),
             ("jobs.drain_finalizations", container.job_service.drain_finalizations),
-            *([("team.stop", team_plugin.stop)] if team_plugin is not None else []),
+            ("team.stop", container.team_lifecycle.stop),
             ("persistent_tasks.stop", container.persistent_task_runtime.stop),
             ("node_debug.close", container.node_debug_service.close),
             ("terminal_completion_notification.shutdown", container.terminal_completion_notification_service.shutdown),
@@ -492,8 +491,8 @@ class WorkspaceLifespan:
                 candidate_bindings = workspace_plugin_bindings_for_root(
                     candidate_config, workspace_root=container.workspace_root,
                 )
-                if workspace_host_binding_for(previous_bindings) != workspace_host_binding_for(candidate_bindings):
-                    restart_sections = (*restart_sections, "plugins")
+                team_binding = workspace_host_binding_for(candidate_bindings)
+                container.team_lifecycle.validate_change(team_binding)
                 if restart_sections:
                     raise ConfigRestartRequiredError(
                         "候选配置包含需要重启工作区后端的 section: "
@@ -506,7 +505,8 @@ class WorkspaceLifespan:
                     previous_config, candidate_config,
                 )
                 if (previous_config.get("mcp") != candidate_config.get("mcp")
-                        or previous_bindings != candidate_bindings or plugin_switches):
+                        or gateway_workspace_bindings(previous_bindings) != gateway_workspace_bindings(candidate_bindings)
+                        or plugin_switches):
                     activate_mcp, mcp_tool_names = await container.mcp_catalog_owner.prepare_config(
                         candidate_config.get("mcp"), scope, record_side_effect,
                         plugin_bindings=candidate_bindings,
@@ -518,6 +518,7 @@ class WorkspaceLifespan:
 
                 def activate() -> None:
                     activate_mcp()
+                    container.team_lifecycle.publish(team_binding)
                     container.config_service.set_mcp_tool_names(mcp_tool_names)
                     container.workspace_service.git.configure_watches(watch_worktrees)
 
@@ -597,13 +598,11 @@ class WorkspaceLifespan:
                 await container.session_service.recover_thread_archives()
             with _workspace_startup_stage(container, "navigation_operations.start"):
                 await operations.start()
-            if (container.settle_disabled_team is not None and container.team_plugin_binding is not None
-                    and container.team_plugin_binding.enabled and not container.workspace_config_committed.is_set()):
+            if container.settle_previous_team_disable is not None and not container.workspace_config_committed.is_set():
                 # 上一修订仍为已提交的停用。先结清旧输入，再允许此次启用提交。
                 with _workspace_startup_stage(container, "workspace_team.settle_previous_disable"):
-                    await container.settle_disabled_team()
-                container.settle_disabled_team = None
-            if container.team_plugin_binding is not None:
+                    await container.settle_previous_team_disable()
+            if container.team_lifecycle.binding is not None:
                 self._maintenance_scope.start_task(self._activate_team, label="workspace-team-activation")
             logger.info(
                 "导航 queue worker 已取得 owner 并完成恢复: workspace_id=%s state=%s",
@@ -673,21 +672,8 @@ class WorkspaceLifespan:
     async def _activate_team(self) -> None:
         container = self.container
         await container.workspace_config_committed.wait()
-        if self._close_requested.is_set():
-            return
-        try:
-            if container.settle_disabled_team is not None:
-                await container.settle_disabled_team()
-                container.settle_disabled_team = None
-            if container.team_plugin is not None:
-                self._publish_team_change()
-                await asyncio.shield(container.team_plugin.fanout.start(self._publish_team_change))
-            await container.job_service.resume_deferred_dispatches()
-        except Exception as error:  # 插件恢复失败由 Workspace 原状态公开。
-            container.team_plugin_load_error = str(error)
-            logger.exception("团队插件恢复失败: workspace_id=%s", container.workspace_id)
-        finally:
-            self._publish_team_change()
+        if not self._close_requested.is_set():
+            container.team_lifecycle.start(self._publish_team_change)
 
     def _publish_team_change(self) -> None:
         if os.environ.get("BOXTEAM_BACKEND_GENERATION") and self._maintenance_scope.state == "open":

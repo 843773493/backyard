@@ -6,7 +6,7 @@ import asyncio
 import json
 import math
 import threading
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -29,7 +29,6 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
-from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents import agent_factory
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
@@ -219,6 +218,7 @@ class RuntimeCase:
     skill_catalogs: list[PublishedSkillCatalog] = field(default_factory=list)
     model_dispatches: list[SealedAssemblyDispatch] = field(default_factory=list)
     response_chunks: Callable[[dict[str, object]], list[dict[str, object]]] | None = None
+    before_model_reply: Callable[[], Awaitable[None]] | None = None
     shutdown_owned_by_lifespan: bool = False
 
     @property
@@ -308,12 +308,19 @@ async def runtime_case(
         request_observer: Callable[[dict[str, object]], None]
 
         async def acompletion_with_retry(self, run_manager=None, **kwargs):
-            dispatch = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
-            assert dispatch is not None
-            case.model_dispatches.append(dispatch)
-            self.admission_observer(require_current_execution_admission())
-            self.request_observer(deepcopy(kwargs))
-            return ModelReplyStream(kwargs)
+            from app.agents.model_retry_policy import asend_model_request
+
+            async def send():
+                dispatch = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
+                assert dispatch is not None
+                case.model_dispatches.append(dispatch)
+                self.admission_observer(require_current_execution_admission())
+                self.request_observer(deepcopy(kwargs))
+                if case.before_model_reply is not None:
+                    await case.before_model_reply()
+                return ModelReplyStream(kwargs)
+
+            return await asend_model_request(send, limit=2, default_retry=(TimeoutError,))
 
     def model_from_provider(provider, runtime_config, *, invocation_purpose="agent", **kwargs):
         # 外部模型构造与响应受控；真实 binding、wire 参数及封存校验仍执行。
@@ -347,7 +354,10 @@ async def runtime_case(
         )
         activate_resources()
         await runner_case.container.workspace_file_resource_registry.start()
-        await runner_case.container.team_plugin.fanout.start()
+        transition = runner_case.container.team_lifecycle.start(lambda: None)
+        assert transition is not None
+        await transition
+        assert runner_case.container.team_lifecycle.ready is not None, runner_case.container.team_lifecycle.status()
     try:
         yield case
     finally:
@@ -361,7 +371,7 @@ async def runtime_case(
                 await runner_case.container.job_service.force_interrupt_active(
                     reason="测试结束"
                 )
-                await runner_case.container.team_plugin.fanout.stop()
+                await runner_case.container.team_lifecycle.stop()
                 await runner_case.container.agent_execution_service.shutdown()
                 await runner_case.container.trace_event_recorder.stop()
                 await runner_case.container.trace_event_store.close()
@@ -2581,7 +2591,7 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
     platform_type = type(container.resource_platform)
     close_resources = platform_type.close
     job_drain = container.job_service.drain_finalizations
-    fanout_stop = container.team_plugin.fanout.stop
+    mount = container.team_lifecycle._mount
     order: list[str] = []
     recovery_entered = asyncio.Event()
     fail_recovery = asyncio.Event()
@@ -2595,14 +2605,22 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
         await job_drain()
         order.append("jobs-drained")
 
-    async def stop_fanout():
-        assert order == ["jobs-drained"]
-        await fanout_stop()
-        assert container.team_plugin.fanout._worker is None
-        order.append("fanout-stopped")
+    def mount_with_failed_recovery(*args):
+        plugin, settle = mount(*args)
+        fanout_stop = plugin.fanout.stop
+
+        async def stop_fanout():
+            assert order == []
+            await fanout_stop()
+            assert plugin.fanout._worker is None
+            order.append("failed-fanout-released")
+
+        lifespan_patch.setattr(plugin.fanout, "_recover", recover_team)
+        lifespan_patch.setattr(plugin.fanout, "stop", stop_fanout)
+        return plugin, settle
 
     async def close_runtime():
-        assert order == ["jobs-drained", "fanout-stopped"]
+        assert order == ["failed-fanout-released", "jobs-drained"]
         order.append("runtime")
         await shutdown()
 
@@ -2618,8 +2636,7 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
         lifespan_patch.setattr(service, "start", start)
         lifespan_patch.setattr(service, "shutdown", close_runtime)
         lifespan_patch.setattr(container.job_service, "drain_finalizations", drain_jobs)
-        lifespan_patch.setattr(container.team_plugin.fanout, "_recover", recover_team)
-        lifespan_patch.setattr(container.team_plugin.fanout, "stop", stop_fanout)
+        lifespan_patch.setattr(container.team_lifecycle, "_mount", mount_with_failed_recovery)
         # 生命周期用例由同一 lifespan 初始化配置资源并收尾，不能跳过 Skill source 激活。
         lifespan_patch.setattr(container.config_service, "start_watching", config_start)
         lifespan_patch.setattr(container.config_service, "close", config_close)
@@ -2636,18 +2653,11 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
             assert case.tracker.snapshot(session_id, thread_id).residency == "cold"
             assert case.tracker.snapshot(session_id, thread_id).generation == 0
             assert case.compiled == [] and case.model_admissions == []
-            with pytest.raises(ClientStateConflictError, match="团队贡献正在恢复"):
-                await container.team_service.create_team(
-                    requester_session_id=session_id, requester_thread_id=thread_id, name="恢复期间",
-                )
+            assert container.team_service is None
             await _complete_job(case, session_id, thread_id)
             fail_recovery.set()
-            with pytest.raises(OSError, match="团队账本读取失败"):
-                await container.team_plugin.fanout._worker
-            with pytest.raises(ClientStateConflictError, match="团队贡献后台工作失败"):
-                await container.team_service.create_team(
-                    requester_session_id=session_id, requester_thread_id=thread_id, name="恢复失败后",
-                )
+            await container.team_lifecycle._transition
+            assert container.team_service is None and container.team_plugin is None
             assert container.team_plugin_status() == ("failed", "团队账本读取失败")
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test",
                                          headers={"X-Local-Token": "local-dev-token"}) as client:
@@ -2658,7 +2668,7 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
                 assert response.status_code == 200 and response.json()["data"]["items"] == [], response.text
             await _complete_job(case, session_id, thread_id)
             assert len(case.model_requests) == 2
-    assert order == ["jobs-drained", "fanout-stopped", "runtime", "resource-platform"]
+    assert order == ["failed-fanout-released", "jobs-drained", "runtime", "resource-platform"]
     assert main.app.state.workspace_container_registry is None
 
 

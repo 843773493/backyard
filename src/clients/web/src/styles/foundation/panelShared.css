@@ -243,7 +243,6 @@
   line-height: 1.5;
 }
 
-.panel-feedback-host { position: relative; }
 .bt-error-notice {
   background: var(--bt-error-background);
   color: var(--bt-error-foreground);

@@ -17,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.agent_memory import router as agent_memory_router
 from app.api.agents import model_plans_router
 from app.api.agents import router as agents_router
 from app.api.artifacts import router as artifacts_router
@@ -301,6 +302,8 @@ for router in workspace_routers:
         router, prefix="/api/v1", include_in_schema=False,
         dependencies=[Depends(workspace_container_scope)],
     )
+app.include_router(agent_memory_router, prefix="/api/v1", include_in_schema=False,
+                   dependencies=[Depends(workspace_container_scope)])
 install_sse_openapi_components(app)
 
 

@@ -101,6 +101,7 @@ from app.services.infrastructure.config.plugin_private_inputs import (
     validate_private_input,
 )
 from configs.plugin_parameters import plugin_parameters
+from configs.plugin_versions import is_workspace_host_plugin
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -731,6 +732,15 @@ async def restart(payload: RestartPluginRequest, request: Request,
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginSlotStatusDTO].model_validate(response.json())
     require_federation_capability(request, auth, "service_plugin_runtime_manage")
+    if is_workspace_host_plugin(payload.package_id, payload.plugin_id):
+        require_federation_capability(request, auth, "configuration_write")
+        try:
+            status = await request.app.state.workspace_plugin_bindings.recover_host_plugin(payload, get_request_id(request))
+        except (ValueError, LookupError) as error:
+            raise HTTPException(409, str(error)) from error
+        except httpx.HTTPError as error:
+            raise HTTPException(503, "当前 Workspace 插件 owner 不可达") from error
+        return APIResponse(data=status, request_id=get_request_id(request))
     binding = PluginBinding(package_id=payload.package_id, plugin_id=payload.plugin_id,
         package_version=payload.package_version, enabled=True, workspace_id=payload.workspace_id)
     try:

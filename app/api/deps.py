@@ -13,6 +13,7 @@ from app.abstractions.team import TeamCoordinationProtocol
 from app.core.path_utils import SessionCatalogComponents, workspace_context
 from app.core.workspace_identity import validate_workspace_id
 from app.schemas.gateway.service_plugin import PluginState
+from app.services.business.agent_memory_service import AgentMemoryService
 from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.browser_resources.owner import BrowserResourceOwner
@@ -105,6 +106,7 @@ class _AppContainerProtocol(Protocol):
     workspace_search_service: WorkspaceSearchService
     config_service: ConfigService
     agent_service: AgentService
+    agent_memory_service: AgentMemoryService
     artifact_service: ArtifactService
     job_service: JobServiceProtocol
     agent_execution_service: AgentExecutionService
@@ -478,6 +480,10 @@ def get_workspace_file_watch_service(request: Request) -> WorkspaceFileWatchServ
 
 def get_file_tree_shortcut_store(request: Request) -> FileTreeShortcutStore:
     return _require_service(request, "file_tree_shortcut_store", FileTreeShortcutStore, "FileTreeShortcutStore 尚未在应用启动阶段初始化")
+
+
+def get_agent_memory_service(request: Request) -> AgentMemoryService:
+    return get_workspace_container(request).agent_memory_service
 
 
 def get_session_communication_service(request: Request) -> SessionCommunicationService:

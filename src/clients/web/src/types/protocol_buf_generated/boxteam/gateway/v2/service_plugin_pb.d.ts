@@ -1678,6 +1678,16 @@ export declare type PluginSlotStatusDTO = Message<"boxteam.gateway.v2.PluginSlot
    * @generated from field: optional string workspace_instance_id = 10;
    */
   workspaceInstanceId?: string | undefined;
+
+  /**
+   * @generated from field: optional string workspace_attempt_id = 11;
+   */
+  workspaceAttemptId?: string | undefined;
+
+  /**
+   * @generated from field: optional string workspace_config_revision = 12;
+   */
+  workspaceConfigRevision?: string | undefined;
 };
 
 /**
@@ -2156,6 +2166,21 @@ export declare type RestartPluginRequest = Message<"boxteam.gateway.v2.RestartPl
    * @generated from field: optional string workspace_id = 7;
    */
   workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: optional string workspace_attempt_id = 8;
+   */
+  workspaceAttemptId?: string | undefined;
+
+  /**
+   * @generated from field: optional string workspace_config_revision = 9;
+   */
+  workspaceConfigRevision?: string | undefined;
+
+  /**
+   * @generated from field: optional string operation_id = 10;
+   */
+  operationId?: string | undefined;
 };
 
 /**

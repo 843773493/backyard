@@ -108,9 +108,10 @@ async def fork_execution_message(
             activate_resources()
             await type(container.workspace_file_resource_registry).start(container.workspace_file_resource_registry)
             cleanup.push_async_callback(type(container.workspace_file_resource_registry).stop, container.workspace_file_resource_registry)
-            if start_fanout and container.team_plugin is not None:
-                await container.team_plugin.fanout.start()
-                cleanup.push_async_callback(container.team_plugin.fanout.stop)
+            if start_fanout and (transition := container.team_lifecycle.start(lambda: None)) is not None:
+                cleanup.push_async_callback(container.team_lifecycle.stop)
+                await transition
+                assert container.team_lifecycle.ready is not None, container.team_lifecycle.status()
             cleanup.push_async_callback(type(container.agent_execution_service).shutdown, container.agent_execution_service)
             thread = container.session_service.path_resolver.main_thread_id(session_id)
             calls_before = controller.transport.call_count

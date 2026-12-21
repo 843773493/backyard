@@ -21,13 +21,14 @@ from app.schemas.gateway.plugin_private_inputs import (
     PluginParameterDelivery,
     PluginParameterDeliveryRequest,
 )
-from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
+from app.schemas.gateway.service_plugin import RestartPluginRequest
 from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginCreation,
     WorkspacePluginOwnerIdentity,
     WorkspacePluginPackageReferences,
     WorkspacePluginPrepareApproval,
     WorkspacePluginPrepareAuthorization,
+    WorkspacePluginRecoveryReceipt,
     WorkspacePluginSnapshot,
 )
 from app.schemas.internal_v2.common import APIResponse
@@ -100,13 +101,11 @@ async def workspace_plugin_bindings(
         active = config_service.get_snapshot()
         bindings, referenced_bindings = config_service.get_workspace_plugin_binding_snapshot()
         host_plugins = []
-        binding = container.team_plugin_binding
-        if binding is not None and binding in bindings and container.workspace_config_committed.is_set():
-            state, error = container.team_plugin_status()
-            host_plugins.append(PluginSlotStatusDTO(
-                gateway_id=require_current_gateway_id("Workspace 插件状态"), binding=binding,
-                error=error, state=state, revision=active.revision, instance_scope="workspace", declarative=False,
-                workspace_instance_id=container.team_plugin_instance_id if state != "stopped" else None,
+        binding = container.team_lifecycle.binding
+        if (binding is not None and binding in bindings and container.workspace_config_committed.is_set()
+                and (revision := config_service.get_active_commit_revision()) is not None):
+            host_plugins.append(container.team_lifecycle.slot(
+                require_current_gateway_id("Workspace 插件状态"), active.revision, revision,
             ))
         snapshot = WorkspacePluginSnapshot(
             parameters=plugin_parameters(active.to_dict()),
@@ -117,6 +116,27 @@ async def workspace_plugin_bindings(
             host_plugins=host_plugins,
         )
     return APIResponse(data=snapshot, request_id=request_id)
+
+
+@router.post("/recover", response_model=APIResponse[WorkspacePluginRecoveryReceipt])
+async def recover_workspace_plugin(
+    payload: RestartPluginRequest,
+    request_id: Annotated[str, Depends(get_request_id)],
+    container: Annotated[AppContainer, Depends(workspace_control_scope)],
+    identity: Annotated[WorkspacePluginOwnerIdentity, Depends(workspace_plugin_owner_identity)],
+) -> APIResponse[WorkspacePluginRecoveryReceipt]:
+    if payload.gateway_id != require_current_gateway_id("Workspace 插件恢复"):
+        raise HTTPException(409, "Workspace 插件恢复目标不符")
+    config = container.config_service
+    with config.publication_lock:
+        revision = config.get_active_commit_revision()
+        if revision is None or not container.workspace_config_committed.is_set():
+            raise HTTPException(409, "Workspace 尚无已提交的插件配置")
+        try:
+            slot = container.team_lifecycle.recover(payload, config.get_active_snapshot().revision, revision)
+        except ConfigConflictError as error:
+            raise HTTPException(409, str(error)) from error
+    return APIResponse(data=WorkspacePluginRecoveryReceipt(**identity.model_dump(), status=slot), request_id=request_id)
 
 
 @router.post("/authorize-preparation", response_model=APIResponse[WorkspacePluginPrepareApproval])

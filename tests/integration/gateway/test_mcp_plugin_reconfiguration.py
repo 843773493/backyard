@@ -36,6 +36,8 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     lifecycle = artifacts / "mcp-lifecycle.jsonl"
     definitions = artifacts / "definitions.json"
     receipts = artifacts / "receipts.jsonl"
+    live_catalog_gate = artifacts / "release-live-catalog"
+    live_catalog_gate.touch()
     database = case.workspace_root / ".boxteam/state/workspace.sqlite"
     server_module = "tests.integration.workspace_services.mcp.single_instance_server"
     runtime_bindings = [
@@ -74,7 +76,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
             "command": sys.executable,
             "args": ["-m", server_module, *map(str, (lock, lifecycle, definitions, receipts, database))],
             "cwd": str(Path.cwd()),
-            "env": {"MCP_TEST_VERSION": "old"},
+            "env": {"MCP_TEST_VERSION": "old", "MCP_TEST_CATALOG_GATE": str(live_catalog_gate)},
         }}}},
     }}, f"mcp-plugin-reconfigure-enable-{uuid4().hex}")
     enabled_plugin = await _plugin(case, state="ready")
@@ -107,13 +109,45 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
 
     team_before = await team_instance()
     await _agent_call(case, phase="before-parameter-change", team_name="MCP 同轮协作验收")
+    gateway_log = artifacts / "gateway/gateway.stderr.log"
+    before_config_requests = gateway_log.read_text(encoding="utf-8").count("/apply-candidate HTTP/")
+    observed_lists = lifecycle.read_text(encoding="utf-8").count('"phase": "catalog-blocked"')
+    live_catalog_gate.unlink()
+    refresh = asyncio.create_task(case.client.get("/api/v1/mcp/servers", params={"refresh": "true"}))
+    try:
+        async with asyncio.timeout(20):
+            while lifecycle.read_text(encoding="utf-8").count('"phase": "catalog-blocked"') <= observed_lists:
+                assert not refresh.done(), (await refresh).text if refresh.done() else ""
+                await asyncio.sleep(0.05)
+            disabled = [runtime_bindings[0], {**runtime_bindings[1], "enabled": False}]
+            await _publish(case, {"plugins": {"runtime": {"entries": disabled}}}, "team-disable-while-mcp-relists")
+            while True:
+                slots = (await case.client.post("/api/gateway/service-plugins/status", json={
+                    "gateway_id": case.gateway_id,
+                })).raise_for_status().json()["data"]["plugins"]
+                team = next(slot for slot in slots if slot["binding"]["package_id"] == "boxteam.team"
+                            and slot["binding"]["workspace_id"] == case.workspace_id)
+                if team["state"] == "stopped":
+                    assert not team["binding"]["enabled"]
+                    break
+                await asyncio.sleep(0.05)
+            assert not refresh.done()
+    finally:
+        live_catalog_gate.touch()
+        (await refresh).raise_for_status()
+    await _publish(case, {"plugins": {"runtime": {"entries": runtime_bindings}}}, "team-enable-after-mcp-relists")
+    new_team = await team_instance()
+    assert new_team != team_before
+    team_before = new_team
+    assert (await _plugin(case, state="ready"))["instance"]["process_id"] == before_pid
+    assert (await _catalog(case))["connection_ref"] == before_catalog["connection_ref"]
+    assert gateway_log.read_text(encoding="utf-8").count("/apply-candidate HTTP/") == before_config_requests
     current = await case.client.get("/api/v1/config/sources/workspace_root_mutable_override")
     current.raise_for_status()
     source_document = current.json()["data"]
     source_file = case.workspace_root / ".boxteam/workspace.jsonc"
     ordinary = commentjson.loads(source_file.read_text(encoding="utf-8"))
     ordinary["settings"]["workspace"].setdefault("ui", {})["ignored_paths"] = ["ordinary-config-no-plugin"]
-    gateway_log = artifacts / "gateway/gateway.stderr.log"
     before_trace = gateway_log.read_text(encoding="utf-8")
     before_config_requests = before_trace.count("/apply-candidate HTTP/")
     source_file.write_text(json.dumps(ordinary), encoding="utf-8")

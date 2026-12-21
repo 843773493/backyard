@@ -2,12 +2,12 @@
   height: 100%; overflow: auto; padding: 8px 16px 24px; box-sizing: border-box;
   color: var(--bt-text-body); container-type: inline-size;
 }
-:is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) button {
+:is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) button:where(:not(.feedback-row-status > .panel-feedback-toggle)) {
   color: var(--bt-button-secondary-foreground); background: var(--bt-button-secondary-background);
   border: 1px solid var(--bt-button-secondary-border, transparent); border-radius: 2px;
   padding: 4px 10px; min-height: 26px; cursor: pointer;
 }
-:is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) button:enabled:hover { background: var(--bt-button-secondary-hover-background); }
+:is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) button:enabled:hover:where(:not(.feedback-row-status > .panel-feedback-toggle)) { background: var(--bt-button-secondary-hover-background); }
 :is(.configuration-entity-content,.configuration-test-popover) button:disabled { opacity: .5; cursor: default; }
 :is(.configuration-entity-content,.configuration-test-popover,.configuration-source-inheritance) :is(button,input,textarea,select,summary):focus-visible {
   outline: 1px solid var(--bt-focus-border); outline-offset: -1px;
@@ -413,5 +413,4 @@
 .configuration-inspection-actions { display: flex; gap: 6px; align-items: center; }
 .configuration-model-inspection :is(li, td) button { white-space: normal; overflow-wrap: anywhere; text-align: start; }
 
-.configuration-member-summary { position: relative; padding-inline-end: 26px; overflow-wrap: anywhere; }
-.configuration-member-summary > :is(.panel-feedback-toggle, .codicon-loading) { position: absolute; inset-inline-end: 0; inset-block-start: 0; }
+.configuration-member-summary { list-style-position: outside; margin-inline-start: 1em; }

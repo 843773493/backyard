@@ -1700,13 +1700,18 @@
             "type",
             "method"
           ],
-          "description": "Provider 专属认证。ChatGPT OAuth 凭据由 LiteLLM 在 BOXTEAM_HOME/auth/chatgpt 下独立维护。",
+          "description": "Provider 专属认证。ChatGPT OAuth 凭据副本由 Workspace 后端维护。",
           "properties": {
             "type": {
               "const": "oauth"
             },
             "method": {
               "const": "chatgpt"
+            },
+            "codex_home": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Workspace 后端所在机器的 Codex Home，支持本机绝对路径或 ~/ 路径。从该目录导入 auth.json，并按来源隔离副本。省略时使用 CODEX_HOME 或 ~/.codex。"
             }
           }
         },

@@ -198,6 +198,22 @@ async def _join_group(case: SharedBackendCase):
     return primary["workspace_id"], secondary["workspace_id"], secondary
 
 
+@pytest.mark.asyncio
+async def test_memory_audience_uses_target_mount_on_shared_backend(shared_backend_case: SharedBackendCase) -> None:
+    case = shared_backend_case
+    primary, secondary, joined = await _join_group(case)
+    origin, target = ({"X-BoxTeam-Target-Gateway-Id": joined["gateway_id"], "X-BoxTeam-Workspace-Id": workspace}
+                      for workspace in (primary, secondary))
+    endpoint = "/api/v1/agent-memory"
+    for audience in ("workspace", "home"):
+        await case.data("POST", f"{endpoint}/writes/{uuid4().hex}", headers=target,
+                        json={"action": "create", "text": audience, "audience": audience})
+    resolved_origin = await case.data("POST", endpoint + "/read", headers=origin, json={})
+    resolved_target = await case.data("POST", endpoint + "/read", headers=target, json={})
+    assert {entry["text"] for entry in resolved_origin["entries"]} == {"home"}
+    assert {entry["text"] for entry in resolved_target["entries"]} == {"workspace", "home"}
+
+
 @pytest.fixture
 def root_binding_peer_credential(shared_backend_case: SharedBackendCase) -> FederationCredential:
     return FederationCredentialStore(

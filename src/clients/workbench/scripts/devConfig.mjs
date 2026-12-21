@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { sourceTransform } from './sourceTransform.mjs';
 import { createWorkbenchServer, gatewayProxyFailureHeaders } from './server.mjs';
-import { injectStartupFailure } from './startupFailure.mjs';
+import { injectReleaseIdentity, injectStartupFailure } from './startupFailure.mjs';
 import { brandingDirectory, brandingIcons } from '../../../../resources/branding/branding.mjs';
 import { productEdition } from '../../../../packages/launcher/src/configuration/product-edition.mjs';
 
@@ -38,11 +38,12 @@ export default async function () {
   });
   const loadJSON = async path => JSON.parse(await readFile(path, 'utf8'));
   const version = await loadJSON(join(assetsStage, 'version.json'));
+  const { version: _version, commit: _commit, date: _date, ...branding } = version.product;
   const product = await loadJSON(join(root, 'upstream/product.json'));
   const extensions = await loadJSON(join(assetsStage, 'builtin-extensions.json'));
   const localizationAssets = await loadJSON(join(assetsStage, 'localization-assets.json'));
   const transformSource = sourceTransform(root, { ...product, ...version, quality: 'stable' }, extensions, new Map(), localizationAssets);
-  const dependencies = await buildWorkbenchDependencies(root, transformSource, join(assetsStage, 'out'), version.product, brandingRoot);
+  const dependencies = await buildWorkbenchDependencies(root, transformSource, join(assetsStage, 'out'), branding, brandingRoot);
   const webPackages = ['react-markdown', 'react-virtuoso', 'rehype-sanitize', 'remark-gfm'];
   let assets;
   const { promise: ready, resolve: markReady, reject: markFailed } = Promise.withResolvers();
@@ -135,7 +136,8 @@ export default async function () {
         transformIndexHtml: {
           order: 'pre',
           async handler(html) {
-            return (await injectStartupFailure(root, html)).replace('<link rel="stylesheet" href="/out/main.css">', '')
+            return injectReleaseIdentity(await injectStartupFailure(root, html), version.product)
+              .replace('<link rel="stylesheet" href="/out/main.css">', '')
               .replace('src="/out/main.js"', 'src="/src/bootstrap.ts"');
           },
         },
@@ -177,7 +179,7 @@ export default async function () {
         { find: './codicon.ttf', replacement: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') },
       ],
     },
-    define: { __BOXTEAM_NLS_MANIFEST__: JSON.stringify(version.localization.nlsManifest), __BOXTEAM_PRODUCT__: JSON.stringify(version.product) },
+    define: { __BOXTEAM_NLS_MANIFEST__: JSON.stringify(version.localization.nlsManifest), __BOXTEAM_PRODUCT__: JSON.stringify(branding) },
     // 业务源码直接依赖的 CommonJS 包由 Vite 转为浏览器可用的 ESM。
     optimizeDeps: {
       include: [

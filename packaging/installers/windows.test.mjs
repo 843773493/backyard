@@ -211,10 +211,14 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
     const writeUninstaller = '  WriteUninstaller "$INSTDIR\\Uninstall.exe"';
     const successDialog = 'MessageBox MB_ICONINFORMATION|MB_OK "已更新到 BoxTeam ${VERSION}。"';
     const tokenInformation = "System::Call 'advapi32::GetTokenInformation(p r1, i 18, *i .r0, i 4, *i .r3) i .r2'";
+    const folderDialog = '  nsDialogs::SelectFolderDialog "${PROMPT}" "$1"\n';
+    const validateSilent = '  ${If} ${Silent}\n';
     // 在程序已经切换后模拟维护入口写入失败，只替换测试模板中的 I/O 边界。
     expect(installerSource).toContain(writeUninstaller);
     expect(installerSource).toContain(successDialog);
     expect(installerSource).toContain(tokenInformation);
+    expect(installerSource).toContain(folderDialog);
+    expect(installerSource).toContain(validateSilent);
     // Wine 报告 Full，替换该 API 的回值以模拟 Windows 的当前用户和显式提权入口。
     writeFileSync(template, installerSource.replace(tokenInformation, [
       'ReadEnvStr $0 "BOXTEAM_TEST_ELEVATION_TYPE"',
@@ -222,7 +226,26 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
       '  StrCpy $0 3',
       '${EndIf}',
       'StrCpy $2 1',
-    ].join('\n  ')).replace(writeUninstaller, [
+    ].join('\n  ')).replace(folderDialog, '').replace(validateSilent, [
+      validateSilent.trimEnd(),
+      '    ReadEnvStr $0 "BOXTEAM_TEST_PROGRAM_PICK"',
+      '    ${If} $0 != ""',
+      // 静默 Wine 只替代文件夹对话框的返回值，仍走正式按钮回调和路径校验。
+      '      Push $0',
+      '      Push 0',
+      '      Call PickProgramLocation',
+      '      ReadEnvStr $0 "BOXTEAM_TEST_HOME_PICK"',
+      '      Push $0',
+      '      Push 0',
+      '      ReadEnvStr $0 "BOXTEAM_TEST_REUSE_HOME"',
+      '      ${If} $0 == "1"',
+      '        Call PickExistingHomeLocation',
+      '      ${Else}',
+      '        Call PickHomeLocation',
+      '      ${EndIf}',
+      '    ${EndIf}',
+      '',
+    ].join('\n')).replace(writeUninstaller, [
       '  ReadEnvStr $0 "BOXTEAM_TEST_INSTALL_WRITE_FAILURE"',
       '  ${If} $0 == "1"',
       '    SetErrors',
@@ -321,6 +344,26 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     expect(version()).toBe('1.2.3');
     expect(existsSync(path.join(profileRoot, 'Desktop', 'BoxTeam.lnk'))).toBe(true);
     await uninstall(defaultInstallation);
+    const chosenParent = path.join(customDrive, '安装区');
+    const existingHome = path.join(chosenParent, '以前的 Home');
+    const existingInsidersHome = path.join(chosenParent, '.BOXTEAMS-INSIDERS');
+    const existingProgramFolder = path.join(customDrive, '重新安装', 'boxteam');
+    for (const directory of [existingHome, existingInsidersHome, existingProgramFolder]) mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(existingHome, 'keep.txt'), '用户原数据');
+    for (const [setup, name, programPick, homePick, programDir, dataDir, reuseHome] of [
+      [first, 'BoxTeam', installPath(chosenParent), installPath(chosenParent),
+        path.join(chosenParent, 'BoxTeam'), path.join(chosenParent, '.boxteams'), false],
+      [insiders, 'BoxTeam Insiders', 'Q:\\', installPath(existingInsidersHome),
+        path.join(customDrive, 'BoxTeam Insiders'), existingInsidersHome, false],
+      [first, 'BoxTeam', installPath(existingProgramFolder), installPath(existingHome),
+        existingProgramFolder, existingHome, true],
+    ]) {
+      expect(run(wine, [setup, '/S'], { ...environment, BOXTEAM_TEST_PROGRAM_PICK: programPick,
+        BOXTEAM_TEST_HOME_PICK: homePick, BOXTEAM_TEST_REUSE_HOME: Number(reuseHome).toString() }, 90_000).status).toBe(0);
+      expect(readFileSync(path.join(programDir, 'runtime/.boxteam-install-home'), 'utf16le')).toBe(installPath(dataDir));
+      await uninstall(programDir, name);
+    }
+    expect(readFileSync(path.join(existingHome, 'keep.txt'), 'utf8')).toBe('用户原数据');
     for (const protectedDirectory of ['Program Files', 'Program Files (x86)', 'windows']) {
       const forbidden = path.join(driveC, protectedDirectory, 'BoxTeam');
       const directoryLog = path.join(artifacts, `${sequence}.install.log`);

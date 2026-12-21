@@ -426,7 +426,7 @@ class ConfigSnapshotMixin:
         current_binding = None if current is None else workspace_host_binding_for(workspace_plugin_bindings_for_root(
             current.payload, workspace_root=service._workspace_root,
         ))
-        if binding is not None and binding != current_binding:
+        if binding is not None and binding != current_binding and (binding.enabled or current_binding is None):
             try:
                 verified_workspace_plugin_entrypoint(binding)
             except (OSError, ValueError) as error:
@@ -571,6 +571,11 @@ class ConfigSnapshotMixin:
 
     def get_revision(self) -> str:
         return self._require_snapshot().revision
+
+    def get_active_commit_revision(self) -> int | None:
+        store = self._workspace_state_store
+        active = store.get_active_config_snapshot(self._CONFIG_DOMAIN) if store is not None else None
+        return active.active_revision if active is not None else None
 
     def get_reload_status(self) -> ConfigReloadStatus:
         with self._snapshot_store.publication_lock:

@@ -57,6 +57,7 @@ from app.core.session_thread_context import session_thread_owner_scope
 from app.core.text_diff import apply_source_unified_diff
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.agent_memory import MemorySource
 from app.domain.itemized.epoch.source_protocol import (
     SourceVersionRef,
     parse_source_blocks,
@@ -92,7 +93,6 @@ from app.services.business.runtime_reminder import (
 )
 from app.services.infrastructure.agent_memory.store import (
     AgentMemoryStore,
-    MemorySource,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_GUIDANCE_SOURCE_ID,
@@ -534,9 +534,9 @@ async def _job(case: RuntimeSourceCase | RestartRuntimeSourceCase, job_id: str, 
             await asyncio.sleep(0.05)
 
 
-async def _send(case: RuntimeSourceCase | RestartRuntimeSourceCase, session_id: str, content: str) -> dict[str, object]:
+async def _send(case: RuntimeSourceCase | RestartRuntimeSourceCase, session_id: str, content: str, *, agent_id: str = "default") -> dict[str, object]:
     response = await case.client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
-        "message": {"content": content}, "run": {"mode": "single_agent", "agent_id": "default"},
+        "message": {"content": content}, "run": {"mode": "single_agent", "agent_id": agent_id},
     }))
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
@@ -1976,8 +1976,10 @@ async def test_queued_team_message_rechecks_membership_before_execution_admissio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
-@pytest.mark.parametrize("team_exit", ["stop", "cancelled_worker", "cancelled_before_recovery", "failed_recovery"])
-async def test_stopped_team_work_releases_thread_for_ordinary_input(
+@pytest.mark.parametrize("team_exit", [
+    "healthy", "cancelled_worker", "cancelled_before_recovery", "failed_recovery", "missing_wakeup_receipt",
+])
+async def test_disabled_team_work_releases_thread_for_ordinary_input(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, team_exit: str,
 ) -> None:
     case = source_case
@@ -1992,13 +1994,32 @@ async def test_stopped_team_work_releases_thread_for_ordinary_input(
     pause = await case.client.post("/api/v1/jobs/control", params=params,
                                    json={"action": "pause", "expected_execution_id": None})
     pause.raise_for_status()
-    assigned = await team.assign_task(
-        requester_session_id=session, requester_thread_id=parent["thread_id"], team_id=team_id,
-        assignee_thread_id=child, title="待取消的团队工作", description="team-not-dispatched",
-        phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True,
-    )
-    job_id = assigned.dispatched_job_id
-    assert job_id is not None and (await jobs.get(job_id)).status == "queued"
+    async def assign():
+        return await team.assign_task(
+            requester_session_id=session, requester_thread_id=parent["thread_id"], team_id=team_id,
+            assignee_thread_id=child, title="待取消的团队工作", description="team-not-dispatched",
+            phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True,
+        )
+
+    original_wakeup = None
+    if team_exit == "missing_wakeup_receipt":
+        dispatcher = case.container.dependency_provider.get_runtime_source_dispatcher()
+
+        async def lose_dispatch(wakeup):
+            nonlocal original_wakeup
+            original_wakeup = wakeup
+            raise OSError("原唤醒已提交，派发回执尚未写入")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(dispatcher, "dispatch", lose_dispatch)
+            with pytest.raises(RuntimeError, match="团队任务已记录"):
+                await assign()
+        assert original_wakeup is not None
+        job_id = original_wakeup.job_id
+        assert case.container.checkpointer.runtime_wakeup_dispatch_receipt(original_wakeup) is None
+    else:
+        job_id = (await assign()).dispatched_job_id
+        assert job_id is not None and (await jobs.get(job_id)).status == "queued"
     if team_exit == "cancelled_worker":
         # 模拟团队协程被宿主取消，关闭尚未清除其句柄时，队首仍要能结算。
         worker = fanout._worker
@@ -2006,14 +2027,14 @@ async def test_stopped_team_work_releases_thread_for_ordinary_input(
         worker.cancel()
         with pytest.raises(asyncio.CancelledError):
             await worker
-    else:
+    elif team_exit in {"cancelled_before_recovery", "failed_recovery"}:
         await fanout.stop()
         if team_exit == "cancelled_before_recovery":
             recovered = fanout.start()
             assert fanout._worker is not None
             fanout._worker.cancel()
             async with asyncio.timeout(1):
-                with pytest.raises(asyncio.CancelledError):
+                with pytest.raises(RuntimeError, match="团队工作进程意外取消"):
                     await asyncio.shield(recovered)
         elif team_exit == "failed_recovery":
             async def fail_recovery() -> list[str]:
@@ -2022,26 +2043,34 @@ async def test_stopped_team_work_releases_thread_for_ordinary_input(
             monkeypatch.setattr(fanout, "_recover", fail_recovery)
             with pytest.raises(RuntimeError, match="团队恢复故障注入"):
                 await fanout.start()
+    if original_wakeup is None:
+        assert (await jobs.get(job_id)).status == "queued"
+    config_path = case.workspace / ".boxteam/workspace.jsonc"
+    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+    config["settings"]["workspace"].setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{
+        "package_id": "boxteam.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False,
+    }]
+    config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    await _wait_until(lambda: case.container.team_lifecycle.status()[0] == "stopped")
     blocked = await case.client.post(f"/api/v1/sessions/{session}/teams", json={"name": "已关闭准入"})
-    assert blocked.status_code == 409, blocked.text
-    assert "团队贡献" in blocked.text
+    assert blocked.status_code == 409 and "团队贡献" in blocked.text
     call, = await case.plan(session, [{"content": "ordinary-input-completed"}], thread_id=child)
-    phase = "execution.queue.started"
-    case.control.arm(job_id, phase)
-    resume = asyncio.create_task(case.client.post("/api/v1/jobs/control", params=params,
-                                                 json={"action": "resume", "expected_execution_id": None}))
-    try:
-        await asyncio.to_thread(case.control.acknowledged, job_id, phase, 20)
-        user_send = asyncio.create_task(case.client.post(
-            f"/api/v1/sessions/{session}/threads/{child}/messages",
-            json=with_message_run_operation_id({"message": {"content": "普通消息继续运行"}, "run": {}}),
-        ))
-    finally:
-        case.control.release(job_id, phase)
-        (await resume).raise_for_status()
-    accepted = (await user_send).raise_for_status().json()["data"]
-    cancelled = await _job(case, job_id, expected="cancelled")
-    assert "团队贡献" in cancelled["error_message"]
+    user_send = await case.client.post(
+        f"/api/v1/sessions/{session}/threads/{child}/messages",
+        json=with_message_run_operation_id({"message": {"content": "普通消息继续运行"}, "run": {}}),
+    )
+    accepted = user_send.raise_for_status().json()["data"]
+    (await case.client.post("/api/v1/jobs/control", params=params,
+                            json={"action": "resume", "expected_execution_id": None})).raise_for_status()
+    if original_wakeup is not None:
+        # 终态补回执保留原身份，走不具备派发能力的 owner 入口。
+        receipt = case.container.checkpointer.runtime_wakeup_dispatch_receipt(original_wakeup)
+        assert json.loads(receipt)["job_id"] == job_id
+        assert json.loads(receipt)["status"] == "cancelled"
+        assert case.container.checkpointer.execution_queue_record(session, child, job_id).claim_generation == 0
+    else:
+        cancelled = await _job(case, job_id, expected="cancelled")
+        assert "已停用团队协作" in cancelled["error_message"]
     assert case.sql(session, child, """
         SELECT e.outcome, v.visible, v.context_selected
         FROM executions e JOIN turn_records t ON t.turn_id=e.turn_id

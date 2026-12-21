@@ -41,6 +41,7 @@ from app.domain.itemized.execution_queue import (
     ComposerQueueReceipt,
     DispatchPrerequisite,
     ExecutionQueuePause,
+    ExecutionQueueRecord,
     InterruptDependency,
     MessageSubmissionConflictError,
 )
@@ -70,11 +71,13 @@ class RuntimeSourceDispatcher:
     def __init__(
         self, *, saver: RolloutCheckpointSaver,
         session_service: SessionService, job_service: JobServiceProtocol,
+        restore_wakeup: Callable[[ExecutionQueueRecord], bool] | None = None,
     ) -> None:
         self._saver = saver
         self._sessions = session_service
         self._jobs = job_service
         self._dispatch_locks = KeyLockPool()
+        self._restore_wakeup = restore_wakeup
 
     async def submit_background_result(
         self, session_id: str, thread_id: str, message: PreparedInternalMessage, *,
@@ -425,12 +428,25 @@ class RuntimeSourceDispatcher:
         return await self.dispatch(wakeup)
 
     async def dispatch(self, wakeup: RuntimeExecutionWakeup) -> MessageRunAccepted:
+        return await self._dispatch(wakeup, terminal_only=False)
+
+    async def settle_terminal_wakeup(self, wakeup: RuntimeExecutionWakeup) -> MessageRunAccepted:
+        """在原锁和代次内补结算回执。此入口没有重新投递的权限。"""
+        return await self._dispatch(wakeup, terminal_only=True)
+
+    async def _dispatch(self, wakeup: RuntimeExecutionWakeup, *, terminal_only: bool) -> MessageRunAccepted:
         # 继续和取消先取得 Thread 准入；派发沿同一顺序，避免等待对方持有的 Session 写锁。
         async with (
             self._jobs.thread_input_admission(wakeup.session_id, wakeup.thread_id, require_open_admission=False),
             self._dispatch_locks.lock_for(wakeup.admission_idempotency_key),
         ):
             async with self._sessions.session_write_admission(wakeup.session_id):
+                record = self._saver.execution_queue_record(wakeup.session_id, wakeup.thread_id, wakeup.job_id)
+                if terminal_only:
+                    if record.phase != "terminal":
+                        raise RuntimeError(f"原唤醒尚未结算: {wakeup.job_id}")
+                    if receipt := self._saver.runtime_wakeup_dispatch_receipt(wakeup):
+                        return MessageRunAccepted.model_validate_json(receipt)
                 resolver = self._sessions.path_resolver
                 resolver.resolve_thread_node(wakeup.session_id, wakeup.thread_id)
                 with closing(SessionControlStore(resolver.resolve_session_node(wakeup.session_id) / CONTROL_DATABASE_NAME)) as control:
@@ -444,19 +460,17 @@ class RuntimeSourceDispatcher:
                     # source 已提交、lease 尚未终结的窗口以同一 identity 收敛。
                     if lease.state == "settling":
                         control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
-                record = self._saver.execution_queue_record(wakeup.session_id, wakeup.thread_id, wakeup.job_id)
                 if record.phase != "terminal":
                     self._sessions.assert_new_work(wakeup.session_id, wakeup.thread_id)
                 generation = self._saver.claim_runtime_wakeup(wakeup)
-            return await self._dispatch_claimed(wakeup, generation)
+            return await self._dispatch_claimed(wakeup, generation, terminal_only=terminal_only)
 
 
-    async def _dispatch_claimed(self, wakeup: RuntimeExecutionWakeup, generation: int) -> MessageRunAccepted:
-        message = self._saver.runtime_wakeup_message(wakeup)
-        message_id = message.id
-        if not isinstance(message_id, str) or not message_id:
-            raise RuntimeError("runtime wakeup canonical input 缺少 projection message identity")
+    async def _dispatch_claimed(
+        self, wakeup: RuntimeExecutionWakeup, generation: int, *, terminal_only: bool,
+    ) -> MessageRunAccepted:
         record = self._saver.execution_queue_record(wakeup.session_id, wakeup.thread_id, wakeup.job_id)
+        message_id = record.input.message_id
         binding = record.input.execution_binding
         turn_id = record.cursor.admission.turn_id
         gateway_token = set_current_gateway_id(wakeup.gateway_id)
@@ -473,7 +487,12 @@ class RuntimeSourceDispatcher:
                     queued_jobs_ahead=0, queued_job_count=0, pending_job_count=0,
                 )
             else:
+                if terminal_only:
+                    raise RuntimeError(f"原唤醒缺少执行终态: {wakeup.execution_id}")
                 stage = "job-dispatch"
+                message = self._saver.runtime_wakeup_message(wakeup)
+                if message.id != message_id:
+                    raise RuntimeError("runtime wakeup canonical input 与原队列消息身份不一致")
                 dispatch = await self._jobs.start_job(
                     wakeup.session_id, str(message.content), thread_id=wakeup.thread_id,
                     execution_binding=binding,
@@ -515,6 +534,10 @@ class RuntimeSourceDispatcher:
                 threads = (str(control.get_main_thread()["thread_id"]), *(row.thread_id for row in control.list_child_thread_rows()))
             for thread_id in threads:
                 for wakeup in self._saver.pending_runtime_wakeups(session_id, thread_id):
+                    if self._restore_wakeup is not None:
+                        record = self._saver.execution_queue_record(session_id, thread_id, wakeup.job_id)
+                        if record.phase == "queued" and not self._restore_wakeup(record):
+                            continue
                     try:
                         await self.dispatch(wakeup)
                     except SessionArchiveConflictError:

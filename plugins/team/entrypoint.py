@@ -47,6 +47,9 @@ class WorkspaceTeam:
     async def close_admission(self) -> None:
         await self.fanout.close_admission()
 
+    def revoke_admission(self) -> None:
+        self.fanout.revoke_admission()
+
     async def stop(self) -> None:
         try:
             await self.fanout.stop()
@@ -69,12 +72,17 @@ def mount(
     publish_service: Callable[[TeamCoordinationProtocol], Callable[[], None]],
 ) -> WorkspaceTeam:
     fanout = TeamFanoutService(sessions=sessions, dispatcher=dispatcher, publication_lock=publication_lock)
+
+    def assert_new_work(session_id: str, thread_id: str) -> None:
+        fanout.require_open_admission()
+        sessions.assert_new_work(session_id, thread_id)
+
     service = TeamCoordinationService(
         store=TeamStore(
             open_control=sessions.path_resolver.control_access.open,
             write_admission=sessions.session_write_admission,
             read_session_archive=sessions.latest_session_archive_sequence,
-            assert_new_work=sessions.assert_new_work,
+            assert_new_work=assert_new_work,
         ),
         session_service=sessions, fanout=fanout, thread_creation_factory=thread_factory,
         saver=saver, jobs=jobs, controls=controls,

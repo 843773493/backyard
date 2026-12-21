@@ -460,7 +460,7 @@ Function RefreshInstallLocations
   ${NSD_SetText} $HomeLocation "$InstallHome"
 FunctionEnd
 
-!macro InstallLocationPicker FUNCTION DIRECTORY PROMPT
+!macro InstallLocationPicker FUNCTION DIRECTORY PROMPT CHILD
 Function ${FUNCTION}
   Pop $0
   StrCpy $1 "${DIRECTORY}"
@@ -475,13 +475,24 @@ Function ${FUNCTION}
   Pop $0
   ${If} $0 != "error"
   ${AndIf} $0 != ""
+    !if "${CHILD}" != ""
+      ${GetFileName} "$0" $1
+      ${If} $1 != "${CHILD}"
+        StrCpy $1 $0 1 -1
+        ${If} $1 != "\"
+          StrCpy $0 "$0\"
+        ${EndIf}
+        StrCpy $0 "$0${CHILD}"
+      ${EndIf}
+    !endif
     StrCpy ${DIRECTORY} "$0"
     Call RefreshInstallLocations
   ${EndIf}
 FunctionEnd
 !macroend
-!insertmacro InstallLocationPicker PickProgramLocation $INSTDIR "选择或新建程序目录"
-!insertmacro InstallLocationPicker PickHomeLocation $InstallHome "选择或新建配置和全局数据目录"
+!insertmacro InstallLocationPicker PickProgramLocation $INSTDIR "选择程序的上级文件夹" "${PRODUCT_NAME}"
+!insertmacro InstallLocationPicker PickHomeLocation $InstallHome "选择配置和全局数据的上级文件夹" "${PRODUCT_HOME}"
+!insertmacro InstallLocationPicker PickExistingHomeLocation $InstallHome "选择已有的配置和全局数据目录" ""
 
 Function RestoreInstallLocations
   Pop $0
@@ -492,7 +503,7 @@ FunctionEnd
 
 Function ShowInstallLocations
   ${If} $PreviousInstall == ""
-    StrCpy $1 "使用默认位置，或选择文件夹后继续安装。"
+    StrCpy $1 "选择上级文件夹后，下方会显示完整路径。"
   ${Else}
     StrCpy $1 "升级或修复将沿用已登记的位置。"
   ${EndIf}
@@ -510,7 +521,7 @@ Function ShowInstallLocations
   ${NSD_CreateLabel} 0 6u 72% 12u "程序目录"
   Pop $0
   ${If} $PreviousInstall == ""
-    ${NSD_CreateButton} 76% 2u 24% 16u "更改程序目录…"
+    ${NSD_CreateButton} 76% 2u 24% 16u "更改程序位置…"
     Pop $0
     ${NSD_OnClick} $0 PickProgramLocation
   ${EndIf}
@@ -521,7 +532,7 @@ Function ShowInstallLocations
   ${NSD_CreateLabel} 0 50u 72% 12u "配置和全局数据（BoxTeam Home）"
   Pop $0
   ${If} $PreviousInstall == ""
-    ${NSD_CreateButton} 76% 46u 24% 16u "更改数据目录…"
+    ${NSD_CreateButton} 76% 46u 24% 16u "更改数据位置…"
     Pop $0
     ${NSD_OnClick} $0 PickHomeLocation
   ${EndIf}
@@ -530,6 +541,9 @@ Function ShowInstallLocations
   ${NSD_Edit_SetReadOnly} $HomeLocation 1
 
   ${If} $PreviousInstall == ""
+    ${NSD_CreateButton} 0 95u 42% 16u "使用已有数据目录…"
+    Pop $0
+    ${NSD_OnClick} $0 PickExistingHomeLocation
     ${NSD_CreateButton} 76% 95u 24% 16u "恢复默认"
     Pop $0
     ${NSD_OnClick} $0 RestoreInstallLocations

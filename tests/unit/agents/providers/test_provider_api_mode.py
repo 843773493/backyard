@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -39,6 +38,7 @@ from app.agents.upstream_request_trace import (
     record_upstream_response,
 )
 from app.core.failures import is_provider_failure, public_error
+from app.core.filesystem import restrict_private_path_access
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.agent_runtime import build_model_plan_candidates, prepare_agent_model
@@ -463,12 +463,8 @@ def test_responses_mode_uses_encrypted_reasoning_and_stable_cache_key(direct_pro
 
 def test_chatgpt_oauth_responses_uses_stable_litellm_session_id(direct_proxy_routes, monkeypatch):
     monkeypatch.setattr(
-        "app.runtime.chatgpt_auth.configure_litellm_chatgpt_auth_directory",
-        lambda: Path("test-auth"),
-    )
-    monkeypatch.setattr(
         "app.runtime.chatgpt_auth.prepare_chatgpt_oauth",
-        lambda _token_dir, **_kwargs: ChatGPTCredential("test-oauth-token", "test-account"),
+        lambda _files, **_kwargs: ChatGPTCredential("test-oauth-token", "test-account"),
     )
     monkeypatch.setattr(
         "app.runtime.chatgpt_auth.ensure_litellm_chatgpt_model_capabilities",
@@ -520,9 +516,11 @@ async def test_chatgpt_wire_uses_renewed_token_and_rejects_a_different_account(
     def write_auth(account: str, revision: int) -> str:
         claims = {"exp": 2_000_000_000, "https://api.openai.com/auth": {"chatgpt_account_id": account}, "revision": revision}
         signed_token = "e30." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".signature"
-        (tmp_path / "auth.json").write_text(json.dumps({
+        path = tmp_path / "auth.json"
+        path.write_text(json.dumps({
             "account_id": account, "access_token": signed_token, "expires_at": claims["exp"],
         }), encoding="utf-8")
+        restrict_private_path_access(path)
         return signed_token
 
     def capture(request: httpx.Request) -> httpx.Response:
@@ -637,10 +635,9 @@ def test_plan_candidates_share_provider_cooldown_across_invocation_purposes(
             auth={"type": "oauth", "method": "chatgpt"}, auth_proxy_routes=direct_proxy_routes,
             api_key="", credential_source=None,
         )
-        monkeypatch.setattr("app.runtime.chatgpt_auth.configure_litellm_chatgpt_auth_directory", lambda: Path("test-auth"))
         monkeypatch.setattr("app.runtime.chatgpt_auth.ensure_litellm_chatgpt_model_capabilities", lambda _: False)
         monkeypatch.setattr("app.runtime.chatgpt_auth.prepare_chatgpt_oauth",
-                            lambda _token_dir, **_kwargs: ChatGPTCredential("test-token", account_id))
+                            lambda _files, **_kwargs: ChatGPTCredential("test-token", account_id))
     config = SimpleNamespace(model_cooldowns=ModelCooldowns(), expand_llm_model=dict)
     agent, = build_model_plan_candidates(config, {"models": [provider]}, gateway_id="gateway-test", release=lambda _: None)
     derived, = build_model_plan_candidates(config, {"models": [provider]}, invocation_purpose="derived", release=lambda _: None)
@@ -698,7 +695,7 @@ def test_chatgpt_nonstream_is_rejected_before_loading_oauth_credentials(direct_p
     provider = _provider("responses", direct_proxy_routes)
     provider.update(custom_llm_provider="chatgpt", auth={"type": "oauth", "method": "chatgpt"})
     provider["api_mode"]["streaming"] = False
-    monkeypatch.setattr("app.runtime.chatgpt_auth.ensure_chatgpt_oauth_ready",
+    monkeypatch.setattr("app.runtime.chatgpt_auth.resolve_chatgpt_auth_files",
                         lambda *_args: pytest.fail("非流式拒绝不应加载 OAuth 凭据"))
     with pytest.raises(ValueError, match="不能以聚合流代替非流式"):
         build_model_from_provider(provider, {})

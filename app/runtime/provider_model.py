@@ -125,9 +125,10 @@ def build_model_from_provider(
         from app.runtime.chatgpt_auth import (
             bind_chatgpt_account,
             ensure_litellm_chatgpt_model_capabilities,
+            resolve_chatgpt_auth_files,
         )
 
-        chatgpt_account = bind_chatgpt_account(routes=provider["auth_proxy_routes"])
+        chatgpt_account = bind_chatgpt_account(resolve_chatgpt_auth_files(provider), routes=provider["auth_proxy_routes"])
         ensure_litellm_chatgpt_model_capabilities(provider["model"])
 
     validate_reasoning_effort_supported(
@@ -192,15 +193,41 @@ def _authentication_identity(provider: Mapping[str, Any], account_id: str | None
 
 def read_candidate_cooldown_identities(providers: Sequence[dict[str, Any]]) -> list[str] | None:
     """读取与正式模型相同的身份；认证未知时交正式装配处理。"""
-    account_id = None
-    if any(provider["custom_llm_provider"] == "chatgpt" for provider in providers):
-        from app.runtime.chatgpt_auth import read_ready_chatgpt_account
+    from app.runtime.chatgpt_auth import (
+        read_ready_chatgpt_account,
+        resolve_chatgpt_auth_files,
+    )
 
-        account_id = read_ready_chatgpt_account()
-        if account_id is None:
-            return None
-    return [_cooldown_identity(provider, validate_provider_configuration(provider)[0],
-                               _authentication_identity(provider, account_id)) for provider in providers]
+    identities = []
+    for provider in providers:
+        api_mode, _ = validate_provider_configuration(provider)
+        account_id = None
+        if provider["custom_llm_provider"] == "chatgpt":
+            account_id = read_ready_chatgpt_account(resolve_chatgpt_auth_files(provider))
+            if account_id is None:
+                return None
+        identities.append(_cooldown_identity(provider, api_mode, _authentication_identity(provider, account_id)))
+    return identities
+
+
+def read_candidate_chatgpt_accounts(providers: Sequence[dict[str, Any]]) -> tuple[str | None, ...]:
+    """按模型方案顺序读取 OAuth 运行代身份，候选错误由正式装配处理。"""
+    from app.runtime.chatgpt_auth import (
+        installed_chatgpt_account,
+        resolve_chatgpt_auth_files,
+    )
+
+    accounts = []
+    for provider in providers:
+        if provider.get("custom_llm_provider") != "chatgpt":
+            continue
+        try:
+            validate_provider_configuration(provider)
+            account_id = installed_chatgpt_account(resolve_chatgpt_auth_files(provider))
+        except (OSError, RuntimeError, TypeError, ValueError):
+            account_id = None
+        accounts.append(account_id)
+    return tuple(accounts)
 
 
 def _cooldown_identity(
@@ -248,11 +275,11 @@ def provider_configuration_error(
         validate_provider_configuration(provider)
         if provider["custom_llm_provider"] == "chatgpt":
             from app.runtime.chatgpt_auth import (
-                configure_litellm_chatgpt_auth_directory,
                 ensure_chatgpt_oauth_ready,
+                resolve_chatgpt_auth_files,
             )
 
-            ensure_chatgpt_oauth_ready(configure_litellm_chatgpt_auth_directory())
+            ensure_chatgpt_oauth_ready(resolve_chatgpt_auth_files(provider))
     except Exception as error:  # noqa: BLE001 - 配置错误需要逐 provider 隔离展示
         return provider_build_failure(provider, error)
     return None

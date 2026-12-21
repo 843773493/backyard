@@ -105,8 +105,8 @@ async def mcp_plugin_case(
     workspace_settings["llm"]["model_plans"] = {"default": {
         "name": "默认方案", "primary": {"provider_id": "mcp-plugin-replay", "model_id": "default"}, "fallbacks": [],
     }}
-    for agent in workspace_settings["agents"].values():
-        agent.setdefault("tools", {})["custom"] = []
+    # 只隔离测试实际调用的 Agent，保留产品内置派生执行的工具策略。
+    workspace_settings["agents"]["default"].setdefault("tools", {})["custom"] = []
     if mcp_plugin_tool_restrictions:
         workspace_settings["agents"]["default"]["tools"].setdefault("policy", {})["restrictions"] = mcp_plugin_tool_restrictions
     workspace_settings["mcp"] = {"servers": {}}

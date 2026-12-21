@@ -271,7 +271,11 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
                 placed.raise_for_status()
 
             ui.headers["X-BoxTeam-Workspace-Id"] = owners[0]["workspace_id"]
-            caller = await create_session(ui, "Agent Search Caller")
+            created = await ui.post("/api/v1/sessions", json={
+                "title": "Agent Search Caller", "agent_id": "memory",
+            })
+            assert created.is_success, created.text
+            caller = created.json()["data"]["session_id"]
             calls = await case.plan(caller, [
                 _tool_reply("invoke_extension_tool", {"tool_name": "discover_workspaces", "arguments": {"query": group_name}}, "call_discover"),
                 _tool_reply("invoke_extension_tool", {"tool_name": "search_resources", "arguments": {
@@ -288,7 +292,7 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
                 {"content": "SEARCH_COMPLETE"},
             ])
             children_before = {process.pid for process in psutil.Process(gateway.process.pid).children(recursive=True)}
-            accepted = await _send(case, caller, "通过已登记工具查找工作区和目标会话；不要发送其它消息。")
+            accepted = await _send(case, caller, "通过已登记工具查找工作区和目标会话；不要发送其它消息。", agent_id="memory")
             await _job(case, accepted["job_id"])
             raw_results = {name: case.tool_result(calls[index] + ":tool-call:" + name)
                            for index, name in enumerate(("call_discover", "call_resources", "call_origin", "call_messages"))}

@@ -74,6 +74,9 @@ class RestartPluginRequest(PluginVersionRequest):
     plugin_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     revision: str = Field(min_length=1)
     workspace_id: CanonicalWorkspaceId | None = None
+    workspace_attempt_id: str | None = Field(default=None, min_length=1, max_length=64)
+    workspace_config_revision: str | None = Field(default=None, min_length=1, max_length=32)
+    operation_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class PluginToolBinding(_PluginValue):
@@ -470,6 +473,8 @@ class PluginSlotStatusDTO(_PluginValue):
     declarative: bool
     instance: PluginInstanceView | None = None
     workspace_instance_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    workspace_attempt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    workspace_config_revision: str | None = Field(default=None, exclude_if=lambda value: value is None)
     log_id: str | None = None
 
 

@@ -24,10 +24,19 @@ from app.core.execution_admission_context import require_current_execution_admis
 from app.core.execution_identity import require_current_gateway_id
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import get_current_model_plan_binding
+from app.core.phase_observer import observe_phase
 from app.core.resource_uri import thread_resource_uri
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.agent_memory import HistoryMemory, MemorySource
 from app.domain.itemized.hashing import sha256_jcs
+from app.schemas.internal_v2.agent_memory import (
+    HistoryMemoryPublication,
+    HistoryMemoryWithdrawal,
+    MemoryMutation,
+    MemoryRead,
+    MemoryTarget,
+)
 from app.schemas.internal_v2.derived_execution import DerivedExecutionSubmitRequest
 from app.schemas.internal_v2.history_evidence import (
     HistoryEvidenceRequest,
@@ -38,9 +47,7 @@ from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.infrastructure.agent_memory.store import (
     AgentMemoryStore,
     DerivedMemory,
-    HistoryMemory,
     MemoryEvidence,
-    MemorySource,
 )
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
@@ -94,14 +101,16 @@ class AgentMemoryService:
         self._transport = transport
         self._notify_history_changed = notify_history_changed
         self._observation_scope: LifetimeScope | None = None
-        self._observed_routes: dict[tuple[str, str, str], asyncio.Queue[str | None]] = {}
+        self._observed_routes: dict[tuple[str, str, str | None], asyncio.Queue[str | None]] = {}
 
     async def observe_remote_history(self, scope: LifetimeScope) -> None:
         self._observation_scope = scope
         for route in await run_sync_shielded(self._store.remote_history_routes, self._workspace_id):
             self._observe_route(route)
+        for route in await run_sync_shielded(self._store.forwarded_history_routes, self._workspace_id):
+            self._observe_route(route)
 
-    def _observe_route(self, route: tuple[str, str, str]) -> None:
+    def _observe_route(self, route: tuple[str, str, str | None]) -> None:
         scope = self._observation_scope
         if scope is None or scope.state != "open":
             return
@@ -114,7 +123,7 @@ class AgentMemoryService:
         changes = self._observed_routes[route] = asyncio.Queue(maxsize=1)
         scope.start_task(partial(self._watch_route, route, changes), label=f"memory-history:{route[1]}:{route[2]}")
 
-    async def _watch_route(self, route: tuple[str, str, str], changes: asyncio.Queue[str | None]) -> None:
+    async def _watch_route(self, route: tuple[str, str, str | None], changes: asyncio.Queue[str | None]) -> None:
         async def receive() -> None:
             async with aclosing(self._transport.history_evidence_changes(*route)) as events:
                 async for session_id in events:
@@ -131,6 +140,8 @@ class AgentMemoryService:
         try:
             while True:
                 try:
+                    if not await self._recheck_route(route, session_id=None) and changes.empty():
+                        return
                     await run_channel(receive(), reconcile())
                     if changes.empty():
                         return
@@ -147,13 +158,13 @@ class AgentMemoryService:
         finally:
             self._observed_routes.pop(route, None)
 
-    async def _recheck_route(self, route: tuple[str, str, str], *, session_id: str | None) -> bool:
+    async def _recheck_route(self, route: tuple[str, str, str | None], *, session_id: str | None) -> bool:
         gateway_id, workspace_id, connection_id = route
         after, any_valid = "", False
-        while rows := await run_sync_shielded(
+        while connection_id is not None and (rows := await run_sync_shielded(
             self._store.remote_history_boundaries, self._workspace_id, *route,
             session_id=session_id, after=after, limit=32,
-        ):
+        )):
             invalid = []
             for memory_id, source_session, thread_id, boundary in rows:
                 uri = thread_resource_uri(workspace_id, source_session, thread_id, gateway_authority=gateway_id)
@@ -171,6 +182,43 @@ class AgentMemoryService:
             if invalid:
                 await run_sync_shielded(self._store.withdraw_history_publications, tuple(invalid))
             after = rows[-1][0]
+        return await self._recheck_forwarded_history(route, session_id=session_id) or any_valid
+
+    async def _recheck_forwarded_history(self, route: tuple[str, str, str | None], *, session_id: str | None) -> bool:
+        after = ("", "")
+        any_valid = False
+        failure: WorkspaceSessionContextAccessError | None = None
+        while rows := await run_sync_shielded(
+            self._store.forwarded_history_sources, self._workspace_id, route,
+            session_id=session_id, after=after, limit=32,
+        ):
+            for entry in rows:
+                source = entry.source
+                token = set_current_request_id(create_uuid_hex())
+                try:
+                    if not entry.invalidated:
+                        uri = thread_resource_uri(source.workspace_id, source.session_id, source.thread_id,
+                                                  gateway_authority=source.gateway_id)
+                        try:
+                            await self._transport.validate_history_evidence_boundary(uri, entry.boundary, route[2])
+                        except WorkspaceSessionContextAccessError as error:
+                            if error.status_code not in {401, 403, 404, 409, 410}:
+                                raise
+                        else:
+                            any_valid = True
+                            continue
+                        await run_sync_shielded(self._store.settle_forwarded_withdrawal, entry.action_id, source, delivered=False)
+                    await self._transport.memory_request(entry.target, f"publications/{entry.action_id}/withdraw",
+                                                         HistoryMemoryWithdrawal(source=source))
+                    await run_sync_shielded(self._store.settle_forwarded_withdrawal, entry.action_id, source, delivered=True)
+                except WorkspaceSessionContextAccessError as error:
+                    # 某个目标离线时仍结算同一历史来源的其它目标。
+                    failure = error
+                finally:
+                    reset_current_request_id(token)
+            after = (rows[-1].action_id, rows[-1].source.identity)
+        if failure is not None:
+            raise failure
         return any_valid
 
     async def read(self, memory_id: str | None) -> dict[str, object]:
@@ -181,16 +229,67 @@ class AgentMemoryService:
 
         return await run_sync_shielded(load)
 
-    async def history_publication_revision(self, action_id: str) -> str | None:
-        return await run_sync_shielded(self._store.history_publication_revision, action_id)
+    async def read_target(self, memory_id: str | None, target: MemoryTarget | None) -> dict[str, object]:
+        if target is None:
+            return await self.read(memory_id)
+        return await self._transport.memory_request(target, "read", MemoryRead(memory_id=memory_id))
+
+    async def accept_write(self, actor: str, operation_id: str, payload: MemoryMutation) -> dict[str, object]:
+        result = await run_sync_shielded(self._store.apply_write, self._workspace_id, actor, operation_id, payload)
+        await observe_phase(operation_id, "memory.write.committed_before_receipt", details={"workspace_id": self._workspace_id})
+        return result
+
+    async def write_receipt(self, actor: str, operation_id: str) -> dict[str, object] | None:
+        return await run_sync_shielded(self._store.write_receipt, self._workspace_id, actor, operation_id)
+
+    async def reconcile_write(self, operation_id: str) -> dict[str, object]:
+        route = await self.delivery_target(operation_id)
+        if route is None:
+            return {"status": "unknown", "operation_id": operation_id}
+        try:
+            if (route.connection_id is None and route.gateway_id == require_current_gateway_id("核验记忆写入")
+                    and route.workspace_id == self._workspace_id):
+                result = await self.write_receipt(route.gateway_id, operation_id)
+            else:
+                result = await self._transport.memory_request(route, f"writes/{operation_id}")
+        except WorkspaceSessionContextAccessError as error:
+            return {"status": "unknown", "operation_id": operation_id, "reason": str(error)}
+        if result is None or result["status"] != "committed":
+            return {"status": "unknown", "operation_id": operation_id}
+        return result
+
+    async def history_publication_revision(self, action_id: str, *, target: MemoryTarget | None = None) -> str | None:
+        if target is None:
+            return await run_sync_shielded(self._store.history_publication_revision, action_id)
+        # 发布前先固定路由，恢复只查询该路由，首次发布则没有回执。
+        route = await self.delivery_target(action_id)
+        if route is None:
+            return None
+        receipt = await self._transport.memory_request(route, f"publications/{action_id}")
+        revision = receipt["revision"]
+        assert revision is None or isinstance(revision, str)
+        return revision
+
+    async def delivery_target(self, operation_id: str) -> MemoryTarget | None:
+        return await run_sync_shielded(self._store.delivery_target, operation_id, origin_workspace_id=self._workspace_id)
 
     async def publish_history(
         self, session_id: str, thread_id: str, *, action_id: str,
-        audience: Literal["workspace", "home"], entries: tuple[HistoryMemory, ...],
+        audience: Literal["workspace", "home"], entries: tuple[HistoryMemory, ...], target: MemoryTarget | None = None,
     ) -> str:
         async with self._sessions.session_write_admission(session_id, thread_id=thread_id):
             selection = await self._sessions.thread_selection(session_id, thread_id)
             await self._require_tool(MEMORY_MANAGE_TOOL, selection.agent_id)
+            if target is not None:
+                payload = HistoryMemoryPublication(audience=audience, entries=entries)
+                identity = sha256_jcs([target.model_dump(mode="json"), payload.model_dump(mode="json")])
+                route = await self._freeze_write_target(action_id, identity, target, sources=entries)
+                for entry in entries:
+                    self._observe_route((entry.source.gateway_id, entry.source.workspace_id, entry.connection_id))
+                receipt = await self._transport.memory_request(route, f"publications/{action_id}", payload)
+                revision = receipt["revision"]
+                assert isinstance(revision, str)
+                return revision
             revision = await run_sync_shielded(
                 self._store.publish_history, action_id, workspace_id=self._workspace_id, entries=entries,
                 audience_workspace_id=None if audience == "home" else self._workspace_id,
@@ -199,6 +298,18 @@ class AgentMemoryService:
             if entry.connection_id is not None:
                 self._observe_route((entry.source.gateway_id, entry.source.workspace_id, entry.connection_id))
         return revision
+
+    async def receive_publication(self, actor: str, action_id: str, payload: HistoryMemoryPublication) -> str:
+        return await run_sync_shielded(
+            self._store.publish_history, action_id, workspace_id=self._workspace_id, entries=payload.entries,
+            audience_workspace_id=None if payload.audience == "home" else self._workspace_id, actor=actor,
+        )
+
+    async def receive_publication_revision(self, actor: str, action_id: str) -> str | None:
+        return await run_sync_shielded(self._store.forwarded_publication_revision, self._workspace_id, actor, action_id)
+
+    async def receive_withdrawal(self, actor: str, action_id: str, source: MemorySource) -> None:
+        await run_sync_shielded(self._store.retire_forwarded_publication, self._workspace_id, actor, action_id, source)
 
     async def retire_local_history(self, session_id: str, thread_id: str | None = None) -> None:
         await run_sync_shielded(
@@ -246,28 +357,38 @@ class AgentMemoryService:
         await run_sync_shielded(reconcile)
 
     async def manage(
-        self, session_id: str, thread_id: str, *, agent_id: str,
-        action: Literal["create", "update", "delete"], memory_id: str | None, text: str | None,
-        audience: Literal["workspace", "home"] | None,
+        self, session_id: str, thread_id: str, *, agent_id: str, operation_id: str,
+        payload: MemoryMutation, target: MemoryTarget | None,
     ) -> dict[str, object]:
-        if action == "create":
-            if memory_id is not None or text is None:
-                raise ValueError("创建记忆需要正文，由记忆库分配身份")
-        elif memory_id is None or audience is not None or (action == "update") != (text is not None):
-            raise ValueError("更新需要原记忆身份和正文，删除只需要原记忆身份")
-
-        def commit() -> dict[str, object]:
-            if action == "create":
-                assert text is not None
-                entry = self._store.create(text, workspace_id=None if audience == "home" else self._workspace_id)
-            else:
-                assert memory_id is not None
-                entry = self._store.edit(memory_id, workspace_id=self._workspace_id, text=text)
-            return {"status": "committed", **(asdict(entry) if entry is not None else {"memory_id": memory_id})}
-
+        gateway_id = require_current_gateway_id("manage_memory")
         async with self._sessions.session_write_admission(session_id, thread_id=thread_id):
             await self._require_tool(MEMORY_MANAGE_TOOL, agent_id)
-            return await run_sync_shielded(commit)
+            identity = sha256_jcs([target.model_dump(mode="json") if target is not None else None,
+                                   payload.model_dump(mode="json")])
+            route = await self._freeze_write_target(operation_id, identity, target)
+            if target is None:
+                return await self.accept_write(gateway_id, operation_id, payload)
+            endpoint = f"writes/{operation_id}"
+            try:
+                return await self._transport.memory_request(route, endpoint, payload)
+            except WorkspaceSessionContextAccessError as error:
+                if error.status_code is not None and error.status_code < 500 and error.status_code != 408:
+                    raise
+                return await self.reconcile_write(operation_id)
+
+    async def _freeze_write_target(
+        self, operation_id: str, identity: str, target: MemoryTarget | None, *, sources: tuple[HistoryMemory, ...] = (),
+    ) -> MemoryTarget:
+        route = await run_sync_shielded(self._store.write_route, operation_id, identity, origin_workspace_id=self._workspace_id)
+        if route is not None:
+            return route
+        resolved = (await self._transport.resolve_memory_target(target) if target is not None else
+                    MemoryTarget(gateway_id=require_current_gateway_id("记忆写入"), workspace_id=self._workspace_id))
+        route = await run_sync_shielded(
+            self._store.write_route, operation_id, identity, resolved, origin_workspace_id=self._workspace_id, sources=sources,
+        )
+        assert route is not None
+        return route
 
     async def extract(
         self, session_id: str, thread_id: str, *, agent_id: str,

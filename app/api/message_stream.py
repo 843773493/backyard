@@ -38,6 +38,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.realtime import REALTIME_MAX_LINE_BYTES
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.message_stream import (
@@ -129,6 +130,12 @@ def _event_frame(event: MessageStreamEventRecord) -> str:
     return encode_event(str(value["type"]), value, id=str(value["event_seq"]))
 
 
+def _bounded_snapshot_frame(event: MessageStreamEventRecord) -> bytes | None:
+    frame = _event_frame(event).encode("utf-8")
+    # 长度含换行，原 Gateway 要求去掉换行后的 NDJSON 行严格小于上限。
+    return frame if len(frame) <= REALTIME_MAX_LINE_BYTES else None
+
+
 def _public_event_json(event: MessageStreamEventRecord) -> dict[str, object]:
     """事件流与 HTTP 共用的公共线格式投影。"""
     event_json = message_stream_to_json(message_stream_to_proto(event))
@@ -207,7 +214,8 @@ async def _stream_message_events(
     *,
     request: Request,
     heartbeat_interval_seconds: float = EVENT_HEARTBEAT_INTERVAL_SECONDS,
-) -> AsyncIterator[str]:
+    prepared_snapshots: dict[str, bytes] | None = None,
+) -> AsyncIterator[str | bytes]:
     """消息事件与结构化心跳共用取消和收尾。"""
     async with aclosing(
         stream_events_with_heartbeat(
@@ -232,7 +240,8 @@ async def _stream_message_events(
                 continue
             # 恢复快照包含整轮正文，严格协议投影不能占住事件循环。
             if item.get("type") == "stream.snapshot":
-                yield await asyncio.to_thread(_event_frame, item)
+                prepared = prepared_snapshots.pop(str(item["event_id"]), None) if prepared_snapshots is not None else None
+                yield prepared if prepared is not None else await asyncio.to_thread(_event_frame, item)
             else:
                 yield _event_frame(item)
 
@@ -260,12 +269,23 @@ async def thread_transcript_events(
     if after_seq and not turn_stream_id:
         raise HTTPException(400, detail="Thread 正文续点需要 turn_stream_id")
 
+    prepared_snapshots: dict[str, bytes] = {}
+
+    async def accepts_snapshot(event: MessageStreamEventRecord) -> bool:
+        frame = await asyncio.to_thread(_bounded_snapshot_frame, event)
+        if frame is None:
+            return False
+        # 选中的快照帧随后由同一响应交付，复用已完成的协议编码。
+        prepared_snapshots[str(event["event_id"])] = frame
+        return True
+
     return StreamingResponse(
         _stream_message_events(read_scope.observe(store.thread_records(
             session_id=session_id, thread_id=thread_id, turn_stream_id=turn_stream_id, after_seq=after_seq,
             read_history_version=partial(history.transcript_version, session_id, thread_id),
             read_context_notices=partial(history.transcript_context_notices, session_id, thread_id),
-        )), request=request),
+            accepts_snapshot=accepts_snapshot,
+        )), request=request, prepared_snapshots=prepared_snapshots),
         media_type="application/x-ndjson",
         headers=EVENT_NO_CACHE_HEADERS,
     )

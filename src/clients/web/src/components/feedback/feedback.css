@@ -27,7 +27,11 @@ button.panel-feedback-toggle:hover { background: var(--bt-toolbar-hover-backgrou
 .feedback-path > span:last-child { flex: 0 0 auto; max-width: 100%; }
 
 .feedback-actions { display: flex; align-items: center; gap: 6px; }
+.panel-feedback-host { position: relative; }
 .feedback-corner { position: absolute; inset-block-start: 2px; inset-inline-end: 2px; }
+
+.feedback-row { display: grid; grid-template-columns: minmax(0, 1fr) 26px; align-items: center; overflow-wrap: anywhere; }
+.feedback-row-status { position: relative; display: grid; place-items: center; min-height: 24px; }
 
 .property-list > div, .property-list dd { min-width: 0; overflow-wrap: anywhere; }
 .structured-data pre { max-height: min(32vh, 22rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

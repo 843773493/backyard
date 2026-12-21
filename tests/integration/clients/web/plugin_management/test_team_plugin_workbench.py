@@ -1,9 +1,10 @@
-"""两个独立的 Workbench 浏览器上下文观察同一团队绑定与安全重启。"""
+"""两个独立的 Workbench 浏览器上下文观察团队热启停和原地恢复。"""
 
 import json
 import os
 import shutil
 import subprocess
+import time
 
 import pytest
 from boxteam_process_runtime import bounded_command_args
@@ -55,10 +56,29 @@ def test_workbench_workspace_team_scope_and_sync(
             receipt = response.raise_for_status().json()["data"]
             assert receipt["status"] == "restarted", receipt
             failed_generation = receipt["backend_generation"]
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                slots = client.post("/api/gateway/service-plugins/status", json={
+                    "gateway_id": target["gateway_id"],
+                }).raise_for_status().json()["data"]["plugins"]
+                if any(slot["binding"]["workspace_id"] == target["workspace_id"]
+                       and slot["binding"]["package_id"] == "boxteam.team"
+                       and slot["state"] == "failed" for slot in slots):
+                    break
+                time.sleep(0.1)
+            else:
+                pytest.fail("Gateway 未观察到指定 Workspace 的制品启动失败")
         finally:
-            # 恢复制品原件后，运行代次仍应保持原故障，直到用户明确重启。
+            # 恢复制品原件后，原失败尝试保留到用户明确重试。
             entrypoint.write_bytes(original)
 
+    def generations():
+        items = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["items"]
+        return {item["name"]: item["backend_generation"] for item in items if item["name"] in targets}
+
+    before = generations()
+    if damaged_artifact:
+        assert before[names[0]] == failed_generation
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "团队协作 Workbench 验收需要 Chromium"
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "260",
@@ -78,3 +98,6 @@ def test_workbench_workspace_team_scope_and_sync(
     (context.artifacts_dir / "browser.stderr.raw").write_bytes(result.stderr)
     (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": command, "exit_code": result.returncode}))
     assert result.returncode == 0, result.stderr.decode(errors="replace")
+    after = generations()
+    (context.artifacts_dir / "team-backend-generations.json").write_text(json.dumps({"before": before, "after": after}))
+    assert before == after

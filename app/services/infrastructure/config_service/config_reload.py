@@ -206,11 +206,6 @@ class ConfigReloadMixin:
             committed = False
 
             async def prepare_runtime(_config: Mapping[str, object], scope: LifetimeScope) -> ConfigPublication:
-                return await self._prepare_workspace_plugin_dependencies(
-                    _config, lambda: prepare_connections(_config, scope),
-                )
-
-            async def prepare_connections(_config: Mapping[str, object], scope: LifetimeScope) -> ConfigPublication:
                 if candidate_applier is None:
                     return lambda: None
 
@@ -219,13 +214,16 @@ class ConfigReloadMixin:
                         raise ConfigConflictError("破坏性配置准备必须先取得持久 apply journal／claim")
                     settlement.record_side_effect(effect)
 
-                await self._prepare_workspace_plugin_candidates(
+                async def prepare_connections() -> ConfigPublication:
+                    return await candidate_applier(previous, candidate, scope, record_side_effect)
+
+                activate = await self._prepare_workspace_plugin_candidates(
                     previous=previous, candidate=candidate, candidate_id=pending.candidate_id,
                     gateway_id=str(source_edit["gateway_id"]) if source_edit is not None else None,
                     apply_id=apply_id, attempt_id=attempt_id,
-                    fencing_token=claim.fencing_token if claim is not None else None, record=record_side_effect,
+                    fencing_token=claim.fencing_token if claim is not None else None,
+                    record=record_side_effect, prepare=prepare_connections,
                 )
-                activate = await candidate_applier(previous, candidate, scope, record_side_effect)
                 if not callable(activate):
                     raise TypeError("配置候选准备必须返回同步激活回调")
                 if settlement is not None:

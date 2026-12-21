@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export { build } from 'esbuild';
+export { build, stop } from 'esbuild';
 
 export function readProductIdentity(repository) {
   const softwarePackage = JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8'));

@@ -255,11 +255,11 @@ class AgentExecutionService(JobStepExecutor):
         snapshot = self._config_service.get_snapshot()
         with self._config_service.use_snapshot(snapshot):
             credentials = await self._config_service.prepare_llm_credentials(model_plan["models"])
-        oauth_account = None
+        oauth_accounts = ()
         if any(model.get("custom_llm_provider") == "chatgpt" for model in model_plan["models"]):
-            from app.runtime.chatgpt_auth import installed_chatgpt_account
+            from app.runtime.provider_model import read_candidate_chatgpt_accounts
 
-            oauth_account = await asyncio.to_thread(installed_chatgpt_account)
+            oauth_accounts = await asyncio.to_thread(read_candidate_chatgpt_accounts, model_plan["models"])
         # Job 执行根已经绑定真实 Gateway；空 Context builder 与后台发布显式用此身份。
         gateway_id = get_current_gateway_id()
         if gateway_id is not None:
@@ -272,7 +272,7 @@ class AgentExecutionService(JobStepExecutor):
             snapshot.revision,
             snapshot.network_revision,
             tuple(sorted((key, value.revision) for key, value in credentials.items())),
-            oauth_account,
+            oauth_accounts,
             agent_id,
             tuple((spec.name, spec.workspace_registration) for spec in contribution_tool_specs),
             # MCP target 的开关由 dispatch 读取，固定信封不因此重新编译。

@@ -20,6 +20,7 @@ from app.services.infrastructure.workspace_state_store import WorkspaceStateStor
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
 from configs.installer import install_user_configuration
+from configs.maintenance import runtime_logging_migration
 from configs.maintenance.runtime_logging_commit import commit_runtime_logging_migration
 from configs.maintenance.runtime_logging_migration import (
     preview_runtime_logging_migration,
@@ -371,6 +372,96 @@ def test_team_switch_retirement_keeps_active_and_pending_configuration(
 def _cli_startup(monkeypatch: pytest.MonkeyPatch, workspace: Path, *flags: str) -> None:
     monkeypatch.setattr("sys.argv", ["boxteam", "migrate", "--workspace", str(workspace), *flags])
     main()
+
+
+@pytest.mark.parametrize("private_profile", [False, True], ids=["inherited-provider", "private-profile"])
+def test_startup_retains_removed_inline_models_used_by_partial_overrides(
+    migration_home: Path, migration_workspaces: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch, team_runtime_manifest_path: Path, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str], private_profile: bool,
+) -> None:
+    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+    workspace = migration_workspaces[0]
+    config_root = migration_home / "config"
+    user = config_root / "workspace.jsonc"
+    local = config_root / "workspace_local.jsonc"
+    install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    legacy_inline = tmp_path / "old" / "workspace_inline.jsonc"
+    old = read_jsonc_object(Path("configs/workspace_inline.jsonc"))
+    llm = old["settings"]["workspace"]["llm"]
+    profiles = old.setdefault("profiles", {})
+    model = {"model": "sample-model", "config_ref": "context:provider/old-provider"}
+    llm["providers"].update({
+        "old-provider": {"models": {"default": model}, "config_ref": "#/profiles/old"},
+        "unused-provider": {"models": {}, "config_ref": "#/profiles/old"},
+    })
+    llm["model_plans"]["old-plan"] = {
+        "name": "Original plan", "primary": {"provider_id": "old-provider", "model_id": "default"},
+    }
+    profiles["old"] = {"extends": "context:workspace", "settings": {"model_options": {
+        "endpoint": "https://example.invalid/v1", "custom_llm_provider": "openai",
+        "api_key": "${BOXTEAM_TEST_INLINE_PROVIDER}",
+        "api_mode": {"protocol": "chat_completions"},
+    }}}
+    _write(legacy_inline, old)
+    documents = read_jsonc_object(local)
+    provider_override = {"name": "My provider"}
+    if private_profile:
+        provider_override["config_ref"] = "#/profiles/private"
+        documents["profiles"] = {"private": {"extends": "builtin:workspace#/profiles/old", "settings": {
+            "model_options": {"api_key": "${BOXTEAM_TEST_PRIVATE_PROVIDER}"},
+        }}}
+    documents["settings"] = {"workspace": {"llm": {
+        "providers": {"old-provider": provider_override},
+        "model_plans": {"old-plan": {"name": "My plan"}},
+    }}}
+    _write(local, documents)
+    original = local.read_bytes()
+    monkeypatch.setattr(runtime_logging_migration, "_CONFIG_0_0_83_INLINE", hashlib.sha256(legacy_inline.read_bytes()).hexdigest())
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        service = ConfigService(config_path=user, workspace_root=workspace,
+                                inline_config_path=legacy_inline, workspace_state_store=store)
+        service.validate_workspace_config()
+        active = store.get_active_config_snapshot("workspace")
+        assert active is not None
+        monkeypatch.setattr(runtime_logging_migration, "_CONFIG_0_0_83_FROZEN_INLINE",
+                            config_revision(active.source_baseline["inline"]["document"]))
+
+    if private_profile:
+        conflict = read_jsonc_object(local)
+        conflict["profiles"]["old"] = {"settings": {}}
+        _write(local, conflict)
+        conflicting_bytes = local.read_bytes()
+        with pytest.raises(ValueError, match="同名用户定义冲突"):
+            _cli_startup(monkeypatch, workspace)
+        assert local.read_bytes() == conflicting_bytes
+        assert not (config_root / ".runtime-logging-migration.json").exists()
+        local.write_bytes(original)
+
+    plan = preview_runtime_logging_migration(boxteam_home=migration_home, workspaces=(workspace,))
+    assert list(plan.retained_model_files) == [local]
+    _cli_startup(monkeypatch, workspace, "--preview")
+    assert local.read_bytes() == original
+    _cli_startup(monkeypatch, workspace)
+    assert any(path.read_bytes() == original for path in (config_root / "runtime-logging-migrations").glob("*/*.before"))
+    saved = read_jsonc_object(local)
+    assert saved["settings"]["workspace"]["llm"] == {
+        "providers": {"old-provider": {"models": {"default": model}, "config_ref": "#/profiles/old", **provider_override}},
+        "model_plans": {"old-plan": {"name": "My plan", "primary": {"provider_id": "old-provider", "model_id": "default"}}},
+    }
+    assert set(saved["profiles"]) == ({"old", "private"} if private_profile else {"old"})
+    assert saved["profiles"]["old"]["settings"]["model_options"]["api_key"] == "${BOXTEAM_TEST_INLINE_PROVIDER}"
+    if private_profile:
+        assert saved["profiles"]["private"]["extends"] == "#/profiles/old"
+        assert saved["profiles"]["private"]["settings"]["model_options"]["api_key"] == "${BOXTEAM_TEST_PRIVATE_PROVIDER}"
+    current = ConfigService(config_path=user, workspace_root=workspace)
+    current.validate_workspace_config()
+    assert current.get_snapshot().to_dict()["llm"]["model_plans"]["old-plan"]["name"] == "My plan"
+    journal = config_root / ".runtime-logging-migration.json"
+    completed = journal.read_bytes()
+    capsys.readouterr()
+    _cli_startup(monkeypatch, workspace)
+    assert journal.read_bytes() == completed
 
 
 @pytest.mark.parametrize("shared", [True, False], ids=["shared-parent", "conflicting-binding"])

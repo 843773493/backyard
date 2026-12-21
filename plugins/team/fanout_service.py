@@ -198,7 +198,7 @@ class TeamFanoutService:
         self._publish_registry(sources, pair[1], team_ids, registry)
 
     def _publication_open(self) -> bool:
-        return (self._recovered is not None and self._recovered.done()
+        return (not self._admission_closed and self._recovered is not None and self._recovered.done()
                 and self._worker is not None and not self._worker.done())
 
     def _withdraw_sources(self) -> None:
@@ -271,7 +271,7 @@ class TeamFanoutService:
         except (NotFoundError, SessionArchiveConflictError, SessionDeletionPendingError):
             return False
 
-    def _check_worker(self) -> None:
+    def require_open_admission(self) -> None:
         if self._admission_closed:
             raise TeamAdmissionClosedError("团队贡献正在关闭")
         if self._worker is not None and self._worker.done():
@@ -381,13 +381,13 @@ class TeamFanoutService:
         return ready
 
     async def reconcile(self, session_id: str) -> None:
-        self._check_worker()
+        self.require_open_admission()
         async with self._locks.lock_for(session_id), self._holder.lock_for(session_id):
             self._sessions.assert_session_active(session_id)
             await self._deliver(session_id)
 
     async def dispatch(self, session_id: str, revision: int) -> str | None:
-        self._check_worker()
+        self.require_open_admission()
         async with self._locks.lock_for(session_id), self._holder.lock_for(session_id):
             self._sessions.assert_session_active(session_id)
             await self._deliver(session_id)
@@ -430,6 +430,7 @@ class TeamFanoutService:
                     )
 
             def authorize_wakeup() -> None:
+                self.require_open_admission()
                 # dispatcher 已持目标写准入；只在核验冻结选点时打开控制库。
                 with self._control_access.open(session_id, read_only=True) as control:
                     if not wakeup_follows_archive(control, self._sessions, session_id, revision, thread_id):
@@ -531,7 +532,7 @@ class TeamFanoutService:
         if worker is None:
             return "starting", None
         if worker.cancelled():
-            return "stopped", None
+            return "failed", "团队工作进程意外取消"
         if worker.done():
             failure = worker.exception()
             return "failed", str(failure) if failure is not None else "团队工作进程意外结束"
@@ -598,7 +599,9 @@ class TeamFanoutService:
     def _worker_finished(self, worker: asyncio.Task[None], recovered: asyncio.Future[None]) -> None:
         if self._worker is worker and not self._admission_closed:
             self._withdraw_sources()
-        error = None if worker.cancelled() else worker.exception()
+        error = (
+            None if self._admission_closed else RuntimeError("团队工作进程意外取消")
+        ) if worker.cancelled() else worker.exception()
         if not recovered.done():
             if error is None:
                 recovered.cancel()
@@ -642,8 +645,11 @@ class TeamFanoutService:
             if self._worker is worker:
                 self._worker = None
 
-    async def close_admission(self) -> None:
+    def revoke_admission(self) -> None:
         self._admission_closed = True
+
+    async def close_admission(self) -> None:
+        self.revoke_admission()
         self._on_state_change = None
         if (worker := self._worker) is not None and not worker.done():
             worker.cancel()

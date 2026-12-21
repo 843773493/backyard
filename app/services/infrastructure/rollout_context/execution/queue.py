@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict
 from typing import TYPE_CHECKING, cast
 
@@ -76,6 +77,7 @@ def _interrupt_dependency_satisfied(connection: sqlite3.Connection, dependency: 
 
 class RolloutExecutionQueueMixin:
     _storage: RolloutStorage
+    queue_claim_admission: Callable[[ExecutionQueueRecord], AbstractContextManager[bool]] | None = None
 
     def execution_queue_activity(self, session_id: str, thread_id: str, *, limit: int) -> dict[str, object]:
         """只投影活动记录；不加载冻结输入、不打开 rollout JSONL。"""
@@ -447,6 +449,31 @@ class RolloutExecutionQueueMixin:
         return ExecutionQueueSnapshot(entries, self._read_queue_revision(connection),
                                       self._read_queue_pause(connection, session_id, thread_id, checkpoint_ns))
 
+    def execution_queue_source_page(
+        self, session_id: str, thread_id: str, source_owner: str, *, after: int, limit: int,
+    ) -> tuple[tuple[int, ExecutionQueueRecord | ComposerPendingRecord], ...]:
+        """凭原队列的来源身份选中待结算项，普通输入只参与索引筛选。"""
+        try:
+            with self._storage.read_connection(session_id, thread_id) as connection:
+                return tuple(
+                    (commit_id, self._execution_queue_record(connection, session_id, thread_id, "", job_id)
+                     if job_id is not None else ComposerPendingRecord(
+                         session_id, thread_id, *composer, background_result=True,
+                     ))
+                    for commit_id, job_id, *composer in connection.execute(
+                        "SELECT q.admission_commit_id,q.job_id,q.composer_operation_id,q.composer_message_id,"
+                        "q.composer_received_commit_id,q.queue_dispatch_policy,q.created_at,q.updated_at "
+                        "FROM execution_queue q LEFT JOIN composer_input_payloads p "
+                        "ON q.composer_received_commit_id=p.received_commit_id AND q.result_batch IS NOT NULL "
+                        "WHERE q.checkpoint_ns='' AND q.phase<>'terminal' AND q.admission_commit_id>? "
+                        "AND (json_extract(q.input_json,'$.dispatch_prerequisite.owner')=? "
+                        "OR json_extract(p.payload_json,'$.required_source_revision[1]')=?) "
+                        "ORDER BY q.admission_commit_id LIMIT ?", (after, source_owner, source_owner, limit),
+                    )
+                )
+        except RolloutNotMaterializedError:
+            return ()
+
     def execution_queue_dispatch(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueDispatch:
         """只消费已核验准入的可变状态、当前队列位置和同一事务的 revision。"""
         with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
@@ -656,7 +683,11 @@ class RolloutExecutionQueueMixin:
                 (claim_owner, utc_now_text(), checkpoint_ns, job_id, previous_generation),
             )
             claimed = self._execution_queue_record(connection, session_id, thread_id, checkpoint_ns, job_id)
-            self._storage._commit_connection(connection)
+            admission = self.queue_claim_admission
+            with admission(record) if admission is not None else nullcontext(True) as allowed:
+                if not allowed:
+                    raise QueueOrderConflictError(f"队首已失去当前派发资格: job_id={job_id}")
+                self._storage._commit_connection(connection)
             return claimed
 
     def _require_dispatch_boundary(

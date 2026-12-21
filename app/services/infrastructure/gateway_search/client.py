@@ -163,7 +163,7 @@ class GatewayResourceSearchClient:
         return GatewayWorkspaceDiscoveryResultsDTO.model_validate(payload["data"])
 
     async def search(
-        self, request: FederatedSearchRequest, *, request_id: str,
+        self, request: FederatedSearchRequest, *, request_id: str, connection_id: str | None = None,
     ) -> AsyncIterator[FederatedSearchEventDTO]:
         # 建连、全部事件和关闭共用一个总期限；没有逐工作区重试或续期。
         deadline = min(time.time() + SEARCH_MAX_SECONDS, request.deadline_at if request.deadline_at is not None else float("inf"))
@@ -172,6 +172,8 @@ class GatewayResourceSearchClient:
         if deadline <= time.time():
             raise TimeoutError("Gateway 搜索期限已到，不发起请求")
         headers = {**self._headers(request_id), "Accept": "text/event-stream"}
+        if connection_id is not None:
+            headers["X-BoxTeam-Gateway-Connection-Id"] = connection_id
         lifecycle = GatewaySearchEventValidator(request, request_id=request_id)
         async with asyncio.timeout(max(0, deadline - time.time())):
             async with self._http.stream(

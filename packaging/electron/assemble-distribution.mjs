@@ -16,20 +16,23 @@ import { build } from 'esbuild';
 import { desktopInstallerFilename, productEdition } from '../../packages/launcher/src/configuration/product-edition.mjs';
 
 const { values } = parseArgs({ options: {
-  'project-root': { type: 'string' }, 'output-root': { type: 'string' }, 'standalone-stage': { type: 'string' },
+  'project-root': { type: 'string' }, 'output-root': { type: 'string' }, 'install-staging-dir': { type: 'string' },
   'reuse-components-from': { type: 'string' }, 'windows-artifacts': { type: 'string' }, development: { type: 'boolean' },
 } });
-const standaloneStage = values['standalone-stage'];
+const installStagingDir = values['install-staging-dir'];
 const reuseFrom = values['reuse-components-from'];
 const windows = process.platform === 'win32';
 const directAsar = windows || process.platform === 'linux';
-const windowsArtifacts = values['windows-artifacts'] ?? 'all';
+const windowsArtifacts = values['windows-artifacts'] ?? 'release';
 const portable = !windows || windowsArtifacts === 'portable';
-const offline = windows && ['all', 'installer'].includes(windowsArtifacts);
-const online = windows && ['all', 'components'].includes(windowsArtifacts);
+const offline = windows && ['release', 'installer'].includes(windowsArtifacts);
+const online = windows && ['release', 'components'].includes(windowsArtifacts);
 if (!['linux', 'darwin', 'win32'].includes(process.platform)) throw new Error(`不支持的桌面平台：${process.platform}`);
-if ((offline || online) && !standaloneStage) throw new Error('Windows 桌面打包缺少运行时暂存目录');
-if (!windows && (standaloneStage || reuseFrom)) throw new Error('便携目录和组件复用参数仅用于 Windows 桌面打包');
+if (windows && !portable && !offline && !online) throw new Error(`未知的 Windows 桌面产物模式：${windowsArtifacts}`);
+if ((offline || online) && !installStagingDir) throw new Error('Windows 桌面打包缺少运行时暂存目录');
+if (!windows && (installStagingDir || reuseFrom || values['windows-artifacts'])) {
+  throw new Error('安装负载、组件复用和 Windows 产物选择参数仅用于 Windows 桌面打包');
+}
 const commit = process.env.BOXTEAM_RELEASE_COMMIT;
 if ((offline || online) && !commit) throw new Error('Windows 完整安装包和在线组件必须通过产品打包入口');
 const projectRoot = resolve(values['project-root'] || process.env.BOXTEAM_PROJECT_ROOT || process.cwd());
@@ -45,6 +48,7 @@ const checksums = JSON.parse(await readFile(join(projectRoot, 'src/clients/elect
 await mkdir(join(output, 'tmp'), { recursive: true });
 const icon = join(appRoot, 'renderer/out/branding', windows ? 'icon.ico' : process.platform === 'darwin' ? 'icon.icns' : 'icon.png');
 await access(icon);
+const shellStarted = performance.now();
 const bundles = await packager({
   dir: appRoot, out: join(output, 'bundles'), name: edition.name,
   appVersion: windows ? electronVersion : product.version, electronVersion,
@@ -60,6 +64,7 @@ const bundles = await packager({
   // 主进程已经打成单个 ESM bundle，没有需要重建的原生业务依赖。
   executableName: 'boxteam',
 });
+console.error(`[package:electron-shell] ms=${Math.round(performance.now() - shellStarted)}`);
 await mkdir(join(output, 'releases'), { recursive: true });
 const targetPlatform = ({ win32: 'windows', darwin: 'macos' })[process.platform] ?? process.platform;
 const archives = [];
@@ -76,10 +81,12 @@ const installers = [];
 let componentRelease;
 for (const bundle of bundles) {
   if (directAsar) {
+    const asarStarted = performance.now();
     const resources = join(bundle, 'resources');
     const files = (await readdir(appRoot, { recursive: true })).sort().map(file => join(appRoot, file));
     await createPackageFromFiles(appRoot, join(resources, 'app.asar'), files);
     await rm(join(resources, 'app'), { recursive: true });
+    console.error(`[package:electron-asar] ms=${Math.round(performance.now() - asarStarted)}`);
   }
   if (portable) {
     const archive = join(output, 'releases', `${edition.npmPackage}-desktop-${targetPlatform}-${process.arch}-${product.version}.tar.gz`);
@@ -97,7 +104,7 @@ for (const bundle of bundles) {
   }
   if (offline || online) {
     const installer = join(output, 'releases', desktopInstallerFilename(product.version, edition));
-    const packageRoot = join(standaloneStage, `${edition.npmPackage}-runtime-windows-x64-${product.version}`);
+    const packageRoot = join(installStagingDir, `${edition.npmPackage}-runtime-windows-x64-${product.version}`);
     const manifestPath = join(packageRoot, 'runtime/runtime-manifest.json');
     const runtimeManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     if (runtimeManifest.version !== product.version || productEdition(runtimeManifest.edition) !== edition) {
@@ -123,7 +130,7 @@ for (const bundle of bundles) {
     const offlineCache = join(output, 'component-cache');
     const previousComponents = (online ? [componentStore, offlineCache] : [offlineCache, componentStore])
       .find(directory => existsSync(join(directory, 'manifest.unsigned.json')));
-    const inputsFile = join(standaloneStage, 'component-inputs.json');
+    const inputsFile = join(installStagingDir, 'component-inputs.json');
     const buildInputs = existsSync(inputsFile) ? JSON.parse(await readFile(inputsFile, 'utf8')) : {};
     try {
       const components = await buildComponentRelease({
@@ -164,7 +171,7 @@ const manifest = { ...JSON.parse(await readFile(join(appRoot, 'build.json'), 'ut
   ...(process.env.BOXTEAM_WINDOWS_UPDATE_TRUST && { updateTrust: JSON.parse(process.env.BOXTEAM_WINDOWS_UPDATE_TRUST) }),
   ...(installers.length ? { installers } : {}), ...(componentRelease ? { componentRelease } : {}) };
 // 保留已登记的 Windows renderer 供下次复用。
-if (!(standaloneStage && existsSync(join(output, 'runtime/workbench-renderer.json')))) {
+if (!(installStagingDir && existsSync(join(output, 'runtime/workbench-renderer.json')))) {
   await rm(appRoot, { recursive: true });
 }
 await writeFile(join(output, 'release.json'), JSON.stringify(manifest, null, 2) + '\n');

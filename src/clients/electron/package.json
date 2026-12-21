@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron ../../../out/packaging/electron/app",
     "install:runtime": "node node_modules/electron/install.js",
-    "build": "bun ../../../packaging/electron/build.mjs --project-root ../../..",
+    "build": "bun ../../../packaging/electron/build-app.mjs --project-root ../../..",
     "typecheck": "bun ../workbench/node_modules/@typescript/native-preview/bin/tsgo --project tsconfig.jsonc --noEmit",
     "postinstall": "bun run install:runtime"
   },

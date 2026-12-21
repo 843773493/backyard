@@ -8,7 +8,7 @@ import path from 'node:path';
 
 const outputRoot = path.resolve('out/tests/packaging/electron/package');
 const runId = randomUUID();
-const entry = new URL('./package.mjs', import.meta.url).href;
+const entry = new URL('./assemble-distribution.mjs', import.meta.url).href;
 const targetPlatform = ({ win32: 'windows', darwin: 'macos' })[process.platform] ?? process.platform;
 const nsis = process.env.BOXTEAM_NSIS_BIN ?? Bun.which('makensis');
 const esbuildBinary = process.platform === 'win32' ? undefined
@@ -19,7 +19,7 @@ function fixture(scenario, platform = process.platform, installerFailure = false
   const artifacts = path.join(outputRoot, 'artifacts', runId, scenario);
   const output = path.join(workspace, '发布 with spaces %&');
   const bundle = path.join(output, 'bundles', 'BoxTeam 中文.app');
-  const standaloneStage = path.join(workspace, 'standalone-stage');
+  const installStagingDir = path.join(workspace, 'install-staging-dir');
   mkdirSync(artifacts, { recursive: true });
   const json = (relative, value) => {
     const file = path.join(workspace, relative);
@@ -58,7 +58,7 @@ if (${JSON.stringify(platform)} === 'win32' && options.appVersion !== options.el
 } }));
 Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
 process.argv = [process.execPath, ${JSON.stringify(entry)}, '--project-root', ${JSON.stringify(workspace)}, '--output-root', ${JSON.stringify(output)},
-  ...${JSON.stringify(platform === 'win32' ? ['--standalone-stage', standaloneStage,
+  ...${JSON.stringify(platform === 'win32' ? ['--install-staging-dir', installStagingDir,
     '--windows-artifacts', windowsArtifacts ?? 'portable'] : [])}, ...${JSON.stringify(development ? ['--development'] : [])}];
 await import(${JSON.stringify(entry)});
 `);
@@ -74,7 +74,7 @@ await import(${JSON.stringify(entry)});
     expect(result.signal).toBeNull();
     return result;
   }
-  return { workspace, artifacts, output, bundle, standaloneStage, run,
+  return { workspace, artifacts, output, bundle, installStagingDir, run,
     package() { return run('package', [process.execPath, driver], { ...process.env, PATH: '',
       ...(esbuildBinary && { ESBUILD_BINARY_PATH: esbuildBinary }),
       BOXTEAM_RELEASE_COMMIT: 'a'.repeat(40), ...(nsis ? { BOXTEAM_NSIS_BIN: nsis } : {}) }); },
@@ -150,13 +150,13 @@ test('bundle 缺失时归档失败，不能生成摘要或成功清单', () => {
 test.skipIf(!nsis)('Windows 完整包与组件可独立生成，失败时不发布成功清单', () => {
   let onlineStore;
   for (const [mode, failure, reuse] of [
-    ['all', true], ['all', false], ['installer', false], ['components', false], ['installer', false, true],
+    ['release', true], ['release', false], ['installer', false], ['components', false], ['installer', false, true],
   ]) {
     const probe = fixture(`windows-installer-${mode}-${failure}-${Boolean(reuse)}`, 'win32', failure, mode);
     mkdirSync(path.join(probe.bundle, 'resources/app'), { recursive: true });
     writeFileSync(path.join(probe.bundle, 'boxteam.exe'), 'MZ application fixture');
     if (failure) writeFileSync(path.join(probe.output, 'release.json'), '{"version":"stale"}');
-    const runtimePackage = path.join(probe.standaloneStage, 'boxteam-runtime-windows-x64-1.2.3');
+    const runtimePackage = path.join(probe.installStagingDir, 'boxteam-runtime-windows-x64-1.2.3');
     mkdirSync(path.join(runtimePackage, 'runtime'), { recursive: true });
     const installerIcon = path.join(runtimePackage, 'runtime/application/resources/branding/icon.ico');
     mkdirSync(path.dirname(installerIcon), { recursive: true });
@@ -210,9 +210,9 @@ test.skipIf(!nsis)('Windows 完整包与组件可独立生成，失败时不发�
     expect(path.basename(installer)).toBe(`boxteam-desktop-windows-${process.arch}-1.2.3-setup.exe`);
     expect(sha256).toBe(createHash('sha256').update(readFileSync(installer)).digest('hex'));
     expect(readFileSync(`${installer}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(installer)}\n`);
-    if (mode === 'all') expect(result.stdout).toMatch(/AddSize: 102[0-4] kb/);
+    if (mode === 'release') expect(result.stdout).toMatch(/AddSize: 102[0-4] kb/);
     const sevenZip = Bun.which('7z');
-    if (sevenZip && mode === 'all') {
+    if (sevenZip && mode === 'release') {
       const components = JSON.parse(readFileSync(path.join(probe.output, 'component-release/manifest.unsigned.json'), 'utf8'));
       const web = components.components.find(({ id }) => id === 'workbench');
       const embedded = spawnSync(sevenZip, ['x', '-so', installer, '*/workbench.tar.gz'], { timeout: 10_000 });

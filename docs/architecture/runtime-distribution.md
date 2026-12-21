@@ -221,17 +221,21 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 | --- | --- |
 | `bun run package:desktop` | Linux/macOS 生成连接已有 Gateway 的 Electron 桌面归档。Windows 默认生成包含 Gateway、后端和桌面的完整 EXE，以及在线更新组件和执行器。 |
 | `bun run package:runtime` | Linux x64 GNU／macOS arm64／macOS x64 生成 npm 主包、组件和待签名清单，并从另一目录执行真实 npm 安装及产品验收。Windows x64 生成后台 npm 主包、组件和待签名清单、便携 ZIP 和后台完整 EXE。 |
-| `bun run release:components` | 从固定候选打包结果以显式 Ed25519 私钥签署组件版本清单。`--npm` 生成精确依赖的 npm 平台包和组件包。Windows 桌面输出签名索引及固定附件。 |
+| `bun run release:components` | 从 `--component-source` 的固定候选组件目录读取待签名清单，以 Ed25519 私钥签署并写入 `--destination`。`--npm` 生成精确依赖的 npm 平台包和组件包。Windows 桌面输出签名索引及固定附件。 |
 | `bun run release:mirror` | 从 GitHub 或本地签名产物目录提供 Windows 内网更新源和最新完整安装包。 |
-| `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中验证 `package:desktop --with-runtime` 生成的 npm 与便携版归档，检查安装、目录迁移、Gateway、Browser 和 Debug。 |
+| `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中验证 `package:desktop --with-standalone-runtime-packages` 生成的 npm 与便携版归档，检查安装、目录迁移、Gateway、Browser 和 Debug。 |
 
 两个打包命令的 `--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
 
 开发试装使用 `bun run package:runtime --development` 或 `bun run package:desktop --development`。制品和摘要就绪后命令返回。`[package:ready]` 输出就绪耗时及结果文件的位置。桌面便携试装包使用 gzip 级别 3，写入时同步生成完整包摘要。需验收同一份后台制品时，运行 `bun packaging/runtime/verification/verify-posix.mjs --output-root <后台产物目录>` 或已有 Windows 验收命令。正式构建保留原生验收。
 
-Windows 桌面试装默认交付完整 EXE 和摘要，正式构建默认同时交付在线组件。`--windows-artifacts` 可显式选择 `installer`、`components`、`portable` 或 `all`。`components` 交付组件、待签名清单和在线执行器，`portable` 交付连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，首装所需的 Node 由 NSIS 自带，其余组件使用共用解包入口进入安装事务。
+Windows 通过 `--windows-artifacts` 选择交付物。`installer` 生成完整 EXE 和摘要，是试装默认值。`release` 同时生成完整 EXE 和在线更新产物，是正式构建默认值。`components` 生成在线组件、待签名清单和执行器。`portable` 生成连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，首装所需的 Node 由 NSIS 自带，其余组件使用共用解包入口进入安装事务。
 
-Windows 桌面默认同时准备本机运行时。传 `--with-runtime` 时交付独立后台制品，Linux x64 也可用此选项一次生成后台和桌面制品。联合构建共享 Workbench 的入口依赖、Worker、扩展和静态资源。在同一文件系统，公共文件通过硬链接进入桌面 renderer 和 Gateway Web 目录。构建结束清理后台展开目录。Windows 一体桌面打包在同一输出目录保留一份渲染构建结果。Workbench 源码、提交和构建工具一致时，直接复用校验后的渲染文件与 Gateway Web 归档。仅打离线 EXE 时，`component-cache/` 保留可按锁定输入复用的组件，以及按实际内容复用的后台应用和 Electron 运行时归档。新归档替换上一轮缓存，其余封装中间件随构建清理。
+Windows 一体桌面包包含本机运行时。传 `--with-standalone-runtime-packages` 时再交付独立后台制品，Linux x64 也可用此选项一次生成后台和桌面制品。Windows CI 与 Insiders 联合构建使用 `--skip-runtime-installer`，只交付验收使用的独立后台 npm 和便携 ZIP，仍生成完整桌面 EXE。Windows 后台单独打包也支持此选项。
+
+联合构建共享 Workbench 的入口依赖、Worker、扩展和静态资源。在同一文件系统，公共文件通过硬链接进入桌面 renderer 和 Gateway Web 目录。构建结束清理后台展开目录。Windows 一体桌面打包在同一输出目录保留一份渲染构建结果。Workbench 源码、提交和构建工具一致时，直接复用校验后的渲染文件与 Gateway Web 归档。仅打离线 EXE 时，`component-cache/` 保留可按锁定输入复用的组件，以及按实际内容复用的后台应用和 Electron 运行时归档。新归档替换上一轮缓存，其余封装中间件随构建清理。
+
+构建日志分别记录 Windows Python 解包、后台 ZIP、Electron 壳组装、独立 ASAR 写入和 NSIS 的耗时。
 
 内置 MCP stdio 在同一 checkout 中按目标 Python 归档摘要、SDK 和锁定输入复用已准备依赖。候选更换暂存目录时沿用同一制品，避免把生成的解释器路径差异传播到应用组件。
 

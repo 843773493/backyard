@@ -56,13 +56,14 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check:protocol:application
       - run: bun run worktree create release HEAD
-      - name: 构建 Windows 完整安装器与增量组件
+      - name: 构建 Windows 桌面安装器、更新组件和后台 npm／ZIP
         working-directory: out/worktrees/release
         shell: pwsh
         env:
           CHANNEL_PUBLIC_KEY: ${{ inputs.channel-public-key }}
         run: |
-          $arguments = @('run', 'package:desktop', '--platform', 'windows-x64', '--with-runtime')
+          $arguments = @('run', 'package:desktop', '--platform', 'windows-x64',
+            '--with-standalone-runtime-packages', '--skip-runtime-installer')
           if ($env:CHANNEL_PUBLIC_KEY) {
             $key = Join-Path $env:RUNNER_TEMP 'boxteam-components-public.pem'
             [IO.File]::WriteAllText($key, $env:CHANNEL_PUBLIC_KEY)

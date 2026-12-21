@@ -16,7 +16,8 @@ export function packageProduct(product, args = process.argv.slice(2)) {
     "output-root": { type: "string" },
     "reuse-components-from": { type: "string" },
     "windows-artifacts": { type: "string" },
-    "with-runtime": { type: "boolean" },
+    "with-standalone-runtime-packages": { type: "boolean" },
+    "skip-runtime-installer": { type: "boolean" },
     development: { type: "boolean" },
     insiders: { type: "boolean" },
     "insiders-update-source": { type: "string" },
@@ -28,8 +29,19 @@ export function packageProduct(product, args = process.argv.slice(2)) {
     : ["linux-x64", "linux-arm64", "windows-x64", "macos-x64", "macos-arm64"];
   if (values.help) {
     const description = product === "runtime"
-      ? "后台运行时：npm tarball；Windows 还包含便携 ZIP 与后台安装器。构建后执行安装、迁移目录及产品验收。"
-      : "桌面客户端：Electron 便携归档；Windows 还包含 Gateway、后端与桌面的完整安装器。Linux/macOS 桌面包连接已有 Gateway。";
+      ? "后台运行时：npm 包；Windows 还生成后台便携 ZIP 和独立安装器。正式构建随后验收安装与迁移。"
+      : "桌面客户端：Windows 正式构建生成含后台的完整 EXE 和在线更新组件。Linux/macOS 生成连接已有 Gateway 的桌面归档。";
+    const desktopOptions = product === "desktop" ? `  --windows-artifacts <模式>  Windows 桌面产物
+    release     完整离线 EXE、在线更新组件和执行器（正式构建默认）
+    installer   仅完整离线 EXE（--development 默认）
+    components  仅在线更新组件、待签名清单和执行器
+    portable    连接已有 Gateway 的 Electron .tar.gz
+  --with-standalone-runtime-packages  Windows / Linux x64 额外交付独立后台产物
+  --insiders-update-source <地址>      Windows Insiders 的目录型 HTTP/HTTPS 测试源
+  --windows-channel-name <名称>       Windows 桌面更新渠道，默认与发行类别一致
+  --windows-channel-public-key <文件> Windows 桌面更新渠道 Ed25519 公钥
+` : "";
+    const installerHelp = product === "desktop" ? "（同时指定 --with-standalone-runtime-packages）" : "";
     console.log(`用法：bun run package:${product} [选项]
 ${description}
 
@@ -39,10 +51,8 @@ ${description}
   --output-root <目录>  全部构建与验收产物根；默认 out/packaging/${product === "runtime" ? "<目标>" : "electron"}
   --development        根/实验 checkout 试装；制品及摘要就绪后返回
   --insiders           构建 BoxTeam Insiders；使用独立安装身份与 npm 包
-${product === "desktop" ? "  --insiders-update-source <地址>  Windows Insiders 的目录型 HTTP/HTTPS 测试源\n" : ""}  --windows-channel-name <名称>      Windows 桌面更新渠道名称，默认 stable
-${product === "desktop" ? "  --windows-artifacts <all|installer|components|portable>  Windows 桌面试装默认完整 EXE，正式构建默认同时生成在线更新组件\n  --with-runtime       桌面构建时同时生成独立后台产物\n" : ""}  --reuse-components-from <目录>    从另一输出目录复用可信的 component-release；当前输出目录自动复用
-  Windows 正式桌面更新默认使用 GitHub，镜像地址可在安装后通过设置指定。
-  --windows-channel-public-key <文件> Windows 桌面更新渠道 Ed25519 公钥
+${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，保留 npm 包与后台 ZIP${installerHelp}
+  --reuse-components-from <目录>    复用另一目录中同目标的可信 component-release；当前输出目录自动复用
   -h, --help           只显示帮助，不检查 Git 或创建产物
 
 正式构建须在干净且选定提交的 out/worktrees/release 中执行；此命令不发布到 npm。`);
@@ -55,15 +65,19 @@ ${product === "desktop" ? "  --windows-artifacts <all|installer|components|porta
   const windowsDesktop = product === "desktop" && target === "windows-x64";
   const development = values.development === true;
   const windowsArtifacts = values["windows-artifacts"] ?? (development && windowsDesktop ? "installer" : undefined);
-  if (windowsArtifacts !== undefined && (!windowsDesktop || !["all", "installer", "components", "portable"].includes(windowsArtifacts))) {
-    throw new Error("--windows-artifacts 仅用于 Windows 桌面打包，支持 all、installer、components、portable");
+  if (windowsArtifacts !== undefined && (!windowsDesktop || !["release", "installer", "components", "portable"].includes(windowsArtifacts))) {
+    throw new Error("--windows-artifacts 仅用于 Windows 桌面打包，支持 release、installer、components、portable");
   }
-  if (values["with-runtime"] && (product !== "desktop" || !["windows-x64", "linux-x64"].includes(target) ||
+  const withStandaloneRuntimePackages = values["with-standalone-runtime-packages"] === true;
+  if (withStandaloneRuntimePackages && (product !== "desktop" || !["windows-x64", "linux-x64"].includes(target) ||
       windowsArtifacts === "portable")) {
-    throw new Error("--with-runtime 仅用于需要后台产物的 Windows x64 与 Linux x64 桌面打包");
+    throw new Error("--with-standalone-runtime-packages 仅用于 Windows x64 一体桌面打包与 Linux x64 桌面打包");
+  }
+  if (values["skip-runtime-installer"] && (target !== "windows-x64" || !(product === "runtime" || withStandaloneRuntimePackages))) {
+    throw new Error("--skip-runtime-installer 需要构建 Windows x64 独立后台产物");
   }
   const reuse = values["reuse-components-from"];
-  if (reuse !== undefined && (!reuse || (product !== "runtime" && !windowsDesktop && !values["with-runtime"]) ||
+  if (reuse !== undefined && (!reuse || (product !== "runtime" && !windowsDesktop && !withStandaloneRuntimePackages) ||
       windowsArtifacts === "portable")) {
     throw new Error("--reuse-components-from 必须指定以前构建的同一目标组件目录");
   }
@@ -127,17 +141,18 @@ ${product === "desktop" ? "  --windows-artifacts <all|installer|components|porta
     console.log(`[package:ready] ${JSON.stringify({ ms: Math.round(performance.now() - started), result, development })}`);
   }
   // Windows 从短暂存路径直接构建，供 NSIS 与桌面组装消费，避免再复制展开后的运行时。
-  const stage = target === "windows-x64" && windowsArtifacts !== "portable"
+  const installStagingDir = target === "windows-x64" && windowsArtifacts !== "portable"
     ? mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"))
     : null;
-  const stageArgs = stage ? ["--standalone-stage", stage] : [];
+  const installStagingArgs = installStagingDir ? ["--install-staging-dir", installStagingDir] : [];
+  const runtimeInstallerArgs = values["skip-runtime-installer"] ? ["--skip-runtime-installer"] : [];
   try {
     const reuseArgs = reuseFrom ? ["--reuse-components-from", reuseFrom] : [];
     if (product === "runtime") {
       const builder = target === "windows-x64" ? target : "posix";
-      run(`packaging/runtime/build-${builder}.mjs`, outputRoot, [...stageArgs, ...reuseArgs]);
+      run(`packaging/runtime/build-${builder}.mjs`, outputRoot, [...installStagingArgs, ...reuseArgs, ...runtimeInstallerArgs]);
       rmSync(path.join(outputRoot, "stage"), { recursive: true, force: true });
-      if (stage) rmSync(stage, { recursive: true, force: true });
+      if (installStagingDir) rmSync(installStagingDir, { recursive: true, force: true });
       reportReady(path.join(outputRoot, "build-result.json"));
       if (!development) run(`packaging/runtime/verification/verify-${builder}.mjs`, outputRoot);
       return;
@@ -145,7 +160,7 @@ ${product === "desktop" ? "  --windows-artifacts <all|installer|components|porta
     rmSync(path.join(outputRoot, "release.json"), { force: true });
     const runtimeOutput = path.join(outputRoot, "runtime");
     const renderers = ["--desktop-renderer", path.join(outputRoot, "app", "renderer")];
-    if (stage) {
+    if (installStagingDir) {
       const componentStore = path.join(outputRoot, "component-release");
       const offlineCache = path.join(outputRoot, "component-cache");
       const offlineHasInputs = existsSync(path.join(offlineCache, "manifest.unsigned.json"));
@@ -153,24 +168,25 @@ ${product === "desktop" ? "  --windows-artifacts <all|installer|components|porta
       const desktopCache = offlineHasInputs && (windowsArtifacts === "installer" || !onlineHasInputs)
         ? offlineCache : componentStore;
       run("packaging/runtime/build-windows-x64.mjs", runtimeOutput,
-        [...stageArgs, ...renderers, ...(values["with-runtime"] ? [] :
-          ["--stage-only", "--desktop-component-cache", desktopCache, ...reuseArgs])]);
+        [...installStagingArgs, ...renderers, ...(withStandaloneRuntimePackages ? runtimeInstallerArgs :
+          ["--prepare-install-payload", "--desktop-component-cache", desktopCache, ...reuseArgs])]);
       rmSync(path.join(runtimeOutput, "stage"), { recursive: true, force: true });
-    } else if (values["with-runtime"]) {
+    } else if (withStandaloneRuntimePackages) {
       run("packaging/runtime/build-posix.mjs", runtimeOutput,
         [...renderers, ...reuseArgs]);
       rmSync(path.join(runtimeOutput, "stage"), { recursive: true, force: true });
     }
-    run("packaging/electron/build.mjs", outputRoot, stage || values["with-runtime"] ? ["--prepared-renderer"] : []);
-    run("packaging/electron/package.mjs", outputRoot, [
-      ...stageArgs, ...(development ? ["--development"] : []), ...(windowsArtifacts ? ["--windows-artifacts", windowsArtifacts] : []),
+    run("packaging/electron/build-app.mjs", outputRoot,
+      installStagingDir || withStandaloneRuntimePackages ? ["--prepared-renderer"] : []);
+    run("packaging/electron/assemble-distribution.mjs", outputRoot, [
+      ...installStagingArgs, ...(development ? ["--development"] : []), ...(windowsArtifacts ? ["--windows-artifacts", windowsArtifacts] : []),
       ...(windowsDesktop ? reuseArgs : []),
     ]);
     reportReady(path.join(outputRoot, "release.json"));
-    if (!development && !stage && values["with-runtime"]) {
+    if (!development && !installStagingDir && withStandaloneRuntimePackages) {
       run("packaging/runtime/verification/verify-posix.mjs", runtimeOutput);
     }
   } finally {
-    if (stage) rmSync(stage, { recursive: true, force: true });
+    if (installStagingDir) rmSync(installStagingDir, { recursive: true, force: true });
   }
 }

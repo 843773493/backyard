@@ -188,7 +188,7 @@ jobs:
 
           publish_component() {
             bun run release:components --project-root "$PWD/out/worktrees/release" \
-              --component-output "$1" --destination "$storage" --signing-key "$key" "${@:2}"
+              --component-source "$1" --destination "$storage" --signing-key "$key" "${@:2}"
           }
 
           windows=artifacts/boxteam-windows-x64-unsigned

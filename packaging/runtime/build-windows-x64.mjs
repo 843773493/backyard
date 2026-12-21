@@ -50,9 +50,10 @@ const projectRoot = path.resolve(
 );
 const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
-  "output-root": { type: "string" }, "standalone-stage": { type: "string" },
+  "output-root": { type: "string" }, "install-staging-dir": { type: "string" },
   "desktop-renderer": { type: "string" }, "reuse-components-from": { type: "string" },
-  "desktop-component-cache": { type: "string" }, "stage-only": { type: "boolean" },
+  "desktop-component-cache": { type: "string" }, "prepare-install-payload": { type: "boolean" },
+  "skip-runtime-installer": { type: "boolean" },
   cross: { type: "boolean" },
 } });
 const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
@@ -64,8 +65,8 @@ const nodeDownloadRoot = path.resolve(
   process.env.BOXTEAM_NODE_DOWNLOAD_ROOT ?? downloadRoot,
 );
 const stageRoot = path.join(outputRoot, "stage");
-const runtimePackageRoot = values["standalone-stage"]
-  ? path.join(values["standalone-stage"], `${edition.npmPackage}-runtime-windows-x64-${BOXTEAM_VERSION}`, "runtime")
+const runtimePackageRoot = values["install-staging-dir"]
+  ? path.join(values["install-staging-dir"], `${edition.npmPackage}-runtime-windows-x64-${BOXTEAM_VERSION}`, "runtime")
   : path.join(stageRoot, "runtime-windows-x64", "package");
 const launcherPackageRoot = path.join(stageRoot, "launcher", "package");
 const tarballRoot = path.join(outputRoot, "tarballs");
@@ -140,7 +141,7 @@ function installNodeDependencies(applicationRoot, nodeExecutable) {
   }
 }
 
-async function installChromium(applicationRoot, chromiumRoot, nodeExecutable, previous, buildInputs, stageOnly) {
+async function installChromium(applicationRoot, chromiumRoot, nodeExecutable, previous, buildInputs, prepareInstallPayload) {
   const configuredCacheRoot =
     process.env.BOXTEAM_PLAYWRIGHT_BROWSERS_PATH?.trim() || null;
   const ownsChromiumCache = configuredCacheRoot === null;
@@ -177,9 +178,9 @@ async function installChromium(applicationRoot, chromiumRoot, nodeExecutable, pr
   const input = sha256(JSON.stringify([1, "windows-x64", executableRelativePath,
     readFileSync(path.join(applicationRoot, "node_modules/playwright/package.json"), "utf8")]));
   buildInputs.chromium = input;
-  const component = componentInputMatch(previous, "chromium", input, stageOnly ? "runtime/chromium" : "chromium");
+  const component = componentInputMatch(previous, "chromium", input, prepareInstallPayload ? "runtime/chromium" : "chromium");
   if (component) {
-    if (!stageOnly) await materializeBuildComponent(previous, component, runtimePackageRoot);
+    if (!prepareInstallPayload) await materializeBuildComponent(previous, component, runtimePackageRoot);
     return packagedExecutable;
   }
   let environment = baseEnvironment;
@@ -299,19 +300,19 @@ async function main() {
       `windows-x64 构建器不支持当前模式: host=${process.platform}-${process.arch} cross=${String(crossBuild)}`,
     );
   }
-  const stageOnly = values["stage-only"] === true;
-  if (stageOnly && !values["standalone-stage"]) {
-    throw new Error("--stage-only 需要桌面打包入口提供 --standalone-stage");
+  const prepareInstallPayload = values["prepare-install-payload"] === true;
+  if (prepareInstallPayload && !values["install-staging-dir"]) {
+    throw new Error("--prepare-install-payload 需要桌面打包入口提供 --install-staging-dir");
   }
   const buildResultPath = path.join(outputRoot, "build-result.json");
-  const previousNpm = stageOnly ? null : await readPreviousNpmComponents(buildResultPath);
-  const startingSourceFingerprint = stageOnly ? null : beginRuntimeBuild({
+  const previousNpm = prepareInstallPayload ? null : await readPreviousNpmComponents(buildResultPath);
+  const startingSourceFingerprint = prepareInstallPayload ? null : beginRuntimeBuild({
     projectRoot,
     targetPlatform: "windows-x64",
     buildResultPath,
   });
   rmSync(stageRoot, { recursive: true, force: true });
-  if (!stageOnly) {
+  if (!prepareInstallPayload) {
     rmSync(standaloneRoot, { recursive: true, force: true });
     rmSync(installerRoot, { recursive: true, force: true });
   }
@@ -319,7 +320,9 @@ async function main() {
 
   const pythonArchive = await downloadPinnedWindowsPython(pythonDownloadRoot);
   const nodeArchive = await downloadPinnedWindowsNode(nodeDownloadRoot);
+  const pythonUnpackStarted = performance.now();
   await extractTar({ file: pythonArchive, cwd: runtimePackageRoot, strict: true });
+  console.error(`[package:python-unpack] ms=${Math.round(performance.now() - pythonUnpackStarted)}`);
   const pythonExecutable = path.join(
     runtimePackageRoot,
     "python",
@@ -333,10 +336,10 @@ async function main() {
   mkdirSync(applicationRoot, { recursive: true });
   copyApplicationSources(projectRoot, applicationRoot);
   buildProcessRuntime({ projectRoot, outputRoot: applicationRoot });
-  const target = stageOnly ? "windows-x64" : "windows-npm-x64";
-  const componentRoot = stageOnly ? values["desktop-component-cache"] : releaseAssetRoot;
+  const target = prepareInstallPayload ? "windows-x64" : "windows-npm-x64";
+  const componentRoot = prepareInstallPayload ? values["desktop-component-cache"] : releaseAssetRoot;
   const previous = componentRoot && await readComponentReuse(componentRoot, target, values["reuse-components-from"]);
-  const prefix = stageOnly ? "runtime/" : "";
+  const prefix = prepareInstallPayload ? "runtime/" : "";
   const dependenciesPath = "python/Lib/site-packages";
   const buildInputs = {
     python: sha256(JSON.stringify([1, "windows-x64", PYTHON_RUNTIME_WINDOWS_X64.sha256])),
@@ -352,7 +355,7 @@ async function main() {
       const component = componentInputMatch(previous, "python-dependencies", input, prefix + dependenciesPath);
       if (!component) return false;
       rmSync(path.join(runtimePackageRoot, dependenciesPath), { recursive: true, force: true });
-      if (!stageOnly) await materializeBuildComponent(previous, component, runtimePackageRoot);
+      if (!prepareInstallPayload) await materializeBuildComponent(previous, component, runtimePackageRoot);
       reusedDependencies = true;
       return true;
     },
@@ -393,7 +396,7 @@ async function main() {
   const rendererReceipt = path.join(outputRoot, "workbench-renderer.json");
   const { BOXTEAM_RELEASE_COMMIT: commit, BOXTEAM_RELEASE_DATE: date } = process.env;
   let workbenchInput;
-  if (stageOnly && renderer && commit && date) {
+  if (prepareInstallPayload && renderer && commit && date) {
     const upstreamOptions = { cwd: path.join(workbenchRoot, "upstream"), capture: true };
     if (!run("git", ["status", "--porcelain", "--untracked-files=normal"], upstreamOptions)) {
       const upstream = run("git", ["rev-parse", "HEAD"], upstreamOptions);
@@ -428,19 +431,20 @@ async function main() {
   const chromiumExecutable = await installChromium(
     applicationRoot,
     path.join(runtimePackageRoot, "chromium"),
-    nodeExecutable, previous, buildInputs, stageOnly,
+    nodeExecutable, previous, buildInputs, prepareInstallPayload,
   );
   writeRuntimeMetadata({ chromiumExecutable, bundledPlugins });
   finalizePythonStaging(path.join(runtimePackageRoot, "python"), "windows-x64", { reusedDependencies });
-  if (values["standalone-stage"]) {
-    writeFileSync(path.join(values["standalone-stage"], "component-inputs.json"), JSON.stringify(buildInputs));
+  if (values["install-staging-dir"]) {
+    writeFileSync(path.join(values["install-staging-dir"], "component-inputs.json"), JSON.stringify(buildInputs));
   }
   stageLauncherPackage(projectRoot, launcherPackageRoot, edition);
   const distributionOptions = {
     projectRoot, runtimePackageRoot, launcherPackageRoot, stageRoot, standaloneRoot, installerRoot, run, edition,
-    standaloneStage: values["standalone-stage"], stageOnly,
+    installStagingDir: values["install-staging-dir"], prepareInstallPayload,
+    skipRuntimeInstaller: values["skip-runtime-installer"],
   };
-  if (stageOnly) {
+  if (prepareInstallPayload) {
     await buildWindowsDistribution(distributionOptions);
     process.stdout.write("Windows 桌面运行时已准备完成\n");
     return;
@@ -458,7 +462,7 @@ async function main() {
   });
   const { standaloneArchive, installerArchive } = await buildWindowsDistribution(distributionOptions);
   const [standaloneSha256, installerSha256] = await Promise.all([
-    sha256File(standaloneArchive), sha256File(installerArchive),
+    sha256File(standaloneArchive), installerArchive ? sha256File(installerArchive) : undefined,
   ]);
   const releaseAssets = release.components.map(entry => ({
     filename: path.basename(entry.archive), path: path.join(releaseAssetRoot, entry.archive), sha256: entry.archive_sha256,
@@ -470,13 +474,13 @@ async function main() {
       sha256: standaloneSha256,
     },
   ];
-  const installerAssets = [
+  const installerAssets = installerArchive ? [
     {
       filename: path.basename(installerArchive),
       path: installerArchive,
       sha256: installerSha256,
     },
-  ];
+  ] : [];
   writeRuntimeSizeReport({
     runtimePackageRoot, outputRoot, npmTarballs,
     assetGroups: {

@@ -9,8 +9,9 @@ import { assertReleaseSource, migrationComparison } from "./source-policy.mjs";
 import { repositoryContext } from "../launch/worktree/repository.mjs";
 
 const { values } = parseArgs({ options: {
+  help: { type: "boolean", short: "h" },
   "project-root": { type: "string" },
-  "component-output": { type: "string" },
+  "component-source": { type: "string" },
   "destination": { type: "string" },
   "signing-key": { type: "string" },
   "npm": { type: "boolean" },
@@ -22,13 +23,23 @@ const { values } = parseArgs({ options: {
   "isolated-channel": { type: "boolean" },
   "development": { type: "boolean" },
 } });
-for (const option of ["component-output", "destination"]) {
+if (values.help) {
+  console.log(`用法：bun run release:components --component-source <未签名组件目录> --destination <签发产物目录>
+  [--project-root <release checkout>] [--signing-key <Ed25519 私钥文件>] [--development]
+  [--npm] [--channel <名称> --sequence <递增序号> --expires-at <UTC ISO 时间> [--isolated-channel]]
+  [--from <Linux 在线来源完整 SHA>] [--compatibility-evidence <审查记录文件>]
+
+源目录需包含 manifest.unsigned.json。签发清单和渠道索引写入目标目录。
+私钥也可通过 BOXTEAM_COMPONENT_SIGNING_KEY_FILE 提供。--npm 仅用于后台组件包。`);
+  process.exit(0);
+}
+for (const option of ["component-source", "destination"]) {
   if (!values[option]) throw new Error(`必须显式提供 --${option}`);
 }
 const signingKeyFile = values["signing-key"] ?? process.env.BOXTEAM_COMPONENT_SIGNING_KEY_FILE?.trim();
 if (!signingKeyFile) throw new Error("请提供 --signing-key 或在签发端设置 BOXTEAM_COMPONENT_SIGNING_KEY_FILE");
 const root = path.resolve(values["project-root"] ?? process.cwd());
-const source = path.resolve(values["component-output"]);
+const source = path.resolve(values["component-source"]);
 const destination = path.resolve(values.destination);
 const release = assertReleaseSource(root, { development: values.development === true });
 const manifest = JSON.parse(await readFile(path.join(source, "manifest.unsigned.json"), "utf8"));

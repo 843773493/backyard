@@ -15,6 +15,6 @@
 # 规范
 
 - `package-runtime.mjs` 与 `package-desktop.mjs` 是唯一产品打包入口；帮助必须在来源检查和文件写入前返回。
-- Windows 桌面先准备安装器所需的 runtime，再组装 Electron。需要同时验收独立后台产物时，传 `--with-runtime`，随后执行 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime`。
+- Windows 桌面先准备安装器所需的 runtime，再组装 Electron。需要同时验收独立后台产物时，传 `--with-standalone-runtime-packages`，随后执行 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime`。
 - 子阶段使用当前入口的 `process.execPath`，显式传递同一源码根和输出根。
 - 测试产物位于 `out/tests/scripts/release/internal/package-product/`；外部命令替身不代表原生产品验收。

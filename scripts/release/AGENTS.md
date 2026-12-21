@@ -33,4 +33,4 @@
 - Electron 正式回归复用同一发布入口，通过 `--output-root` 将临时构建与归档写入正式测试镜像的 runtime，不复用开发应用 bundle。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
-- Windows 桌面与后台共用同一 runtime 构建。需要同时产出独立后台包时，给桌面打包传 `--with-runtime`，再用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 验收后台产物。发布桌面安装器前应在隔离 Windows 环境检查成品安装及启动。
+- Windows 桌面与后台共用同一 runtime 构建。需要同时产出独立后台包时，给桌面打包传 `--with-standalone-runtime-packages`，再用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 验收后台产物。发布桌面安装器前应在隔离 Windows 环境检查成品安装及启动。

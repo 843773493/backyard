@@ -89,7 +89,8 @@ try {
     if (!publicKey) throw new Error("Windows Insiders 打包需要在 .env 设置 BOXTEAM_COMPONENT_PUBLIC_KEY");
     const publicFile = path.join(staging, "public.pem");
     await writeFile(publicFile, publicKey);
-    run(path.join(root, "scripts/release/package-desktop.mjs"), ["--insiders", "--with-runtime", "--output-root", windows,
+    run(path.join(root, "scripts/release/package-desktop.mjs"), ["--insiders", "--with-standalone-runtime-packages",
+      "--skip-runtime-installer", "--output-root", windows,
       "--insiders-update-source", values["insiders-update-source"], "--windows-channel-public-key", publicFile]);
     run(path.join(root, "packaging/runtime/verification/verify-windows-x64.mjs"), ["--output-root", path.join(windows, "runtime")]);
   }
@@ -132,7 +133,7 @@ try {
   const linuxSources = (values.from ?? [commit]).flatMap(from => ["--from", from]);
   const componentScript = fileURLToPath(new URL("./publish-components.mjs", import.meta.url));
   function signComponent(index, ...args) {
-    return JSON.parse(run(componentScript, ["--project-root", root, "--component-output", targets[index].source,
+    return JSON.parse(run(componentScript, ["--project-root", root, "--component-source", targets[index].source,
       "--destination", storage, "--signing-key", path.resolve(signingKey), ...args], true));
   }
   const publications = [signComponent(0, "--npm", ...channelArgs, ...linuxSources), signComponent(1, "--npm")];

@@ -45,9 +45,9 @@ test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async 
   let installerBuilds = 0;
   const context = vm.createContext({
     ...fs, ...versions, path, createZipArchive, extractZipArchive, productEdition,
+    console, performance,
     projectRoot: workspace,
     runtimePackageRoot, launcherPackageRoot,
-    standaloneStageRoot: path.join(workspace, "stage"), standaloneRoot: path.join(workspace, "releases"),
     buildWindowsLauncher: () => executable,
     buildWindowsInstaller: () => { installerBuilds += 1; return "fixture-installer"; },
     run(command, args, { cwd }) {
@@ -58,9 +58,9 @@ test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async 
   vm.runInContext(declarations.map(node => node.getText(parsed).replace(/^export /, "")).join("\n"), context);
   const options = { projectRoot: workspace, runtimePackageRoot, launcherPackageRoot,
     standaloneRoot: path.join(workspace, "releases"), stageRoot: path.join(workspace, "stage"),
-    standaloneStage: packageStageRoot, run: context.run };
+    installStagingDir: packageStageRoot, run: context.run };
   const desktopStage = path.join(workspace, "desktop-short-stage");
-  await context.buildWindowsDistribution({ ...options, standaloneStage: desktopStage, stageOnly: true });
+  await context.buildWindowsDistribution({ ...options, installStagingDir: desktopStage, prepareInstallPayload: true });
   expect(installerBuilds).toBe(0);
   expect(existsSync(options.standaloneRoot)).toBe(false);
   const directory = `boxteam-runtime-windows-x64-${versions.BOXTEAM_VERSION}`;
@@ -90,4 +90,15 @@ test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async 
   const launcher = JSON.parse(readFileSync(path.join(root, "launcher/package.json"), "utf8"));
   expect(launcher.dependencies).toEqual({ open: "11.0.4" });
   expect(launcher.optionalDependencies).toBeUndefined();
+
+  const zipOnly = await context.buildWindowsDistribution({
+    ...options, installStagingDir: path.join(workspace, "ci-short-stage"),
+    standaloneRoot: path.join(workspace, "ci-releases"), skipRuntimeInstaller: true,
+  });
+  expect(zipOnly.installerArchive).toBeUndefined();
+  expect(installerBuilds).toBe(1);
+  expect(existsSync(zipOnly.standaloneArchive)).toBe(true);
+  const ciExtracted = path.join(workspace, "ci-extracted");
+  await extractZipArchive(zipOnly.standaloneArchive, { dir: ciExtracted });
+  expect(readFileSync(path.join(ciExtracted, directory, "runtime/node/node.exe"), "utf8")).toBe("fixture-node-bytes");
 });

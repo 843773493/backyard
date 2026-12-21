@@ -6,21 +6,25 @@ import { compileWindowsInstaller } from "../../installers/windows-package.mjs";
 import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
 
 export async function buildWindowsDistribution(options) {
-  const { standaloneRoot, standaloneStage, stageOnly, projectRoot, edition = productEdition() } = options;
+  const { standaloneRoot, installStagingDir, prepareInstallPayload, skipRuntimeInstaller,
+    projectRoot, edition = productEdition() } = options;
   // NSIS 无法读取超过 Windows MAX_PATH 的递归输入。
-  const stage = standaloneStage ?? mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"));
+  const stage = installStagingDir ?? mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"));
   const directory = `${edition.npmPackage}-runtime-windows-x64-${BOXTEAM_VERSION}`;
   const packageRoot = path.join(stage, directory);
   try {
     stageStandalonePackage({ ...options, packageRoot, edition });
-    if (stageOnly) return;
+    if (prepareInstallPayload) return;
     const standaloneArchive = path.join(standaloneRoot, directory + ".zip");
     mkdirSync(standaloneRoot, { recursive: true });
+    const zipStarted = performance.now();
     await createZipArchive(packageRoot, standaloneArchive);
+    console.error(`[package:runtime-zip] ms=${Math.round(performance.now() - zipStarted)}`);
+    if (skipRuntimeInstaller) return { standaloneArchive };
     const installerArchive = await buildWindowsInstaller({ ...options, packageRoot, edition, directory });
     return { standaloneArchive, installerArchive };
   } finally {
-    if (!standaloneStage) rmSync(stage, { recursive: true, force: true });
+    if (!installStagingDir) rmSync(stage, { recursive: true, force: true });
   }
 }
 

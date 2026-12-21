@@ -147,8 +147,10 @@ def _fixed_steps(tag: str, value: ast.expr, metadata: list[str], symbols: dict, 
         raise TypeError(f"{location} 迁移登记须使用字典字面量或带版本对的函数引用")
     for edge, handler in steps:
         if not (isinstance(edge, tuple) and len(edge) == 2 and all(type(n) is int for n in edge)
-                and 0 <= edge[0] < edge[1] and isinstance(handler, (ast.Name, ast.Attribute))):
-            raise ValueError(f"{location} 转换须登记正向版本对及实际函数引用")
+                and 0 <= edge[0] <= edge[1] and isinstance(handler, (ast.Name, ast.Attribute))):
+            raise ValueError(f"{location} 转换须登记非递减版本对及实际函数引用")
+        if edge[0] == edge[1] and not (plan and artifact):
+            raise ValueError(f"{location} 同版维护须登记所属方案及资产")
         start, end = edge
         yield contract, (plan or "", artifact or "", start, end), {
             "from": start, "to": end, "plan": plan, "artifact": artifact, "source_commit": source_commit,

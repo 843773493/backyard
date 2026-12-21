@@ -15,6 +15,8 @@
 !ifndef PRODUCT_HOME
   !define PRODUCT_HOME ".boxteams"
 !endif
+!define DEFAULT_INSTALL_DIRECTORY "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
+!define DEFAULT_HOME_DIRECTORY "$PROFILE\${PRODUCT_HOME}"
 
 !define MUI_ICON "${INPUTDIR}\runtime\application\resources\branding\icon.ico"
 !define MUI_UNICON "${INPUTDIR}\runtime\application\resources\branding\icon.ico"
@@ -30,7 +32,7 @@
 
 Name "${PRODUCT_NAME}"
 OutFile "${OUTPUT}"
-InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
+InstallDir "${DEFAULT_INSTALL_DIRECTORY}"
 RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
@@ -49,8 +51,10 @@ Var LaunchPath
 Var LaunchArguments
 Var ShortcutsChanged
 Var InstallHome
-Var HomeLabel
-Var HomeInput
+!ifndef ONLINE_UPDATE
+Var ProgramLocation
+Var HomeLocation
+!endif
 !define INSTALL_RECORD "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 !ifdef ONLINE_UPDATE
 Var UpdateRoot
@@ -216,7 +220,7 @@ Function .onInit
     ${EndIf}
   ${EndIf}
   ${If} $PreviousInstall == ""
-    StrCpy $InstallHome "$PROFILE\${PRODUCT_HOME}"
+    StrCpy $InstallHome "${DEFAULT_HOME_DIRECTORY}"
     ${GetParameters} $0
     ClearErrors
     ${GetOptions} $0 "/BOXTEAM_HOME=" $1
@@ -451,41 +455,91 @@ Function ValidateUserDirectories
 FunctionEnd
 
 !ifndef ONLINE_UPDATE
-Function ToggleHomeOptions
-  Pop $0
-  ${NSD_GetState} $0 $1
-  ${If} $1 == ${BST_CHECKED}
-    ShowWindow $HomeLabel ${SW_SHOW}
-    ShowWindow $HomeInput ${SW_SHOW}
-  ${Else}
-    ShowWindow $HomeLabel ${SW_HIDE}
-    ShowWindow $HomeInput ${SW_HIDE}
-  ${EndIf}
+Function RefreshInstallLocations
+  ${NSD_SetText} $ProgramLocation "$INSTDIR"
+  ${NSD_SetText} $HomeLocation "$InstallHome"
 FunctionEnd
 
-Function ShowHomeOptions
-  ${If} $PreviousInstall != ""
-    Abort
+!macro InstallLocationPicker FUNCTION DIRECTORY PROMPT
+Function ${FUNCTION}
+  Pop $0
+  StrCpy $1 "${DIRECTORY}"
+  ; 默认目录可能尚不存在，从最近已存在的父目录开始选择。
+  ${While} $1 != ""
+    ${If} ${FileExists} "$1\*"
+      ${ExitWhile}
+    ${EndIf}
+    ${GetParent} "$1" $1
+  ${EndWhile}
+  nsDialogs::SelectFolderDialog "${PROMPT}" "$1"
+  Pop $0
+  ${If} $0 != "error"
+  ${AndIf} $0 != ""
+    StrCpy ${DIRECTORY} "$0"
+    Call RefreshInstallLocations
   ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro InstallLocationPicker PickProgramLocation $INSTDIR "选择或新建程序目录"
+!insertmacro InstallLocationPicker PickHomeLocation $InstallHome "选择或新建配置和全局数据目录"
+
+Function RestoreInstallLocations
+  Pop $0
+  StrCpy $INSTDIR "${DEFAULT_INSTALL_DIRECTORY}"
+  StrCpy $InstallHome "${DEFAULT_HOME_DIRECTORY}"
+  Call RefreshInstallLocations
+FunctionEnd
+
+Function ShowInstallLocations
+  ${If} $PreviousInstall == ""
+    StrCpy $1 "使用默认位置，或选择文件夹后继续安装。"
+  ${Else}
+    StrCpy $1 "升级或修复将沿用已登记的位置。"
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "安装位置" "$1"
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == "error"
-    Abort
+    Push "无法打开安装位置页面。"
+    Call LogMessage
+    MessageBox MB_ICONSTOP|MB_OK "无法打开安装位置页面。请重新运行安装器。"
+    SetErrorLevel 1
+    Quit
   ${EndIf}
-  ${NSD_CreateCheckbox} 0 6u 100% 12u "高级设置"
+
+  ${NSD_CreateLabel} 0 6u 72% 12u "程序目录"
   Pop $0
-  ${NSD_OnClick} $0 ToggleHomeOptions
-  ${NSD_CreateLabel} 0 28u 100% 14u "BoxTeam Home（配置和全局数据）"
-  Pop $HomeLabel
-  ${NSD_CreateDirRequest} 0 46u 100% 14u "$InstallHome"
-  Pop $HomeInput
-  ShowWindow $HomeLabel ${SW_HIDE}
-  ShowWindow $HomeInput ${SW_HIDE}
+  ${If} $PreviousInstall == ""
+    ${NSD_CreateButton} 76% 2u 24% 16u "更改程序目录…"
+    Pop $0
+    ${NSD_OnClick} $0 PickProgramLocation
+  ${EndIf}
+  ${NSD_CreateText} 0 23u 100% 14u ""
+  Pop $ProgramLocation
+  ${NSD_Edit_SetReadOnly} $ProgramLocation 1
+
+  ${NSD_CreateLabel} 0 50u 72% 12u "配置和全局数据（BoxTeam Home）"
+  Pop $0
+  ${If} $PreviousInstall == ""
+    ${NSD_CreateButton} 76% 46u 24% 16u "更改数据目录…"
+    Pop $0
+    ${NSD_OnClick} $0 PickHomeLocation
+  ${EndIf}
+  ${NSD_CreateText} 0 67u 100% 14u ""
+  Pop $HomeLocation
+  ${NSD_Edit_SetReadOnly} $HomeLocation 1
+
+  ${If} $PreviousInstall == ""
+    ${NSD_CreateButton} 76% 95u 24% 16u "恢复默认"
+    Pop $0
+    ${NSD_OnClick} $0 RestoreInstallLocations
+  ${EndIf}
+  Call RefreshInstallLocations
   nsDialogs::Show
 FunctionEnd
 
-Function ApplyHomeOptions
-  ${NSD_GetText} $HomeInput $InstallHome
+Function ApplyInstallLocations
+  Call ValidateInstallationDirectory
   Call ValidateUserDirectories
 FunctionEnd
 !endif
@@ -752,10 +806,8 @@ VIAddVersionKey "LegalCopyright" "BoxTeam"
 !define MUI_ABORTWARNING
 !define MUI_CUSTOMFUNCTION_ABORT RollbackInstallation
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateInstallationDirectory
-!insertmacro MUI_PAGE_DIRECTORY
 !ifndef ONLINE_UPDATE
-Page custom ShowHomeOptions ApplyHomeOptions
+Page custom ShowInstallLocations ApplyInstallLocations
 !endif
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
@@ -765,8 +817,15 @@ Page custom ShowHomeOptions ApplyHomeOptions
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Section "${PRODUCT_NAME}" MainSection
-  Call ValidateInstallationDirectory
-  Call ValidateUserDirectories
+  !ifndef ONLINE_UPDATE
+  ; 交互安装已在离开位置页时校验，其余入口在这里校验。
+  ${If} ${Silent}
+  !endif
+    Call ValidateInstallationDirectory
+    Call ValidateUserDirectories
+  !ifndef ONLINE_UPDATE
+  ${EndIf}
+  !endif
   ${If} $PreviousInstall == ""
     !insertmacro ProgramEntries RejectUnregisteredEntry
   ${EndIf}

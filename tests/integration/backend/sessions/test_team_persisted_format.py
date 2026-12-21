@@ -13,19 +13,21 @@ from langchain_core.tools import BaseTool
 from pydantic import ValidationError
 
 from app.agents.custom_tools import CustomToolFactoryContext
-from app.agents.tools.team import (
+from app.container import AppContainer
+from app.core.identifier import create_prefixed_id
+from app.core.mounted_workspaces import MountedWorkspace
+from app.core.workspace_identity import load_or_create_workspace_id
+from plugins.team.tools import (
     create_assign_team_task_tool,
     create_get_team_board_tool,
     create_list_my_teams_tool,
     create_team_tool,
 )
-from app.container import AppContainer
-from app.core.identifier import create_prefixed_id
-from app.core.mounted_workspaces import MountedWorkspace
-from app.core.workspace_identity import load_or_create_workspace_id
 from tests.harness.python.run_context import TestRunContext
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 from tests.support.workspaces import prepare_test_workspace
+
+pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
 
 
 @pytest.fixture(scope="module")
@@ -154,7 +156,7 @@ async def test_tools_reject_foreign_event_owner_without_rewriting_ledger(
     board = await tools["create_team"].ainvoke({"name": "事件归属验收"})
     team_id = board["team_id"]
     # 先由原 worker 完成创建 fanout，避免把合法异步结算误判为只读入口写入。
-    await container.team_fanout_service.reconcile(session_id)
+    await container.team_plugin.fanout.reconcile(session_id)
     store = container.team_service._boards._store
     with store.control(session_id) as control:
         event, = store.recent_events(session_id, team_id)

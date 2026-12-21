@@ -37,6 +37,7 @@ class ParsedCustomToolSpec:
     tool_id: str | None = None
     ui: ToolUi | None = None
     group: ToolGroupDefinition | None = None
+    workspace_registration: str | None = None
 
     def to_config(self) -> dict[str, object]:
         result: dict[str, object]
@@ -167,25 +168,20 @@ def parse_custom_tool_specs(
     return tuple(parsed)
 
 
-_TEAM_TOOL_GROUP = ToolGroupDefinition("team", "扩展工具 · 团队协作", "extension")
 _MEMORY_TOOL_GROUP = ToolGroupDefinition("memory", "扩展工具 · 记忆", "extension")
 MEMORY_TOOL_SPECS = tuple(
     ParsedCustomToolSpec(name, f"app.agents.tools.agent_memory:create_{name}_tool", {},
                          skills=("agent-memory",), tool_id=name, group=_MEMORY_TOOL_GROUP)
     for name in ("extract_thread_memory", "read_memory", "manage_memory")
 )
-TEAM_TOOL_SPECS = tuple(
-    ParsedCustomToolSpec(name, f"app.agents.tools.team:{factory}", {},
-                         tool_id=name, group=_TEAM_TOOL_GROUP)
-    for name, factory in (
-        ("create_team", "create_team_tool"),
-        ("list_my_teams", "create_list_my_teams_tool"),
-        ("get_team_board", "create_get_team_board_tool"),
-        ("create_team_member", "create_team_member_tool"),
-        ("assign_team_task", "create_assign_team_task_tool"),
-        ("update_team_task", "create_update_team_task_tool"),
-        ("control_team_task", "create_control_team_task_tool"),
-    )
+TEAM_TOOL_IDS = (
+    "create_team",
+    "list_my_teams",
+    "get_team_board",
+    "create_team_member",
+    "assign_team_task",
+    "update_team_task",
+    "control_team_task",
 )
 _ALWAYS_AVAILABLE_SPECS = (
     ParsedCustomToolSpec("read_thread_evidence", "app.agents.tools.session_history:create_read_thread_evidence_tool",
@@ -194,8 +190,8 @@ _ALWAYS_AVAILABLE_SPECS = (
     ParsedCustomToolSpec(name, f"app.agents.tools.terminal:create_{name}_tool", {}, tool_id=name)
     for name in TERMINAL_EXTENSION_TOOL_IDS
 )
-_RESERVED_PRODUCT_TOOL_NAMES = frozenset(
-    spec.name for spec in (*_ALWAYS_AVAILABLE_SPECS, *TEAM_TOOL_SPECS, *MEMORY_TOOL_SPECS)
+_RESERVED_PRODUCT_TOOL_NAMES = frozenset(TEAM_TOOL_IDS) | frozenset(
+    spec.name for spec in (*_ALWAYS_AVAILABLE_SPECS, *MEMORY_TOOL_SPECS)
 )
 
 
@@ -203,14 +199,21 @@ def resolve_agent_custom_tool_specs(
     raw_specs: Iterable[object],
     *,
     context: str = "tools.custom",
-    contributions: Iterable[ParsedCustomToolSpec] = (*TEAM_TOOL_SPECS, *MEMORY_TOOL_SPECS),
+    contributions: Iterable[ParsedCustomToolSpec] = MEMORY_TOOL_SPECS,
 ) -> tuple[ParsedCustomToolSpec, ...]:
-    """合并用户声明和内置贡献。配置校验识别所有内置身份，宿主传入实际装配的贡献。"""
+    """合并用户声明和内置贡献。宿主只传入本代实际装配的贡献。"""
     configured = parse_custom_tool_specs(raw_specs, context=context)
     conflicts = _RESERVED_PRODUCT_TOOL_NAMES.intersection(spec.name for spec in configured)
     if conflicts:
         raise ValueError(f"{context} 不能重新声明产品固定扩展工具: {', '.join(sorted(conflicts))}")
     return (*configured, *_ALWAYS_AVAILABLE_SPECS, *contributions)
+
+
+def configured_custom_tool_names(raw_specs: Iterable[object], *, context: str) -> frozenset[str]:
+    """配置可引用有效产品工具身份，即使本代未启用其插件。"""
+    return frozenset(TEAM_TOOL_IDS) | frozenset(
+        spec.name for spec in resolve_agent_custom_tool_specs(raw_specs, context=context)
+    )
 
 
 def _stripped_string(value: object, *, field: str) -> str:

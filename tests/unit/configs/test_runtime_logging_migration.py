@@ -194,6 +194,11 @@ async def test_gateway_migration_preserves_the_current_workspace_graph_snapshot(
     workspace = migration_workspaces[0]
     config_root = migration_home / "config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    model_parent = workspace / ".boxteam/model-parent.jsonc"
+    _write(model_parent, read_jsonc_object(Path("configs/tests/workspace/default.jsonc")))
+    _write(workspace / ".boxteam/workspace.jsonc", {
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "./model-parent.jsonc", "settings": {},
+    })
     service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc",
         workspace_root=workspace, workspace_state_store=workspace_store)
     try:
@@ -280,6 +285,140 @@ def test_invalid_gateway_logging_is_rejected(migration_home: Path, payload: dict
     _write(migration_home / "config/gateway.jsonc", payload)
     with pytest.raises((ValueError, TypeError)):
         preview_runtime_logging_migration(boxteam_home=migration_home)
+
+
+def test_team_switch_retirement_keeps_active_and_pending_configuration(
+    migration_home: Path, migration_workspaces: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], team_runtime_manifest_path: Path,
+) -> None:
+    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+    workspace = migration_workspaces[0]
+    user = migration_home / "config/workspace.jsonc"
+    install_user_configuration(config_root=user.parent, profile="default", workspace_root=workspace)
+    path = workspace / ".boxteam/workspace.jsonc"
+    entry = read_jsonc_object(path)
+    binding = {"package_id": "boxteam.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False}
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        service = ConfigService(config_path=user, workspace_root=workspace, workspace_state_store=store)
+        active = service._build_candidate_snapshot(import_sources=False)
+        baseline, generation, revisions, digests = service._source_baseline(active)
+        payload = active.to_dict()
+        payload["runtime"]["team"] = {"enabled": False}
+        active_record = store.ensure_active_config_snapshot(
+            config_domain="workspace", payload=payload, source_baseline=baseline, source_generation=generation,
+            layer_revisions=revisions, layer_digests=digests, effective_digest=config_revision(payload),
+            secret_bindings={}, schema_version=WORKSPACE_CONFIG_VERSION,
+        )
+        settings = {"runtime": {"browser": {"recording_max_bytes": 536870912}},
+                    "plugins": {"runtime": {"entries": [binding]}}}
+        _write(path, {**entry, "settings": {"workspace": settings}})
+        candidate = service._build_candidate_snapshot(import_sources=False)
+        baseline, generation, _, _ = service._source_baseline(candidate)
+        payload = candidate.to_dict()
+        payload["runtime"]["team"] = {"enabled": True}
+        root_layer = baseline["workspace_root_mutable_override"]
+        root_layer["document"]["settings"]["workspace"]["runtime"]["team"] = {"enabled": True}
+        _write(path, root_layer["document"])
+        layer = store.sync_config_source(
+            config_key="workspace_root_mutable_override", uri=root_layer["uri"],
+            config_version=WORKSPACE_CONFIG_VERSION, presence="present", payload=root_layer["document"],
+            layer_digest=hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+        root_layer.update(layer_digest=layer.layer_digest, layer_revision=layer.layer_revision,
+                          source_generation=layer.source_generation)
+        store.create_pending_config_candidate(
+            config_domain="workspace", candidate_id="legacy-team", idempotency_key="legacy-team",
+            payload=payload, source_baseline=baseline, candidate_digest=config_revision(payload),
+            effective_digest=config_revision(payload), target_generation=None, fencing_token=None,
+            state="candidate_validated", base_active_revision=active_record.active_revision,
+            source_generation=max(generation, layer.source_generation),
+        )
+        store.update_pending_config_candidate_state(
+            config_domain="workspace", candidate_id="legacy-team", expected_state="candidate_validated",
+            state="pending_restart", candidate_ref="legacy-team-ref",
+        )
+        database = store.path
+    original = path.read_bytes()
+    before = _database_dump(database)
+    _cli_startup(monkeypatch, workspace, "--preview")
+    assert "retired_workspace_team_sources" in capsys.readouterr().out
+    assert path.read_bytes() == original and _database_dump(database) == before
+    _cli_startup(monkeypatch, workspace)
+    assert "retired_workspace_team_sources" in capsys.readouterr().out
+    assert read_jsonc_object(path)["settings"]["workspace"] == settings
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        service = ConfigService(config_path=user, workspace_root=workspace, workspace_state_store=store)
+        service.validate_workspace_config()
+        active_record = store.get_active_config_snapshot("workspace")
+        pending = store.get_pending_config_candidate(config_domain="workspace")
+        assert "team" not in active_record.payload["runtime"]
+        assert pending.candidate_ref == "legacy-team-ref" and pending.state == "pending_restart"
+        assert pending.base_active_revision == active_record.active_revision
+        converted = store.get_source_layer("workspace_root_mutable_override")
+        assert converted.payload == read_jsonc_object(path)
+        assert converted.layer_revision == layer.layer_revision + 1
+        assert pending.source_baseline["workspace_root_mutable_override"]["layer_digest"] == converted.layer_digest
+        pending_snapshot = service._build_persisted_snapshot(pending, loaded_source="pending")
+        service._verify_snapshot_sources(pending_snapshot)
+        restored = pending_snapshot.to_dict()
+        assert "team" not in restored["runtime"]
+        assert restored["plugins"]["runtime"]["entries"] == [binding]
+        assert restored["runtime"]["browser"]["recording_max_bytes"] == 536870912
+    _cli_startup(monkeypatch, workspace)
+    assert "retired_workspace_team_sources" not in capsys.readouterr().out
+
+
+def _cli_startup(monkeypatch: pytest.MonkeyPatch, workspace: Path, *flags: str) -> None:
+    monkeypatch.setattr("sys.argv", ["boxteam", "migrate", "--workspace", str(workspace), *flags])
+    main()
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared-parent", "conflicting-binding"])
+def test_startup_migration_retires_legacy_team_in_explicit_parent(
+    migration_home: Path, migration_workspaces: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch, shared: bool, team_runtime_manifest_path: Path,
+) -> None:
+    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+    workspace = migration_workspaces[0]
+    config_root = migration_home / "config"
+    install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    entry = config_root / "workspace_local.jsonc" if shared else workspace / ".boxteam/workspace.jsonc"
+    original_parent = read_jsonc_object(entry)["extends"]
+    parent = entry.with_name("team-parent.jsonc")
+    _write(parent, {
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": original_parent,
+        "settings": {"workspace": {"runtime": {"team": {"enabled": False}}}},
+    })
+    settings = {} if shared else {"workspace": {"plugins": {"runtime": {"entries": [{
+        "package_id": "boxteam.team", "plugin_id": "team", "package_version": "@bundled", "enabled": True,
+    }]}}}}
+    _write(entry, {
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "./team-parent.jsonc", "settings": settings,
+    })
+    original = parent.read_bytes()
+    entry_before = entry.read_bytes()
+    _cli_startup(monkeypatch, workspace, "--preview")
+    assert parent.read_bytes() == original
+    _cli_startup(monkeypatch, workspace)
+    assert entry.read_bytes() == entry_before
+    assert read_jsonc_object(parent)["settings"]["workspace"] == {"runtime": {}}
+    assert any(backup.read_bytes() == original
+               for backup in (config_root / "runtime-logging-migrations").glob("*/*.before"))
+
+
+def test_startup_migration_keeps_unknown_team_configuration(
+    migration_home: Path, migration_workspaces: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = migration_workspaces[0]
+    install_user_configuration(config_root=migration_home / "config", profile="default", workspace_root=workspace)
+    entry = workspace / ".boxteam/workspace.jsonc"
+    _write(entry, {**read_jsonc_object(entry), "settings": {
+        "workspace": {"runtime": {"team": {"enabled": False, "unknown": True}}},
+    }})
+    original = entry.read_bytes()
+    with pytest.raises(ValueError, match=r"runtime\.team.*结构未识别.*workspace\.jsonc"):
+        _cli_startup(monkeypatch, workspace)
+    assert entry.read_bytes() == original
 
 
 @pytest.mark.parametrize("kind", ["source", "active", "pending"])

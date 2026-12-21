@@ -76,7 +76,14 @@ from configs.plugin_parameters import (
     PluginParameters,
     plugin_parameters,
 )
-from configs.plugin_versions import follows_bundled, resolve_plugin_version
+from configs.plugin_versions import (
+    follows_bundled,
+    is_workspace_host_plugin,
+    require_workspace_host_selection,
+    resolve_plugin_version,
+    with_workspace_bundled_defaults,
+    workspace_host_binding,
+)
 
 logger = logging.getLogger(__name__)
 Slot = tuple[str, str, str | None]
@@ -121,7 +128,15 @@ def gateway_plugin_bindings(payload: dict[str, object], *, section: str = "runti
     runtime = plugins.get(section, {})
     if not isinstance(runtime, dict):
         raise TypeError(f"plugins.{section} 必须是对象")
-    bindings = [PluginBinding.model_validate(resolve_plugin_version(entry)) for entry in runtime.get("entries", [])]
+    entries = runtime.get("entries", [])
+    if section == "workspace_defaults":
+        entries = with_workspace_bundled_defaults(entries)
+    for entry in entries:
+        if workspace_host_binding(entry):
+            if section != "workspace_defaults":
+                raise ValueError("团队插件只能绑定到 Workspace")
+            require_workspace_host_selection(entry)
+    bindings = [PluginBinding.model_validate(resolve_plugin_version(entry)) for entry in entries]
     keys = [(binding.package_id, binding.plugin_id) for binding in bindings]
     if len(keys) != len(set(keys)) or any(binding.workspace_id is not None for binding in bindings):
         raise ValueError("Gateway 插件绑定必须唯一且不能包含 workspace_id")
@@ -139,7 +154,7 @@ def freeze_workspace_plugin_defaults(
     bindings = workspace_default_bindings(payload)
     if not bindings:
         return None
-    entries = payload["plugins"]["workspace_defaults"]["entries"]
+    entries = with_workspace_bundled_defaults(payload["plugins"]["workspace_defaults"]["entries"])
     return WorkspacePluginCreation(intent_id=intent_id, revision=revision, bindings=bindings,
         follow_bundled=[f"{entry['package_id']}/{entry['plugin_id']}" for entry in entries
                         if follows_bundled(entry)])
@@ -369,6 +384,8 @@ class GatewayPluginRuntime:
                           delivered: PluginParameters | None = None) -> None:
         for binding in bindings:
             declaration = self.declaration(binding)
+            if declaration.workspace_host_contract_version is not None:
+                raise ValueError("进程内团队绑定由原 Workspace 配置 owner 校验")
             previous = self.slots.get(self.key(binding))
             # 关闭旧绑定仍可脱困；新绑定或切版必须在保存前核实制品兼容。
             if declaration.runtime is not None and (binding.enabled or previous is None
@@ -498,6 +515,8 @@ class GatewayPluginRuntime:
     async def apply_binding(self, binding: PluginBinding, *, revision: str, restart: bool = False,
                             parameters: dict[str, JsonValue],
                             delivered_parameters: dict[str, JsonValue] | None = None) -> dict[str, object]:
+        if is_workspace_host_plugin(binding.package_id, binding.plugin_id):
+            raise ValueError("随应用发行的进程内插件由 Workspace 生命周期应用")
         key = self.key(binding)
         async with self._locks.setdefault(key, asyncio.Lock()):
             previous = self.slots.get(key)

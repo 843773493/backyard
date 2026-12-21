@@ -350,10 +350,14 @@ def prepare_startup_migrations(
                     "可用 configs.boxteam migrate-runtime-config --preview 查看全部来源"
                 )
             validate_runtime_logging_plan(plan, project_root=project_root)
-            reports["configuration"] = {"state": "migration_required"} if preview else commit_runtime_logging_migration(
+            configuration = {"state": "migration_required"} if preview else commit_runtime_logging_migration(
                 boxteam_home=boxteam_home, project_root=project_root, workspaces=tuple(roots),
                 gateway_sqlite_path=gateway_root / "gateway.sqlite",
             )
+            retired_team_sources = [item.identity for item in plan.inputs if item.retires_workspace_team]
+            if retired_team_sources:
+                configuration["retired_workspace_team_sources"] = retired_team_sources
+            reports["configuration"] = configuration
     if identity is not None:
         if preview:
             reports["workspace_identity"] = {"state": "migration_required"}

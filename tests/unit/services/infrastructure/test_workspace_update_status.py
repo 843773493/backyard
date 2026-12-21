@@ -27,7 +27,7 @@ def test_registry_declares_workspace_and_catalog_units(tmp_path: Path) -> None:
         workspace_root=workspace_root, sessions_root=_sessions_root(workspace_root),
     )
     statuses = {status.owner_id: status for status in registry.statuses()}
-    assert set(statuses) == {"workspace_config", "workspace_state", "workspace_files", "compaction_policy", "resource_leases", "attachment_catalog", "session_catalog"}
+    assert set(statuses) == {"workspace_config", "workspace_state", "workspace_files", "compaction_policy", "resource_leases", "attachment_catalog", "session_catalog", "rollout_history_prune"}
     for owner_id, status in statuses.items():
         # 存储都不存在时没有待升级项，不能报成 pending；当前版本按目标版本投影。
         assert status.state == "current", owner_id
@@ -83,6 +83,7 @@ def test_unsettled_config_migration_blocks_schema_units(tmp_path: Path) -> None:
     assert statuses["workspace_config"].state == "pending"
     assert statuses["workspace_state"].blocked_by == ("workspace_config",)
     assert statuses["session_catalog"].blocked_by == ("workspace_config",)
+    assert statuses["rollout_history_prune"].blocked_by == ("workspace_config",)
 
 def test_workspace_files_preview_reports_pending_without_writing(tmp_path: Path) -> None:
     from app.services.infrastructure.workspace_files.store import (

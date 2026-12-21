@@ -59,7 +59,6 @@ def workspace_v6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
         active["config_version"] = 6
         active["runtime"]["agent"]["run"]["mode"] = "team"
         active["agents"].pop("memory")
-        active["runtime"].pop("team")
         active.pop("session_history")
         active["resources"]["skill_sources"].pop("bundled_groups")
         source["config_version"] = 6
@@ -71,7 +70,6 @@ def workspace_v6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
                 defaults = detail["document"]["settings"]["workspace"]
                 defaults["runtime"]["agent"]["run"]["mode"] = "single_agent"
                 defaults["agents"].pop("memory")
-                defaults["runtime"].pop("team")
                 defaults.pop("session_history")
                 defaults["resources"]["skill_sources"].pop("bundled_groups")
             if detail["layer"] == "source":
@@ -170,7 +168,7 @@ def test_workspace_v6_upgrade_and_restore(workspace_v6: tuple[Path, Path, Path],
         for snapshot, steps in ((service.get_snapshot(), 31),
                                 (service._build_persisted_snapshot(pending, loaded_source="pending"), 37)):
             assert snapshot.to_dict()["config_version"] == 7
-            assert snapshot.to_dict()["runtime"]["team"]["enabled"]
+            assert "team" not in snapshot.to_dict()["runtime"]
             assert "memory" in snapshot.to_dict()["agents"]
             if transferred:
                 assert snapshot.to_dict()["resources"]["skill_sources"]["bundled_groups"] == _FROZEN_0_0_65_SKILL_DEFAULT

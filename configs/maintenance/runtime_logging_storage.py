@@ -16,6 +16,7 @@ from app.gateway.config.connection_ids import (
 )
 from app.gateway.config.source_edit import GatewaySourceEditMixin
 from app.services.infrastructure.config.recovery import recover_stopped_config_applies
+from app.services.infrastructure.config.source_owner import shared_workspace_source_key
 from app.services.infrastructure.config.state import (
     build_snapshot_secret_binding_summary,
 )
@@ -75,12 +76,15 @@ from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
     # boxteam.artifact:sqlite-snapshot
     migrate_v6_sqlite_to_v7_sqlite,
 )
+from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import without_legacy_team
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     has_dev_request_log_snapshot,
+    has_legacy_team_snapshot,
     # boxteam.migrations:workspace.config:7:7
     # boxteam.plan:runtime-config
     # boxteam.artifact:sqlite-snapshot
     migrate_v7_request_log_snapshot,
+    migrate_v7_team_snapshot,
 )
 from configs.runtime import require_current_workspace_config
 
@@ -99,6 +103,7 @@ def migrated_payload(
     *, source_key: str | None = None,
 ) -> dict[str, object]:
     if domain == "workspace":
+        payload = without_legacy_team(payload, source=source_key or "Workspace 来源")
         if payload.get("config_version") == 6:
             assert plan.workspace_v7_defaults is not None
             payload = migrate_v6_jsonc_to_v7_jsonc(payload, defaults=plan.workspace_v7_defaults)
@@ -194,14 +199,17 @@ def prepare_workspace_v7_snapshot(
     )
 
 
-def prepare_dev_request_log_snapshot(
+def prepare_workspace_v7_maintenance_snapshot(
     plan: RuntimeLoggingMigrationPlan, source_path: Path,
     payload: dict[str, object], baseline: dict[str, object], *, project_root: Path | None,
+    file_digests: dict[str | None, str | None] | None = None,
 ) -> tuple[dict[str, object], dict[str, object], str]:
     user = next(item.path for item in plan.inputs if item.domain == "workspace" and item.kind == "file"
                 and item.key == "workspace.jsonc")
-    return migrate_v7_request_log_snapshot(
+    convert = migrate_v7_request_log_snapshot if has_dev_request_log_snapshot(baseline) else migrate_v7_team_snapshot
+    return convert(
         payload, baseline, workspace_root=source_path.parents[2], user=user, project_root=project_root,
+        file_digests=file_digests or {},
     )
 
 
@@ -238,10 +246,10 @@ def migrate_database(
     workspace_v6_upgrade = domain == "workspace" and any(
         item.path == source_path and item.config_version == 6 for item in plan.inputs
     )
-    workspace_log_upgrade = domain == "workspace" and any(
-        item.path == source_path and item.upgrades_dev_request_logs for item in plan.inputs
+    workspace_v7_maintenance = domain == "workspace" and any(
+        item.path == source_path and (item.upgrades_dev_request_logs or item.retires_workspace_team) for item in plan.inputs
     )
-    if domain == "workspace" and not (workspace_upgrade or workspace_v6_upgrade or workspace_log_upgrade):
+    if domain == "workspace" and not (workspace_upgrade or workspace_v6_upgrade or workspace_v7_maintenance):
         return
     identity = read_connection_identity(connection) if domain == "gateway" else None
     if identity is not None and identity[0] != _CONNECTION_ID_RECORD_VERSION:
@@ -278,7 +286,10 @@ def migrate_database(
                 digest = after
                 break
         revision = int(old["layer_revision"]) + 1
-        shared_workspace_source = workspace_v6_upgrade and key != "workspace_root_mutable_override"
+        shared_workspace_source = (
+            workspace_v6_upgrade and key != "workspace_root_mutable_override"
+            or workspace_v7_maintenance and shared_workspace_source_key(key) is not None
+        )
         # 共享来源下一代由原观察 owner 在看到新文件时分配。
         generation = int(old["source_generation"]) + (not shared_workspace_source)
         connection.execute(
@@ -296,8 +307,10 @@ def migrate_database(
             prepare_workspace_v7_snapshot, plan, source_path, project_root=project_root,
             file_digests={before: after for before, after in file_digests.values() if before is not None},
         )
-    convert_dev_snapshot = (partial(prepare_dev_request_log_snapshot, plan, source_path, project_root=project_root)
-                            if workspace_log_upgrade else None)
+    convert_v7_snapshot = partial(
+        prepare_workspace_v7_maintenance_snapshot, plan, source_path, project_root=project_root,
+        file_digests={before: after for before, after in file_digests.values() if before is not None},
+    ) if workspace_v7_maintenance else None
     row = connection.execute(
         "SELECT * FROM config_active_snapshot WHERE config_domain=?", (domain,),
     ).fetchone()
@@ -305,7 +318,7 @@ def migrate_database(
     if row is None:
         _migrate_pending(connection, domain, plan, references, file_digests,
                          old_active_revision, old_active_revision, project_root=project_root,
-                         convert_workspace_snapshot=convert_workspace_snapshot, convert_dev_snapshot=convert_dev_snapshot)
+                         convert_workspace_snapshot=convert_workspace_snapshot, convert_v7_snapshot=convert_v7_snapshot)
         return
     old = dict(row)
     payload = json.loads(str(old["payload_json"]))
@@ -326,13 +339,15 @@ def migrate_database(
         digests = json.loads(str(old["layer_digests_json"]))
     effective_digest = old["effective_digest"] if domain == "workspace" else config_revision(changed)
     converting_workspace = convert_workspace_snapshot is not None and payload.get("config_version") == 6
-    converting_log = convert_dev_snapshot is not None and has_dev_request_log_snapshot(baseline)
-    if (not converting_workspace and not converting_log and not retiring_gateway_defaults and payload == changed and not references
+    converting_v7 = convert_v7_snapshot is not None and payload.get("config_version") == 7 and (
+        has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(payload, baseline)
+    )
+    if (not converting_workspace and not converting_v7 and not retiring_gateway_defaults and payload == changed and not references
             and old["schema_version"] == TARGET_CONFIG_VERSIONS[domain]
             and old["effective_digest"] == effective_digest):
         _migrate_pending(connection, domain, plan, references, file_digests,
                          old_active_revision, old_active_revision, project_root=project_root,
-                         convert_workspace_snapshot=convert_workspace_snapshot, convert_dev_snapshot=convert_dev_snapshot)
+                         convert_workspace_snapshot=convert_workspace_snapshot, convert_v7_snapshot=convert_v7_snapshot)
         return
     for key, (prior, current) in references.items():
         bound = baseline.get(key)
@@ -346,8 +361,8 @@ def migrate_database(
     if convert_workspace_snapshot is not None and converting_workspace:
         changed, baseline, effective_digest = convert_workspace_snapshot(payload, baseline)
         digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
-    if convert_dev_snapshot is not None and converting_log:
-        changed, baseline, effective_digest = convert_dev_snapshot(payload, baseline)
+    if convert_v7_snapshot is not None and converting_v7:
+        changed, baseline, effective_digest = convert_v7_snapshot(payload, baseline)
         digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
     if retiring_gateway_defaults:
         migrate_gateway_v6_baseline(
@@ -375,7 +390,7 @@ def migrate_database(
     )
     _migrate_pending(connection, domain, plan, references, file_digests,
                      old_active_revision, revision, project_root=project_root,
-                     convert_workspace_snapshot=convert_workspace_snapshot, convert_dev_snapshot=convert_dev_snapshot,
+                     convert_workspace_snapshot=convert_workspace_snapshot, convert_v7_snapshot=convert_v7_snapshot,
                      active_digest_change=(old["effective_digest"], effective_digest))
 
 
@@ -388,7 +403,7 @@ def _migrate_pending(
     convert_workspace_snapshot: Callable[
         [dict[str, object], dict[str, object]], tuple[dict[str, object], dict[str, object], str]
     ] | None = None,
-    convert_dev_snapshot: Callable[
+    convert_v7_snapshot: Callable[
         [dict[str, object], dict[str, object]], tuple[dict[str, object], dict[str, object], str]
     ] | None = None,
     active_digest_change: tuple[str, str] | None = None,
@@ -415,9 +430,11 @@ def _migrate_pending(
                 bound.update(current)
         if convert_workspace_snapshot is not None and converting_workspace:
             payload, baseline, digest = convert_workspace_snapshot(original, baseline)
-        converting_log = convert_dev_snapshot is not None and has_dev_request_log_snapshot(baseline)
-        if convert_dev_snapshot is not None and converting_log:
-            payload, baseline, digest = convert_dev_snapshot(original, baseline)
+        converting_v7 = convert_v7_snapshot is not None and original.get("config_version") == 7 and (
+            has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(original, baseline)
+        )
+        if convert_v7_snapshot is not None and converting_v7:
+            payload, baseline, digest = convert_v7_snapshot(original, baseline)
         if domain == "gateway" and original.get("config_version") == 6:
             migrate_gateway_v6_baseline(
                 baseline, project_root=project_root, file_digests=dict(file_digests.values()),
@@ -434,7 +451,9 @@ def _migrate_pending(
                     source_edit["file_digest"] = after
                 if before is not None and source_edit.get("base_file_digest") == before:
                     source_edit["base_file_digest"] = after
-            if converting_workspace or converting_log or domain == "gateway" and original.get("config_version") == 6:
+            if converting_workspace or converting_v7 or active_revision != old_active_revision or (
+                domain == "gateway" and original.get("config_version") == 6
+            ):
                 source_reference = references.get(source_edit.get("source_key"))
                 if source_reference is not None:
                     prior, current = source_reference

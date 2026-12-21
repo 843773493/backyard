@@ -1048,7 +1048,7 @@ async def test_successor_uses_frozen_summary_and_atomically_replaces_either_real
         context_state = await MessageService(main_thread_resolver=lambda _session: thread, checkpointer=saver).get_agent_context_state(session, thread)
         assert context_state["raw_message_count"] == len(original_items)
         assert len(context_state["records"]) == 1
-        assert candidates.retire_settled(session, thread, active_task_ids=(second.task_id,)) == 0
+        assert candidates.retire_settled(session, thread, active_task_ids=(second.task_id,)) == (0, True)
         assert candidates.predecessor_result(second) == first_result
         history = candidates.read_history(session, thread)
         assert "原始约束0" in history and "后段明确取消旧计划" in history
@@ -1071,7 +1071,7 @@ async def test_successor_uses_frozen_summary_and_atomically_replaces_either_real
             assert cold._storage.compactions.read_result(session, thread, second.candidate_id) == second_result
             assert cold._storage.compactions.predecessor_result(second) == first_result
             assert cold._storage.compactions.read_history(session, thread) == history
-            assert cold._storage.compactions.retire_settled(session, thread, active_task_ids=()) == 1
+            assert cold._storage.compactions.retire_settled(session, thread, active_task_ids=("other-background-task",)) == (1, False)
             assert cold._storage.compactions.read_result(session, thread, second.candidate_id) == second_result
             assert cold._storage.compactions.read_history(session, thread) == history
 

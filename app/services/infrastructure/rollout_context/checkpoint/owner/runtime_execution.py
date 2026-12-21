@@ -107,7 +107,7 @@ if TYPE_CHECKING:
 
 class RuntimeExecutionOwnerMixin:
     def bind_background_result_guard(
-        self, guard: Callable[[str, str, str, str, str], bool],
+        self, guard: Callable[[str, str, str, str, str], bool | None],
     ) -> None:
         self._storage.executions.background_result_guard = guard
 
@@ -813,6 +813,9 @@ class RuntimeExecutionOwnerMixin:
 
     def runtime_wakeup_dispatch_settled(self, wakeup: RuntimeExecutionWakeup) -> bool:
         return self._storage.executions.runtime_wakeup_dispatch_settled(wakeup)
+
+    def runtime_wakeup_dispatch_receipt(self, wakeup: RuntimeExecutionWakeup) -> str | None:
+        return self._storage.executions.runtime_wakeup_dispatch_receipt(wakeup)
 
     def finish_runtime_wakeup(
         self, wakeup: RuntimeExecutionWakeup, *, dispatch_generation: int,

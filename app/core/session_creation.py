@@ -364,6 +364,7 @@ class SessionCreationService:
         *,
         fork_completion: ForkCompletionProof | None = None,
         verify_workspace_copy: Callable[[Path], None] | None = None,
+        before_catalog_publish: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
         on_published: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
     ) -> SessionCreationResult:
         """仅在准备 envelope 与 fork proof 完整时 CAS 发布 Session。"""
@@ -408,6 +409,8 @@ class SessionCreationService:
                         await on_published(current)
                 return await run_sync_shielded(self._result_for_published, current)
             async with self._gate.exclusive(), self._session_gate.exclusive(current.session_id):
+                if before_catalog_publish is not None:
+                    await before_catalog_publish(current)
                 try:
                     node = await run_sync_shielded(
                         self._store.publish_creation_record,

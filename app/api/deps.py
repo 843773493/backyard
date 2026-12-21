@@ -9,8 +9,10 @@ from fastapi import Depends, Header, HTTPException, Request
 from starlette.requests import HTTPConnection
 
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.team import TeamCoordinationProtocol
 from app.core.path_utils import SessionCatalogComponents, workspace_context
 from app.core.workspace_identity import validate_workspace_id
+from app.schemas.gateway.service_plugin import PluginState
 from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.browser_resources.owner import BrowserResourceOwner
@@ -37,7 +39,6 @@ from app.services.business.session_skill_untrack import (
     SessionSkillUntrackService,
 )
 from app.services.business.session_turn_history import SessionTurnHistoryService
-from app.services.business.team.service import TeamCoordinationService
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.business.workspace_resources.owner import WorkspaceResourceOwner
@@ -143,11 +144,13 @@ class _AppContainerProtocol(Protocol):
     session_orchestrator: SessionMessageOrchestrator
     session_catalog_service: SessionCatalogService
     session_communication_service: SessionCommunicationService
-    team_service: TeamCoordinationService | None
+    team_service: TeamCoordinationProtocol | None
     mcp_catalog_owner: McpCatalogOwner
     mcp_connection_service: McpConnectionService
     workspace_activity_service: WorkspaceActivityService
     message_stream_store: MessageStreamStore
+
+    def team_plugin_status(self) -> tuple[PluginState, str | None]: ...
 
 
 class _WorkspaceContainerRegistryProtocol(Protocol):
@@ -481,15 +484,20 @@ def get_session_communication_service(request: Request) -> SessionCommunicationS
     return _require_service(request, "session_communication_service", SessionCommunicationService, "SessionCommunicationService 尚未在应用启动阶段初始化")
 
 
-def get_optional_team_service(request: Request) -> TeamCoordinationService | None:
-    return _get_container(request).team_service
+def get_optional_team_service(request: Request) -> TeamCoordinationProtocol | None:
+    container = _get_container(request)
+    return container.team_service if container.team_plugin_status()[0] == "ready" else None
 
 
 def get_team_service(
-    service: Annotated[TeamCoordinationService | None, Depends(get_optional_team_service)],
-) -> TeamCoordinationService:
+    request: Request,
+    service: Annotated[TeamCoordinationProtocol | None, Depends(get_optional_team_service)],
+) -> TeamCoordinationProtocol:
     if service is None:
-        raise HTTPException(status_code=409, detail="当前 Workspace 未启用团队贡献")
+        state, error = _get_container(request).team_plugin_status()
+        if state == "stopped":
+            raise HTTPException(status_code=409, detail="当前 Workspace 未启用团队贡献")
+        raise HTTPException(status_code=409, detail=f"当前 Workspace 的团队贡献不可用（{state}）" + (f"：{error}" if error else ""))
     return service
 
 

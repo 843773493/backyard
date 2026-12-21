@@ -1,14 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from contextlib import AbstractContextManager
-from typing import Protocol, runtime_checkable
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from app.core.session_control_store import SessionControlStore
-from app.core.session_control_store.collaboration_fanout import (
-    CollaborationFanoutRecord,
-)
-from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.schemas.internal_v2.team import (
     SessionTeamDirectoryDTO,
     TeamBoardDTO,
@@ -24,38 +18,53 @@ from app.schemas.internal_v2.team import (
     TeamWorkMode,
 )
 
+if TYPE_CHECKING:
+    from asyncio import Future
 
-@runtime_checkable
-class TeamStoreProtocol(Protocol):
-    def control(self, session_id: str, *, read_only: bool = False) -> AbstractContextManager[SessionControlStore]: ...
-
-    async def commit(self, board: TeamBoardDTO, event: TeamEventDTO, *, wakeup: dict[str, object] | None = None) -> int: ...
-
-    def get(self, session_id: str, team_id: str) -> TeamBoardDTO: ...
-
-    def list(self, session_id: str) -> list[TeamBoardDTO]: ...
-
-    def recent_events(self, session_id: str, team_id: str, *, limit: int = 20,
-                      membership_only: bool = False) -> list[TeamEventDTO]: ...
-
-    def latest_task_event(self, session_id: str, team_id: str, task_id: str) -> TeamEventDTO | None: ...
+    from app.schemas.gateway.service_plugin import PluginState
+    from app.services.orchestration.resource_activation.coordinator import (
+        ResourceActivationContribution,
+    )
 
 
-class TeamFanoutProtocol(Protocol):
-    def require_ready(self) -> None: ...
+class TeamFanoutRuntime(Protocol):
+    def start(self, on_state_change: Callable[[], None] | None = None) -> Future[None]: ...
 
-    async def reconcile(self, session_id: str) -> None: ...
+    async def stop(self) -> None: ...
 
-    async def dispatch(self, session_id: str, revision: int) -> str | None: ...
+    def status(self) -> tuple[PluginState, str | None]: ...
 
-    async def cancel_assignment(
-        self, session_id: str, team_id: str, task_id: str,
-        cancel: Callable[[CollaborationFanoutRecord, RuntimeExecutionWakeup | None], Awaitable[None]],
-    ) -> None: ...
+    def result_is_current(self, session_id: str, thread_id: str, source_id: str) -> bool: ...
+
+    def forget_session(self, session_id: str) -> None: ...
+
+
+class WorkspaceTeamProtocol(Protocol):
+    @property
+    def service(self) -> TeamCoordinationProtocol: ...
+
+    @property
+    def fanout(self) -> TeamFanoutRuntime: ...
+
+    def resource_contribution(self, session_id: str, thread_id: str) -> ResourceActivationContribution: ...
+
+    async def close_admission(self) -> None: ...
+
+    async def stop(self) -> None: ...
 
 
 @runtime_checkable
 class TeamCoordinationProtocol(Protocol):
+    def require_ready(self) -> None: ...
+
+    async def wakeup_dispatch_reason(
+        self, session_id: str, thread_id: str, *, revision: int, job_id: str, turn_id: str | None,
+    ) -> str | None: ...
+
+    async def change_membership(self, *, session_id: str, team_id: str, child_thread_id: str, join: bool) -> TeamBoardDTO: ...
+
+    async def recent_membership_changes(self, session_id: str, team_id: str) -> list[TeamEventDTO]: ...
+
     async def create_team(self, *, requester_session_id: str, requester_thread_id: str, name: str) -> TeamBoardDTO: ...
 
     async def list_teams(self, *, requester_session_id: str, requester_thread_id: str) -> TeamListDTO: ...

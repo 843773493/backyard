@@ -3140,6 +3140,11 @@ export declare type GatewayRuntimeRestartResultDTO = Message<"boxteam.gateway.v2
    * @generated from field: string gateway_id = 8;
    */
   gatewayId: string;
+
+  /**
+   * @generated from field: optional string committed_config_candidate_id = 9;
+   */
+  committedConfigCandidateId?: string | undefined;
 };
 
 /**

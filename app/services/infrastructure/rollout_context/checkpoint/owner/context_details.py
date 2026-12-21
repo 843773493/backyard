@@ -297,14 +297,14 @@ class ContextDetailOwnerMixin:
             return len(candidates)
 
     def retire_settled_resource_activations(self, session_id: str, thread_id: str) -> int:
-        """在原 owner 事务内释放旧激活物化记录，留待现有 detail GC 清理正文。"""
+        """在原事务内退役旧激活并解除请求绑定，回报本轮修改的行数。"""
         storage = self._storage.storage
         with storage.write_connection(session_id, thread_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
             retired = retire_settled_activation_payloads(connection)
-            unlink_retired_activation_payloads(connection)
+            unlinked = unlink_retired_activation_payloads(connection)
             storage._commit_connection(connection)
-            return retired
+            return retired + unlinked
 
     def gc_context_plan_details(
         self,

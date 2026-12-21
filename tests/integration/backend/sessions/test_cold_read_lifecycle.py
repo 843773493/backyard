@@ -56,6 +56,8 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
 )
 from tests.support.api_helpers import with_message_run_operation_id
 
+pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
+
 
 def _exclusive_available(path: Path) -> bool:
     # 使用独立 fd 观察真实 OS 锁，不用内存事件冒充跨 owner 互斥。

@@ -837,6 +837,11 @@ export declare type ServicePluginManifest = Message<"boxteam.gateway.v2.ServiceP
    * @generated from field: optional int32 management_protocol_version = 8;
    */
   managementProtocolVersion?: number | undefined;
+
+  /**
+   * @generated from field: optional int32 workspace_host_contract_version = 9;
+   */
+  workspaceHostContractVersion?: number | undefined;
 };
 
 /**
@@ -1668,6 +1673,11 @@ export declare type PluginSlotStatusDTO = Message<"boxteam.gateway.v2.PluginSlot
    * @generated from field: optional string log_id = 9;
    */
   logId?: string | undefined;
+
+  /**
+   * @generated from field: optional string workspace_instance_id = 10;
+   */
+  workspaceInstanceId?: string | undefined;
 };
 
 /**

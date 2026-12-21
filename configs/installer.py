@@ -68,14 +68,17 @@ def _profile_config_resource(domain: str, profile: ConfigProfile) -> str:
     return f"{domain}{suffix}.jsonc"
 
 
-def install_workspace_configuration(*, workspace_root: Path) -> Path:
+def install_workspace_configuration(
+    *, workspace_root: Path, initial_plugin_entries: Sequence[dict[str, object]] = (),
+) -> Path:
     """显式初始化当前工作区的最小入口；既有来源保持原样。"""
     root = workspace_root.expanduser().resolve(strict=True)
     if not root.is_dir():
         raise NotADirectoryError(f"显式初始化工作区不是目录: {root}")
     target = root / ".boxteam/workspace.jsonc"
     if not target.exists():
-        document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local", "settings": {}}
+        settings = {"workspace": {"plugins": {"runtime": {"entries": list(initial_plugin_entries)}}}} if initial_plugin_entries else {}
+        document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local", "settings": settings}
         atomic_write(target, (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode(), 0o600)
     return target
 

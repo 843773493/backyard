@@ -179,6 +179,7 @@ COMPACTION_GATEWAY_ID = "gateway_0123456789abcdef0123456789abcdef"
 def runner_case(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
+    bundled_workspace_team,
 ) -> RunnerCase:
     workspace = prepare_rollout_workspace(request)
     # 此装具替换外部模型，不应要求开发机配置个人 Provider 凭据。
@@ -195,6 +196,7 @@ def runner_case(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
     monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    bundled_workspace_team(context.boxteam_home)
     container = _build_owned_container(workspace, monkeypatch, request)
     container.job_service._execution_cancel_timeout_seconds = 0.02
     container.job_service._job_startup_timeout_seconds = 10
@@ -345,7 +347,7 @@ async def runtime_case(
         )
         activate_resources()
         await runner_case.container.workspace_file_resource_registry.start()
-        await runner_case.container.team_fanout_service.start()
+        await runner_case.container.team_plugin.fanout.start()
     try:
         yield case
     finally:
@@ -359,7 +361,7 @@ async def runtime_case(
                 await runner_case.container.job_service.force_interrupt_active(
                     reason="测试结束"
                 )
-                await runner_case.container.team_fanout_service.stop()
+                await runner_case.container.team_plugin.fanout.stop()
                 await runner_case.container.agent_execution_service.shutdown()
                 await runner_case.container.trace_event_recorder.stop()
                 await runner_case.container.trace_event_store.close()
@@ -2579,7 +2581,7 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
     platform_type = type(container.resource_platform)
     close_resources = platform_type.close
     job_drain = container.job_service.drain_finalizations
-    fanout_stop = container.team_fanout_service.stop
+    fanout_stop = container.team_plugin.fanout.stop
     order: list[str] = []
     recovery_entered = asyncio.Event()
     fail_recovery = asyncio.Event()
@@ -2596,7 +2598,7 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
     async def stop_fanout():
         assert order == ["jobs-drained"]
         await fanout_stop()
-        assert container.team_fanout_service._worker is None
+        assert container.team_plugin.fanout._worker is None
         order.append("fanout-stopped")
 
     async def close_runtime():
@@ -2616,8 +2618,8 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
         lifespan_patch.setattr(service, "start", start)
         lifespan_patch.setattr(service, "shutdown", close_runtime)
         lifespan_patch.setattr(container.job_service, "drain_finalizations", drain_jobs)
-        lifespan_patch.setattr(container.team_fanout_service, "_recover", recover_team)
-        lifespan_patch.setattr(container.team_fanout_service, "stop", stop_fanout)
+        lifespan_patch.setattr(container.team_plugin.fanout, "_recover", recover_team)
+        lifespan_patch.setattr(container.team_plugin.fanout, "stop", stop_fanout)
         # 生命周期用例由同一 lifespan 初始化配置资源并收尾，不能跳过 Skill source 激活。
         lifespan_patch.setattr(container.config_service, "start_watching", config_start)
         lifespan_patch.setattr(container.config_service, "close", config_close)
@@ -2641,11 +2643,19 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
             await _complete_job(case, session_id, thread_id)
             fail_recovery.set()
             with pytest.raises(OSError, match="团队账本读取失败"):
-                await container.team_fanout_service._worker
+                await container.team_plugin.fanout._worker
             with pytest.raises(ClientStateConflictError, match="团队贡献后台工作失败"):
                 await container.team_service.create_team(
                     requester_session_id=session_id, requester_thread_id=thread_id, name="恢复失败后",
                 )
+            assert container.team_plugin_status() == ("failed", "团队账本读取失败")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test",
+                                         headers={"X-Local-Token": "local-dev-token"}) as client:
+                route = f"/api/v1/workspaces/{container.workspace_id}"
+                response = await client.post(f"{route}/sessions/{session_id}/teams", json={"name": "恢复失败后"})
+                assert response.status_code == 409 and "团队账本读取失败" in response.json()["detail"], response.text
+                response = await client.get(f"{route}/sessions/{session_id}/teams")
+                assert response.status_code == 200 and response.json()["data"]["items"] == [], response.text
             await _complete_job(case, session_id, thread_id)
             assert len(case.model_requests) == 2
     assert order == ["jobs-drained", "fanout-stopped", "runtime", "resource-platform"]

@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app import main
+from app.core.path_utils import get_boxteam_home
 from app.services.infrastructure import config_service
 from app.services.infrastructure.config.source_document import parse_source_text
 from configs.installer import install_workspace_configuration
@@ -20,8 +21,9 @@ from tests.support.resource_owners.workspace_lifespan import (
 
 
 async def test_new_browser_defaults_do_not_hold_back_a_saved_provider(
-    mounted_case: MountedCase, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    bundled_workspace_team, mounted_case: MountedCase, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
+    bundled_workspace_team(get_boxteam_home())
     for root in mounted_case.roots.values():
         install_workspace_configuration(workspace_root=root)
     inline = tmp_path / "workspace_inline.jsonc"
@@ -105,7 +107,10 @@ async def test_new_browser_defaults_do_not_hold_back_a_saved_provider(
             assert container.config_service.get_llm_request_log_limits("agent") == (16, 1024**2)
 
             retention["max_records"] = 2
-            workspace_settings.setdefault("runtime", {}).setdefault("team", {})["enabled"] = not data["effective"]["runtime"]["team"]["enabled"]
+            team, = data["effective"]["plugins"]["runtime"]["entries"]
+            workspace_settings["plugins"] = {"runtime": {"entries": [{
+                **team, "package_version": "@bundled", "enabled": not team["enabled"],
+            }]}}
             mixed = await client.put(source, json={
                 **request, "jsonc": json.dumps(payload), "idempotency_key": "pending-team-and-log-limit",
             })

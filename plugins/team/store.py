@@ -5,21 +5,50 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterator
-from contextlib import AbstractAsyncContextManager, contextmanager
-from typing import Protocol
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    contextmanager,
+)
+from typing import TYPE_CHECKING, Protocol
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.exceptions import NotFoundError
 from app.core.execution_admission_context import current_execution_admission
 from app.core.phase_observer import observe_phase_sync
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.access import SessionControlOpener
+from app.core.session_control_store.collaboration_fanout import (
+    CollaborationFanoutRecord,
+)
+from app.core.session_lifecycle_gate import SessionOperationLease
 from app.schemas.internal_v2.team import TeamBoardDTO, TeamEventDTO
+
+from .rules import wakeup_follows_archive
+
+if TYPE_CHECKING:
+    from app.services.business.session_service import SessionService
 
 TEAM_ID_PATTERN = re.compile(r"^team_[0-9a-f]{32}$")
 
 
 class TeamWriteAdmission(Protocol):
     def __call__(self, session_id: str, *, new_operation: bool) -> AbstractAsyncContextManager[None]: ...
+
+
+class TeamStoreProtocol(Protocol):
+    def control(self, session_id: str, *, read_only: bool = False) -> AbstractContextManager[SessionControlStore]: ...
+
+    async def commit(self, board: TeamBoardDTO, event: TeamEventDTO, *, wakeup: dict[str, object] | None = None) -> int: ...
+
+    def get(self, session_id: str, team_id: str) -> TeamBoardDTO: ...
+
+    def list(self, session_id: str) -> list[TeamBoardDTO]: ...
+
+    def recent_events(self, session_id: str, team_id: str, *, limit: int = 20,
+                      membership_only: bool = False) -> list[TeamEventDTO]: ...
+
+    def latest_task_event(self, session_id: str, team_id: str, task_id: str) -> TeamEventDTO | None: ...
 
 
 def _observe_read(session_id: str) -> None:
@@ -48,7 +77,8 @@ class TeamStore:
                      *, wakeup: dict[str, object] | None = None) -> int:
         self._validate_team_id(board.team_id)
         departure = event.type == "member.left" and "delete_operation_id" in event.payload
-        settlement = departure or (event.type == "task.cancelled" and event.payload.get("reason") == "target_archived")
+        settlement = departure or (event.type == "task.cancelled"
+                                   and event.payload.get("reason") in {"target_archived", "workspace_team_disabled"})
         async with self._write_admission(board.session_id, new_operation=not settlement):
             if self._assert_new_work is not None and not settlement:
                 self._assert_new_work(board.session_id, event.actor_thread_id)
@@ -121,3 +151,23 @@ class TeamStore:
     def _validate_team_id(team_id: str) -> None:
         if not TEAM_ID_PATTERN.fullmatch(team_id):
             raise ValueError(f"非法 team_id: {team_id}")
+
+
+def deliver_recipient(sessions: SessionService, control: SessionControlStore, record: CollaborationFanoutRecord,
+                       lease: SessionOperationLease, thread_id: str, *, wakeup_target: str | None) -> None:
+    if control.get_fence() != ("active", lease.captured_lifecycle_generation):
+        outcome = "fence_closed"
+    else:
+        try:
+            control.require_thread_present(record.session_id, thread_id)
+        except (KeyError, SessionArchiveConflictError):
+            outcome = "recipient_deleted"
+        else:
+            # 归档成员保留看板版本，显式唤醒还需通过执行准入。
+            outcome = "delivered"
+            if thread_id == wakeup_target:
+                sessions.assert_new_work(record.session_id, thread_id)
+                if not wakeup_follows_archive(control, sessions, record.session_id, record.ledger_revision, thread_id):
+                    outcome = "fence_closed"
+    control.finish_collaboration_delivery(record.ledger_revision, thread_id,
+                                          fencing_token=lease.fencing_token, outcome=outcome)

@@ -24,7 +24,7 @@
 
 通用通信以同一 Session 的 Thread ID 或精确 Thread URI 寻址。Workspace 通信服务冻结发件方、收件方、操作身份和实际投递结果。跨 Gateway 时由联邦端点按精确 Thread 校验操作权限，回执对账继续使用原收件事实。委派结果沿原发起 Thread 返回。[Workspace 通信服务](../../app/services/orchestration/communication/service.py) · [联邦 Workspace 端口](../../app/gateway/federation/workspace_port.py)
 
-普通 Thread 依靠会话目录、执行准入和按 Thread 存放的信箱运行。团队贡献由 Workspace 装配，负责成员资格、工作项和派发回执，向通用准入提交已核验的条件，并为具备资格的 Thread 发布 CSM 来源。[Workspace 生命周期](../../app/workspace_lifecycle.py) · [团队操作](../../app/services/business/team/service.py) · [Thread 通信合同](../../openspec/changes/decouple-team-and-unify-thread-messaging/specs/thread-collaboration/spec.md)
+普通 Thread 依靠会话目录、执行准入和按 Thread 存放的信箱运行。团队贡献由 Workspace 从已核验的随附制品装配，负责成员资格、工作项和派发回执，向通用准入提交已核验的条件，并为具备资格的 Thread 发布 CSM 来源。[Workspace 生命周期](../../app/workspace_lifecycle.py) · [团队操作](../../plugins/team/service.py) · [Thread 通信合同](../../openspec/changes/decouple-team-and-unify-thread-messaging/specs/thread-collaboration/spec.md)
 
 ## 变更后的验收
 

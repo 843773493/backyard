@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app import main
-from app.core.path_utils import workspace_context
+from app.core.path_utils import get_boxteam_home, workspace_context
 from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.serialization import normalize_wire_request
@@ -147,9 +147,11 @@ def source_config_writer():
 
 
 async def test_watcher_replacement_preserves_sealed_network_target_and_publishes_new_calls(
-    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, start_workspace_message,
+    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch,
+    start_workspace_message, bundled_workspace_team,
 ):
     replay, controller = inprocess_model_replay
+    bundled_workspace_team(get_boxteam_home())
     ready, release = asyncio.Event(), asyncio.Event()
     blocked_call = None
 
@@ -178,6 +180,11 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
             with workspace_context(first.workspace_id, first.workspace_root, session_catalog=first.session_catalog):
                 runner = RunnerCase(first, first.workspace_root)
                 session_id, thread_id = await _session(runner)
+                assert first.team_service is not None and first.team_plugin is not None
+                board = await first.team_service.create_team(
+                    requester_session_id=session_id, requester_thread_id=thread_id, name="并行更新的团队",
+                )
+                await first.team_plugin.fanout.reconcile(session_id)
                 calls = plan_tool_loop(replay, first, session_id, thread_id, "sealed-old")
                 blocked_call = calls[0]
                 job = await start_workspace_message(first, session_id, "使用替换前封存的连接。")
@@ -186,6 +193,12 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
                     payload = read_jsonc_object(path)
                     mcp_servers(payload)["schema"]["url"] = new.url
                     path.write_text(json.dumps(payload), encoding="utf-8")
+                    assigned = await first.team_service.assign_task(
+                        requester_session_id=session_id, requester_thread_id=thread_id, team_id=board.team_id,
+                        assignee_thread_id=thread_id, title="同时发布团队任务", description="与 MCP 连接替换共用封存边界",
+                        phase="review", cycle=1, depends_on_task_ids=[], start_assignee=False,
+                    )
+                    await first.team_plugin.fanout.reconcile(session_id)
                     status = await wait_status(service, lambda status: status.healthy and owner.binding_snapshot() != previous)
                     current = owner.binding_snapshot()
                     assert current.catalog_revision == previous.catalog_revision and current.generation == previous.generation
@@ -206,6 +219,12 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
                 assert job.status == JobStatus.completed, job.error_message
                 assert [json.loads(line) for line in new.receipts.read_text().splitlines()] == [{"name": "probe", "arguments": {"marker": "current-new"}}]
                 assert controller.transport.call_count == 4
+                old_request = json.loads((replay.artifacts / f"{calls[0]}.json").read_text(encoding="utf-8"))["request"]
+                new_request = json.loads((replay.artifacts / f"{new_calls[0]}.json").read_text(encoding="utf-8"))["request"]
+                assert _wire_guidance(old_request["messages"]) and _wire_guidance(new_request["messages"])
+                assert board.team_id in json.dumps(old_request["messages"])
+                assert assigned.task.task_id not in json.dumps(old_request["messages"])
+                assert assigned.task.task_id in json.dumps(new_request["messages"])
             # 兄弟工作区也必须真实执行；同名、同 schema 和同 URL 不构成共享连接。
             with workspace_context(sibling.workspace_id, sibling.workspace_root, session_catalog=sibling.session_catalog):
                 sibling_runner = RunnerCase(sibling, sibling.workspace_root)
@@ -270,6 +289,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
             assert owner.binding_snapshot() == current
             assert service.get_snapshot().to_dict()["mcp"]["servers"]["schema"]["url"] == new.url
             assert sibling.mcp_catalog_owner.binding_snapshot() == sibling_binding
+            assert first.team_plugin_status() == ("ready", None)
             # 仍需重启的监督参数与 HTTP 变更整体延后，不能提前应用连接部分。
             mcp_servers(payload).pop("zz_failure")
             mcp_config = payload["settings"]["workspace"]["mcp"]

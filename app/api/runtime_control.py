@@ -93,7 +93,7 @@ async def mount_workspace(
     workspace_root = Path(payload.workspace_root)
     if not workspace_root.is_absolute():
         raise HTTPException(status_code=400, detail="工作区挂载必须提供目标机器的绝对目录")
-    mount = MountedWorkspace(validate_workspace_id(workspace_id), workspace_root)
+    mount = MountedWorkspace(validate_workspace_id(workspace_id), workspace_root, plugin_creation=payload.plugin_creation)
     try:
         await run_cleanup_shielded(lambda: lifecycle.mount_workspace(mount))
     except WorkspaceMembershipRejected as error:

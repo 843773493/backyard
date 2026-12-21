@@ -8,7 +8,8 @@ import os
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
+from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Self
 
@@ -38,15 +39,24 @@ from app.services.infrastructure.config.contracts import (
 )
 from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.workspace_plugins import (
+    gateway_workspace_bindings,
+    workspace_host_binding_for,
     workspace_plugin_bindings_for_root,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.persistent_tasks.goal_import import (
     require_current_goals,
 )
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    HISTORY_PRUNE_INTERVAL,
+)
 
 if TYPE_CHECKING:
     from app.container import AppContainer
+    from app.services.business.session_service import SessionService
+    from app.services.infrastructure.workspace_state_store.collaboration_maintenance import (
+        CollaborationMaintenance,
+    )
 
 logger = logging.getLogger(__name__)
 CloseAction = Callable[[], Awaitable[None] | None]
@@ -136,6 +146,55 @@ async def _prune_rollout_history_storage(container: AppContainer) -> None:
         logger.info("回收 Workspace rollout 的旧运行载荷与无引用详情: removed=%s", removed)
 
 
+async def _prune_collaboration_payloads(sessions: SessionService, schedule: CollaborationMaintenance) -> int:
+    resolver = sessions.path_resolver
+    if (after := await run_sync_shielded(schedule.bootstrap_after)) is not None:
+        nodes = await run_sync_shielded(resolver.maintenance_node_range, after=after, limit=16)
+        await run_sync_shielded(
+            schedule.bootstrap_page, after, tuple(session_id for session_id, active in nodes if active),
+            nodes[-1][0] if len(nodes) == 16 else None,
+        )
+
+    def prune_session(session_id: str) -> int:
+        position = schedule.position(session_id)
+        if position is None:
+            return 0
+        if position == 0:
+            with resolver.control_access.open(session_id, read_only=True) as control:
+                if control.get_collaboration_ledger_revision() == 0:
+                    schedule.forget(session_id)
+                    return 0
+        with resolver.control_access.open(session_id) as control:
+            last, more, retained, released = control.retire_collaboration_payloads(after=position, limit=16)
+        schedule.advance(session_id, last, more, retained)
+        return released
+
+    released = 0
+    failures: list[Exception] = []
+    for session_id in await run_sync_shielded(schedule.due, 8):
+        try:
+            async with AsyncExitStack() as scope:
+                try:
+                    async with asyncio.timeout(0.05):
+                        await scope.enter_async_context(sessions.session_write_admission(session_id))
+                except TimeoutError:
+                    await run_sync_shielded(schedule.defer, session_id)
+                    continue
+                except (NotFoundError, SessionDeletionPendingError):
+                    await run_sync_shielded(schedule.forget, session_id)
+                    continue
+                released += await run_sync_shielded(prune_session, session_id)
+        except Exception as error:  # noqa: BLE001 — 保留本 Session 的待办并继续其它 Session。
+            error.add_note(f"清理团队投递快照失败: session_id={session_id}")
+            failures.append(error)
+            await run_sync_shielded(schedule.defer, session_id)
+    if failures:
+        raise ExceptionGroup("团队投递快照维护存在失败", failures)
+    if released:
+        logger.info("回收团队投递正文: released_bytes=%s", released)
+    return released
+
+
 def _report_maintenance_failure(task_id: str, identity: object, elapsed_ms: float, error: Exception) -> None:
     report_failure(error, detail=(
         f"Workspace周期维护失败: workspace_id={identity} task={task_id} elapsed_ms={elapsed_ms:.1f}"
@@ -170,14 +229,16 @@ class WorkspaceLifespan:
         self._business_ready: asyncio.Future[None] | None = None
         self._closing_before_activation = False
         self._owner: asyncio.Task[None] | None = None
-        team_fanout = container.team_fanout_service
+        team_plugin = container.team_plugin
         self._steps: deque[tuple[str, CloseAction]] = deque([
             ("search.close", container.workspace_search_service.aclose),
             ("navigation_operations.stop", container.session_catalog_service.operations.stop),
             ("thread_archives.close", container.session_service.close_thread_archives),
             ("thread_deletion.close", container.thread_deletion.close),
+            *([("team.close_admission", team_plugin.close_admission)] if team_plugin is not None else []),
             ("jobs.close_admission", partial(_drain_workspace_jobs, container)),
             ("jobs.drain_finalizations", container.job_service.drain_finalizations),
+            *([("team.stop", team_plugin.stop)] if team_plugin is not None else []),
             ("persistent_tasks.stop", container.persistent_task_runtime.stop),
             ("node_debug.close", container.node_debug_service.close),
             ("terminal_completion_notification.shutdown", container.terminal_completion_notification_service.shutdown),
@@ -188,7 +249,6 @@ class WorkspaceLifespan:
             ("communication.stop", container.session_communication_service.stop),
             ("config.close", container.config_service.close),
             ("background_tasks.stop", container.background_task_registry.stop),
-            *([("team_fanout.stop", team_fanout.stop)] if team_fanout is not None else []),
             ("runtime.shutdown", container.agent_execution_service.shutdown),
             ("compaction_policy.close", container.summarization_compactor.close),
             ("memory.close", container.memory_store.close),
@@ -261,7 +321,7 @@ class WorkspaceLifespan:
             raise RuntimeError("Workspace生命周期缺少 listener 启动阶段")
         try:
             await self._prepare_start()
-        except Exception as error:  # noqa: BLE001 - 原启动错误交给调用方，原owner仍接管关闭。
+        except Exception as error:  # noqa: BLE001 - 原启动错误交给调用方，原 owner 仍接管关闭。
             self._ready.set_exception(error)
         else:
             self._ready.set_result(None)
@@ -426,6 +486,14 @@ class WorkspaceLifespan:
                     for path in restart_paths
                     if path != "/"
                 ))
+                previous_bindings = workspace_plugin_bindings_for_root(
+                    previous_config, workspace_root=container.workspace_root,
+                )
+                candidate_bindings = workspace_plugin_bindings_for_root(
+                    candidate_config, workspace_root=container.workspace_root,
+                )
+                if workspace_host_binding_for(previous_bindings) != workspace_host_binding_for(candidate_bindings):
+                    restart_sections = (*restart_sections, "plugins")
                 if restart_sections:
                     raise ConfigRestartRequiredError(
                         "候选配置包含需要重启工作区后端的 section: "
@@ -434,12 +502,6 @@ class WorkspaceLifespan:
                     )
                 activate_mcp: ConfigPublication = lambda: None
                 mcp_tool_names = container.mcp_catalog_owner.get_tool_ids()
-                previous_bindings = workspace_plugin_bindings_for_root(
-                    previous_config, workspace_root=container.workspace_root,
-                )
-                candidate_bindings = workspace_plugin_bindings_for_root(
-                    candidate_config, workspace_root=container.workspace_root,
-                )
                 plugin_switches, plugin_reconnects = container.mcp_catalog_owner.plugin_configuration_switches(
                     previous_config, candidate_config,
                 )
@@ -535,8 +597,14 @@ class WorkspaceLifespan:
                 await container.session_service.recover_thread_archives()
             with _workspace_startup_stage(container, "navigation_operations.start"):
                 await operations.start()
-            if container.team_fanout_service is not None:
-                container.team_fanout_service.start()
+            if (container.settle_disabled_team is not None and container.team_plugin_binding is not None
+                    and container.team_plugin_binding.enabled and not container.workspace_config_committed.is_set()):
+                # 上一修订仍为已提交的停用。先结清旧输入，再允许此次启用提交。
+                with _workspace_startup_stage(container, "workspace_team.settle_previous_disable"):
+                    await container.settle_disabled_team()
+                container.settle_disabled_team = None
+            if container.team_plugin_binding is not None:
+                self._maintenance_scope.start_task(self._activate_team, label="workspace-team-activation")
             logger.info(
                 "导航 queue worker 已取得 owner 并完成恢复: workspace_id=%s state=%s",
                 container.workspace_id,
@@ -568,8 +636,14 @@ class WorkspaceLifespan:
                         container.session_context_fork_service.workspace_copy.collect_abandoned,
                     ),
                     MaintenanceTask(
-                        "workspace-rollout-history-storage-prune", 300_000, False,
+                        "workspace-rollout-history-storage-prune",
+                        HISTORY_PRUNE_INTERVAL // timedelta(milliseconds=1), False,
                         partial(_prune_rollout_history_storage, container),
+                    ),
+                    MaintenanceTask(
+                        "workspace-collaboration-payload-prune", 10_000, True,
+                        partial(_prune_collaboration_payloads, container.session_service,
+                                container.workspace_activity_service.store.collaboration_maintenance),
                     ),
                     MaintenanceTask(
                         "workspace-compaction-policy-prune", interval_ms, False,
@@ -596,6 +670,37 @@ class WorkspaceLifespan:
                 label="fork-export-cleanup",
             )
 
+    async def _activate_team(self) -> None:
+        container = self.container
+        await container.workspace_config_committed.wait()
+        if self._close_requested.is_set():
+            return
+        try:
+            if container.settle_disabled_team is not None:
+                await container.settle_disabled_team()
+                container.settle_disabled_team = None
+            if container.team_plugin is not None:
+                self._publish_team_change()
+                await asyncio.shield(container.team_plugin.fanout.start(self._publish_team_change))
+            await container.job_service.resume_deferred_dispatches()
+        except Exception as error:  # 插件恢复失败由 Workspace 原状态公开。
+            container.team_plugin_load_error = str(error)
+            logger.exception("团队插件恢复失败: workspace_id=%s", container.workspace_id)
+        finally:
+            self._publish_team_change()
+
+    def _publish_team_change(self) -> None:
+        if os.environ.get("BOXTEAM_BACKEND_GENERATION") and self._maintenance_scope.state == "open":
+            self._maintenance_scope.start_task(self._notify_team_change, label="workspace-team-state")
+
+    async def _notify_team_change(self) -> None:
+        try:
+            await self.container.config_service.notify_gateway_workspace_plugins(
+                workspace_id=self.container.workspace_id, change_id="team-state",
+            )
+        except (httpx.HTTPError, ValueError, RuntimeError) as error:
+            logger.warning("Gateway 未接收团队状态通知: workspace_id=%s error=%s", self.container.workspace_id, error)
+
     async def _start_mcp(self) -> None:
         container = self.container
         with workspace_context(container.workspace_id, container.workspace_root,
@@ -604,6 +709,7 @@ class WorkspaceLifespan:
                 container.config_service.get_snapshot().to_dict(),
                 workspace_root=container.workspace_root,
             )
+            bindings = gateway_workspace_bindings(bindings)
             if bindings:
                 gateway_url = GatewayTransportConnection(
                     gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"),

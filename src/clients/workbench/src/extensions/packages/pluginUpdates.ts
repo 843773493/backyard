@@ -28,6 +28,7 @@ export async function updatePlugins(target: PluginTarget, scope: Scope, workspac
   const inventory = () => gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory',
     { method: 'POST', body: JSON.stringify({ ...target, compatible_only: true }), signal });
   const failures: string[] = [];
+  const skipped: string[] = [];
   const { plan, configuredSources } = await progress.withProgress({
     location: ProgressLocation.Notification, title: t('plugins.checkingUpdates', scopeLabel),
   }, async () => {
@@ -43,6 +44,11 @@ export async function updatePlugins(target: PluginTarget, scope: Scope, workspac
       packages.set(binding.package_id, group);
     }
     for (const [packageId, group] of packages) {
+      if (snapshot.packages.some(item => item.bundled_state === 'current' && item.manifest?.package_id === packageId
+        && item.manifest.plugins.some(plugin => plugin.workspace_host_contract_version !== undefined))) {
+        skipped.push(packageId);
+        continue;
+      }
       const candidates = new Map<string, Candidate>();
       const historical = new Set<string>();
       for (const { manifest, bundled_state } of snapshot.packages) {
@@ -104,6 +110,7 @@ export async function updatePlugins(target: PluginTarget, scope: Scope, workspac
   });
   checkSelection();
   check();
+  if (skipped.length) notifications.info(t('plugins.updatesFollowApplication', skipped.join(t('plugins.listSeparator'))));
   if (!plan.length) {
     const message = t(configuredSources === undefined ? 'plugins.updateNoBindings' : configuredSources ? 'plugins.updateNoCandidates' : 'plugins.updateNoSources');
     if (failures.length) await dialogs.warn(message, failures.join('\n'));

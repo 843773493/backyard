@@ -140,3 +140,22 @@ def require_current_workspace_config(config: dict[str, object], *, partial: bool
         raise ValueError("Workspace 不允许进程日志配置；旧来源缺少已验收升级基线，原件保持不变")
     if config.get("config_version", WORKSPACE_CONFIG_VERSION if partial else None) != WORKSPACE_CONFIG_VERSION:
         raise ValueError(f"Workspace 配置版本不受支持；当前版本为 {WORKSPACE_CONFIG_VERSION}，旧来源缺少已验收升级基线，原件保持不变")
+
+
+def workspace_config_nodes(config: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """枚举有效正文及来源文档中可声明 Workspace 设置的位置。"""
+    workspaces: list[Mapping[str, object]] = [config]
+    profiles = config.get("profiles")
+    for node in (config, *(profiles.values() if isinstance(profiles, Mapping) else ())):
+        settings = node.get("settings") if isinstance(node, Mapping) else None
+        workspace = settings.get("workspace") if isinstance(settings, Mapping) else None
+        if isinstance(workspace, Mapping):
+            workspaces.append(workspace)
+    return workspaces
+
+
+def require_no_legacy_workspace_team(config: Mapping[str, object], *, source: str = "Workspace 配置") -> None:
+    for workspace in workspace_config_nodes(config):
+        runtime = workspace.get("runtime")
+        if isinstance(runtime, Mapping) and "team" in runtime:
+            raise ValueError(f"Workspace 配置包含已退役的 runtime.team；请先运行配置维护预检: {source}")

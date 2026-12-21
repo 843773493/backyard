@@ -167,7 +167,7 @@ class DerivedExecutionOwnerMixin:
             detail_kind="derived_input", retention_class="request_replay", visibility="internal",
             detail=frozen.to_dict(), required=True, sensitive=True, checkpoint_ns=checkpoint_ns,
         )
-        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
             # 同键并发只发布一个赢家；其它请求不发布临时正文或补造另一份计划。
             existing = connection.execute(
@@ -220,14 +220,14 @@ class DerivedExecutionOwnerMixin:
 
     def release_derived_input(self, session_id: str, thread_id: str, *, plan_id: str, checkpoint_ns: str = "") -> None:
         """终态解除来源 view 占用；不可变输入引用仍服务原任务查询和对账。"""
-        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("UPDATE retention_refs SET status='released' WHERE retention_id IN (?,?) AND reference_kind IN ('derived_input','derived_summary')",
                                (f"derived-input:{plan_id}", f"derived-input:{plan_id}:summary"))
             self._storage.storage._commit_connection(connection)
 
     def discard_derived_input(self, session_id: str, thread_id: str, *, plan_id: str, checkpoint_ns: str = "") -> None:
         """尚未登记任务时撤销临时引用，详情沿原 GC 回收，同键可重新准入。"""
-        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("DELETE FROM retention_refs WHERE retention_id IN (?,?) AND reference_kind IN ('derived_input','derived_summary')",
                                (f"derived-input:{plan_id}", f"derived-input:{plan_id}:summary"))
             self._storage.storage._commit_connection(connection)

@@ -65,8 +65,9 @@ class ThreadDeletionService:
         self._locks = KeyLockPool()
         self._gate = SessionLifecycleGate(resolver.sessions_root)
 
-    def register_commit_listener(self, listener: Callable[[str], None]) -> None:
+    def register_commit_listener(self, listener: Callable[[str], None]) -> Callable[[], None]:
         self._commit_listeners.append(listener)
+        return lambda: self._commit_listeners.remove(listener)
 
     def committed_operations(self, session_id: str, thread_ids: tuple[str, ...]) -> dict[str, str]:
         """按精确目标读取已提交的删除操作，物理收尾不影响结果。"""

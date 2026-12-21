@@ -96,13 +96,13 @@ class TestRunContext:
     ) -> TestRunContext:
         root = (project_root or Path.cwd()).resolve()
         resolved_test_file = (root / test_file).resolve()
-        tests_root = root / "tests"
-        try:
-            relative_test_file = resolved_test_file.relative_to(tests_root)
-        except ValueError as exc:
-            raise ValueError(
-                f"测试文件必须位于 {tests_root} 内，实际为 {resolved_test_file}"
-            ) from exc
+        parts = resolved_test_file.parts[len(root.parts):] if resolved_test_file.is_relative_to(root) else ()
+        if len(parts) >= 2 and parts[0] == "tests":
+            relative_test_file = Path(*parts[1:])
+        elif len(parts) >= 4 and parts[0] == "plugins" and parts[2] == "tests":
+            relative_test_file = Path(*parts)
+        else:
+            raise ValueError(f"测试文件必须位于 {root}/tests 或 {root}/plugins/<package>/tests 内，实际为 {resolved_test_file}")
         relative_output = relative_test_file.with_suffix("")
         output_root = root / "out" / "tests" / relative_output
         run_root = output_root / "runs" / _run_directory_name()

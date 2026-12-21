@@ -328,9 +328,9 @@ class SessionLifecycleGate:
         """以 exclusive 语义进入指定 session 的生命周期临界区。"""
         return _CrossProcessFileLock(self._lock_path(session_id), exclusive=True)
 
-    def shared(self, session_id: str) -> SessionReadGuard:
+    def shared(self, session_id: str, *, wait: bool = True) -> SessionReadGuard:
         """以 shared 语义取得指定 session 的读 guard（删除等待其释放）。"""
-        return SessionReadGuard(self._lock_path(session_id), exclusive=False)
+        return SessionReadGuard(self._lock_path(session_id), exclusive=False, wait=wait)
 
     @asynccontextmanager
     async def admit(

@@ -154,6 +154,17 @@ def _referenced(
 class DetailRetentionMixin:
     """GC 只允许在同一事务回收无封存引用的详情正文。"""
 
+    def next_context_detail_expiration(
+        self, session_id: str, thread_id: str, *, after: datetime,
+    ) -> datetime | None:
+        """已到期但仍有引用的详情等原引用释放时重新登记。"""
+        with self._storage.open_read_snapshot(session_id, thread_id, None) as snapshot:
+            value, = snapshot.connection.execute(
+                "SELECT MIN(expires_at) FROM context_plan_details WHERE status='available' AND expires_at>?",
+                (after.isoformat(),),
+            ).fetchone()
+        return datetime.fromisoformat(value) if value is not None else None
+
     def context_detail_gc_namespaces(
         self, session_id: str, thread_id: str, *, expired_before: datetime,
     ) -> tuple[str, ...]:
@@ -162,7 +173,7 @@ class DetailRetentionMixin:
             with self._storage.open_read_snapshot(session_id, thread_id, None) as snapshot:
                 rows = snapshot.connection.execute(
                     "SELECT DISTINCT checkpoint_ns FROM context_plan_details detail "
-                    "WHERE status='available' AND (expires_at < ? OR ("
+                    "WHERE status='available' AND (expires_at <= ? OR ("
                     + _RETIRED_DETAIL + ")) ORDER BY checkpoint_ns",
                     (expired_before.isoformat(),),
                 ).fetchall()
@@ -189,7 +200,7 @@ class DetailRetentionMixin:
                     "SELECT detail_ref,session_id,thread_id,assembly_id, (" + _RETIRED_DETAIL
                     + ") AS retired FROM context_plan_details detail WHERE checkpoint_ns=? "
                     "AND status='available' "
-                    "AND (expires_at<? OR retired) ORDER BY detail_ref",
+                    "AND (expires_at<=? OR retired) ORDER BY detail_ref",
                     (checkpoint_ns, expired_before.isoformat()),
                 ).fetchall()
         except RolloutNotMaterializedError:

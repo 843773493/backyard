@@ -1812,6 +1812,7 @@ async def test_fork_settlement_retries_retained_upload_pin_without_restart(
 @pytest.mark.asyncio
 async def test_default_fork_publishes_idle_child_without_interrupting_running_main(
     fork_context: ForkIntegrationContext, fork_provider_prepare, monkeypatch: pytest.MonkeyPatch,
+    production_fork_container: AppContainer,
 ) -> None:
     from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 
@@ -1857,6 +1858,9 @@ async def test_default_fork_publishes_idle_child_without_interrupting_running_ma
             "published", "fork", "idle", None,
         )
         assert record.child_thread_id == child
+        assert record.fork_completion is not None and record.fork_completion.shared_prefix is not None
+        schedule = production_fork_container.rollout_checkpoint_runtime._history_schedule
+        assert all(item.thread_id != child for item in schedule.due(datetime.now(UTC)))
         assert control.get_thread_graph_binding(main_thread).as_tuple() == earlier.selector_fields()
         assert control.get_thread_graph_binding(child).as_tuple() == DEEP_AGENT_GRAPH_BINDING.selector_fields()
         later = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision + 1)
@@ -1894,30 +1898,37 @@ async def test_default_fork_publishes_idle_child_without_interrupting_running_ma
 
         cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
         child_owner = MutationIntentOwner(source.session_id, child)
+        assert not storage.root(source.session_id, thread_id=child).exists()
+        page = cold.load_history(
+            source.session_id, child, TurnHistoryLoadRequest(direction="tail", include=["user", "final_response"]),
+        )
+        assert [(turn.turn_id, turn.final_response) for turn in page.items] == [("turn-1", "回答一")]
         with session_thread_owner_scope(child_owner, langgraph_thread_id=child):
-            child_checkpoint = await cold.aget_tuple(build_checkpoint_config(child))
-            child_history = await cold.aget_tuple(build_checkpoint_config(child, checkpoint_id="cp2"))
-        assert child_checkpoint is not None
-        assert child_history is not None
+            assert await cold.aget_tuple(build_checkpoint_config(child)) is None
+            assert await cold.aget_tuple(build_checkpoint_config(child, checkpoint_id="cp2")) is None
         assert source_completed.checkpoint["pending_sends"] == [{"node": "pending-node", "attempt": 2}]
         assert source_completed.pending_writes == [("task-pending", "scratchpad", {"pending": True})]
-        assert child_history.checkpoint == source_completed.checkpoint
-        assert child_history.metadata == source_completed.metadata
-        assert child_history.pending_writes == source_completed.pending_writes
-        assert child_checkpoint.checkpoint["channel_values"]["messages"] == source_completed.checkpoint["channel_values"]["messages"]
-        assert child_checkpoint.checkpoint["pending_sends"] == []
-        assert child_checkpoint.pending_writes == []
-        child_accepted = cold.accept_turn(
-            source.session_id, thread_id=child, accepted_ingress_id="idle-child-ingress",
-            acceptance_idempotency_key="idle-child-accept", job_id="idle-child-job",
-            admission_idempotency_key="idle-child-admission", payload="child 首次问题",
+        messages = production_fork_container.message_service
+        message = await messages.prepare_user_input(
+            source.session_id, MessageCreateRequest(content="child 首次问题"), thread_id=child,
+        )
+        identity = production_fork_container.job_service.reserve_user_execution_identity()
+        messages.accept_user_message(
+            message, execution_identity=identity, queue_input=ExecutionQueueInput(
+                execution_binding=identity, message_id=message.message_id, agent_id="default", model_plan_id="default",
+                queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=message.created_at.isoformat(),
+            ),
+        )
+        _start_queued_turn(cold, source.session_id, child, identity.job_id)
+        child_admission, child_input = cold.accepted_user_message(
+            source.session_id, thread_id=child, job_id=identity.job_id, message_id=message.message_id,
         )
         manager = ContextSourceManager(
             owner=ContextSourceOwnerKey(source.session_id, child), control_state_port=cold,
         )
         prepared = fork_provider_prepare(
             replace(fork_context, saver=cold), source.session_id,
-            str(child_accepted["initial_execution_id"]), manager, "idle-child-first",
+            child_admission.execution_id, manager, "idle-child-first",
             attempt=1, thread_id=child,
         )
         assert [(type(message), message.content) for message in prepared["messages"]
@@ -1925,9 +1936,6 @@ async def test_default_fork_publishes_idle_child_without_interrupting_running_ma
             (HumanMessage, "问题一"), (AIMessage, "回答一"), (HumanMessage, "child 首次问题"),
         ]
         assert all(message.content not in {"问题二", "主线程继续回答二"} for message in prepared["messages"])
-        child_admission = cold.execution_admission(
-            source.session_id, thread_id=child, execution_id=str(child_accepted["initial_execution_id"]),
-        )
         with (
             session_thread_owner_scope(child_owner, langgraph_thread_id=child),
             execution_admission_scope(child_admission, langgraph_thread_id=child),
@@ -1935,21 +1943,22 @@ async def test_default_fork_publishes_idle_child_without_interrupting_running_ma
             from app.agents.checkpoint_recovery import persisted_pending_tool_candidate
 
             assert await persisted_pending_tool_candidate(cold, child_admission) is None
+            completed_messages = [
+                child_input,
+                AIMessage(content="child 首次回答", id="idle-child-final",
+                          response_metadata={"model_call_id": prepared["snapshot"].model_call_id}),
+            ]
+            commit_fixture_output(cold, messages=completed_messages)
+            await cold.aput(
+                build_checkpoint_config(child),
+                _checkpoint("idle-child-first-checkpoint", completed_messages),
+                {"source": "loop", "step": 1, "parents": {}}, {"messages": "2", "counter": "2"},
+            )
             current = await cold.aget_tuple(build_checkpoint_config(child))
             assert current is not None
             assert current.checkpoint["pending_sends"] == []
             assert current.pending_writes == []
-            completed_messages = [
-                    *current.checkpoint["channel_values"]["messages"],
-                    AIMessage(content="child 首次回答", id="idle-child-final",
-                              response_metadata={"model_call_id": prepared["snapshot"].model_call_id}),
-                ]
-            commit_fixture_output(cold, messages=completed_messages)
-            await cold.aput(
-                current.config,
-                _checkpoint("idle-child-first-checkpoint", completed_messages),
-                {"source": "loop", "step": 1, "parents": {}}, {"messages": "4", "counter": "4"},
-            )
+            assert current.checkpoint["channel_values"]["messages"][-1].content == "child 首次回答"
         assert dict(control.get_main_thread()) == main_before
         main_after = await _get_tuple(fork_context, source.session_id)
         assert main_after is not None
@@ -3375,6 +3384,7 @@ async def test_stale_fork_anchor_is_rejected_before_target_creation(
 @pytest.mark.parametrize("creation_kind", ["new_child_thread", "new_session_main"])
 async def test_empty_rollout_forks_without_execution(
     fork_context: ForkIntegrationContext, mode: SessionForkMode, materialized: bool, creation_kind: str,
+    production_fork_container: AppContainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = await fork_context.sessions.create(SessionCreateRequest(title="真实空 rollout"))
     source_thread = _main_thread_id(fork_context, source.session_id)
@@ -3395,6 +3405,29 @@ async def test_empty_rollout_forks_without_execution(
         source_view_revision=display.source_view_revision, mode=mode,
     )
     assert point.anchor_item_id is None and point.resource_mode == mode
+    schedule = production_fork_container.rollout_checkpoint_runtime._history_schedule
+    published_targets: list[tuple[str, str]] = []
+    publish_session = SessionCatalogStore.publish_creation_record
+    publish_thread = SessionControlStore.publish_thread_creation_record
+
+    def assert_registered(session_id: str, thread_id: str) -> None:
+        assert {(item.session_id, item.thread_id) for item in schedule.due(datetime.now(UTC))} == {
+            (session_id, thread_id),
+        }
+        published_targets.append((session_id, thread_id))
+
+    def observe_session_publish(store, idempotency_key, **kwargs):
+        record = store.get_creation_record(idempotency_key)
+        assert_registered(record.session_id, record.main_thread_id)
+        return publish_session(store, idempotency_key, **kwargs)
+
+    def observe_thread_publish(store, idempotency_key, *, session_id):
+        record = store.get_thread_creation_record(idempotency_key)
+        assert_registered(session_id, record.child_thread_id)
+        return publish_thread(store, idempotency_key, session_id=session_id)
+
+    monkeypatch.setattr(SessionCatalogStore, "publish_creation_record", observe_session_publish)
+    monkeypatch.setattr(SessionControlStore, "publish_thread_creation_record", observe_thread_publish)
     result = await fork_context.forks.fork(SessionForkRequest(
         idempotency_key=f"empty-rollout-{mode}", source_uri=source.uri + "/threads/" + source_thread,
         source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
@@ -3405,6 +3438,7 @@ async def test_empty_rollout_forks_without_execution(
     assert result.thread_id != source_thread
     target_session = result.session.session_id
     assert (target_session == source.session_id) == (creation_kind == "new_child_thread")
+    assert published_targets == [(target_session, result.thread_id)]
     with storage.read_connection(target_session, result.thread_id, "") as connection:
         assert connection.execute(
             "SELECT status FROM fork_materializations WHERE target_session_id=? AND target_thread_id=?",
@@ -4475,8 +4509,8 @@ async def test_compaction_fork_keeps_only_required_body_backing(
     line_start, line_count = original_ranges[-1][-2:]
     first_added_line = line_start + line_count
     history_before_retirement = compactions.read_history(target.session_id, target_thread, line_offset=first_added_line)
-    assert compactions.retire_settled(target.session_id, target_thread, active_task_ids=("compaction-target-task-1",)) == 0
-    assert compactions.retire_settled(target.session_id, target_thread, active_task_ids=()) == 1
+    assert compactions.retire_settled(target.session_id, target_thread, active_task_ids=("compaction-target-task-1",)) == (0, True)
+    assert compactions.retire_settled(target.session_id, target_thread, active_task_ids=()) == (1, False)
     assert compactions.current_status(target.session_id, target_thread)["candidate_id"] == "compaction-target-candidate-2"
     assert compactions.read_history(
         target.session_id, target_thread, line_offset=first_added_line,

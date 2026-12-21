@@ -758,6 +758,7 @@ class ThreadCreationService:
         fork_delivery_request_id: str | None = None,
         before_publish: Callable[[ThreadCreationRecord], Awaitable[None]] | None = None,
         before_abort: Callable[[ThreadCreationRecord], Awaitable[bool]] | None = None,
+        before_catalog_publish: Callable[[ThreadCreationRecord], Awaitable[None]] | None = None,
         on_published: Callable[[ThreadCreationRecord, bool], Awaitable[None]] | None = None,
         selection: ThreadSelection | None = None,
         source_thread_id: str | None = None,
@@ -776,14 +777,14 @@ class ThreadCreationService:
                                   or delegation_id is not None):
             raise ValueError("fork child 必须冻结请求、先完成物化、保持 idle 且没有 delegation")
         if purpose == "workspace_copy":
-            if any(value is not None for value in (fork_delivery_request_id, before_publish, before_abort, on_published)):
+            if any(value is not None for value in (fork_delivery_request_id, before_publish, before_abort, before_catalog_publish, on_published)):
                 raise ValueError("导入 Thread 的历史随私有父会话发布，不调用单 Thread Fork")
         elif request_intent is not None and (purpose == "fork" or initial_state == "running"):
             if before_publish is None or before_abort is None:
                 raise ValueError("继承上下文的 child 必须提供物化与清理回调")
             if purpose == "task" and (initial_state != "running" or delegation_id is None):
                 raise ValueError("继承上下文的 task child 必须为 running 委派")
-        elif any(value is not None for value in (fork_delivery_request_id, before_publish, before_abort, on_published)):
+        elif any(value is not None for value in (fork_delivery_request_id, before_publish, before_abort, before_catalog_publish, on_published)):
             raise ValueError("空历史 child 不接受 fork 回调或 delivery identity")
         self._validate_create_inputs(
             idempotency_key=idempotency_key,
@@ -988,6 +989,7 @@ class ThreadCreationService:
                     final_dir=final_dir,
                     inventory=inventory,
                     before_abort=before_abort,
+                    before_catalog_publish=before_catalog_publish,
                     on_published=on_published,
                 )
             await run_sync_shielded(
@@ -1015,6 +1017,7 @@ class ThreadCreationService:
                 final_dir=final_dir,
                 inventory=inventory,
                 before_abort=before_abort,
+                before_catalog_publish=before_catalog_publish,
                 on_published=on_published,
             )
 
@@ -1318,6 +1321,7 @@ class ThreadCreationService:
         final_dir: Path,
         inventory: dict[str, str],
         before_abort: Callable[[ThreadCreationRecord], Awaitable[bool]] | None = None,
+        before_catalog_publish: Callable[[ThreadCreationRecord], Awaitable[None]] | None = None,
         on_published: Callable[[ThreadCreationRecord, bool], Awaitable[None]] | None = None,
     ) -> ThreadCreationResult:
         """（必要时）gate exclusive 内 CAS publish → admission intent → 复验。
@@ -1334,6 +1338,7 @@ class ThreadCreationService:
                 session_dir=session_dir,
                 inventory=inventory,
                 before_abort=before_abort,
+                before_catalog_publish=before_catalog_publish,
                 on_published=on_published,
             )
         elif on_published is not None:
@@ -1389,6 +1394,7 @@ class ThreadCreationService:
         session_dir: Path,
         inventory: dict[str, str],
         before_abort: Callable[[ThreadCreationRecord], Awaitable[bool]] | None = None,
+        before_catalog_publish: Callable[[ThreadCreationRecord], Awaitable[None]] | None = None,
         on_published: Callable[[ThreadCreationRecord, bool], Awaitable[None]] | None = None,
     ) -> ThreadCreationRecord:
         """持 gate 完成 CAS 与发布确认；仅发布前失败可定点清理 + abort。
@@ -1431,6 +1437,8 @@ class ThreadCreationService:
             first_publication = (await run_sync_shielded(
                 self._control_store.get_thread_creation_record, idempotency_key,
             )).state == "preparing"
+            if first_publication and before_catalog_publish is not None:
+                await before_catalog_publish(record)
             try:
                 published = await run_sync_shielded(publish)
             except (SessionDeletionPendingError, SessionArchiveConflictError) as error:

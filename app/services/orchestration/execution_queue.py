@@ -318,8 +318,10 @@ class ExecutionQueueService:
     def _pending(entry: ExecutionQueueRecord | ComposerPendingRecord) -> bool:
         return isinstance(entry, ComposerPendingRecord) or entry.phase == "queued"
 
-    async def load(self, session_id: str) -> ExecutionQueueLoad:
-        version, snapshots = await run_sync_shielded(self._read_scope, session_id)
+    async def load(self, session_id: str, *, include_composer_payloads: bool = False) -> ExecutionQueueLoad:
+        version, snapshots = await run_sync_shielded(
+            self._read_scope, session_id, include_composer_payloads=include_composer_payloads,
+        )
         return ExecutionQueueLoad(
             tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries if self._pending(entry)),
             version,

@@ -958,6 +958,10 @@ class SessionContextForkService:
         async def abort(record: ThreadCreationRecord) -> bool:
             return await self._checkpointer.forks.abort_prepared_child_fork(target_session_id, record)
 
+        async def register_history(record: ThreadCreationRecord) -> None:
+            if record.shared_fork_source is None:
+                await self._checkpointer.forks.register_materialized_history(target_session_id, record.child_thread_id)
+
         async def confirm(record: ThreadCreationRecord, first_publication: bool) -> None:
             await self._checkpointer.forks.mark_published_child_fork(target_session_id, record)
             if first_publication and request.naming_intent is not None and self._offer_published_name is not None:
@@ -973,7 +977,7 @@ class SessionContextForkService:
                     source_thread_id=source_thread_id,
                     selection=selection,
                     artifact_manifest={}, before_publish=materialize, before_abort=abort,
-                    on_published=confirm,
+                    before_catalog_publish=register_history, on_published=confirm,
                 )
             except Exception:
                 await self._finish_remote_export(intent, key)
@@ -1271,6 +1275,10 @@ class SessionContextForkService:
 
     async def _publish_prepared_fork(self, record: SessionCreationRecord, proof) -> SessionDTO:
         await self._goals.install_fork_goal(record)
+
+        async def register_history(current: SessionCreationRecord) -> None:
+            await self._checkpointer.forks.register_materialized_history(current.session_id, current.main_thread_id)
+
         async def confirm(current: SessionCreationRecord) -> None:
             await self._checkpointer.forks.mark_published_fork(current)
             if (current.state == "preparing" and self._offer_published_name is not None
@@ -1279,7 +1287,7 @@ class SessionContextForkService:
                     current.session_id, current.main_thread_id, current.session_creation_idempotency_key, current.display_name,
                 )
         session = await self._session_service.publish_prepared_context_fork(
-            record, fork_completion=proof, on_published=confirm,
+            record, fork_completion=proof, before_catalog_publish=register_history, on_published=confirm,
         )
         await observe_phase(record.session_creation_idempotency_key, "copy.target.published")
         return session

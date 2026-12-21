@@ -19,6 +19,7 @@ class RuntimeShutdownAccepted(RuntimeShutdownRequest):
 
 class RuntimeWorkspaceMountRequest(RuntimeShutdownRequest):
     workspace_root: str = Field(min_length=1)
+    plugin_creation: dict[str, object] | None = None
 
 
 class RuntimeWorkspaceMembership(RuntimeShutdownRequest):

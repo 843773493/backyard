@@ -1215,7 +1215,7 @@ class GatewayRuntimeBlockerDTO(_message.Message):
     def __init__(self, kind: _Optional[str] = ..., resource_id: _Optional[str] = ..., session_id: _Optional[str] = ..., status: _Optional[str] = ..., detail: _Optional[str] = ..., workspace_id: _Optional[str] = ..., gateway_id: _Optional[str] = ...) -> None: ...
 
 class GatewayRuntimeRestartResultDTO(_message.Message):
-    __slots__ = ("workspace_id", "status", "forced", "blockers", "workspaces", "backend_generation", "affected_workspace_ids", "gateway_id")
+    __slots__ = ("workspace_id", "status", "forced", "blockers", "workspaces", "backend_generation", "affected_workspace_ids", "gateway_id", "committed_config_candidate_id")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     FORCED_FIELD_NUMBER: _ClassVar[int]
@@ -1224,6 +1224,7 @@ class GatewayRuntimeRestartResultDTO(_message.Message):
     BACKEND_GENERATION_FIELD_NUMBER: _ClassVar[int]
     AFFECTED_WORKSPACE_IDS_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    COMMITTED_CONFIG_CANDIDATE_ID_FIELD_NUMBER: _ClassVar[int]
     workspace_id: str
     status: str
     forced: bool
@@ -1232,7 +1233,8 @@ class GatewayRuntimeRestartResultDTO(_message.Message):
     backend_generation: str
     affected_workspace_ids: _containers.RepeatedScalarFieldContainer[str]
     gateway_id: str
-    def __init__(self, workspace_id: _Optional[str] = ..., status: _Optional[str] = ..., forced: _Optional[bool] = ..., blockers: _Optional[_Iterable[_Union[GatewayRuntimeBlockerDTO, _Mapping]]] = ..., workspaces: _Optional[_Union[GatewayWorkspaceListDTO, _Mapping]] = ..., backend_generation: _Optional[str] = ..., affected_workspace_ids: _Optional[_Iterable[str]] = ..., gateway_id: _Optional[str] = ...) -> None: ...
+    committed_config_candidate_id: str
+    def __init__(self, workspace_id: _Optional[str] = ..., status: _Optional[str] = ..., forced: _Optional[bool] = ..., blockers: _Optional[_Iterable[_Union[GatewayRuntimeBlockerDTO, _Mapping]]] = ..., workspaces: _Optional[_Union[GatewayWorkspaceListDTO, _Mapping]] = ..., backend_generation: _Optional[str] = ..., affected_workspace_ids: _Optional[_Iterable[str]] = ..., gateway_id: _Optional[str] = ..., committed_config_candidate_id: _Optional[str] = ...) -> None: ...
 
 class GatewayRuntimeStateResultDTO(_message.Message):
     __slots__ = ("workspace_id", "status", "blockers", "workspaces", "backend_generation", "affected_workspace_ids", "gateway_id")

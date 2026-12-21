@@ -206,7 +206,7 @@ class DetailRegistryMixin(DetailRetentionMixin):
             return
         detail = details[0].record
         ref = detail.detail_ref
-        with self._storage.write_connection(ref.session_id, ref.thread_id, detail.checkpoint_ns) as connection:
+        with self._storage.write_connection(ref.session_id, ref.thread_id, detail.checkpoint_ns, history_prune=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
             for record in details:
                 self._register_context_plan_detail(

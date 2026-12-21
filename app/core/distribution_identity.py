@@ -140,3 +140,18 @@ def load_bundled_plugin_versions(manifest_path: Path | str | None = None) -> dic
     path = _resolve_manifest_path(manifest_path)
     return {entry["package_id"]: entry["package_version"]
             for entry in _load_manifest(path).get("bundled_plugins", ())}
+
+
+def bundled_plugin_source(package_id: str, package_version: str) -> tuple[Path, bool]:
+    """按当前发行清单选择确切源制品，返回路径与是否为归档。"""
+    manifest = _resolve_manifest_path(None)
+    matches = [entry for entry in _load_manifest(manifest).get("bundled_plugins", ())
+               if entry["package_id"] == package_id]
+    if len(matches) != 1 or matches[0]["package_version"] != package_version:
+        raise ValueError(f"当前发行清单未选中该随附制品: {package_id}@{package_version}")
+    entry = matches[0]
+    sources = [key for key in ("archive", "directory") if key in entry]
+    if len(sources) != 1:
+        raise ValueError(f"随附制品必须有唯一归档或目录来源: {package_id}@{package_version}")
+    source, = sources
+    return manifest.parent / entry[source], source == "archive"

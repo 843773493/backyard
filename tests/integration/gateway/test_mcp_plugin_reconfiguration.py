@@ -26,6 +26,7 @@ from tests.support.mcp.plugin_lifecycle import (
 from tests.support.plugin_package import install_plugin_async
 
 
+@pytest.mark.usefixtures("bundled_workspace_team")
 async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promotion(
     mcp_plugin_case: McpPluginCase, prepared_mcp_stdio_package: Path,
 ) -> None:
@@ -37,6 +38,25 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     receipts = artifacts / "receipts.jsonl"
     database = case.workspace_root / ".boxteam/state/workspace.sqlite"
     server_module = "tests.integration.workspace_services.mcp.single_instance_server"
+    runtime_bindings = [
+        {"package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": True},
+        {"package_id": "boxteam.team", "package_version": "@bundled", "plugin_id": "team", "enabled": True},
+    ]
+
+    async def team_instance() -> str:
+        async with asyncio.timeout(15):
+            while True:
+                response = await case.client.post("/api/gateway/service-plugins/status", json={"gateway_id": case.gateway_id})
+                slots = response.raise_for_status().json()["data"]["plugins"]
+                team = next((slot for slot in slots if slot["binding"]["package_id"] == "boxteam.team"
+                             and slot["binding"]["workspace_id"] == case.workspace_id), None)
+                if team is not None:
+                    assert team["state"] != "failed", team
+                    if team["state"] == "ready":
+                        assert team["workspace_instance_id"]
+                        return team["workspace_instance_id"]
+                await asyncio.sleep(0.1)
+
     definitions.write_text(json.dumps({"probe": {"type": "object"}, "second": {"type": "object"}}),
                            encoding="utf-8")
 
@@ -49,8 +69,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     )
 
     await _publish(case, {"plugins": {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
-                                   "plugin_id": "stdio", "enabled": True}]},
+        "runtime": {"entries": runtime_bindings},
         "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
             "command": sys.executable,
             "args": ["-m", server_module, *map(str, (lock, lifecycle, definitions, receipts, database))],
@@ -86,7 +105,8 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     with pytest.raises(portalocker.exceptions.LockException), portalocker.Lock(lock, timeout=0):
         pytest.fail("MCP stdio 进程没有持有排他锁")
 
-    await _agent_call(case, phase="before-parameter-change")
+    team_before = await team_instance()
+    await _agent_call(case, phase="before-parameter-change", team_name="MCP 同轮协作验收")
     current = await case.client.get("/api/v1/config/sources/workspace_root_mutable_override")
     current.raise_for_status()
     source_document = current.json()["data"]
@@ -160,8 +180,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     definitions.write_text(json.dumps({"probe": {"type": "invalid-schema-type"}}), encoding="utf-8")
     failed_key = f"mcp-plugin-bad-directory-{uuid4().hex}"
     failed_publish = await _publish_expect_failure(case, {"plugins": {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
-                                   "plugin_id": "stdio", "enabled": True}]},
+        "runtime": {"entries": runtime_bindings},
         "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
             "command": sys.executable,
             "args": ["-m", server_module, *map(str, (lock, lifecycle, definitions, receipts, database))],
@@ -186,6 +205,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     # 旧实例已退出，active 配置保留不等于旧连接可用；失败目录不能冒充成功发布。
     assert failed_catalog_response.status_code == 503, failed_catalog_response.text
     assert "probe" in failed_catalog_response.text and "McpPluginInstanceChanged" in failed_catalog_response.text
+    assert await team_instance() == team_before
     failed_phases = [json.loads(line) for line in lifecycle.read_text(encoding="utf-8").splitlines()]
     failed_effects = [effect for row in failed_phases[phase_count:] for effect in row["effects"]]
     assert any(effect.get("resource") == "workspace-plugin-runtime"

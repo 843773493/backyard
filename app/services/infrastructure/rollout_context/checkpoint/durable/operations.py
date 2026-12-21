@@ -79,7 +79,7 @@ class RolloutCheckpointOperationsMixin:
                 "context boundary 必须是 rewind、history_replay 或 compaction"
             )
         session_id = self._storage._session_id_from_owner_scope(thread_id)
-        with (self._storage.write_connection(session_id, thread_id, checkpoint_ns)
+        with (self._storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True)
               if writer_connection is None else nullcontext(writer_connection)) as connection:
             if writer_connection is None:
                 connection.execute("BEGIN IMMEDIATE")

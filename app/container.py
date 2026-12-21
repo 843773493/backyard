@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from threading import RLock
 from types import TracebackType
 from typing import Self
+from uuid import uuid4
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
@@ -17,12 +21,11 @@ from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.resource_file_content import ResourceFileContent
 from app.abstractions.session_context import WorkspaceSessionContextClientProtocol
 from app.abstractions.session_subagent import SessionSubagentProtocol
-from app.abstractions.team import TeamCoordinationProtocol
+from app.abstractions.team import TeamCoordinationProtocol, WorkspaceTeamProtocol
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.manual_compaction_checkpoint import ManualCompactionCheckpointAdapter
 from app.agents.policy.custom_tool_spec import (
     MEMORY_TOOL_SPECS,
-    TEAM_TOOL_SPECS,
     ParsedCustomToolSpec,
 )
 from app.agents.skill_catalog import (
@@ -30,6 +33,7 @@ from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
     start_workspace_skill_catalog_publication,
 )
+from app.agents.tool_identity import WORKSPACE_TOOL_REGISTRATION_PREFIX
 from app.core.env import get_project_root
 from app.core.execution_identity import get_current_gateway_id
 from app.core.gateway_credentials import get_gateway_local_token
@@ -51,7 +55,10 @@ from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.background_work import PersistentTaskEvaluationOwner
-from app.domain.itemized.execution_queue import ExecutionQueueRecord
+from app.domain.itemized.execution_queue import (
+    ComposerPendingRecord,
+    ExecutionQueueRecord,
+)
 from app.domain.session_stop import SessionStopPolicy
 from app.runtime.agent_runtime import (
     AgentRuntimeDependencyProvider,
@@ -61,6 +68,8 @@ from app.runtime.agent_runtime import (
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.runtime.derived_tools import build_derived_tools
 from app.runtime.runtime_ports import DEFAULT_RUNTIME_CLOCK_PORTS, RuntimeClockPorts
+from app.runtime.workspace_plugin import load_workspace_plugin
+from app.schemas.gateway.service_plugin import PluginBinding, PluginState
 from app.services.business.agent_memory_service import AgentMemoryService
 from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
@@ -77,7 +86,10 @@ from app.services.business.job.pending_request_controller import PendingJob
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
 from app.services.business.persistent_task_service import PersistentTaskService
-from app.services.business.resource_derivations.team import TEAM_LEDGER_SOURCE_ID
+from app.services.business.resource_derivations.team import (
+    TEAM_CONTEXT_SOURCES,
+    TEAM_LEDGER_SOURCE_ID,
+)
 from app.services.business.search.context import register_context_search
 from app.services.business.search.files import register_file_search
 from app.services.business.search.providers import (
@@ -114,8 +126,6 @@ from app.services.business.session_skill_untrack import (
 from app.services.business.session_turn_history import (
     SessionTurnHistoryService,
 )
-from app.services.business.team import rules as team_communication_policy
-from app.services.business.team.service import TeamCoordinationService
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.infrastructure.agent_memory.store import AgentMemoryStore
@@ -131,6 +141,8 @@ from app.services.infrastructure.background_work_store import BackgroundWorkStor
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config import WorkspaceSourceOwner
 from app.services.infrastructure.config.workspace_plugins import (
+    verified_workspace_plugin_entrypoint,
+    workspace_host_binding_for,
     workspace_plugin_bindings_for_root,
 )
 from app.services.infrastructure.config_service import ConfigService
@@ -189,7 +201,6 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.infrastructure.session_trace.recorder import TraceEventRecorder
 from app.services.infrastructure.session_trace.store import TraceEventStore
-from app.services.infrastructure.team.store import TeamStore
 from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.tool_output_store import ToolOutputStore
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
@@ -242,7 +253,6 @@ from app.services.orchestration.persistent_tasks.dispatch import (
 )
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 from app.services.orchestration.resource_activation import (
-    ResourceActivationContribution,
     ResourceActivationCoordinator,
 )
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
@@ -254,10 +264,6 @@ from app.services.orchestration.session_subagent_service import (
 from app.services.orchestration.session_title_service import SessionTitleService
 from app.services.orchestration.session_turn_replay_service import (
     SessionTurnReplayService,
-)
-from app.services.orchestration.team.fanout_service import (
-    TEAM_CONTEXT_SOURCES,
-    TeamFanoutService,
 )
 from app.services.orchestration.terminal_completion_notification_service import (
     TerminalCompletionNotificationService,
@@ -315,7 +321,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         self._team_service: TeamCoordinationProtocol | None = None
         self._agent_memory_service: AgentMemoryService | None = None
         self._session_turn_history_service: SessionTurnHistoryService | None = None
-        self._contribution_tool_specs: tuple[ParsedCustomToolSpec, ...] = ()
+        self._tool_contributions: dict[object, tuple[tuple[ParsedCustomToolSpec, ...], Callable[[], bool]]] = {}
         self._persistent_task_service: PersistentTaskService | None = None
 
     def set_persistent_task_service(self, service: PersistentTaskService) -> None:
@@ -423,7 +429,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
             raise RuntimeError("_AgentRuntimeDependencyProvider 未绑定 SessionSubagentService")
         return self._session_subagent_service
 
-    def set_team_service(self, team_service: TeamCoordinationProtocol) -> None:
+    def set_team_service(self, team_service: TeamCoordinationProtocol | None) -> None:
         self._team_service = team_service
 
     def get_team_service(self) -> TeamCoordinationProtocol | None:
@@ -442,11 +448,23 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
     def get_session_turn_history_service(self) -> SessionTurnHistoryService | None:
         return self._session_turn_history_service
 
-    def register_tool_contribution(self, specs: tuple[ParsedCustomToolSpec, ...]) -> None:
-        self._contribution_tool_specs += specs
+    def register_tool_contribution(
+        self, specs: tuple[ParsedCustomToolSpec, ...], available: Callable[[], bool] = lambda: True,
+        *, workspace_instance_id: str | None = None,
+    ) -> Callable[[], None]:
+        registration = object()
+        if workspace_instance_id is not None:
+            identity = f"{WORKSPACE_TOOL_REGISTRATION_PREFIX}{workspace_instance_id}"
+            specs = tuple(replace(spec, workspace_registration=identity) for spec in specs)
+        self._tool_contributions[registration] = (specs, available)
+
+        def release() -> None:
+            self._tool_contributions.pop(registration, None)
+
+        return release
 
     def get_contribution_tool_specs(self) -> tuple[ParsedCustomToolSpec, ...]:
-        return self._contribution_tool_specs
+        return tuple(spec for specs, available in self._tool_contributions.values() if available() for spec in specs)
 
 
 @dataclass(slots=True)
@@ -497,8 +515,12 @@ class AppContainer:
     session_catalog_service: SessionCatalogService
     workspace_search_service: WorkspaceSearchService
     session_subagent_service: SessionSubagentService
-    team_service: TeamCoordinationService | None
-    team_fanout_service: TeamFanoutService | None
+    team_plugin: WorkspaceTeamProtocol | None
+    team_plugin_instance_id: str | None
+    team_plugin_binding: PluginBinding | None
+    team_plugin_load_error: str | None
+    workspace_config_committed: asyncio.Event
+    settle_disabled_team: Callable[[], Awaitable[None]] | None
     llm_request_log_reader: LLMRequestLogReader
     html_snapshot_store: HtmlSnapshotStore
     agent_tool_settings_service: AgentToolSettingsService
@@ -529,6 +551,20 @@ class AppContainer:
     memory_store: AgentMemoryStore
     agent_memory_service: AgentMemoryService
 
+    @property
+    def team_service(self) -> TeamCoordinationProtocol | None:
+        return self.team_plugin.service if self.team_plugin is not None else None
+
+    def team_plugin_status(self) -> tuple[PluginState, str | None]:
+        if not self.workspace_config_committed.is_set():
+            return "starting", None
+        if self.team_plugin_load_error is not None:
+            return "failed", self.team_plugin_load_error
+        if self.settle_disabled_team is not None and self.team_plugin_binding is not None:
+            return ("starting" if self.team_plugin_binding.enabled else "stopping"), None
+        if self.team_plugin is not None:
+            return self.team_plugin.fanout.status()
+        return "stopped", None
 
 class WorkspaceContainerRegistry:
     """缓存按 workspace_id 装配的完整后端服务图。"""
@@ -715,6 +751,8 @@ def _build_app_container(
         resolved_sessions_root, workspace_id=workspace_id
     )
     session_path_resolver = session_catalog.resolver
+    collaboration_maintenance = workspace_activity_service.store.collaboration_maintenance
+    session_path_resolver.control_access.register_collaboration_maintenance = collaboration_maintenance.register
     session_creation_service = session_catalog.creation_service
     session_path_resolver.initialize()
     job_event_bus = JobEventBus()
@@ -768,7 +806,32 @@ def _build_app_container(
         startup_mount=startup_mount,
         instruction_file_resolver=resolve_instruction_file,
     )
-    team_enabled = config_service.is_team_contribution_enabled()
+    bindings = workspace_plugin_bindings_for_root(
+        config_service.get_snapshot().to_dict(), workspace_root=resolved_workspace_root,
+    )
+    team_binding = workspace_host_binding_for(bindings)
+    team_plugin: WorkspaceTeamProtocol | None = None
+    team_load_error = None
+    team_entry = None
+    workspace_config_committed = asyncio.Event()
+    if startup_mount is None or startup_mount.config_candidate_ref is None:
+        workspace_config_committed.set()
+    else:
+        config_service.set_restart_commit_listener(workspace_config_committed.set)
+    previous_team_binding = None
+    if not workspace_config_committed.is_set():
+        active = workspace_activity_service.store.get_active_config_snapshot("workspace")
+        if active is not None:
+            previous_team_binding = workspace_host_binding_for(workspace_plugin_bindings_for_root(
+                active.payload, workspace_root=resolved_workspace_root,
+            ))
+    if team_binding is not None:
+        try:
+            entrypoint = verified_workspace_plugin_entrypoint(team_binding)
+            team_entry = load_workspace_plugin(entrypoint)
+        except Exception as error:
+            team_load_error = str(error)
+            logging.getLogger(__name__).exception("团队插件制品装配失败: workspace_id=%s", workspace_id)
     attachment_blob_store = AttachmentBlobStore(
         resolved_workspace_root, path_resolver=session_path_resolver, leases=external_resource_leases, clock=clock_ports.wall,
     )
@@ -1084,16 +1147,13 @@ def _build_app_container(
 
     def prepare_thread_resources(session_id: str, thread_id: str, gateway_id: str | None, scope: LifetimeScope):
         registry = ResourceRegistry(
-            publication_lock=mcp_catalog_owner.publication_lock,
+            publication_lock=config_service.publication_lock,
             capture_validator=mcp_catalog_owner.validate_resource_capture,
             declared_kinds=frozenset(source.source_kind for source in checkpointer.frozen_context_sources),
         )
         activation = ResourceActivationCoordinator(
             registry=registry, saver=checkpointer, body_store=resource_activation_body,
-            contributions=() if team_fanout_service is None else (ResourceActivationContribution(
-                capture=partial(team_fanout_service.capture_sources, session_id, thread_id),
-                authorize=partial(team_fanout_service.authorized_sources, session_id, thread_id),
-            ),),
+            contributions=(team_plugin.resource_contribution(session_id, thread_id),) if team_plugin else (),
         )
         gateway_sources = resource_platform.gateway_skill_sources if gateway_id is not None else None
         configured_sources = resource_platform.configured_skill_sources
@@ -1154,21 +1214,35 @@ def _build_app_container(
         input_reader=message_service.accepted_job_message,
         first_user_input=session_title_service.first_admitted,
     )
-    team_service: TeamCoordinationService | None = None
-
     async def dispatch_guard(job: PendingJob, record: ExecutionQueueRecord) -> str | None:
         prerequisite = record.input.dispatch_prerequisite
         if prerequisite is not None:
             if prerequisite.owner != TEAM_LEDGER_SOURCE_ID:
                 raise RuntimeError(f"未登记的派发条件 owner: {prerequisite.owner}")
-            if team_service is None:
-                return "团队贡献已停用，取消尚未执行的团队任务"
-            return await team_service.wakeup_dispatch_reason(
+            if team_plugin is None:
+                return None
+            return await team_plugin.service.wakeup_dispatch_reason(
                 job.session_id, job.thread_id, revision=prerequisite.operation_sequence,
                 job_id=job.job_id, turn_id=record.cursor.admission.turn_id,
             )
         if record.input.background:
             return await run_sync_shielded(pending_task_dispatch_reason, job, store=persistent_task_store)
+        return None
+
+    def dispatch_waiting_reason(record: ExecutionQueueRecord | ComposerPendingRecord) -> str | None:
+        if isinstance(record, ComposerPendingRecord):
+            source = record.projection_input.required_source_revision if record.projection_input is not None else None
+            if source is None or source[1] != TEAM_LEDGER_SOURCE_ID:
+                return None
+            if workspace_config_committed.is_set() and team_entry is not None and team_binding is not None and not team_binding.enabled:
+                # 原队列可确认该团队结果已失去资格，并继续普通用户输入。
+                return None
+        else:
+            prerequisite = record.input.dispatch_prerequisite
+            if prerequisite is None or prerequisite.owner != TEAM_LEDGER_SOURCE_ID:
+                return None
+        if team_plugin is None or team_plugin.fanout.status()[0] != "ready":
+            return "等待团队插件就绪"
         return None
 
     job_service = JobService(
@@ -1184,6 +1258,7 @@ def _build_app_container(
         publish_interrupt_terminal=message_stream_store.publish_interrupt_terminal,
         input_owner=message_service,
         dispatch_guard=dispatch_guard,
+        dispatch_waiting_reason=dispatch_waiting_reason,
         model_retry_delay=partial(queued_model_retry_delay, config_service),
     )
     session_service.bind_job_service(job_service)
@@ -1251,7 +1326,6 @@ def _build_app_container(
         transport=communication_transport, query_service=session_context_query_service, persistent_tasks=persistent_task_store,
         messages=session_orchestrator, jobs=job_service, interrupt=session_interrupt_service,
         wait_clock=clock_ports.wait, deadline_timer=clock_ports.deadline_timer,
-        team_policy=team_communication_policy if team_enabled else None,
     )
     dependency_provider.set_session_communication_service(session_communication_service)
     terminal_completion_notification_service = TerminalCompletionNotificationService(
@@ -1282,18 +1356,21 @@ def _build_app_container(
         ),
     )
     dependency_provider.set_session_subagent_service(session_subagent_service)
-    team_fanout_service = TeamFanoutService(
-        sessions=session_service,
-        dispatcher=runtime_source_dispatcher, publication_lock=mcp_catalog_owner.publication_lock,
-    ) if team_enabled else None
-
-    def background_result_is_current(session_id: str, thread_id: str, kind: str, source_id: str, agent_id: str) -> bool:
+    def background_result_is_current(
+        session_id: str, thread_id: str, kind: str, source_id: str, agent_id: str,
+    ) -> bool | None:
         if kind == "mcp_connection_completed":
             return mcp_connection_wait_handler.result_is_current(
                 background_work_store, session_id, thread_id, source_id, agent_id,
             )
         if kind == "team_task_update":
-            return team_fanout_service is not None and team_fanout_service.result_is_current(session_id, thread_id, source_id)
+            if not workspace_config_committed.is_set() or team_entry is None or team_binding is None:
+                return None
+            if not team_binding.enabled:
+                return False
+            if team_plugin is None or team_plugin.fanout.status()[0] != "ready":
+                return None
+            return team_plugin.fanout.result_is_current(session_id, thread_id, source_id)
         return True
 
     checkpointer.bind_background_result_guard(background_result_is_current)
@@ -1361,22 +1438,6 @@ def _build_app_container(
         resume_execution=runtime_source_dispatcher.resume_execution,
     )
     session_service.bind_archive_stop(session_stop_service.stop_for_archive, checkpointer.forks.abort_prepared_child_fork)
-    if team_fanout_service is not None:
-        team_service = TeamCoordinationService(
-            store=TeamStore(
-                open_control=open_session_control, write_admission=session_service.session_write_admission,
-                read_session_archive=session_service.latest_session_archive_sequence,
-                assert_new_work=session_service.assert_new_work,
-            ),
-            session_service=session_service,
-            fanout=team_fanout_service,
-            thread_creation_factory=thread_creation_factory,
-            saver=checkpointer, jobs=job_service, controls=session_stop_service,
-        )
-        team_fanout_service.bind_wakeup_finalizer(team_service.finalize_wakeup)
-        dependency_provider.set_team_service(team_service)
-        dependency_provider.register_tool_contribution(TEAM_TOOL_SPECS)
-
     async def drain_thread_resources(session_id: str, thread_id: str) -> None:
         await agent_memory_service.retire_local_history(session_id, thread_id)
         trace_event_store.notify_evidence_changed(session_id)
@@ -1392,18 +1453,34 @@ def _build_app_container(
         session_service.path_resolver, open_session_control, drain_thread_resources,
         checkpointer.execution_queue_revision, session_catalog_service.operations.covering_delete_receipt,
     )
-    if team_fanout_service is not None and team_service is not None:
-        async def settle_team_threads(session_id: str) -> None:
-            await team_service.settle_thread_departures(session_id, read_committed=thread_deletion.committed_operations)
-            await team_service.settle_thread_archives(session_id)
+    settle_disabled_team = None
+    team_plugin_instance_id = None
+    if team_entry is not None and team_binding is not None and team_binding.enabled:
+        def publish_team_service(service: TeamCoordinationProtocol) -> Callable[[], None]:
+            dependency_provider.set_team_service(service)
+            return partial(dependency_provider.set_team_service, None)
 
-        def observe_team_archive(action: str, session_id: str) -> None:
-            if action in {"archive_thread", "archive_session"}:
-                team_fanout_service.observe_thread_lifecycle(session_id)
-
-        team_fanout_service.bind_thread_lifecycle_settlement(settle_team_threads)
-        thread_deletion.register_commit_listener(team_fanout_service.observe_thread_lifecycle)
-        session_service.register_change_listener(observe_team_archive)
+        try:
+            instance_id = uuid4().hex
+            team_plugin = team_entry.mount(
+                sessions=session_service, dispatcher=runtime_source_dispatcher,
+                publication_lock=config_service.publication_lock, thread_factory=thread_creation_factory,
+                saver=checkpointer, jobs=job_service, controls=session_stop_service,
+                thread_deletion=thread_deletion, communication=session_communication_service,
+                publish_tools=partial(dependency_provider.register_tool_contribution, workspace_instance_id=instance_id),
+                publish_service=publish_team_service,
+            )
+            team_plugin_instance_id = instance_id
+        except Exception as error:  # 将团队贡献装配错误投影为插件故障。
+            team_load_error = str(error)
+            logging.getLogger(__name__).exception("团队插件贡献装配失败: workspace_id=%s", workspace_id)
+    if team_entry is not None and team_binding is not None and (
+        not team_binding.enabled or previous_team_binding is not None and not previous_team_binding.enabled
+    ):
+        settle_disabled_team = partial(
+            team_entry.settle_disabled, sessions=session_service, queue=execution_queue_service,
+            jobs=job_service, saver=checkpointer, dispatcher=runtime_source_dispatcher,
+        )
     if isinstance(session_path_resolver, SessionCatalogPathResolver):
         session_path_resolver.bind_thread_deletion_drain(thread_deletion.drain_for_session_delete)
         # catalog deleting 已关闭准入；先在 gate 外排空运行，再短时结算原
@@ -1415,8 +1492,9 @@ def _build_app_container(
             async with SessionLifecycleGate(resolved_sessions_root).exclusive(session_id):
                 session_service.settle_abandoned_context_controls(session_id)
                 runtime_source_dispatcher.recover_context_publications(session_id)
-                if team_fanout_service is not None:
-                    team_fanout_service.forget_session(session_id)
+                if team_plugin is not None:
+                    team_plugin.fanout.forget_session(session_id)
+                await run_sync_shielded(collaboration_maintenance.forget, session_id)
                 persistent_task_store.goal_clear(session_id)
                 # 原引用与 ingest/claim 必须先收敛，才允许后续 fence/物理隔离。
                 attachment_blob_store.release_session_references(session_id)
@@ -1538,8 +1616,12 @@ def _build_app_container(
         session_catalog_service=session_catalog_service,
         workspace_search_service=workspace_search_service,
         session_subagent_service=session_subagent_service,
-        team_service=team_service,
-        team_fanout_service=team_fanout_service,
+        team_plugin=team_plugin,
+        team_plugin_instance_id=team_plugin_instance_id,
+        team_plugin_binding=team_binding,
+        team_plugin_load_error=team_load_error,
+        workspace_config_committed=workspace_config_committed,
+        settle_disabled_team=settle_disabled_team,
         llm_request_log_reader=llm_request_log_reader,
         html_snapshot_store=html_snapshot_store,
         agent_tool_settings_service=agent_tool_settings_service,

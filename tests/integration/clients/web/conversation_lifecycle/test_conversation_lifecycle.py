@@ -223,6 +223,9 @@ async def section8_product_nodes(
     context = section8_context
     selected = section8_selection_contract["selected"]
     assert isinstance(selected, list)
+    install_workspace_bundled = request.getfixturevalue("bundled_workspace_team") if set(selected) & {
+        "team_member_message", "team_turn", "team_model_call",
+    } else None
     needs_service_plugins = bool(set(selected) - {
         "basic_chat", "message_stream_after20", "execution_recovery_notice", "team_member_message",
     })
@@ -264,6 +267,7 @@ async def section8_product_nodes(
         context, prepare, ports=section8_ports, node_port_offsets=SECTION8_NODE_PORT_OFFSETS,
         browser_plugin_nodes=("a", "b", "c") if needs_service_plugins else (),
         prepared_developer_tools_package=developer_tools_package,
+        install_workspace_bundled=install_workspace_bundled,
         gateway_runtime_root=section8_runtime / "gateways",
         backend_asgi_app="tests.support.e2e_control.backend_app:app",
         backend_environment=section8_control.environment | {

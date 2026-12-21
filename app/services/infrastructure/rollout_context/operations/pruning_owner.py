@@ -53,7 +53,7 @@ class RolloutPruningOwner:
     def __init__(self, host: RolloutStorage) -> None:
         self._host = host
 
-    def reclaim_free_pages(self, session_id: str, thread_id: str) -> None:
+    def reclaim_free_pages(self, session_id: str, thread_id: str) -> bool:
         """每轮限量回收空闲页，保留隐式 rowid 和已发出的历史游标。"""
         try:
             with self._host.read_connection(session_id, thread_id) as connection:
@@ -63,13 +63,15 @@ class RolloutPruningOwner:
                     page_size, = connection.execute("PRAGMA page_size").fetchone()
                     index = self._host.index_path(session_id, thread_id=thread_id)
                     if index.stat().st_size == pages * page_size:
-                        return
+                        return False
         except RolloutNotMaterializedError:
-            return
+            return False
         with self._host.write_connection(session_id, thread_id) as connection:
             connection.execute("PRAGMA incremental_vacuum(256)").fetchall()
             # 不等待正在翻页的读快照；若主文件仍大于已提交页数，下轮补做 checkpoint。
-            connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            _, frames, checkpointed = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            remaining, = connection.execute("PRAGMA freelist_count").fetchone()
+            return remaining >= 32 or checkpointed < frames
 
     def plan_pruning(
         self,
@@ -120,7 +122,7 @@ class RolloutPruningOwner:
         self, thread_id: str, plan: RolloutPruningPlan, checkpoint_ns: str = ""
     ) -> tuple[str, ...]:
         session_id = self._host._session_id_from_owner_scope(thread_id)
-        with self._host.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._host.write_connection(session_id, thread_id, checkpoint_ns, history_prune=bool(plan.candidates)) as connection:
             connection.execute("BEGIN IMMEDIATE")
             current = self._host._manifest_from_connection(connection, checkpoint_ns)
             if (current.rollout_id, current.committed_sequence) != (plan.rollout_id, plan.committed_sequence):

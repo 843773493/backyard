@@ -12,6 +12,12 @@ from app.services.infrastructure.resource_platform.derivation.types import (
     SemanticInput,
     SemanticPayload,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    FrozenResourceContextFamily,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
+    ContextSourceDescriptor,
+)
 
 TEAM_FACETS = ("membership", "tasks")
 TEAM_RESOURCE_KIND = "team_state"
@@ -36,6 +42,20 @@ def team_guidance_content(payload: object) -> str:
     if not isinstance(payload, Mapping) or set(payload) != {"content"} or not isinstance(payload["content"], str):
         raise ValueError("team_state 冻结 payload 必须仅包含 content 文本")
     return payload["content"]
+
+
+def _team_context_descriptor(resource_id: str) -> ContextSourceDescriptor:
+    _, _, team_id, _, facet, _ = resource_id.split(":")
+    return ContextSourceDescriptor(
+        source_id=resource_id, source_kind=TEAM_RESOURCE_KIND, name=f"团队 {team_id} {facet}",
+        description="本次冻结的团队来源正文", internal_locator=resource_id,
+        replaces_retained_history=True,
+    )
+
+
+TEAM_CONTEXT_SOURCES = (FrozenResourceContextFamily(
+    source_kind=TEAM_RESOURCE_KIND, describe=_team_context_descriptor, read_content=team_guidance_content,
+),)
 
 
 def team_facet_payload(

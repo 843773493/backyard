@@ -31,6 +31,9 @@ from app.services.infrastructure.config.plugin_private_inputs import (
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config.workspace_plugins import (
+    gateway_workspace_bindings,
+    verified_workspace_plugin_entrypoint,
+    workspace_host_binding_for,
     workspace_plugin_bindings_for_root,
 )
 from app.services.infrastructure.mcp.config import mcp_plugin_bindings
@@ -195,7 +198,23 @@ class ConfigWorkspacePluginsMixin:
             candidate.to_dict(), workspace_root=self._workspace_root,
         )
         parameters = plugin_parameters(candidate.to_dict())
-        if not bindings or (bindings == previous_bindings and parameters == plugin_parameters(previous.to_dict())):
+        host_binding = workspace_host_binding_for(bindings)
+        old_host_binding = workspace_host_binding_for(previous_bindings)
+        if old_host_binding is not None and host_binding is None:
+            raise ConfigConflictError("团队插件随应用发行，可停用但不可解绑")
+        if host_binding is not None:
+            if parameters.get(host_binding.package_id, {}).get(host_binding.plugin_id):
+                raise ConfigConflictError("团队插件不接收独立插件参数")
+            if host_binding != old_host_binding:
+                await asyncio.to_thread(verified_workspace_plugin_entrypoint, host_binding)
+        bindings = gateway_workspace_bindings(bindings)
+        previous_bindings = gateway_workspace_bindings(previous_bindings)
+        previous_parameters = plugin_parameters(previous.to_dict())
+        if not bindings or (bindings == previous_bindings and all(
+            parameters.get(binding.package_id, {}).get(binding.plugin_id, {}) ==
+            previous_parameters.get(binding.package_id, {}).get(binding.plugin_id, {})
+            for binding in bindings
+        )):
             return
         if self._workspace_state_store is None:
             raise ConfigConflictError(
@@ -400,15 +419,15 @@ class ConfigWorkspacePluginsMixin:
                 )
         return found
 
-    async def _notify_gateway_workspace_plugins(
-        self, *, workspace_id: str | None, candidate_id: str,
+    async def notify_gateway_workspace_plugins(
+        self, *, workspace_id: str | None, change_id: str,
     ) -> None:
         if not workspace_id:
             raise RuntimeError("Workspace 插件绑定提交缺少真实 workspace_id")
         service = cast("ConfigService", self)
         gateway_url = service.get_gateway_connection_url().rstrip("/")
         token = get_gateway_local_token()
-        request_id = get_current_request_id() or f"config-{candidate_id}"
+        request_id = get_current_request_id() or f"workspace-plugins-{change_id}"
         timeout = service.get_gateway_connection_timeout_seconds()
         async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.post(
@@ -438,7 +457,7 @@ class ConfigWorkspacePluginsMixin:
         )
         if (previous_bindings or candidate_bindings) and (previous_bindings != candidate_bindings
             or plugin_parameters(previous.to_dict()) != plugin_parameters(candidate.to_dict())):
-            await self._notify_gateway_workspace_plugins(
+            await self.notify_gateway_workspace_plugins(
                 workspace_id=(previous_bindings or candidate_bindings)[0].workspace_id,
-                candidate_id=candidate_id,
+                change_id=candidate_id,
             )

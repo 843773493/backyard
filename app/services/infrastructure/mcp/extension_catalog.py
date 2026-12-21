@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
+from app.agents.tool_identity import WORKSPACE_TOOL_REGISTRATION_PREFIX
 from app.domain.itemized.hashing import (
     ItemSchemaError,
     canonical_json_bytes,
@@ -140,6 +141,7 @@ class ExtensionTargetBinding:
     schema_hash: str
     server_id: str | None = None
     connection_ref: str | None = None
+    workspace_registration: str | None = None
 
     def __post_init__(self) -> None:
         if not self.target_id:
@@ -156,6 +158,10 @@ class ExtensionTargetBinding:
             _validate_connection_ref(self.connection_ref)
         elif self.connection_ref is not None:
             raise ValueError("custom target 不得携带 connection_ref")
+        if self.workspace_registration is not None and (
+            self.origin != "custom" or not self.workspace_registration.startswith(WORKSPACE_TOOL_REGISTRATION_PREFIX)
+        ):
+            raise ValueError("Workspace 工具注册身份只适用于本地贡献")
 
 
 def _validate_connection_ref(value: str | None) -> str:
@@ -182,6 +188,10 @@ def _target_from_member(member: ResourceMemberBinding) -> ExtensionTargetBinding
         target_id=member.member_id, origin=member.member_kind,
         schema_hash=member.schema_hash, server_id=member.server_id,
         connection_ref=member.revision if member.member_kind == "mcp" else None,
+        workspace_registration=(
+            member.revision if member.member_kind == "custom"
+            and member.revision.startswith(WORKSPACE_TOOL_REGISTRATION_PREFIX) else None
+        ),
     )
 
 
@@ -290,6 +300,7 @@ class ExtensionTargetBindingInput:
     server_id: str | None = None
     connection_ref: str | None = None
     readiness: ConnectionReadiness = "ready"
+    workspace_registration: str | None = None
 
 
 def build_extension_catalog_binding(
@@ -308,8 +319,14 @@ def build_extension_catalog_binding(
             if item.origin != "mcp" or item.connection_ref is not None:
                 raise ValueError("未就绪成员必须属于 MCP 且不得携带执行连接")
             revision = _CATALOG_ONLY_PREFIX + item.readiness
+        elif item.origin == "mcp":
+            revision = _validate_connection_ref(item.connection_ref)
         else:
-            revision = _validate_connection_ref(item.connection_ref) if item.origin == "mcp" else catalog_revision
+            revision = item.workspace_registration or catalog_revision
+        if item.workspace_registration is not None and (
+            item.origin != "custom" or not item.workspace_registration.startswith(WORKSPACE_TOOL_REGISTRATION_PREFIX)
+        ):
+            raise ValueError("Workspace 工具注册身份只适用于本地贡献")
         if item.origin != "mcp" and item.connection_ref is not None:
             raise ValueError("custom target 不得携带 connection_ref")
         if item.target_id in entries:

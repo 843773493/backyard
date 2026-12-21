@@ -168,6 +168,7 @@ class SessionControlStore(
         self._read_only = read_only
         self._collaboration_notifications: list[int] = []
         self._collaboration_publication: Callable[[CollaborationFanoutRecord], None] | None = None
+        self._collaboration_maintenance: Callable[[], None] | None = None
         self._publication_lock = threading.RLock()
         self._closed = True
         self._rollback_failure: BaseException | None = None
@@ -232,12 +233,22 @@ class SessionControlStore(
         if self._closed:
             raise RuntimeError(_store_failure(self.database_path, "access", "session control store 已关闭"))
 
-    def bind_collaboration_publication(self, callback: Callable[[CollaborationFanoutRecord], None], publication_lock) -> None:
+    def bind_collaboration_publication(
+        self, callback: Callable[[CollaborationFanoutRecord], None] | None, publication_lock,
+    ) -> None:
         """writer 与 Registry capture 共用发布锁；通知只镜像已提交 fanout。"""
         if self._connection.in_transaction:
             raise RuntimeError("不能在活动事务中替换 collaboration publication")
         self._collaboration_publication = callback
         self._publication_lock = publication_lock
+
+    def bind_collaboration_maintenance(self, register: Callable[[], None]) -> None:
+        self._collaboration_maintenance = register
+
+    def schedule_collaboration_maintenance(self) -> None:
+        # 先登记再提交。回滚留下的待办由维护按账本事实结算。
+        if self._collaboration_maintenance is not None:
+            self._collaboration_maintenance()
 
     def _notify_committed(self, *, thread_id: str | None = None) -> None:
         self.notify_change(self.database_path, thread_id=thread_id)

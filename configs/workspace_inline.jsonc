@@ -522,9 +522,6 @@
         "servers": {}
       },
       "runtime": {
-        "team": {
-          "enabled": true
-        },
         "compaction": {
           "catalog": {
             "trusted_sources": []

@@ -236,10 +236,10 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         technicalIdentity.textContent = `${input.target.gateway_id} · ${input.workspace?.workspace_id ?? input.scope}${status?.instance ? t('plugins.instanceSuffix', status.instance.instance_id) : ''}`;
         const fullStatus = input.scope === 'defaults'
           ? t('plugins.defaultRuntimeValue', binding?.enabled ? t('plugins.enabledOnCreate') : binding ? t('plugins.disabledOnCreate') : t('plugins.notInDefaults'), binding ? ` @${binding.package_version}` : '')
-          : `${t('plugins.configurationPrefix', state.configurationLabel(input.packageId, input.pluginId))}${state.actualLabel(status, Boolean(plugin.runtime))}`;
+          : `${t('plugins.configurationPrefix', state.configurationLabel(input.packageId, input.pluginId))}${state.actualLabel(status, Boolean(plugin.runtime || plugin.workspace_host_contract_version))}`;
         versions.title = themeIds ? state.summary(input.packageId, input.pluginId, false, themeIds) : failureSummary(fullStatus);
         versions.textContent = !themeIds && binding && binding.package_version !== input.version
-          ? t('plugins.otherVersion', pluginDisplayVersion(binding.package_version)) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime), themeIds);
+          ? t('plugins.otherVersion', pluginDisplayVersion(binding.package_version)) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime || plugin.workspace_host_contract_version), themeIds);
         failure.hidden = !(status?.error || state.error);
         failure.textContent = status?.error || state.error ? errorSummary(status?.error ?? state.error) : '';
         failureDetail.hidden = failure.hidden;
@@ -249,13 +249,14 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         handoff.textContent = input.workspace ? failureSummary(t('plugins.workspaceHandoff', input.workspace.workspace_id,
           handoffState ? pluginStateLabel(handoffState.state) : t('plugins.notReceived'), handoffState?.error ? ` · ${handoffState.error}` : '')) : '';
         const bundled = state.inventory?.packages.find(item => item.bundled_state === 'current' && item.manifest?.package_id === input.packageId)?.manifest;
-        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, bundled?.version, status?.revision, status?.error,
+        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, state.pendingToggle(input.packageId, input.pluginId), bundled?.version, status?.revision, status?.error,
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();
           const items = pluginActions(state, manifest, plugin, this.quickInput, this.notifications, this.commands);
           items.forEach(item => actionLifetime.add(item));
-          const primary = items.filter(item => item.id === 'plugin.theme.select' || item.id === 'plugin.toggle');
+          const primary = items.filter(item => item.id === 'plugin.theme.select' || item.id === 'plugin.toggle'
+            || item.id === 'plugin.applyPending' || item.id === 'plugin.restartWorkspace');
           for (const [index, item] of primary.entries()) {
             item.class = index === 0 ? 'extension-action label prominent' : 'extension-action label';
             actions.push(item, { icon: true, label: true });

@@ -693,13 +693,16 @@ def _prepare_workspace_without_team(context, model_port: int, gateway_port: int)
     path = workspace / ".boxteam/workspace.jsonc"
     config = commentjson.loads(path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
-    settings["runtime"]["team"] = {"enabled": False}
+    settings.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{
+        "package_id": "boxteam.team", "package_version": "@bundled", "plugin_id": "team", "enabled": False,
+    }]
     settings.setdefault("context", {}).setdefault("resource_activation", {}).setdefault("overrides", {})["team_state"] = "model_call"
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return workspace
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("bundled_workspace_team")
 @pytest.mark.parametrize("communication_case", [{
     "trace": True, "prepare_workspace": _prepare_workspace_without_team,
 }], indirect=True)

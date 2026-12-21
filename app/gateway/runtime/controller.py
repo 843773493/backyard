@@ -9,7 +9,7 @@ from typing import Literal
 
 import httpx
 
-from app.core.failures import failure_detail
+from app.core.failures import failure_detail, mark_public_failure
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
 from app.gateway.auth import LOCAL_TOKEN
@@ -316,6 +316,11 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 f"{target.backend_url.rstrip('/')}/api/internal/workspaces/{target.workspace_id}/config/managed-restart",
                 headers={**self._backend_headers(request_id, target.workspace_id), "X-Local-Token": get_gateway_local_token()},
             )
+            if response.status_code == 409:
+                detail = response.json().get("detail")
+                if isinstance(detail, str):
+                    # 只沿已认证的原配置 owner 传递已公开的预检原因。
+                    raise mark_public_failure(ValueError(detail), detail)
             response.raise_for_status()
         return ConfigRestartPreparationDTO.model_validate(self._response_data(response)).candidate
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from dotenv import load_dotenv
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.plugins.packages import PluginPackageStore
+from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext, observe_test_path
 from tests.support.developer_tools import prepared_developer_tools_installation
 from tests.support.fork_deadline import ForkDeadlineRegistry
@@ -382,3 +384,38 @@ def runtime_manifest_path(integration_test_gate: None) -> Iterator[Path]:
             os.environ.pop("BOXTEAM_RUNTIME_MANIFEST", None)
         else:
             os.environ["BOXTEAM_RUNTIME_MANIFEST"] = previous_manifest
+
+
+@pytest.fixture(scope="session")
+def team_runtime_manifest_path(runtime_manifest_path: Path, team_bundled_package: dict[str, str]) -> Path:
+    manifest = runtime_manifest_path.with_name(f"team-launcher-{uuid4().hex}.json")
+    payload = json.loads(runtime_manifest_path.read_text(encoding="utf-8"))
+    payload["bundled_plugins"] = [team_bundled_package]
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    return manifest
+
+
+@pytest.fixture
+def bundled_workspace_team(
+    setup_test_config: None, team_runtime_manifest_path: Path, team_bundled_package: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[Path], None]:
+    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+
+    def install(home: Path) -> None:
+        install_bundled_plugins(boxteam_home=home, packages=[team_bundled_package])
+
+    install(Path(os.environ["BOXTEAM_HOME"]))
+    return install
+
+
+@pytest.fixture(scope="session")
+def team_bundled_package(integration_test_gate: None) -> dict[str, str]:
+    context = TestRunContext.from_test_file(Path("tests/conftest.py"))
+    artifact = context.runtime_root_for_node("team-bundled-package") / uuid4().hex / "team.zip"
+    packed = subprocess.run([
+        "bun", "-e", ('import { packTeam } from "./plugins/team/assemble.mjs"; '
+                     'console.log(JSON.stringify(await packTeam({ output: process.argv.at(-1), bundled: true })));'),
+        str(artifact),
+    ], check=True, timeout=30, capture_output=True, text=True)
+    return {**json.loads(packed.stdout), "archive": str(artifact)}

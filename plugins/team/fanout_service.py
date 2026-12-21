@@ -9,6 +9,7 @@ from _thread import RLock
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from typing import Protocol
 
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.abstractions.state_conflict import (
@@ -25,12 +26,12 @@ from app.core.session_control_store.collaboration_fanout import (
 from app.core.session_lifecycle_gate import (
     OperationHolderGate,
     SessionDeletionPendingError,
-    SessionOperationLease,
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_queue import DispatchPrerequisite
 from app.domain.itemized.resource_activation import ResourceProvenanceRef
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
+from app.schemas.gateway.service_plugin import PluginState
 from app.schemas.internal_v2.message import MessageRunAccepted
 from app.services.business.resource_derivations.team import (
     TEAM_EVENT_SOURCE_ID,
@@ -39,11 +40,9 @@ from app.services.business.resource_derivations.team import (
     TEAM_RESOURCE_KIND,
     TeamFacetLoader,
     team_facet_id,
-    team_guidance_content,
     team_source_qualifications,
 )
 from app.services.business.session_service import SessionService
-from app.services.business.team.rules import RESOLUTION_STATUSES, wakeup_follows_archive
 from app.services.infrastructure.resource_platform.derivation.graph import (
     ResourceDerivationGraph,
 )
@@ -54,28 +53,29 @@ from app.services.infrastructure.resource_platform.registry.semantic_registry im
     ResourceRegistry,
     ResourceRegistryCapture,
 )
-from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
-    FrozenResourceContextFamily,
-)
-from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
-    ContextSourceDescriptor,
-)
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
+
+from .rules import RESOLUTION_STATUSES, wakeup_follows_archive
+from .store import deliver_recipient
 
 logger = logging.getLogger(__name__)
 
-def _team_context_descriptor(resource_id: str) -> ContextSourceDescriptor:
-    _, _, team_id, _, facet, _ = resource_id.split(":")
-    return ContextSourceDescriptor(
-        source_id=resource_id, source_kind=TEAM_RESOURCE_KIND, name=f"团队 {team_id} {facet}",
-        description="本次冻结的团队来源正文", internal_locator=resource_id,
-        replaces_retained_history=True,
-    )
+
+class TeamFanoutProtocol(Protocol):
+    def require_ready(self) -> None: ...
+
+    async def reconcile(self, session_id: str) -> None: ...
+
+    async def dispatch(self, session_id: str, revision: int) -> str | None: ...
+
+    async def cancel_assignment(
+        self, session_id: str, team_id: str, task_id: str,
+        cancel: Callable[[CollaborationFanoutRecord, RuntimeExecutionWakeup | None], Awaitable[None]],
+    ) -> None: ...
 
 
-TEAM_CONTEXT_SOURCES = (FrozenResourceContextFamily(
-    source_kind=TEAM_RESOURCE_KIND, describe=_team_context_descriptor, read_content=team_guidance_content,
-),)
+class TeamAdmissionClosedError(ClientStateConflictError):
+    """本代正在退出，已提交的团队工作留给原 owner 恢复。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +102,7 @@ class _TeamAcceptedSources:
         event_hash = "empty" if record is None else record.event_hash
         if source_id == TEAM_LEDGER_SOURCE_ID:
             source_revision = str(revision)
-            content = record.payload_json if record is not None else json.dumps({
+            content = record.require_payload() if record is not None else json.dumps({
                 "session_id": self.session_id, "ledger_revision": 0, "event_hash": event_hash,
                 "event": None, "boards": [], "members": [],
             })
@@ -131,9 +131,14 @@ class TeamFanoutService:
         self._dirty_sessions: set[str] = set()
         self._thread_lifecycle_sessions: set[str] = set()
         self._worker: asyncio.Task[None] | None = None
+        self._on_state_change: Callable[[], None] | None = None
+        self._admission_closed = False
         self._finalizer: Callable[[CollaborationFanoutRecord, MessageRunAccepted], Awaitable[None]] | None = None
         self._settle_thread_lifecycle: Callable[[str], Awaitable[None]] | None = None
         self._control_access.bind_collaboration_publication(self.observe_commit, publication_lock)
+
+    def release_publication(self) -> None:
+        self._control_access.bind_collaboration_publication(None, None)
 
     def bind_wakeup_finalizer(
         self, callback: Callable[[CollaborationFanoutRecord, MessageRunAccepted], Awaitable[None]],
@@ -147,14 +152,15 @@ class TeamFanoutService:
         self._thread_lifecycle_sessions.add(session_id)
         self._changed.set()
 
-    def observe_commit(self, record: CollaborationFanoutRecord, *, recovering: bool = False) -> None:
+    def observe_commit(self, record: CollaborationFanoutRecord, *, recovered_threads: tuple[str, ...] | None = None) -> None:
         """ledger commit 与 unavailable 发布受同一锁保护，active slot 不捕获旧 ready。"""
         with self._publication_lock:
-            if not recovering:
+            if recovered_threads is None:
                 self._dirty_sessions.add(record.session_id)
-            ledger = json.loads(record.payload_json)
-            for recipient in record.recipients:
-                pair = record.session_id, recipient.thread_id
+            ledger = json.loads(record.require_payload())
+            thread_ids = (item.thread_id for item in record.recipients) if recovered_threads is None else recovered_threads
+            for thread_id in thread_ids:
+                pair = record.session_id, thread_id
                 previous = self._accepted.get(pair)
                 if previous is not None and previous.latest_revision > record.ledger_revision:
                     continue
@@ -163,7 +169,7 @@ class TeamFanoutService:
                     team_source_qualifications(ledger, pair[1]), ready=False,
                 )
                 self._publish(pair)
-        if recovering:
+        if recovered_threads is not None:
             return
         if loop := self._loop:
             loop.call_soon_threadsafe(self._changed.set)
@@ -181,7 +187,7 @@ class TeamFanoutService:
         )
         if team_ids and sources.record.ledger_revision != sources.latest_revision:
             # 失败的派发可保留先前正文，资格仍取最新提交。
-            previous = team_source_qualifications(json.loads(sources.record.payload_json), pair[1])
+            previous = team_source_qualifications(json.loads(sources.record.require_payload()), pair[1])
             team_ids = tuple(team_id for team_id in team_ids if previous.get(team_id) == sources.qualifications[team_id])
         if not team_ids:
             self._published.pop(pair, None)
@@ -266,6 +272,8 @@ class TeamFanoutService:
             return False
 
     def _check_worker(self) -> None:
+        if self._admission_closed:
+            raise TeamAdmissionClosedError("团队贡献正在关闭")
         if self._worker is not None and self._worker.done():
             self.require_ready()
 
@@ -299,7 +307,7 @@ class TeamFanoutService:
                 async with self._control(session_id) as control:
                     try:
                         await run_sync_shielded(
-                            self._deliver_recipient, control, record, lease, recipient.thread_id,
+                            deliver_recipient, self._sessions, control, record, lease, recipient.thread_id,
                             wakeup_target=target,
                         )
                     except (NotFoundError, SessionArchiveConflictError):
@@ -331,25 +339,6 @@ class TeamFanoutService:
         if failures:
             raise ExceptionGroup("collaboration recipient 部分投递失败，原 pending 保留且其它 recipient 已收敛", failures)
 
-    def _deliver_recipient(self, control: SessionControlStore, record: CollaborationFanoutRecord,
-                           lease: SessionOperationLease, thread_id: str, *, wakeup_target: str | None) -> None:
-        if control.get_fence() != ("active", lease.captured_lifecycle_generation):
-            outcome = "fence_closed"
-        else:
-            try:
-                control.require_thread_present(record.session_id, thread_id)
-            except (KeyError, SessionArchiveConflictError):
-                outcome = "recipient_deleted"
-            else:
-                # 归档成员保留看板版本，显式唤醒还需通过执行准入。
-                outcome = "delivered"
-                if thread_id == wakeup_target:
-                    self._sessions.assert_new_work(record.session_id, thread_id)
-                    if not wakeup_follows_archive(control, self._sessions, record.session_id, record.ledger_revision, thread_id):
-                        outcome = "fence_closed"
-        control.finish_collaboration_delivery(record.ledger_revision, thread_id,
-                                              fencing_token=lease.fencing_token, outcome=outcome)
-
     async def _publish_reconciled(self, session_id: str) -> None:
         with self._publication_lock:
             pending = [(pair, sources) for pair, sources in self._accepted.items()
@@ -357,6 +346,9 @@ class TeamFanoutService:
         if not pending:
             return
         async with self._control(session_id, read_only=True) as control:
+            # 取得读准入前，较新的提交可能已替换内存来源并允许回收旧正文。
+            with self._publication_lock:
+                pending = [(pair, sources) for pair, sources in pending if self._accepted.get(pair) is sources]
             ready = await run_sync_shielded(self._read_reconciled, control, pending)
         with self._publication_lock:
             for pair, sources, delivered in ready:
@@ -367,18 +359,25 @@ class TeamFanoutService:
     def _read_reconciled(self, control: SessionControlStore, pending: list[tuple[tuple[str, str], _TeamAcceptedSources]]) -> list[tuple[tuple[str, str], _TeamAcceptedSources, CollaborationFanoutRecord | None]]:
         ready = []
         records = {}
-        for pair, sources in pending:
-            desired = sources.record
-            assert desired is not None
-            if control.collaboration_recipient_pending(pair[1], desired.ledger_revision):
-                continue
-            if desired.ledger_revision not in records:
-                records[desired.ledger_revision] = control.get_collaboration_fanout(desired.ledger_revision)
-            record = records[desired.ledger_revision]
-            delivery = next(item for item in record.recipients if item.thread_id == pair[1])
-            if delivery.state != "delivered":
-                record = control.last_delivered_collaboration_fanout(pair[1], record.ledger_revision)
-            ready.append((pair, sources, record))
+        with control.read_transaction():
+            for pair, sources in pending:
+                desired = sources.record
+                assert desired is not None
+                try:
+                    control.require_thread_present(pair[0], pair[1])
+                except (KeyError, SessionArchiveConflictError):
+                    continue
+                if control.collaboration_recipient_pending(pair[1], desired.ledger_revision):
+                    continue
+                if desired.ledger_revision not in records:
+                    records[desired.ledger_revision] = control.get_collaboration_fanout(desired.ledger_revision)
+                record = records[desired.ledger_revision]
+                delivery = next(item for item in record.recipients if item.thread_id == pair[1])
+                if delivery.state != "delivered":
+                    record = control.last_delivered_collaboration_fanout(pair[1], record.ledger_revision)
+                if record is not None:
+                    record.require_payload()
+                ready.append((pair, sources, record))
         return ready
 
     async def reconcile(self, session_id: str) -> None:
@@ -436,7 +435,6 @@ class TeamFanoutService:
                     if not wakeup_follows_archive(control, self._sessions, session_id, revision, thread_id):
                         raise SessionArchiveConflictError("thread_archived", session_id, thread_id, "原团队唤醒已被目标归档结算")
 
-            message = PreparedInternalMessage(wakeup["content"], wakeup["metadata"])
             if source == "team_task_update":
                 key = wakeup["idempotency_key"]
                 team_id = wakeup["metadata"]["team_id"]
@@ -444,7 +442,7 @@ class TeamFanoutService:
                     source_id = f"team-result:{revision}"
                     try:
                         receipt = await self._dispatcher.submit_background_result(
-                            session_id, thread_id, message,
+                            session_id, thread_id, PreparedInternalMessage(wakeup["content"], wakeup["metadata"]),
                             source_id=source_id, idempotency_key=key, batch=f"team:{team_id}",
                             source_execution_id=source_execution_id, authorize=authorize_wakeup,
                             required_source_revision=(team_facet_id(team_id, thread_id, "tasks"), TEAM_LEDGER_SOURCE_ID, revision),
@@ -466,7 +464,7 @@ class TeamFanoutService:
             if record.wakeup_receipt_json is None:
                 try:
                     receipt = await self._dispatcher.submit(
-                        session_id, thread_id, message,
+                        session_id, thread_id, PreparedInternalMessage(wakeup["content"], wakeup["metadata"]),
                         source_id=wakeup["source_id"], idempotency_key=wakeup["idempotency_key"],
                         task_trigger="seed" if wakeup["metadata"]["source"] == "team_member_startup" else "delegation",
                         dispatch_prerequisite=DispatchPrerequisite(TEAM_LEDGER_SOURCE_ID, revision),
@@ -506,10 +504,11 @@ class TeamFanoutService:
             # 只发起原任务的取消。原 outbox 由 dispatch 根据已提交的任务结论收尾。
             await cancel(record, submitted)
 
-    def start(self) -> asyncio.Future[None]:
+    def start(self, on_state_change: Callable[[], None] | None = None) -> asyncio.Future[None]:
         if self._worker is not None:
             raise RuntimeError("团队贡献已启动")
         self._loop = asyncio.get_running_loop()
+        self._on_state_change = on_state_change
         recovered = self._loop.create_future()
         with self._publication_lock:
             self._recovered = recovered
@@ -518,12 +517,25 @@ class TeamFanoutService:
         return recovered
 
     def require_ready(self) -> None:
-        if self._publication_open():
+        if not self._admission_closed and self._publication_open():
             return
         worker = self._worker
         if worker is not None and worker.done() and not worker.cancelled():
             raise ClientStateConflictError("团队贡献后台工作失败，请查看 Workspace 日志") from worker.exception()
         raise ClientStateConflictError("团队贡献正在恢复或已停止，暂不能提交团队操作")
+
+    def status(self) -> tuple[PluginState, str | None]:
+        if self._admission_closed:
+            return "stopping", None
+        worker = self._worker
+        if worker is None:
+            return "starting", None
+        if worker.cancelled():
+            return "stopped", None
+        if worker.done():
+            failure = worker.exception()
+            return "failed", str(failure) if failure is not None else "团队工作进程意外结束"
+        return ("ready" if self._publication_open() else "starting"), None
 
     async def _run(self, recovered: asyncio.Future[None]) -> None:
         recovered_sessions = await self._recover()
@@ -531,6 +543,8 @@ class TeamFanoutService:
             recovered.set_result(None)
             for pair in self._accepted:
                 self._publish(pair)
+        if self._on_state_change is not None:
+            self._on_state_change()
         # 待恢复的原派发也经过领取检查，先发布来源就绪，再允许其启动。
         for session_id in recovered_sessions:
             try:
@@ -570,9 +584,10 @@ class TeamFanoutService:
                     if self._settle_thread_lifecycle is not None:
                         await self._settle_thread_lifecycle(session_id)
                     async with self._control(session_id, read_only=True) as control:
-                        records = await run_sync_shielded(control.latest_collaboration_fanouts)
-                        for record in records:
-                            self.observe_commit(record, recovering=True)
+                        with control.read_transaction():
+                            records = await run_sync_shielded(control.latest_collaboration_fanouts)
+                        for record, threads in records:
+                            self.observe_commit(record, recovered_threads=threads)
                     if records:
                         await self._deliver(session_id)
                         recovered_sessions.append(session_id)
@@ -581,7 +596,7 @@ class TeamFanoutService:
         return recovered_sessions
 
     def _worker_finished(self, worker: asyncio.Task[None], recovered: asyncio.Future[None]) -> None:
-        if self._worker is worker:
+        if self._worker is worker and not self._admission_closed:
             self._withdraw_sources()
         error = None if worker.cancelled() else worker.exception()
         if not recovered.done():
@@ -593,6 +608,8 @@ class TeamFanoutService:
                 recovered.exception()
         if error is not None:
             logger.error("collaboration fanout worker 失败；后续 dispatch 明确拒绝", exc_info=error)
+            if self._on_state_change is not None:
+                self._on_state_change()
 
     async def _dispatch_pending(self, session_id: str) -> None:
         async with self._control(session_id, read_only=True) as control:
@@ -616,6 +633,7 @@ class TeamFanoutService:
             worker = self._worker
             self._recovered = None
             self._loop = None
+            self._on_state_change = None
             self._withdraw_sources()
         if worker is not None:
             if not worker.done():
@@ -623,3 +641,10 @@ class TeamFanoutService:
             await asyncio.gather(worker, return_exceptions=True)
             if self._worker is worker:
                 self._worker = None
+
+    async def close_admission(self) -> None:
+        self._admission_closed = True
+        self._on_state_change = None
+        if (worker := self._worker) is not None and not worker.done():
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)

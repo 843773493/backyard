@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import Context
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
@@ -82,6 +82,9 @@ from app.services.orchestration.thread_residency import (
     ThreadResidencyTracker,
     ThreadRuntimeLease,
 )
+
+if TYPE_CHECKING:
+    from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
 
 RUNTIME_SHUTDOWN_WAIT_SECONDS = 30.0
 logger = logging.getLogger(__name__)
@@ -206,6 +209,7 @@ class AgentExecutionService(JobStepExecutor):
         model_plan: Mapping[str, object],
         resource_registry: ResourceRegistry,
         resource_activation: ResourceActivationCoordinator | None,
+        contribution_tool_specs: tuple[ParsedCustomToolSpec, ...],
         lifetime_scope: LifetimeScope | None = None,
         skill_catalog: PublishedSkillCatalog | None = None,
     ) -> AgentEventSource:
@@ -223,6 +227,7 @@ class AgentExecutionService(JobStepExecutor):
             dependency_provider=self._dependency_provider,
             resource_registry=resource_registry,
             resource_activation=resource_activation,
+            contribution_tool_specs=contribution_tool_specs,
             execution_overrides=execution_overrides,
             model_visibility_overrides=model_visibility_overrides,
             model_plan=model_plan,
@@ -261,6 +266,7 @@ class AgentExecutionService(JobStepExecutor):
             if self._gateway_skill_sources is None:
                 raise RuntimeError("正式 Gateway runtime 需要认证 Gateway Skill source owner")
             await self._gateway_skill_sources.ensure_bound(gateway_id)
+        contribution_tool_specs = self._dependency_provider.get_contribution_tool_specs()
         generation_key = (
             graph_binding.selector_fields(),
             snapshot.revision,
@@ -268,6 +274,7 @@ class AgentExecutionService(JobStepExecutor):
             tuple(sorted((key, value.revision) for key, value in credentials.items())),
             oauth_account,
             agent_id,
+            tuple((spec.name, spec.workspace_registration) for spec in contribution_tool_specs),
             # MCP target 的开关由 dispatch 读取，固定信封不因此重新编译。
             tuple(sorted((name, enabled) for name, enabled in execution_overrides.items() if not name.startswith("mcp__"))),
             tuple(sorted((name, visible) for name, visible in model_visibility_overrides.items() if not name.startswith("mcp__"))),
@@ -309,6 +316,7 @@ class AgentExecutionService(JobStepExecutor):
                         model_plan=model_plan,
                         resource_registry=registry,
                         resource_activation=activation,
+                        contribution_tool_specs=contribution_tool_specs,
                         lifetime_scope=scope,
                         skill_catalog=skill_catalog,
                     )

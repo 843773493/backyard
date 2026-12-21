@@ -603,10 +603,12 @@ async def uninstall(payload: PluginVersionRequest, request: Request,
 
 
 def _plugin_runtime_status_snapshot(request: Request, owner: GatewayPluginRuntime) -> PluginRuntimeStatusDTO:
-    return PluginRuntimeStatusDTO.model_validate({"plugins": [slot.describe() for slot in owner.slots.values()],
+    bindings = request.app.state.workspace_plugin_bindings
+    return PluginRuntimeStatusDTO.model_validate({"plugins": [slot.describe() for slot in owner.slots.values()]
+        + [slot.model_dump(mode="json") for slot in bindings.host_plugin_statuses()],
         "configured_bindings": [binding.model_dump(mode="json") for binding in gateway_plugin_bindings(
             request.app.state.gateway_config_reload.config.payload)]
-            + [binding.model_dump(mode="json") for binding in request.app.state.workspace_plugin_bindings.configured_bindings()],
+            + [binding.model_dump(mode="json") for binding in bindings.configured_bindings()],
         "workspace_configurations": [state.model_dump(mode="json")
             for state in request.app.state.workspace_plugin_bindings.states.values()]})
 

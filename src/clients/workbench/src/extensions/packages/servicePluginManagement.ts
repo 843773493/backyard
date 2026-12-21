@@ -469,7 +469,9 @@ export class ServicePluginPackagesView extends ViewPane {
       const packageActions: Action[] = [];
       if (group.versions.length > 1) packageActions.push(new Action('plugin.package.versions', t('plugins.installedVersions'), undefined, true,
         () => openVersion().catch(error => this.notifications.error(error instanceof Error ? error : errorMessage(error)))));
-      const configurable = group.plugins.filter(({ plugin }) => plugin.runtime || !plugin.contributes?.themes.length);
+      const followsApplication = manifest.plugins.some(plugin => plugin.workspace_host_contract_version !== undefined);
+      const configurable = group.plugins.filter(({ plugin }) => plugin.workspace_host_contract_version === undefined
+        && (plugin.runtime || !plugin.contributes?.themes.length));
       const batchButtons = (configurable.length ? [true, false] : []).map(enabled => {
         const button = new Action(`plugin.package.${enabled}`, enabled ? t('plugins.enableAll') : t('plugins.disableAll'), undefined, true, () => this.runTargetOperation(async lifecycle => {
           batchButtons.forEach(item => { item.enabled = false; });
@@ -514,18 +516,20 @@ export class ServicePluginPackagesView extends ViewPane {
         packageActions.push(button);
         return button;
       });
-      packageActions.push(new Action('plugin.package.install', t('plugins.reinstall'), undefined, true, () => this.runOperation(() => installPackageFromView(
+      if (!followsApplication) packageActions.push(new Action('plugin.package.install', t('plugins.reinstall'), undefined, true, () => this.runOperation(() => installPackageFromView(
         this.quickInput, this.notifications, this.progress, pluginTarget, entryGatewayId))));
+      const removable = group.versions.filter(item => !followsApplication || item.version !== group.bundledVersion);
       const uninstall = new Action('plugin.package.uninstall', t('plugins.uninstallWholePackage'), undefined, true, async () => {
         uninstall.enabled = false;
         try {
-          const selected = group.versions.length === 1 ? group.versions[0] : (await this.quickInput.pick(
-            group.versions.map(manifest => ({ label: manifest.version, manifest })), { title: t('plugins.uninstallWholePackage'), placeHolder: manifest.name }, state.lifecycle.token))?.manifest;
+          const selected = removable.length === 1 ? removable[0] : (await this.quickInput.pick(
+            removable.map(manifest => ({ label: manifest.version, manifest })), { title: t('plugins.uninstallWholePackage'), placeHolder: manifest.name }, state.lifecycle.token))?.manifest;
           if (selected) await this.runTargetOperation(lifecycle => uninstallPackageFromView(
             this.quickInput, this.notifications, pluginTarget, manifest.package_id, selected.version, lifecycle), entryGatewayId);
         } finally { uninstall.enabled = true; }
       });
-      packageActions.push(uninstall);
+      if (removable.length) packageActions.push(uninstall);
+      else uninstall.dispose();
       const packageAction = this.packageActions.add(new Action('plugins.package.manage', t('plugins.managePlugin', manifest.name), 'codicon codicon-ellipsis', true,
         () => this.pluginMenus.showContextMenu({ getAnchor: () => packageMenu, getActions: () => packageActions })));
       packageBar.push(packageAction, { icon: true, label: false });
@@ -549,10 +553,10 @@ export class ServicePluginPackagesView extends ViewPane {
             const themeIds = !plugin.runtime && plugin.contributes?.themes.length ? plugin.contributes.themes.map(theme => theme.id) : undefined;
             if (themeIds) row.dataset.themeIds = JSON.stringify(themeIds);
             row.title = themeIds ? state.summary(manifest.package_id, plugin.id, false, themeIds)
-              : state.label(manifest.package_id, plugin.id, Boolean(plugin.runtime));
+              : state.label(manifest.package_id, plugin.id, Boolean(plugin.runtime || plugin.workspace_host_contract_version));
             row.dataset.workspaceId = scope === 'workspace' ? workspace?.workspace_id ?? '' : '';
             row.dataset.scope = scope;
-            row.dataset.runtime = String(Boolean(plugin.runtime));
+            row.dataset.runtime = String(Boolean(plugin.runtime || plugin.workspace_host_contract_version));
             const header = append(append(body, $('.header-container')), $('.header'));
             const open = append(header, $('span.name'));
             open.textContent = plugin.name;
@@ -569,7 +573,7 @@ export class ServicePluginPackagesView extends ViewPane {
             gearBar.push(gear, { icon: true, label: false });
             const runtimeValue = append(publisher, $('span.publisher-name'));
             runtimeValue.dataset.pluginRuntimeValue = 'true';
-            runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime), themeIds);
+            runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime || plugin.workspace_host_contract_version), themeIds);
             const failure = append(body, $('span'));
             failure.dataset.pluginRuntimeError = 'true';
             failure.setAttribute('role', 'alert');

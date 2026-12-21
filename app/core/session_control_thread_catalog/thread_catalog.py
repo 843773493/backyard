@@ -586,6 +586,15 @@ class ThreadCatalogMixin:
             raise RuntimeError(f"队列成员与工作区 catalog 冻结的主 Thread 不一致: {main_thread_id}")
         return rows[0][2], tuple(row[0] for row in rows)
 
+    def maintenance_thread_range(self, *, after: str, limit: int) -> tuple[tuple[str, bool], ...]:
+        """已有历史补登记按主键推进，包含归档 Thread。"""
+        self._ensure_open()
+        return tuple((row[0], bool(row[1])) for row in self._connection.execute(
+            "SELECT thread_id, deletion_revision IS NULL FROM thread_catalog "
+            "WHERE thread_id>? ORDER BY thread_id LIMIT ?",
+            (after, limit),
+        ))
+
     def thread_archive_state(self, thread_id: str) -> sqlite3.Row:
         self._ensure_open()
         row = self._connection.execute(

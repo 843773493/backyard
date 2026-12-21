@@ -222,6 +222,7 @@ export interface ServicePluginManifest {
   runtime?: string | undefined;
   entrypoint: string[];
   management_protocol_version?: number | undefined;
+  workspace_host_contract_version?: number | undefined;
 }
 
 export interface PluginPackageManifest {
@@ -406,6 +407,7 @@ export interface PluginSlotStatusDTO {
   gateway_id: string;
   instance_scope: string;
   log_id?: string | undefined;
+  workspace_instance_id?: string | undefined;
 }
 
 export interface PluginRuntimeStatusDTO {
@@ -1963,6 +1965,7 @@ function createBaseServicePluginManifest(): ServicePluginManifest {
     runtime: undefined,
     entrypoint: [],
     management_protocol_version: undefined,
+    workspace_host_contract_version: undefined,
   };
 }
 
@@ -1982,6 +1985,9 @@ export const ServicePluginManifest: MessageFns<ServicePluginManifest> = {
         : [],
       management_protocol_version: isSet(object.management_protocol_version)
         ? globalThis.Number(object.management_protocol_version)
+        : undefined,
+      workspace_host_contract_version: isSet(object.workspace_host_contract_version)
+        ? globalThis.Number(object.workspace_host_contract_version)
         : undefined,
     };
   },
@@ -2012,6 +2018,9 @@ export const ServicePluginManifest: MessageFns<ServicePluginManifest> = {
     if (message.management_protocol_version !== undefined) {
       obj.management_protocol_version = Math.round(message.management_protocol_version);
     }
+    if (message.workspace_host_contract_version !== undefined) {
+      obj.workspace_host_contract_version = Math.round(message.workspace_host_contract_version);
+    }
     return obj;
   },
 
@@ -2030,6 +2039,7 @@ export const ServicePluginManifest: MessageFns<ServicePluginManifest> = {
     message.runtime = object.runtime ?? undefined;
     message.entrypoint = object.entrypoint?.map((e) => e) || [];
     message.management_protocol_version = object.management_protocol_version ?? undefined;
+    message.workspace_host_contract_version = object.workspace_host_contract_version ?? undefined;
     return message;
   },
 };
@@ -3204,6 +3214,7 @@ function createBasePluginSlotStatusDTO(): PluginSlotStatusDTO {
     gateway_id: "",
     instance_scope: "",
     log_id: undefined,
+    workspace_instance_id: undefined,
   };
 }
 
@@ -3219,6 +3230,9 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
       gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
       instance_scope: isSet(object.instance_scope) ? globalThis.String(object.instance_scope) : "",
       log_id: isSet(object.log_id) ? globalThis.String(object.log_id) : undefined,
+      workspace_instance_id: isSet(object.workspace_instance_id)
+        ? globalThis.String(object.workspace_instance_id)
+        : undefined,
     };
   },
 
@@ -3251,6 +3265,9 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
     if (message.log_id !== undefined) {
       obj.log_id = message.log_id;
     }
+    if (message.workspace_instance_id !== undefined) {
+      obj.workspace_instance_id = message.workspace_instance_id;
+    }
     return obj;
   },
 
@@ -3272,6 +3289,7 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
     message.gateway_id = object.gateway_id ?? "";
     message.instance_scope = object.instance_scope ?? "";
     message.log_id = object.log_id ?? undefined;
+    message.workspace_instance_id = object.workspace_instance_id ?? undefined;
     return message;
   },
 };

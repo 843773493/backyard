@@ -42,6 +42,7 @@ def test_runtime_selects_factory_from_frozen_graph_binding() -> None:
             background_mailbox=MagicMock(),
             job_event_bus=MagicMock(),
             dependency_provider=dependency_provider,
+            contribution_tool_specs=(),
             resource_registry=resource_registry,
             resource_activation=resource_activation,
             skill_catalog=skill_catalog,
@@ -93,6 +94,7 @@ def test_execution_service_passes_frozen_binding_to_runtime() -> None:
             model_plan=model_plan,
             resource_registry=resource_registry,
             resource_activation=resource_activation,
+            contribution_tool_specs=(),
             skill_catalog=skill_catalog,
         )
 

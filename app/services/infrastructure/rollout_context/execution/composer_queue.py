@@ -50,9 +50,9 @@ _RESULTS_PER_BOUNDARY = 32
 
 class RolloutComposerQueueMixin:
     _storage: RolloutStorage
-    background_result_guard: Callable[[str, str, str, str, str], bool] | None = None
+    background_result_guard: Callable[[str, str, str, str, str], bool | None] | None = None
 
-    def _background_result_is_current(self, session_id: str, thread_id: str, frozen: ComposerQueueInput) -> bool:
+    def _background_result_is_current(self, session_id: str, thread_id: str, frozen: ComposerQueueInput) -> bool | None:
         assert isinstance(frozen.payload, dict)
         return self._allows_background_result(
             session_id, thread_id, frozen.extensions, frozen.payload["source_id"], frozen.agent_id,
@@ -60,12 +60,14 @@ class RolloutComposerQueueMixin:
 
     def _allows_background_result(
         self, session_id: str, thread_id: str, extensions: Mapping[str, object], source_id: str, agent_id: str,
-    ) -> bool:
+    ) -> bool | None:
         guard = self.background_result_guard
         envelope = extensions.get(ANNOTATION_SCHEMA)
         annotations = envelope.get("value") if isinstance(envelope, Mapping) else None
         kind = annotations.get("structured_prompt_kind") if isinstance(annotations, Mapping) else None
-        return guard is None or not isinstance(kind, str) or guard(session_id, thread_id, kind, source_id, agent_id)
+        if guard is None or not isinstance(kind, str):
+            return True
+        return guard(session_id, thread_id, kind, source_id, agent_id)
 
     def require_first_background_result_seal(
         self, connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str,
@@ -86,9 +88,10 @@ class RolloutComposerQueueMixin:
             connection, session_id=snapshot.session_id, thread_id=snapshot.thread_id,
             checkpoint_ns=checkpoint_ns, item_id=root[0],
         )
-        if not self._allows_background_result(
+        # 已领取的结果保留原执行。恢复尚未分辨资格时，不写入失效终态。
+        if self._allows_background_result(
             snapshot.session_id, snapshot.thread_id, item.extensions, item.payload["source_id"], root[1],
-        ):
+        ) is False:
             raise QueueOrderConflictError("后台结果在领取后、首次封存前已失去执行资格")
 
     @staticmethod
@@ -117,7 +120,7 @@ class RolloutComposerQueueMixin:
         rewind: Callable[[sqlite3.Connection], None] | None = None,
     ) -> ComposerQueueReceipt:
         """受理只写入原队列与不可变输入，不分配 Turn、Job 或 execution。"""
-        with self._storage.write_connection(session_id, thread_id) as connection:
+        with self._storage.write_connection(session_id, thread_id, history_prune=rewind is not None) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if original := self._composer_receipt(connection, operation_id):
                 if original.submission_hash != submission_hash:
@@ -411,10 +414,14 @@ class RolloutComposerQueueMixin:
             )
             payload = self._composer_input(connection, receipt.received_commit_id)
             result_batch = head[6]
-            if result_batch is not None and not self._background_result_is_current(session_id, thread_id, payload):
-                self._withdraw_composer_input(connection, receipt.message_id, utc_now_text())
-                self._storage._commit_connection(connection)
-                raise QueueOrderConflictError("后台结果已失去执行资格")
+            if result_batch is not None:
+                eligible = self._background_result_is_current(session_id, thread_id, payload)
+                if eligible is None:
+                    raise QueueOrderConflictError("后台结果来源正在恢复，保留原队列")
+                if not eligible:
+                    self._withdraw_composer_input(connection, receipt.message_id, utc_now_text())
+                    self._storage._commit_connection(connection)
+                    raise QueueOrderConflictError("后台结果已失去执行资格")
             binding = TurnExecutionIdentity(
                 turn_id=create_prefixed_id("turn"), job_id=create_prefixed_id("job"),
                 admission_idempotency_key=operation_id,

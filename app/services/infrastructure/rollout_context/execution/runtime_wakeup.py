@@ -365,6 +365,15 @@ class RuntimeWakeupStorageMixin:
                 (wakeup.session_id, wakeup.thread_id, wakeup.admission_idempotency_key),
             ).fetchone() is not None
 
+    def runtime_wakeup_dispatch_receipt(self, wakeup: RuntimeExecutionWakeup) -> str | None:
+        with self._storage.read_connection(wakeup.session_id, wakeup.thread_id) as connection:
+            row = connection.execute(
+                "SELECT dispatch_receipt_json FROM runtime_execution_wakeups "
+                "WHERE admission_idempotency_key=? AND execution_id=? AND job_id=?",
+                (wakeup.admission_idempotency_key, wakeup.execution_id, wakeup.job_id),
+            ).fetchone()
+            return row[0] if row is not None else None
+
     def finish_runtime_wakeup(
         self, wakeup: RuntimeExecutionWakeup, *, dispatch_generation: int,
         receipt: Mapping[str, object] | None = None, error: str | None = None,

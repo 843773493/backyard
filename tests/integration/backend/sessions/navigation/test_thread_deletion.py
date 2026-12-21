@@ -37,6 +37,8 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
 
+pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
+
 
 async def _listed_child_thread_ids(client: httpx.AsyncClient, session_id: str) -> list[str]:
     response = await client.get(f"/api/v1/sessions/{session_id}/child-threads")
@@ -290,7 +292,7 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
     main_path = resolver.resolve_thread_node(session, main)
     deletion = container.thread_deletion
     team = container.team_service
-    fanout = container.team_fanout_service
+    fanout = container.team_plugin.fanout
     requester = {"requester_session_id": session, "requester_thread_id": main}
     await fanout.start()
     try:
@@ -487,7 +489,7 @@ async def test_delete_completes_before_team_settles_original_member(deletion_cas
     sessions = container.session_service
     main = await sessions.resolve_main_thread(session)
     team = container.team_service
-    fanout = container.team_fanout_service
+    fanout = container.team_plugin.fanout
     await fanout.start()
     try:
         requester = {"requester_session_id": session, "requester_thread_id": main}

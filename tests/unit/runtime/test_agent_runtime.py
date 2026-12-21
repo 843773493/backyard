@@ -39,6 +39,7 @@ def test_assemble_agent_injects_job_service() -> None:
             background_mailbox=MagicMock(),
             job_event_bus=MagicMock(),
             dependency_provider=dependency_provider,
+            contribution_tool_specs=(),
             graph_binding=DEEP_AGENT_GRAPH_BINDING,
             model_visibility_overrides=visibility_overrides,
             resource_registry=resource_registry,

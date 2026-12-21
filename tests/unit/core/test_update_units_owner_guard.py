@@ -16,6 +16,7 @@ UNIFIED_OWNERS = {
     "app/services/infrastructure/compaction_policy/migrations",
     "app/services/infrastructure/external_resource_leases/migrations",
     "app/services/infrastructure/message_stream_index/migrations",
+    "app/services/infrastructure/rollout_context/operations/migrations",
     "app/services/infrastructure/workspace_files/migrations",
     "app/services/infrastructure/workspace_state_store/migrations",
 }
@@ -26,6 +27,7 @@ PENDING_UNIFICATION = {
     "app/core/session_control_thread_catalog/migrations",
     "app/core/session_control_thread_owner_binding/migrations",
     "app/services/infrastructure/config/migrations",
+    "app/services/infrastructure/llm_request_logs/migrations",
     "app/services/infrastructure/rollout_context/activation/migrations",
     "app/services/infrastructure/rollout_context/fork/migrations",
     "app/services/infrastructure/rollout_context/migrations",
@@ -63,6 +65,6 @@ def test_declared_owners_are_actually_registered(tmp_path: Path) -> None:
     )
     workspace_owners = {unit.owner_id for unit in workspace_registry.units()}
     assert gateway_owners == {"gateway_state"}
-    assert workspace_owners == {"workspace_config", "workspace_files", "compaction_policy", "resource_leases", "attachment_catalog", "session_catalog", "workspace_state", "message_stream_activity"}
+    assert workspace_owners == {"workspace_config", "workspace_files", "compaction_policy", "resource_leases", "attachment_catalog", "session_catalog", "workspace_state", "message_stream_activity", "rollout_history_prune"}
     activity = next(status for status in workspace_registry.statuses() if status.owner_id == "message_stream_activity")
     assert (activity.current, activity.target, activity.state) == ("1", "2", "pending")

@@ -948,6 +948,10 @@ class CheckpointForkOwner:
 
         await run_sync_shielded(confirm)
 
+    async def register_materialized_history(self, session_id: str, thread_id: str) -> None:
+        """持目标 Session 发布锁，先登记已验证的物化历史，再发布目录。"""
+        await run_sync_shielded(self._storage.storage.register_history_prune, session_id, thread_id)
+
     async def finalize_published_fork(self, record: SessionCreationRecord) -> None:
         capture = self._storage.forks._catalog_store().get_fork_source_capture(creation_key=record.session_creation_idempotency_key)
         if capture is not None and self.source.attachment_store is not None:

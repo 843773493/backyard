@@ -268,9 +268,12 @@ async def _catalog(case: McpPluginCase) -> dict:
     return server
 
 
-async def _agent_call(case: McpPluginCase, *, phase: str, load_skill: bool = False) -> list[dict]:
+async def _agent_call(case: McpPluginCase, *, phase: str, load_skill: bool = False, team_name: str | None = None) -> list[dict]:
     client = case.client
     session = await create_session(client, f"MCP 插件 {phase}")
+    if team_name is not None:
+        response = await client.post(f"/api/v1/sessions/{session}/teams", json={"name": team_name})
+        assert response.status_code == 201, response.text
     response = await client.get(f"/api/v1/sessions/{session}/main-thread")
     response.raise_for_status()
     thread = response.json()["data"]["thread_id"]
@@ -315,6 +318,10 @@ async def _agent_call(case: McpPluginCase, *, phase: str, load_skill: bool = Fal
                 if event["type"] == "activity.updated" and "progress" in event["payload"].get("detail", {})]
     assert [(detail["progress"], detail["total"]) for detail in progress] == [(1, 2), (2, 2)]
     records = [json.loads((case.replay.artifacts / f"{call_id}.json").read_text(encoding="utf-8")) for call_id in ids]
+    if team_name is not None:
+        assert any(team_name in message["content"] and "团队工具通过 search_tools 发现" in message["content"]
+                   for message in records[0]["request"]["messages"]
+                   if message.get("role") == "user" and isinstance(message.get("content"), str))
     if load_skill:
         loaded = next(message for message in records[1]["request"]["messages"]
             if message.get("role") == "tool" and message.get("tool_call_id") == f"mcp-plugin-{phase}-skill")

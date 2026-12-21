@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from itertools import chain
 from pathlib import Path
@@ -38,6 +38,8 @@ from app.services.infrastructure.config.state import (
     restore_environment_secret_references,
 )
 from app.services.infrastructure.config.workspace_plugins import (
+    verified_workspace_plugin_entrypoint,
+    workspace_host_binding_for,
     workspace_plugin_bindings_for_root,
 )
 from app.services.infrastructure.resource_platform.sources.skill_source_config import (
@@ -193,6 +195,7 @@ class ConfigSnapshotMixin:
         if pending.fencing_token != fencing_token:
             raise ConfigConflictError("Workspace pending candidate 的 fencing token 不匹配")
         snapshot = self._build_persisted_snapshot(pending, loaded_source="pending")
+        self._validate_pending_workspace_host(pending.payload)
         if pending.source_edit is not None:
             self._validate_agent_definition_references(snapshot)
         self._loaded_source = "pending"
@@ -391,17 +394,43 @@ class ConfigSnapshotMixin:
         }
 
     def prepare_managed_restart(self) -> ConfigRestartCandidateDTO | None:
-        return self._pending_restart.prepare_managed_restart()
+        return self._pending_restart.prepare_managed_restart(
+            preflight=lambda pending: self._validate_pending_workspace_host(pending.payload),
+        )
 
     def start_managed_restart(self, candidate: ConfigRestartCandidateDTO) -> ConfigStartupContractDTO:
         return self._pending_restart.start_managed_restart(candidate, revalidate=self._validate_pending_restart_source)
 
     def managed_restart_committed(self, *, candidate_ref: str, proof: ConfigPendingHealthProofRequest) -> bool:
-        return self._pending_restart.managed_restart_committed(candidate_ref=candidate_ref, proof=proof)
+        committed = self._pending_restart.managed_restart_committed(candidate_ref=candidate_ref, proof=proof)
+        if committed and (listener := self._restart_commit_listener) is not None:
+            listener()
+        return committed
+
+    def set_restart_commit_listener(self, listener: Callable[[], None]) -> None:
+        self._restart_commit_listener = listener
 
     def _validate_pending_restart_source(self, pending: ConfigPendingCandidateRecord) -> None:
+        snapshot = self._build_persisted_snapshot(pending, loaded_source="pending")
+        self._validate_pending_workspace_host(pending.payload)
         if pending.source_edit is not None:
-            self._validate_agent_definition_references(self._build_persisted_snapshot(pending, loaded_source="pending"))
+            self._validate_agent_definition_references(snapshot)
+
+    def _validate_pending_workspace_host(self, payload: Mapping[str, object]) -> None:
+        service = cast("ConfigService", self)
+        binding = workspace_host_binding_for(workspace_plugin_bindings_for_root(
+            payload, workspace_root=service._workspace_root,
+        ))
+        store = service._workspace_state_store
+        current = store.get_active_config_snapshot(self._CONFIG_DOMAIN) if store is not None else None
+        current_binding = None if current is None else workspace_host_binding_for(workspace_plugin_bindings_for_root(
+            current.payload, workspace_root=service._workspace_root,
+        ))
+        if binding is not None and binding != current_binding:
+            try:
+                verified_workspace_plugin_entrypoint(binding)
+            except (OSError, ValueError) as error:
+                raise ConfigConflictError(f"随附团队制品预检失败: {error}") from error
 
     def record_pending_restart_failure(
         self,
@@ -447,6 +476,8 @@ class ConfigSnapshotMixin:
             active = store.get_active_config_snapshot(service._CONFIG_DOMAIN)
             if active is None or active.candidate_id != health_proof.get("candidate_id"):
                 raise ConfigConflictError("Workspace pending promotion 的 active candidate 不匹配")
+            if (listener := self._restart_commit_listener) is not None:
+                listener()
             try:
                 service._record_shared_source_application(
                     sources=self._persisted_source_details(active.source_baseline)[0], result="applied")
@@ -457,11 +488,12 @@ class ConfigSnapshotMixin:
             if candidate is not None:
                 service._verify_snapshot_sources(candidate)
                 service._validate_workspace_session_defaults(candidate)
-            return self._pending_restart.resolve_pending_restart(
+            status = self._pending_restart.resolve_pending_restart(
                 candidate_ref=candidate_ref,
                 health_proof=health_proof,
                 after_promotion=after_promotion,
             )
+        return status
 
     def discard_pending_restart(
         self,

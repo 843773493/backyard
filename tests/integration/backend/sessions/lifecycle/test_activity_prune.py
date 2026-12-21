@@ -24,6 +24,11 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceLock,
 )
 from app.services.infrastructure.html_snapshot_store import HtmlSnapshotInput
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    HISTORY_PRUNE_BATCH,
+    HISTORY_PRUNE_INTERVAL,
+    RolloutHistorySchedule,
+)
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
 from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
@@ -68,7 +73,7 @@ def maintenance_ticks(monkeypatch: pytest.MonkeyPatch) -> dict[str, asyncio.Even
     async def sleep(seconds: float) -> None:
         task = asyncio.current_task()
         task_id = task.get_name().rsplit(":maintenance:", 1)[-1] if task is not None else None
-        wake = ticks.get(task_id) if seconds in (300, 3600) else None
+        wake = ticks.get(task_id) if seconds in (1800, 3600) else None
         if wake is not None:
             await wake.wait()
             wake.clear()
@@ -246,21 +251,17 @@ async def test_startup_prune_runs_outside_event_loop(
         return original_prune(service)
 
     monkeypatch.setattr(WorkspaceActivityService, "prune", prune)
-    lifetime = main.lifespan(main.app)
-    _main_lifespan_state = await lifetime.__aenter__()
-    starting = asyncio.create_task(_main_lifespan_state["after_http_startup"]())
-    try:
-        async with asyncio.timeout(15):
-            while not entered.is_set():
-                await asyncio.sleep(0.001)
-        assert len(calls) == 1 and calls[0] != get_ident()
-        assert not starting.done(), "存储未结算前不能发布启动成功"
-        release.set()
-        await asyncio.wait_for(starting, 5)
-    finally:
-        release.set()
-        await starting
-        await lifetime.__aexit__(None, None, None)
+    async with main.lifespan(main.app) as state:
+        starting = asyncio.create_task(state["after_http_startup"]())
+        try:
+            async with asyncio.timeout(15):
+                while not entered.is_set():
+                    await asyncio.sleep(0.001)
+            assert len(calls) == 1 and calls[0] != get_ident()
+            assert not starting.done(), "存储未结算前不能发布启动成功"
+        finally:
+            release.set()
+            await starting
 
 
 async def test_periodic_retention_in_mounted_workspace(
@@ -343,6 +344,120 @@ async def test_periodic_retention_in_mounted_workspace(
         assert not empty_rollout.exists()
     finally:
         await lifetime.__aexit__(None, None, None)
+
+
+async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads(
+    mounted_case: MountedCase, maintenance_ticks: dict[str, asyncio.Event], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with main.lifespan(main.app) as state:
+        await state["after_http_startup"]()
+        selected = mounted_case.containers[-1]
+        runtime = selected.rollout_checkpoint_runtime
+        resolver = runtime._path_resolver
+        tasks = selected.background_task_registry
+        with workspace_context(selected.workspace_id, selected.workspace_root, session_catalog=selected.session_catalog):
+            sessions = [await selected.session_service.create(SessionCreateRequest(title="空会话"))
+                        for _ in range(HISTORY_PRUNE_BATCH + 1)]
+            legacy, healthy, broken = sessions[:3]
+            threads = {session.session_id: resolver.main_thread_id(session.session_id) for session in sessions}
+            legacy_thread = threads[legacy.session_id]
+            legacy_detail = register_detail(
+                runtime.context_plan_detail_store, session_id=legacy.session_id, thread_id=legacy_thread,
+                assembly_id="旧详情", detail_kind="assembly_snapshot", retention_class="assembly_audit",
+                visibility="internal", detail={"legacy": True}, retention_days=0,
+            )
+            legacy_payload = DetailPayload(resolver.resolve_thread_node(legacy.session_id, legacy_thread), legacy_detail.detail_ref)
+            assert not runtime._history_schedule.due(datetime.now(UTC))
+            removed = await runtime.prune_rollout_history_storage(background_tasks=tasks)
+            assert runtime._history_schedule.bootstrap_position() is not None
+            removed += await runtime.prune_rollout_history_storage(background_tasks=tasks)
+            assert removed == 1
+            assert runtime._history_schedule.bootstrap_position() is None and not legacy_payload.exists()
+
+            def reject_scan(*_args, **_kwargs):
+                pytest.fail("补登记完成后不得枚举目录")
+
+            monkeypatch.setattr(resolver, "maintenance_node_range", reject_scan)
+            monkeypatch.setattr(resolver, "list_nodes", reject_scan)
+            visited: set[tuple[str, str]] = set()
+            storage = runtime.storage.storage
+            read_lock = storage.read_lock
+
+            def visit(session_id, thread_id, checkpoint_ns=""):
+                visited.add((session_id, thread_id))
+                return read_lock(session_id, thread_id, checkpoint_ns)
+
+            monkeypatch.setattr(storage, "read_lock", visit)
+            assert await runtime.prune_rollout_history_storage(background_tasks=tasks) == 0
+            assert not visited
+
+            def write_detail(session_id: str, assembly_id: str, *, retention_days: int = 0) -> DetailPayload:
+                thread_id = threads[session_id]
+                detail = runtime.context_plan_detail_store.prepare(
+                    session_id=session_id, thread_id=thread_id, assembly_id=assembly_id,
+                    detail_kind="assembly_snapshot", retention_class="assembly_audit", visibility="internal",
+                    detail={"source": assembly_id}, retention_days=retention_days,
+                )
+                runtime.storage.assemblies.register_context_plan_details((detail,))
+                return DetailPayload(resolver.resolve_thread_node(session_id, thread_id), detail.record.detail_ref)
+
+            broken_payload = write_detail(broken.session_id, "缺失正文")
+            healthy_payload = write_detail(healthy.session_id, "过期详情")
+            reopened = RolloutHistorySchedule(selected.workspace_root / ".boxteam/state/rollout-history-prune.sqlite")
+            due = reopened.due(datetime.now(UTC))
+            assert {(item.session_id, item.thread_id) for item in due} == {
+                (session.session_id, threads[session.session_id]) for session in (healthy, broken)
+            }
+            monkeypatch.setattr(runtime, "_history_schedule", reopened)
+            original_prune = runtime._prune_thread
+            new_payload: list[DetailPayload] = []
+
+            def write_during_prune(item, now, background_tasks):
+                result = original_prune(item, now, background_tasks)
+                if item.session_id == healthy.session_id and not new_payload:
+                    new_payload.append(write_detail(healthy.session_id, "领取后登记"))
+                return result
+
+            monkeypatch.setattr(runtime, "_prune_thread", write_during_prune)
+            jsonl = broken_payload.node / "rollout/rollout.jsonl"
+            moved = jsonl.with_suffix(".test-missing")
+            jsonl.rename(moved)
+            visited.clear()
+            try:
+                with pytest.raises(ExceptionGroup, match="存在未结算项") as failure:
+                    await runtime.prune_rollout_history_storage(background_tasks=tasks)
+                error, = failure.value.exceptions
+                assert "权威文件缺失" in str(error)
+                assert broken.session_id in error.__notes__[0]
+                assert not healthy_payload.exists()
+                assert visited == {(item.session_id, item.thread_id) for item in due}
+                assert [item.session_id for item in reopened.due(datetime.now(UTC))] == [healthy.session_id]
+                next_batch = reopened.due(datetime.now(UTC) + HISTORY_PRUNE_INTERVAL)
+                assert broken.session_id in {item.session_id for item in next_batch}
+            finally:
+                moved.rename(jsonl)
+            assert await runtime.prune_rollout_history_storage(background_tasks=tasks) == 1
+            assert new_payload and not new_payload[0].exists()
+            assert all(not (resolver.resolve_thread_node(session.session_id, threads[session.session_id]) / "rollout").exists()
+                       for session in sessions[3:])
+
+            busy, paused = sessions[3:5]
+            busy_payload = write_detail(busy.session_id, "独占操作期间保留")
+            available_payload = write_detail(healthy.session_id, "同批继续回收")
+            async with runtime._lifecycle_gate.exclusive(busy.session_id):
+                assert await asyncio.wait_for(runtime.prune_rollout_history_storage(background_tasks=tasks), 5) == 1
+                assert busy_payload.exists() and not available_payload.exists()
+            assert busy.session_id in {item.session_id for item in reopened.due(datetime.now(UTC) + HISTORY_PRUNE_INTERVAL)}
+
+            paused_thread = threads[paused.session_id]
+            pause = runtime.saver.pause_execution_queue(paused.session_id, paused_thread, execution_id=None)
+            future_payload = write_detail(paused.session_id, "尚未到期", retention_days=30)
+            assert await runtime.prune_rollout_history_storage(background_tasks=tasks) == 0
+            assert not reopened.due(datetime.now(UTC))
+            runtime.saver.resume_execution_queue(paused.session_id, paused_thread, pause_id=pause.pause_id)
+            due_after_resume, = reopened.due(datetime.now(UTC))
+            assert (due_after_resume.session_id, due_after_resume.thread_id) == (paused.session_id, paused_thread)
+            assert future_payload.exists()
 
 
 async def test_startup_failure_after_periodic_setup_drains_real_sqlite_worker(

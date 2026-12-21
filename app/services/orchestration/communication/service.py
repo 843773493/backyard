@@ -188,6 +188,7 @@ class SessionCommunicationService:
         self._jobs = jobs
         self._interrupt = interrupt
         self._team_policy = team_policy
+        self._require_team_ready: Callable[[], None] | None = None
         self._locks = KeyLockPool()
         # Inbox 排空和批量撤回都在批次锁内取得逐条通信锁，不能使用同一分片池。
         self._inbox_locks = KeyLockPool()
@@ -839,9 +840,25 @@ class SessionCommunicationService:
             self._require_team_binding(source, target, team, coordinator=True)
             yield
 
+    def bind_team_policy(
+        self, policy: TeamCommunicationPolicy, require_ready: Callable[[], None],
+    ) -> Callable[[], None]:
+        if self._team_policy is not None:
+            raise RuntimeError("团队通信策略已经登记")
+        self._team_policy = policy
+        self._require_team_ready = require_ready
+
+        def release() -> None:
+            self._team_policy = None
+            self._require_team_ready = None
+
+        return release
+
     def _require_team_operations(self) -> TeamCommunicationPolicy:
         if self._team_policy is None:
             raise ClientStateConflictError("当前 Workspace 未启用团队贡献")
+        if self._require_team_ready is not None:
+            self._require_team_ready()
         return self._team_policy
 
     def _require_team_binding(
@@ -962,7 +979,9 @@ class SessionCommunicationService:
                         )
                 except ClientStateConflictError as error:
                     record = self._saver.execution_queue_record(inbox.session_id, inbox.target_thread_id, accepted.job_id)
-                    await self._jobs.withdraw_collaboration_job(record, reason="interrupt-target-expired")
+                    await self._jobs.withdraw_collaboration_job(
+                        record, reason="interrupt-target-expired", message="原执行不再满足打断后的发送条件",
+                    )
                     raise InboxAdmissionRejected("interrupt-target-expired") from error
             return InboxExecutionBinding(accepted.job_id, admission.execution_id, admission.turn_id)
         finally:

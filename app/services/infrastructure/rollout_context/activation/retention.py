@@ -80,13 +80,13 @@ def retire_settled_activation_payloads(connection: sqlite3.Connection) -> int:
     return len(retired)
 
 
-def unlink_retired_activation_payloads(connection: sqlite3.Connection) -> None:
-    """清除指向已回收正文的旧请求绑定，也覆盖此前已退役的快照。"""
-    connection.execute(
+def unlink_retired_activation_payloads(connection: sqlite3.Connection) -> int:
+    """限量清除旧请求绑定，返回影响行数供维护决定是否续跑。"""
+    return connection.execute(
         "UPDATE context_assemblies AS assembly SET activation_snapshot_id=NULL "
         "WHERE assembly.rowid IN ("
         "SELECT request.rowid FROM context_assemblies request "
         "CROSS JOIN resource_activation_snapshots snapshot USING(session_id,thread_id,activation_snapshot_id) "
         "WHERE request.replay_retired_at IS NOT NULL AND request.activation_snapshot_id IS NOT NULL "
         "AND snapshot.payload_retired=1 ORDER BY request.rowid LIMIT 32)",
-    )
+    ).rowcount

@@ -57,7 +57,7 @@ def _assert_one_row(cursor, *, context: str) -> None:
 class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
     def interrupt_unsent_context(self, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str = "") -> None:
         """尚未登记实际模型调用的封存请求只结算 assembly，不伪造 Provider 事实。"""
-        with self._storage.write_connection(snapshot.session_id, snapshot.thread_id, checkpoint_ns) as connection:
+        with self._storage.write_connection(snapshot.session_id, snapshot.thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
             updated = connection.execute(
                 "UPDATE context_assemblies SET status='terminal',outcome='interrupted',terminal_at=? "
@@ -105,7 +105,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             raise TypeError("assembly.checkpoint_ns 必须是字符串")
         if not snapshot.sealed:
             raise ValueError("ContextAssemblySnapshot 必须先 seal 再持久化")
-        with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection:
             # 同一个写事务覆盖注册核验、快照/selection 和最终 plan 绑定。
             # 未注册的快照不能绕过 draft 生命周期进入 dispatch。
             connection.execute("BEGIN IMMEDIATE")

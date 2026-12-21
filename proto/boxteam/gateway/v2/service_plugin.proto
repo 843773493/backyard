@@ -194,6 +194,7 @@ message ServicePluginManifest {
   optional string runtime = 6;
   repeated string entrypoint = 7;
   optional int32 management_protocol_version = 8;
+  optional int32 workspace_host_contract_version = 9;
 }
 
 message PluginPackageManifest {
@@ -379,6 +380,7 @@ message PluginSlotStatusDTO {
   string gateway_id = 7;
   string instance_scope = 8;
   optional string log_id = 9;
+  optional string workspace_instance_id = 10;
 }
 
 message PluginRuntimeStatusDTO {

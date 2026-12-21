@@ -502,7 +502,7 @@ class RolloutExecutionQueueMixin:
 
     def resume_execution_queue(self, session_id: str, thread_id: str, *, pause_id: str,
                                continuation_job_id: str | None = None) -> None:
-        with self._storage.write_connection(session_id, thread_id) as connection:
+        with self._storage.write_connection(session_id, thread_id, history_prune=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if connection.execute("DELETE FROM execution_queue_pause WHERE checkpoint_ns='' AND pause_id=?", (pause_id,)).rowcount != 1:
                 raise QueueOrderConflictError("Thread 暂停意图已变化")

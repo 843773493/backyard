@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import commentjson
@@ -18,6 +19,10 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
+from tests.support.processes.workspace import (
+    close_backend_process,
+    start_backend_process,
+)
 from tests.support.service_plugin_probe import PYTHON_PLUGIN
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -26,7 +31,9 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture
-def workspace_plugin_case(request: pytest.FixtureRequest, unused_tcp_port: int):
+def workspace_plugin_case(request: pytest.FixtureRequest, unused_tcp_port_factory):
+    if getattr(request, "param", "normal") == "team_defaults":
+        request.getfixturevalue("bundled_workspace_team")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     template = Path.cwd() / "tests/fixtures/workspaces/default_test_workspace"
     config = Path.cwd() / "configs/tests/workspace/default.jsonc"
@@ -42,7 +49,10 @@ def workspace_plugin_case(request: pytest.FixtureRequest, unused_tcp_port: int):
     for workspace in workspaces:
         install_test_workspace_config(workspace_root=workspace, config_path=config, schema_path=schema)
 
-    gateway_url = f"http://127.0.0.1:{unused_tcp_port}"
+    gateway_port = unused_tcp_port_factory()
+    gateway_url = f"http://127.0.0.1:{gateway_port}"
+    mode = getattr(request, "param", "normal")
+    replay = request.getfixturevalue("team_model_replay") if mode == "team_shared" else None
     for workspace in [gateway_workspace, *workspaces]:
         config_path = workspace / ".boxteam/workspace.jsonc"
         payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -52,26 +62,54 @@ def workspace_plugin_case(request: pytest.FixtureRequest, unused_tcp_port: int):
             if "api_key" in options:
                 options["api_key"] = ""
         workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
+        if replay is not None:
+            workspace_settings["llm"] = {
+                "providers": {"team-replay": {"models": {"default": {"model": "team-replay", "config_ref": "context:provider/team-replay"}},
+                                              "config_ref": "#/profiles/provider.team-replay"}},
+                "model_plans": {"default": {"name": "团队回归", "primary": {"provider_id": "team-replay", "model_id": "default"}, "fallbacks": []}},
+            }
+            payload["profiles"]["provider.team-replay"] = {"extends": "context:workspace", "settings": {"model_options": {
+                "endpoint": "https://team-replay.invalid/v1", "api_key": "${TEAM_MODEL_REPLAY_KEY}", "custom_llm_provider": "openai",
+                "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True}},
+            }}}
         config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    interrupted_creation = getattr(request, "param", "normal") in {"interrupted", "deleted", "cancelled"}
+    interrupted_creation = mode in {"interrupted", "deleted", "cancelled"}
+    asgi_app = "app.gateway.main:app"
+    extra_env = None
+    if interrupted_creation:
+        asgi_app = "tests.support.workspace_plugin_creation_app:app"
+    elif replay is not None:
+        asgi_app = "tests.support.workspace_team_restart_app:app"
+        extra_env = {
+            **replay.environment, "TEAM_MODEL_REPLAY_KEY": "replay-only-not-a-credential",
+            "BOXTEAM_TEAM_DISABLE_FAULT": str(context.artifacts_dir / "team-disable-fault"),
+        }
     creation_gate = context.artifacts_dir / "creation.blocked"
     if interrupted_creation:
         creation_gate.touch()
-    gateway = start_gateway_process(workspace_root=gateway_workspace, default_backend_url=None,
-        port=unused_tcp_port,
-        asgi_app="tests.support.workspace_plugin_creation_app:app" if interrupted_creation else "app.gateway.main:app",
-        extra_env={"BOXTEAM_PLUGIN_CREATION_TEST_MODE": getattr(request, "param", "normal"),
-            "BOXTEAM_PLUGIN_CREATION_TEST_GATE": str(creation_gate),
-            "BOXTEAM_PLUGIN_CREATION_TEST_AUDIT": str(context.artifacts_dir / "creation-attempts.jsonl")}
-            if interrupted_creation else None,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir)
-    try:
+    home = context.boxteam_home_for_node(request.node.nodeid)
+    with ExitStack() as processes:
+        attached_url = None
+        if mode == "team_independent":
+            backend = start_backend_process(
+                workspace_root=str(gateway_workspace), port=unused_tcp_port_factory(), log_name="team-independent",
+                boxteam_home=home, artifacts_dir=context.artifacts_dir,
+            )
+            processes.callback(close_backend_process, backend)
+            attached_url = f"http://127.0.0.1:{backend.port}"
+        gateway = start_gateway_process(workspace_root=gateway_workspace, default_backend_url=attached_url,
+            port=gateway_port,
+            asgi_app=asgi_app,
+            extra_env={"BOXTEAM_PLUGIN_CREATION_TEST_MODE": mode,
+                "BOXTEAM_PLUGIN_CREATION_TEST_GATE": str(creation_gate),
+                "BOXTEAM_PLUGIN_CREATION_TEST_AUDIT": str(context.artifacts_dir / "creation-attempts.jsonl")}
+                if interrupted_creation else extra_env,
+            boxteam_home=home, artifacts_dir=context.artifacts_dir)
+        processes.callback(close_gateway_process, gateway)
         with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
             timeout=30, trust_env=False) as client:
             yield client, context, workspaces
-    finally:
-        close_gateway_process(gateway)
 
 
 def _package(path: Path, *, package_id: str, version: str = "1.0.0", mode: str = "") -> Path:

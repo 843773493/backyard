@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Annotated
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field, StrictBool
 
+from app.agents.policy.custom_tool_spec import TEAM_TOOL_IDS, ParsedCustomToolSpec
+from app.agents.policy.tool_groups import ToolGroupDefinition
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.job_context import get_current_job_id
 from app.schemas.internal_v2.team import (
@@ -28,6 +30,7 @@ def _team_service(context: CustomToolFactoryContext) -> TeamCoordinationProtocol
 
 
 def _team_requester(context: CustomToolFactoryContext) -> ThreadRuntimeBinding:
+    _team_service(context).require_ready()
     binding = context.invocation_context.thread_binding
     admission = require_current_execution_admission()
     if binding is None or (binding.session_id, binding.thread_id) != (admission.session_id, admission.thread_id):
@@ -263,3 +266,18 @@ def create_update_team_task_tool(context: CustomToolFactoryContext) -> BaseTool:
         )
         return result.model_dump(mode="json")
     return update_team_task
+
+
+_TEAM_TOOL_GROUP = ToolGroupDefinition("team", "扩展工具 · 团队协作", "extension")
+TEAM_TOOL_SPECS = tuple(
+    ParsedCustomToolSpec(name, f"{__name__}:{factory.__name__}", {}, tool_id=name, group=_TEAM_TOOL_GROUP)
+    for name, factory in zip(TEAM_TOOL_IDS, (
+        create_team_tool,
+        create_list_my_teams_tool,
+        create_get_team_board_tool,
+        create_team_member_tool,
+        create_assign_team_task_tool,
+        create_update_team_task_tool,
+        create_control_team_task_tool,
+    ), strict=True)
+)

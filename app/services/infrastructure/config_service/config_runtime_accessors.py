@@ -108,9 +108,6 @@ class ConfigRuntimeAccessorsMixin:
     def get_bundled_skill_groups(self) -> tuple[str, ...]:
         return tuple(self._get_effective_config()["resources"]["skill_sources"]["bundled_groups"])
 
-    def is_team_contribution_enabled(self) -> bool:
-        return self._get_effective_config().get("runtime", {}).get("team", {}).get("enabled", True)
-
     def get_gateway_skill_update_policy(self) -> SourceUpdatePolicy:
         return SourceUpdatePolicy.model_validate(
             self._get_effective_config()["resources"]["skill_sources"]["gateway_updates"]

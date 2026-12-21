@@ -88,7 +88,9 @@ class RolloutCheckpointPersistenceMixin:
         owner = require_current_session_thread_owner(
             langgraph_thread_id=thread_id
         )
-        with (self._storage.write_connection(owner.session_id, owner.thread_id, checkpoint_ns)
+        with (self._storage.write_connection(
+                  owner.session_id, owner.thread_id, checkpoint_ns, history_prune=compaction_intent is not None,
+              )
               if writer_connection is None else nullcontext(writer_connection)) as connection:
             if writer_connection is None:
                 connection.execute("BEGIN IMMEDIATE")

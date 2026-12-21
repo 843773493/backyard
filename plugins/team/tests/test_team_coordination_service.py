@@ -17,7 +17,9 @@ from app.core.session_control_store.collaboration_fanout import (
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import TeamBoardDTO
-from app.services.business.team.service import TeamCoordinationService
+from plugins.team.service import TeamCoordinationService
+
+pytestmark = pytest.mark.unit
 
 
 class BoardStore:
@@ -37,8 +39,8 @@ class BoardStore:
                 _, wakeup = self.commits[index - 1]
                 frozen = event.model_dump(mode="json")
                 frozen["payload"]["archive_boundary"] = [0, 0]
-                return SimpleNamespace(ledger_revision=index, payload_json=json.dumps({"event": frozen}),
-                                       wakeup_json=json.dumps(wakeup))
+                return SimpleNamespace(ledger_revision=index, event_json=json.dumps(frozen),
+                                       matches_wakeup=lambda candidate, frozen_wakeup=wakeup: candidate == frozen_wakeup)
         return None
 
     def team_member_revision(self, team_id, child_thread_id):
@@ -145,7 +147,7 @@ class Fanout:
             return None
         job_id = f"notice_{len(self.calls)}"
         record = CollaborationFanoutRecord(revision, session_id, "hash", json.dumps({"boards": [board.model_dump(mode="json")]}),
-                                           "lease", json.dumps(wakeup), None, "pending", ())
+                                           "lease", json.dumps(wakeup), None, "pending", (), "{}", "", "")
         await self.finalizer(record, dispatch_receipt(wakeup["target_thread_id"], job_id))
         return job_id
 
@@ -310,7 +312,7 @@ async def test_original_dispatch_recovery_clears_only_its_failure_after_long_eve
             case.store.events[-1].model_copy(update={"type": "task.updated", "payload": {"task_id": f"other-{index}"}}))
     original, wakeup = next((item, wakeup) for item, wakeup in case.store.commits if wakeup is not None and wakeup["metadata"]["source"] == "team_task_assignment")
     record = CollaborationFanoutRecord(3, "ses_owner", "hash", json.dumps({"boards": [original.model_dump(mode="json")]}),
-        "lease", json.dumps(wakeup), None, "pending", ())
+        "lease", json.dumps(wakeup), None, "pending", (), "{}", "", "")
     fresh = TeamCoordinationService(store=case.store, session_service=Sessions(), fanout=case.fanout,
         thread_creation_factory=case.factory,
         saver=None, jobs=Jobs(), controls=None)

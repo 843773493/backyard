@@ -100,6 +100,48 @@ def _install_manifest(tmp_path: Path, manifest: dict[str, object]) -> None:
     PluginPackageStore(tmp_path / "installed").install_zip(archive_path)
 
 
+@pytest.mark.parametrize("source_field", ["directory", "archive"])
+def test_workspace_entrypoint_requires_current_bundled_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_field: str,
+) -> None:
+    manifest = {
+        "package_id": "example.workspace",
+        "version": "1.0.0",
+        "name": "Workspace plugin",
+        "plugins": [{"id": "workspace", "name": "Workspace plugin", "instance_scope": "workspace",
+                     "workspace_host_contract_version": 1, "entrypoint": ["entry.py"], "contributes": {}}],
+    }
+    files = {"plugin.jsonc": json.dumps(manifest).encode(), "entry.py": b"VALUE = 1\n"}
+    source = tmp_path / "bundle"
+    store = PluginPackageStore(tmp_path / "installed")
+    if source_field == "directory":
+        source.mkdir()
+        for name, content in files.items():
+            (source / name).write_bytes(content)
+        install = store.install_directory
+    else:
+        _write_zip(source, files)
+        install = store.install_zip
+
+    with pytest.raises(ValueError, match="只能由当前应用发行装配安装"):
+        install(source)
+    assert store.inventory() == []
+    package = install(source, bundled=True)
+    runtime_manifest = tmp_path / "runtime-manifest.json"
+    runtime_manifest.write_text(json.dumps({"bundled_plugins": [{
+        "package_id": "example.workspace", "package_version": "1.0.0", source_field: source.name,
+    }]}), encoding="utf-8")
+    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(runtime_manifest))
+
+    entry = store.workspace_entrypoint("example.workspace", "1.0.0", "workspace")
+    assert entry == package.root / "entry.py"
+    with pytest.raises(ValueError, match="当前发行清单未选中"):
+        store.workspace_entrypoint("example.workspace", "2.0.0", "workspace")
+    entry.write_bytes(b"VALUE = 2\n")
+    with pytest.raises(ValueError, match="已安装文件偏离"):
+        store.workspace_entrypoint("example.workspace", "1.0.0", "workspace")
+
+
 @pytest.mark.parametrize(
     ("target_mismatch", "message"),
     [

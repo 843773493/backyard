@@ -7,6 +7,8 @@ from langchain_core.tools import BaseTool
 
 EXTENSION_TOOL_INVOKER_NAME = "invoke_extension_tool"
 TOOL_DISCOVERY_NAME = "search_tools"
+WORKSPACE_TOOL_REGISTRATION_METADATA = "boxteam_workspace_tool_registration"
+WORKSPACE_TOOL_REGISTRATION_PREFIX = "workspace-tool-registration:v1:"
 
 ToolDefinitionLike = BaseTool | Callable[..., Any] | dict[str, Any]
 

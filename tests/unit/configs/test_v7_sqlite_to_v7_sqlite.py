@@ -28,19 +28,31 @@ def dev_snapshot(tmp_path, monkeypatch):
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store,
                                 inline_config_path=old_inline)
-        service.validate_workspace_config()
-        active = store.get_active_config_snapshot("workspace")
-        assert active and "logging" not in active.payload
+
+        def frozen_legacy(snapshot):
+            baseline, generation, revisions, digests = service._source_baseline(snapshot)
+            source, = (layer for layer in baseline.values() if layer["layer"] == "inline")
+            source["document"]["settings"]["workspace"]["runtime"]["team"] = {"enabled": True}
+            payload = snapshot.to_dict()
+            payload["runtime"]["team"] = {"enabled": True}
+            return payload, baseline, generation, revisions, digests
+
+        snapshot = service._build_candidate_snapshot(import_sources=False)
+        payload, baseline, generation, revisions, digests = frozen_legacy(snapshot)
+        assert "logging" not in payload
+        active = store.ensure_active_config_snapshot(config_domain="workspace", payload=payload,
+            source_baseline=baseline, source_generation=generation, layer_revisions=revisions, layer_digests=digests,
+            effective_digest=snapshot.revision, secret_bindings={}, schema_version=7)
         pending_document = {**active_document, "settings": {"workspace": {
-            "runtime": {"team": {"enabled": not active.payload["runtime"]["team"]["enabled"]}},
+            "runtime": {"browser": {"recording_max_bytes": 536870912}},
             "logging": {"llm_requests": {"retention": {"max_records": 8}}},
         }}}
         active_path.write_text(json.dumps(pending_document), encoding="utf-8")
         candidate = service._build_candidate_snapshot(import_sources=False)
-        baseline, generation, _, _ = service._source_baseline(candidate)
+        payload, baseline, generation, _, _ = frozen_legacy(candidate)
         store.create_pending_config_candidate(
             config_domain="workspace", candidate_id="dev-pending", idempotency_key="dev-pending",
-            payload=candidate.to_dict(), source_baseline=baseline, candidate_digest=candidate.revision,
+            payload=payload, source_baseline=baseline, candidate_digest=candidate.revision,
             effective_digest=candidate.revision, target_generation=None, fencing_token=None,
             state="candidate_validated", base_active_revision=active.active_revision, source_generation=generation,
         )
@@ -65,7 +77,8 @@ def test_dev_frozen_workspace_upgrades_active_and_pending_independently(dev_snap
         assert active.active_revision > old_revision and pending.base_active_revision == active.active_revision
         snapshot = service._build_persisted_snapshot(pending, loaded_source="pending")
         assert snapshot.to_dict()["logging"]["llm_requests"]["retention"] == {"max_records": 8, "max_bytes": 1024**2}
-        assert snapshot.to_dict()["runtime"]["team"] != active.payload["runtime"]["team"]
+        assert snapshot.to_dict()["runtime"]["browser"] != active.payload["runtime"]["browser"]
+        assert all("team" not in value["runtime"] for value in (active.payload, snapshot.to_dict()))
     assert "configuration" not in prepare_startup_migrations(**options)
 
 

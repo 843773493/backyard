@@ -35,6 +35,10 @@ from app.services.infrastructure.external_resource_leases.database import (
 from app.services.infrastructure.message_stream_index import (
     ACTIVITY_INDEX_SCHEMA_VERSION,
 )
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    HISTORY_PRUNE_SCHEMA_VERSION,
+    preview_history_schedule,
+)
 from app.services.infrastructure.workspace_files.store import (
     WORKSPACE_FILES_SCHEMA_VERSION,
 )
@@ -121,6 +125,14 @@ def build_workspace_update_registry(
         resource="workspace",
         target=str(SessionCatalogStore.SCHEMA_VERSION),
         preview=_settled(lambda: preview_catalog_version(catalog_database_path(sessions_root)), SessionCatalogStore.SCHEMA_VERSION),
+        depends_on=(CONFIG_UNIT_OWNER,),
+    ))
+    registry.register(UpdateUnit(
+        owner_id="rollout_history_prune",
+        tier="schema",
+        resource="workspace",
+        target=str(HISTORY_PRUNE_SCHEMA_VERSION),
+        preview=_settled(lambda: preview_history_schedule(sessions_root), HISTORY_PRUNE_SCHEMA_VERSION),
         depends_on=(CONFIG_UNIT_OWNER,),
     ))
     if preview_message_stream_activity is not None:

@@ -114,6 +114,7 @@ class RolloutStorage(
         message_codec: MessageCodec | None = None,
         fork_recovery: Callable[[str, str, str, sqlite3.Connection, Path], None],
         initialize_activation: Callable[[sqlite3.Connection], None],
+        register_history_prune: Callable[[str, str], None] | None = None,
     ) -> None:
         self.sessions_dir = Path(sessions_dir).resolve()
         self._path_resolver = get_session_path_resolver(self.sessions_dir)
@@ -127,6 +128,7 @@ class RolloutStorage(
         self._maintenance_owner = RolloutMaintenanceOwner(self)
         self._fork_recovery = fork_recovery
         self._initialize_activation = initialize_activation
+        self._register_history_prune = register_history_prune
 
     @property
     def workspace_id(self) -> str:
@@ -270,6 +272,7 @@ class RolloutStorage(
 
         with self._lock(thread_id, checkpoint_ns, session_id=session_id).migration():
             index = self.index_path(session_id, checkpoint_ns, thread_id=thread_id)
+            self.register_history_prune(session_id, thread_id)
             migrate_thread_rollout(self.sessions_dir.parent.parent, index, session_id, thread_id)
 
     def _rollout_upgrade_pending_under_lock(self, session_id: str, thread_id: str, checkpoint_ns: str) -> bool:
@@ -285,10 +288,7 @@ class RolloutStorage(
                 return self._thread_rollout_journal(index).exists() or self._deferred_rollout_version(connection) is not None
 
     def thread_rollout_upgrade_pending(self, session_id: str, thread_id: str, checkpoint_ns: str = "") -> bool:
-        try:
-            lock = self.read_lock(session_id, thread_id, checkpoint_ns)
-        except RolloutNotMaterializedError:
-            return False
+        lock = self.read_lock(session_id, thread_id, checkpoint_ns)
         lock.acquire()
         try:
             return self._rollout_upgrade_pending_under_lock(session_id, thread_id, checkpoint_ns)
@@ -320,6 +320,7 @@ class RolloutStorage(
     @contextmanager
     def write_connection(
         self, session_id: str, thread_id: str, checkpoint_ns: str = "",
+        *, history_prune: bool = False,
     ) -> Iterator[sqlite3.Connection]:
         """普通写入只核当前边界；首次建库、崩溃恢复和完整审计由 initialize 负责。"""
         session_id = strict_text(session_id, field="session_id")
@@ -354,9 +355,16 @@ class RolloutStorage(
                 # 普通写入不截断未知尾部；恢复须先完整审计，再按权威边界回收。
                 if size != offset:
                     raise RuntimeError(f"recovery_required: rollout.jsonl 存在未恢复尾部: file={size}, committed={offset}")
+                if history_prune:
+                    self.register_history_prune(session_id, thread_id)
                 self._ensure_namespace_state(connection, checkpoint_ns, utc_now_text())
                 connection.commit()
                 yield connection
+
+    def register_history_prune(self, session_id: str, thread_id: str) -> None:
+        """在原 Thread 写锁或复制发布的独占 Session 锁内登记。"""
+        if self._register_history_prune is not None:
+            self._register_history_prune(session_id, thread_id)
 
     @staticmethod
     def _snapshot_connection(snapshot: RolloutReadSnapshot) -> sqlite3.Connection:

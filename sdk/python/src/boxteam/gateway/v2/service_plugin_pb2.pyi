@@ -336,7 +336,7 @@ class PluginContributions(_message.Message):
     def __init__(self, commands: _Optional[_Iterable[_Union[PluginCommandContribution, _Mapping]]] = ..., menus: _Optional[_Iterable[_Union[PluginMenuContribution, _Mapping]]] = ..., keybindings: _Optional[_Iterable[_Union[PluginKeybindingContribution, _Mapping]]] = ..., configuration: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., services: _Optional[_Iterable[_Union[PluginServiceContribution, _Mapping]]] = ..., debuggers: _Optional[_Iterable[_Union[PluginDebuggerContribution, _Mapping]]] = ..., skills: _Optional[_Iterable[_Union[PluginSkillContribution, _Mapping]]] = ..., channels: _Optional[_Iterable[_Union[PluginChannelContribution, _Mapping]]] = ..., themes: _Optional[_Iterable[_Union[PluginThemeContribution, _Mapping]]] = ...) -> None: ...
 
 class ServicePluginManifest(_message.Message):
-    __slots__ = ("id", "name", "instance_scope", "requires", "contributes", "runtime", "entrypoint", "management_protocol_version")
+    __slots__ = ("id", "name", "instance_scope", "requires", "contributes", "runtime", "entrypoint", "management_protocol_version", "workspace_host_contract_version")
     ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_SCOPE_FIELD_NUMBER: _ClassVar[int]
@@ -345,6 +345,7 @@ class ServicePluginManifest(_message.Message):
     RUNTIME_FIELD_NUMBER: _ClassVar[int]
     ENTRYPOINT_FIELD_NUMBER: _ClassVar[int]
     MANAGEMENT_PROTOCOL_VERSION_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_HOST_CONTRACT_VERSION_FIELD_NUMBER: _ClassVar[int]
     id: str
     name: str
     instance_scope: str
@@ -353,7 +354,8 @@ class ServicePluginManifest(_message.Message):
     runtime: str
     entrypoint: _containers.RepeatedScalarFieldContainer[str]
     management_protocol_version: int
-    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., instance_scope: _Optional[str] = ..., requires: _Optional[_Iterable[_Union[PluginExtensionRequirement, _Mapping]]] = ..., contributes: _Optional[_Union[PluginContributions, _Mapping]] = ..., runtime: _Optional[str] = ..., entrypoint: _Optional[_Iterable[str]] = ..., management_protocol_version: _Optional[int] = ...) -> None: ...
+    workspace_host_contract_version: int
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., instance_scope: _Optional[str] = ..., requires: _Optional[_Iterable[_Union[PluginExtensionRequirement, _Mapping]]] = ..., contributes: _Optional[_Union[PluginContributions, _Mapping]] = ..., runtime: _Optional[str] = ..., entrypoint: _Optional[_Iterable[str]] = ..., management_protocol_version: _Optional[int] = ..., workspace_host_contract_version: _Optional[int] = ...) -> None: ...
 
 class PluginPackageManifest(_message.Message):
     __slots__ = ("manifest_version", "package_id", "version", "name", "description", "extension_contract_version", "plugins", "target")
@@ -656,7 +658,7 @@ class PluginInventoryResultDTO(_message.Message):
     def __init__(self, packages: _Optional[_Iterable[_Union[InstalledPluginPackageDTO, _Mapping]]] = ..., sources: _Optional[_Union[PluginSourceStatusDTO, _Mapping]] = ...) -> None: ...
 
 class PluginSlotStatusDTO(_message.Message):
-    __slots__ = ("binding", "revision", "state", "error", "declarative", "instance", "gateway_id", "instance_scope", "log_id")
+    __slots__ = ("binding", "revision", "state", "error", "declarative", "instance", "gateway_id", "instance_scope", "log_id", "workspace_instance_id")
     BINDING_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
@@ -666,6 +668,7 @@ class PluginSlotStatusDTO(_message.Message):
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_SCOPE_FIELD_NUMBER: _ClassVar[int]
     LOG_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     binding: PluginBinding
     revision: str
     state: str
@@ -675,7 +678,8 @@ class PluginSlotStatusDTO(_message.Message):
     gateway_id: str
     instance_scope: str
     log_id: str
-    def __init__(self, binding: _Optional[_Union[PluginBinding, _Mapping]] = ..., revision: _Optional[str] = ..., state: _Optional[str] = ..., error: _Optional[str] = ..., declarative: _Optional[bool] = ..., instance: _Optional[_Union[PluginInstanceView, _Mapping]] = ..., gateway_id: _Optional[str] = ..., instance_scope: _Optional[str] = ..., log_id: _Optional[str] = ...) -> None: ...
+    workspace_instance_id: str
+    def __init__(self, binding: _Optional[_Union[PluginBinding, _Mapping]] = ..., revision: _Optional[str] = ..., state: _Optional[str] = ..., error: _Optional[str] = ..., declarative: _Optional[bool] = ..., instance: _Optional[_Union[PluginInstanceView, _Mapping]] = ..., gateway_id: _Optional[str] = ..., instance_scope: _Optional[str] = ..., log_id: _Optional[str] = ..., workspace_instance_id: _Optional[str] = ...) -> None: ...
 
 class PluginRuntimeStatusDTO(_message.Message):
     __slots__ = ("plugins", "configured_bindings", "workspace_configurations")

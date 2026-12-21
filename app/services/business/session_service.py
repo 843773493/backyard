@@ -147,8 +147,9 @@ class SessionService:
     def workspace_id(self) -> str:
         return self._workspace_id
 
-    def register_change_listener(self, listener: Callable[[str, str], None]) -> None:
+    def register_change_listener(self, listener: Callable[[str, str], None]) -> Callable[[], None]:
         self._change_listeners.append(listener)
+        return lambda: self._change_listeners.remove(listener)
 
     def bind_job_service(self, job_service: JobServiceProtocol) -> None:
         self._job_service = job_service
@@ -1006,11 +1007,13 @@ class SessionService:
         record: SessionCreationRecord,
         *,
         fork_completion: ForkCompletionProof,
+        before_catalog_publish: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
         on_published: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
     ) -> SessionDTO:
         result = await self._creation_service.publish_prepared(
             record,
             fork_completion=fork_completion,
+            before_catalog_publish=before_catalog_publish,
             on_published=on_published,
         )
         session = await self.get(result.session_id)
@@ -1049,9 +1052,12 @@ class SessionService:
 
     async def publish_workspace_copy_session(
         self, record: SessionCreationRecord, *, verify: Callable[[Path], None],
+        before_catalog_publish: Callable[[SessionCreationRecord], Awaitable[None]],
         on_published: Callable[[SessionCreationRecord], Awaitable[None]],
     ) -> None:
-        result = await self._creation_service.publish_prepared(record, verify_workspace_copy=verify, on_published=on_published)
+        result = await self._creation_service.publish_prepared(
+            record, verify_workspace_copy=verify, before_catalog_publish=before_catalog_publish, on_published=on_published,
+        )
         self._notify_changed("create", result.session_id)
 
     def list_preparing_creation_records(

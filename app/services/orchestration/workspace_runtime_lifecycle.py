@@ -232,7 +232,9 @@ class WorkspaceRuntimeLifecycleService:
 
     async def _blockers(self) -> list[RuntimeDrainBlockerDTO]:
         blockers: list[RuntimeDrainBlockerDTO] = []
-        for job in await self._job_service.drain_blockers():
+        for job in await self._job_service.drain_blockers(
+            preserve_paused_queue=self._lifecycle_state != "ready",
+        ):
             blockers.append(
                 RuntimeDrainBlockerDTO(
                     kind="job",

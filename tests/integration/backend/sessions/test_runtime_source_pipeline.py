@@ -35,7 +35,6 @@ from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.terminal.resources import TerminalCompletionSuperseded
 from app.agents import middleware_assembly
 from app.agents.graph_binding import compute_capability_profile_hash
-from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.container import AppContainer
 from app.core import identifier, phase_observer
 from app.core.checkpoint_config import build_checkpoint_config
@@ -91,7 +90,6 @@ from app.services.business.runtime_reminder import (
     submit_execution_interruption_reminder,
     submit_runtime_reminder,
 )
-from app.services.business.team.rules import communication_scope
 from app.services.infrastructure.agent_memory.store import (
     AgentMemoryStore,
     MemorySource,
@@ -134,12 +132,14 @@ from app.services.orchestration.initial_execution_binding_worker import (
 from app.services.orchestration.resource_activation import (
     ResourceActivationContribution,
 )
-from app.services.orchestration.team import fanout_service
 from app.testing.model_stream import (
     build_cassette,
     chat_completion_frames,
     responses_frames,
 )
+from plugins.team import fanout_service
+from plugins.team.rules import communication_scope
+from plugins.team.tools import TEAM_TOOL_SPECS
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
     install_developer_tools_gateway_components,
@@ -174,6 +174,8 @@ from tests.support.session_navigation.http_operations import (
     submit_navigation_operation,
     wait_for_navigation_operation,
 )
+
+pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
 
 
 @dataclass
@@ -1983,7 +1985,7 @@ async def test_stopped_team_work_releases_thread_for_ordinary_input(
     case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
     parent, member, intent = await _team_child(case)
     session, child = intent.session_id, member["thread_id"]
-    jobs, team, fanout = case.container.job_service, case.container.team_service, case.container.team_fanout_service
+    jobs, team, fanout = case.container.job_service, case.container.team_service, case.container.team_plugin.fanout
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
         ((team_id, _),) = owner.control_store.collaboration_boards()
     params = {"session_id": session, "thread_id": child}
@@ -2061,7 +2063,7 @@ async def test_stopping_thread_does_not_drain_the_team_contribution(source_case:
     case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
     _, member, intent = await _team_child(case)
     session_id, thread_id = intent.session_id, member["thread_id"]
-    fanout = case.container.team_fanout_service
+    fanout = case.container.team_plugin.fanout
     async with fanout._holder.lock_for(session_id):
         async with asyncio.timeout(8):
             reply = await case.client.post(
@@ -2086,7 +2088,7 @@ async def test_archive_and_restore_settle_old_team_work(source_case: RuntimeSour
     case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:archive-team-test"
     parent, member, intent = await _team_child(case)
     session_id, thread_id = intent.session_id, member["thread_id"]
-    team, fanout = case.container.team_service, case.container.team_fanout_service
+    team, fanout = case.container.team_service, case.container.team_plugin.fanout
     factory = case.container.thread_initial_execution_service._factory
     with factory.for_owner_session(session_id) as owner:
         ((team_id, _),) = owner.control_store.collaboration_boards()
@@ -2167,7 +2169,7 @@ async def test_session_delete_settles_team_fanout_without_waiting_for_worker(
     case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:delete-team-test"
     parent, member, intent = await _team_child(case)
     session_id, thread_id = intent.session_id, member["thread_id"]
-    team, fanout = case.container.team_service, case.container.team_fanout_service
+    team, fanout = case.container.team_service, case.container.team_plugin.fanout
     factory = case.container.thread_initial_execution_service._factory
     with factory.for_owner_session(session_id) as owner:
         ((team_id, _),) = owner.control_store.collaboration_boards()

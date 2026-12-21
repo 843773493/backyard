@@ -1,6 +1,6 @@
 import { defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { HttpRequestError } from "./http";
-import type { GatewayRequestTarget } from "./workspaceIdentity";
+import { gatewayWorkspaceKey, type GatewayRequestTarget } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { validateConfigEventDTO, validateGatewayConfigEventDTO } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse, ConfigSourcesDTO } from "../types/backend";
@@ -13,6 +13,7 @@ import type { ConfigActiveOptionsInspectionDTO, ConfigPlanModelOptionsDTO } from
 import { gatewayWorkspaceRequestHeaders, requestGatewayResponse, requestJson, unwrapApiData } from "./http";
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent, SseProtocolError } from "../sse/sseClient";
 import { validateLlmTestStartDTO, validateLlmTestDeltaDTO, validateLlmTestResultDTO } from "../../../../shared/sseRuntimeValidators.js";
+import { readWorkspaceObservationState, subscribeWorkspaceObservation } from "../hooks/workspace/workspaceObservationLifecycle";
 
 function assertProbeTarget(observation: LlmProbeObservationDTO | undefined, input: LlmDiscoverRequest): void {
   if (observation?.gateway_id !== input.gateway_id || observation.workspace_id !== input.workspace_id
@@ -292,7 +293,7 @@ export function watchConfigChanges(target: GatewayRequestTarget, signal: AbortSi
 
 async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: ConfigChangeObserver["changed"]): Promise<void> {
   let cursor = 0;
-  const observe = () => consumeRealtimeSubscription(0, () => {
+  const observe = (signal: AbortSignal) => consumeRealtimeSubscription(0, () => {
     const query = new URLSearchParams({ after: String(cursor) });
     if (target.workspace_id) {
       return { path: `/api/v1/config/events/stream?${query}`,
@@ -306,11 +307,42 @@ async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSi
     if (!validate(value) || !frame.id || !Number.isSafeInteger(Number(frame.id))) throw new RealtimeProtocolError('配置事件格式无效');
     return { next: Number(frame.id), event: value as ConfigChange };
   }, ({ next, event }) => { cursor = next; changed(event); }) } });
-  try { await observe(); }
-  catch (error) {
-    // 已保留的提交窗口之外只重置一次游标；最新正文由原 owner 补读。
-    if (!(error instanceof HttpRequestError) || error.status !== 410 || signal.aborted) throw error;
-    cursor = 0;
-    await observe();
+  const connect = async (signal: AbortSignal) => {
+    try { await observe(signal); }
+    catch (error) {
+      // 已保留的提交窗口之外只重置一次游标；最新正文由原 owner 补读。
+      if (!(error instanceof HttpRequestError) || error.status !== 410 || signal.aborted) throw error;
+      cursor = 0;
+      await observe(signal);
+    }
+  };
+  const scope = target.workspace_id ? gatewayWorkspaceKey({ ...target, workspace_id: target.workspace_id }) : null;
+  let current: AbortController | undefined;
+  let unsubscribe = () => {};
+  let stop = () => {};
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const update = () => {
+        if (signal.aborted) { resolve(); return; }
+        if (readWorkspaceObservationState(scope).paused) { current?.abort(); return; }
+        if (current) return;
+        const connection = current = new AbortController();
+        const settled = (result: () => void) => {
+          current = undefined;
+          // 本页安全重启结束后，原观察者继续使用同一游标。
+          if (connection.signal.aborted) update();
+          else result();
+        };
+        void connect(connection.signal).then(() => settled(resolve), error => settled(() => reject(error)));
+      };
+      unsubscribe = subscribeWorkspaceObservation(scope, update);
+      stop = () => { current?.abort(); resolve(); };
+      signal.addEventListener("abort", stop, { once: true });
+      update();
+    });
+  } finally {
+    unsubscribe();
+    signal.removeEventListener("abort", stop);
+    current?.abort();
   }
 }

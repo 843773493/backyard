@@ -15,6 +15,7 @@ from app.abstractions.state_conflict import (
     ClientStateConflictError,
     SessionArchiveConflictError,
 )
+from app.abstractions.team import TeamCoordinationProtocol
 from app.api.deps import (
     get_config_service,
     get_context_compaction_service,
@@ -152,7 +153,6 @@ from app.services.business.session_service import SessionService
 from app.services.business.session_skill_untrack import (
     SessionSkillUntrackService,
 )
-from app.services.business.team.service import TeamCoordinationService
 from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.infrastructure.config_service import ConfigService
@@ -617,7 +617,7 @@ async def list_session_teams(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService | None, Depends(get_optional_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol | None, Depends(get_optional_team_service)],
     include_details: bool = False,
 ):
     try:
@@ -640,7 +640,7 @@ async def create_session_team(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         thread_id = await session_service.resolve_main_thread(session_id)
@@ -665,7 +665,7 @@ async def get_session_team_board(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         async with session_service.session_read_admission(session_id):
@@ -685,7 +685,7 @@ async def list_session_team_membership_events(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         async with session_service.session_read_admission(session_id):
@@ -708,7 +708,7 @@ async def change_session_team_membership(
     action: Literal["join", "leave"],
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         result = await team_service.change_membership(
@@ -733,7 +733,7 @@ async def control_session_team_task(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         thread_id = await session_service.resolve_main_thread(session_id)

@@ -9,8 +9,13 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 from app.agents.model_tool_schema import export_model_tool_json_schema
-from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
+from app.agents.tool_identity import (
+    EXTENSION_TOOL_INVOKER_NAME,
+    WORKSPACE_TOOL_REGISTRATION_METADATA,
+    WORKSPACE_TOOL_REGISTRATION_PREFIX,
+)
 from app.agents.tools.extension_invocation import (
+    create_extension_catalog_resolver_from_tools,
     create_extension_tool_invoker_tool,
     sealed_extension_catalog_binding_resolver,
 )
@@ -71,6 +76,29 @@ async def test_sealed_binding_resolver_resolves_sealed_custom_target():
     )
 
     assert result == "sealed:ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("previous_registration", [None, f"{WORKSPACE_TOOL_REGISTRATION_PREFIX}previous"])
+async def test_frozen_workspace_tool_cannot_dispatch_to_new_registration(previous_registration):
+    from langchain_core.tools import tool
+
+    @tool
+    def local_tool() -> str:
+        """由本代工作区贡献的扩展工具。"""
+        return "ran"
+
+    if previous_registration is not None:
+        local_tool.metadata = {WORKSPACE_TOOL_REGISTRATION_METADATA: previous_registration}
+    frozen_resolver = create_extension_catalog_resolver_from_tools([local_tool])
+    local_tool.metadata = {WORKSPACE_TOOL_REGISTRATION_METADATA: f"{WORKSPACE_TOOL_REGISTRATION_PREFIX}current"}
+    payload = {"tool_name": "local_tool", "arguments": {}}
+    frozen_invoker = create_extension_tool_invoker_tool([local_tool], catalog_binding_resolver=frozen_resolver)
+    assert "与 Workspace 当前工具注册代次不一致" in await frozen_invoker.ainvoke(payload)
+    current_invoker = create_extension_tool_invoker_tool(
+        [local_tool], catalog_binding_resolver=create_extension_catalog_resolver_from_tools([local_tool]),
+    )
+    assert await current_invoker.ainvoke(payload) == "ran"
 
 
 @pytest.mark.asyncio

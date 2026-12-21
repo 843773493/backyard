@@ -6,9 +6,12 @@ from datetime import UTC, datetime
 
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.abstractions.state_conflict import ClientStateConflictError
-from app.abstractions.team import TeamStoreProtocol
 from app.core.identifier import create_prefixed_id
+from app.core.session_control_store.collaboration_fanout import (
+    CollaborationFanoutRecord,
+)
 from app.core.shielded_cleanup import run_sync_shielded
+from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import (
     TeamBoardDTO,
     TeamEventDTO,
@@ -36,6 +39,7 @@ from .rules import (
     required_text,
     task_can_be_cancelled,
 )
+from .store import TeamStoreProtocol
 
 
 class TeamBoardManager:
@@ -112,11 +116,10 @@ class TeamBoardManager:
             with self._store.control(session_id, read_only=True) as control, control.read_transaction():
                 original = control.collaboration_fanout_for_event(operation_id)
                 if original is not None:
-                    event = json.loads(original.payload_json)["event"]
+                    event = json.loads(original.event_json)
                     event["payload"].pop("archive_boundary", None)
-                    original_wakeup = json.loads(original.wakeup_json) if original.wakeup_json is not None else None
-                    if (event["team_id"], event["actor_thread_id"], event["payload"],
-                        original_wakeup) != (team_id, coordinator_thread_id, payload, wakeup):
+                    if ((event["team_id"], event["actor_thread_id"], event["payload"])
+                            != (team_id, coordinator_thread_id, payload) or not original.matches_wakeup(wakeup)):
                         raise ClientStateConflictError("同一成员创建操作的启动请求冲突")
                     try:
                         current = control.team_member_revision(team_id, child_thread_id)
@@ -335,7 +338,7 @@ class TeamBoardManager:
                 raise ClientStateConflictError("原派发的成员资格已终结；本次回报只保留在来源执行历史")
 
     async def record_task_cancelled(self, session_id: str, team_id: str, task_id: str,
-                                    binding: tuple[str, str] | None, *, target_archived: bool = False) -> TeamTaskDTO:
+                                    binding: tuple[str, str] | None, *, reason: str | None = None) -> TeamTaskDTO:
         async with self._lock(team_id):
             board = self._store.get(session_id, team_id)
             task = find_task(board, task_id)
@@ -349,9 +352,26 @@ class TeamBoardManager:
             board = self._replace_task(board, task)
             await self._persist(board, self._event(
                 board, event_type="task.cancelled", actor_thread_id=board.coordinator_thread_id,
-                payload={"task_id": task_id, **({"reason": "target_archived"} if target_archived else {})},
+                payload={"task_id": task_id, **({"reason": reason} if reason is not None else {})},
             ))
             return task
+
+    async def finalize_wakeup(self, record: CollaborationFanoutRecord, receipt: MessageRunAccepted) -> None:
+        """消费原派发回执，恢复时沿用同一任务 Turn。"""
+        wakeup = json.loads(record.wakeup_json)
+        metadata = wakeup["metadata"]
+        if metadata["source"] == "team_member_startup":
+            return
+        if metadata["source"] != "team_task_assignment":
+            raise RuntimeError("collaboration wakeup 不是既有团队任务通知")
+        if (receipt.dispatch.session_id, receipt.thread_id) != (record.session_id, wakeup["target_thread_id"]) or receipt.turn_id is None:
+            raise RuntimeError("团队派发回执缺少原目标 Thread 的任务 Turn")
+        board = next(board for board in json.loads(record.require_payload())["boards"]
+                     if board["team_id"] == metadata["team_id"])
+        await self.set_task_dispatched(
+            session_id=record.session_id, team_id=metadata["team_id"], task_id=metadata["team_task_id"],
+            actor_thread_id=board["coordinator_thread_id"], job_id=receipt.job_id, turn_id=receipt.turn_id,
+        )
 
     async def set_task_dispatched(
         self,

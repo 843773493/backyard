@@ -126,6 +126,14 @@ class RolloutCheckpointQueriesMixin:
             control.close()
         return base, tuple(MutationIntentOwner(session_id, thread_id) for thread_id in thread_ids)
 
+    def maintenance_thread_range(self, session_id: str, *, after: str, limit: int) -> tuple[tuple[str, bool], ...]:
+        path = self._storage._path_resolver.resolve_session_control_path(session_id)
+        control = SessionControlStore(path, read_only=True)
+        try:
+            return control.maintenance_thread_range(after=after, limit=limit)
+        finally:
+            control.close()
+
     @staticmethod
     def _preceding_terminal_tool_sequences(
         connection: sqlite3.Connection, *, session_id: str, thread_id: str,

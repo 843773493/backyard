@@ -21,7 +21,6 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
-from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
@@ -59,6 +58,7 @@ from app.services.infrastructure.workspace_files.text_owner import (
 )
 from app.services.orchestration.background_work.mailbox import BackgroundMailbox
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
+from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
@@ -312,6 +312,7 @@ def assemble_agent(
     dependency_provider: AgentRuntimeDependencyProvider,
     resource_registry: ResourceRegistry,
     resource_activation: ResourceActivationCoordinator | None,
+    contribution_tool_specs: tuple[ParsedCustomToolSpec, ...],
     name: str | None = None,
     override_model: BaseChatModel | None = None,
     model_routing_enabled: bool = True,
@@ -361,7 +362,7 @@ def assemble_agent(
     custom_tool_specs = resolve_agent_custom_tool_specs(
         tool_config["custom"],
         context=f"agent {resolved_agent_id} 的 tools.custom",
-        contributions=dependency_provider.get_contribution_tool_specs(),
+        contributions=contribution_tool_specs,
     )
     configured_custom_tool_names = {spec.name for spec in custom_tool_specs}
     custom_tool_confirmation_names = confirmation_tool_names & configured_custom_tool_names

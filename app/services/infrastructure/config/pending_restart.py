@@ -45,9 +45,14 @@ class PendingRestartCoordinator:
         self._config_domain = config_domain
         self._reload_status_provider = reload_status_provider
 
-    def prepare_managed_restart(self) -> ConfigRestartCandidateDTO | None:
+    def prepare_managed_restart(
+        self, *, preflight: Callable[[ConfigPendingCandidateRecord], None],
+    ) -> ConfigRestartCandidateDTO | None:
         pending = self._store.get_pending_config_candidate(config_domain=self._config_domain) if self._store else None
-        return self._restart_candidate(pending)
+        candidate = self._restart_candidate(pending)
+        if pending is not None and candidate is not None:
+            preflight(pending)
+        return candidate
 
     @staticmethod
     def _restart_candidate(pending: ConfigPendingCandidateRecord | None) -> ConfigRestartCandidateDTO | None:

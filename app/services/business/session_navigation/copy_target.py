@@ -362,6 +362,10 @@ class WorkspaceSessionCopyOwner:
         )
         await observe_phase(operation_id, "workspace.copy.before_publish", details={"session_id": record.session_id})
 
+        async def register_history(current: SessionCreationRecord) -> None:
+            for capture in captures:
+                await self._forks.register_materialized_history(current.session_id, capture.target_thread_id)
+
         async def mark_published(current: SessionCreationRecord) -> None:
             if self._forks.source.attachment_store is not None:
                 for capture in captures:
@@ -373,7 +377,7 @@ class WorkspaceSessionCopyOwner:
         await check_routes()
         await self._sessions.publish_workspace_copy_session(
             record, verify=lambda directory: self._verify_prepared(directory, record, plan, captures),
-            on_published=mark_published,
+            before_catalog_publish=register_history, on_published=mark_published,
         )
         await observe_phase(operation_id, "workspace.copy.published", details={"session_id": record.session_id})
         published = await run_sync_shielded(self._catalog.get_creation_record, record.session_id)

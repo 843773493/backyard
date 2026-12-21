@@ -70,7 +70,7 @@ function bindingJsonc(document: ConfigDocument, path: string[], edit: BindingEdi
   if (enabled === null) { if (index >= 0) updated.splice(index, 1); }
   else {
     const pinned = binding.pinned ?? current?.pinned;
-    const package_version = index >= 0 && updated[index].package_version === '@bundled' ? '@bundled' : binding.package_version;
+    const package_version = followBundled || (index >= 0 && updated[index].package_version === '@bundled') ? '@bundled' : binding.package_version;
     const next = { ...binding, package_version, enabled, ...(pinned === undefined ? {} : { pinned }) };
     if (index < 0) updated.push(next);
     else updated[index] = next;
@@ -186,12 +186,19 @@ async function saveSourceEdit(owner: ConfigurationSourceOwner,
 }
 
 export async function readPluginBindings(scope: Scope, target: GatewayRequestTarget, signal?: AbortSignal): Promise<PluginBinding[]> {
+  return (await readPluginBindingState(scope, target, signal)).desired;
+}
+
+export async function readPluginBindingState(scope: Scope, target: GatewayRequestTarget, signal?: AbortSignal) {
   const owner = new ConfigurationSourceOwner(target);
   // 任一正式来源文档都返回完整合并值；使用目录中的实际身份，不要求内置来源参与父链。
   const listed = await owner.list(signal);
   const document = await readBindingDocument(owner, listed.sources, signal);
-  return bindingsAt(document.source_effective, ['plugins', scope === 'defaults' ? 'workspace_defaults' : 'runtime', 'entries'])
+  const path = ['plugins', scope === 'defaults' ? 'workspace_defaults' : 'runtime', 'entries'];
+  const read = (source: unknown) => bindingsAt(source, path)
     .map(binding => target.workspace_id ? { ...binding, workspace_id: target.workspace_id } : binding);
+  return { active: read(document.effective), desired: read(document.source_effective),
+    restartRequired: Boolean(document.status?.restart_required) };
 }
 
 export async function setPluginBindings(scope: Scope, target: PluginTarget, workspace: GatewayWorkspaceRequestTarget | undefined,
@@ -365,7 +372,7 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
   if (!privateInputConfirmed) check();
   const intent = owner.intent(source.source_key!, jsonc, sourceBaseline(document));
   const change = privateParameter ? t('plugins.changeSecret') : editParameters ? t('plugins.changeParameters')
-    : binding.followBundled ? t('plugins.followBundled')
+    : binding.followBundled && enabled === 'preserve' ? t('plugins.followBundled')
     : binding.pinned !== undefined ? t(binding.pinned ? 'plugins.pinVersion' : 'plugins.unpinVersion') : scope === 'defaults'
     ? enabled === 'preserve' ? t('plugins.switchDefaultVersion', binding.package_version)
       : enabled === null ? t('plugins.unbindDefaultTemplate') : enabled ? t('plugins.enableDefaultTemplate') : t('plugins.disableDefaultTemplate')

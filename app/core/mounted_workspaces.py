@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
@@ -24,6 +24,7 @@ class MountedWorkspace:
     config_candidate_ref: str | None = None
     config_generation: str | None = None
     config_fencing_token: str | None = None
+    plugin_creation: dict[str, object] | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         values = (self.config_candidate_ref, self.config_generation, self.config_fencing_token)
@@ -33,7 +34,10 @@ class MountedWorkspace:
             raise ValueError("mount 配置启动必须同时提供 candidate_ref、generation 和 fencing token")
 
     def to_payload(self) -> dict[str, object]:
-        return {**asdict(self), "workspace_root": str(self.workspace_root)}
+        payload = {**asdict(self), "workspace_root": str(self.workspace_root)}
+        if self.plugin_creation is None:
+            payload.pop("plugin_creation")
+        return payload
 
     def manifest_payload(self) -> dict[str, object]:
         # candidate 由每工作区配置 owner 独占；组身份只验证 UUID 与根目录。
@@ -75,6 +79,7 @@ class MountedWorkspaceRegistry:
         return MountedWorkspace(
             workspace_id, workspace_root,
             mount.config_candidate_ref, mount.config_generation, mount.config_fencing_token,
+            mount.plugin_creation,
         )
 
     def add(self, mount: MountedWorkspace) -> None:
@@ -115,7 +120,7 @@ class MountedWorkspaceRegistry:
 
         mounts: list[MountedWorkspace] = []
         for index, item in enumerate(payload):
-            if not isinstance(item, dict) or set(item) != {
+            if not isinstance(item, dict) or set(item) - {"plugin_creation"} != {
                 "workspace_id",
                 "workspace_root",
                 "config_candidate_ref", "config_generation", "config_fencing_token",
@@ -125,6 +130,7 @@ class MountedWorkspaceRegistry:
                 )
             workspace_id = item["workspace_id"]
             workspace_root = item["workspace_root"]
+            plugin_creation = item.get("plugin_creation")
             if not isinstance(workspace_id, str) or not isinstance(
                 workspace_root, str
             ):
@@ -136,9 +142,12 @@ class MountedWorkspaceRegistry:
                 raise ValueError(
                     f"{cls.ENVIRONMENT_VARIABLE}[{index}].workspace_root 必须是绝对路径"
                 )
+            if plugin_creation is not None and not isinstance(plugin_creation, dict):
+                raise TypeError(f"{cls.ENVIRONMENT_VARIABLE}[{index}].plugin_creation 必须是对象")
             mounts.append(MountedWorkspace(
                 workspace_id, Path(workspace_root),
                 item["config_candidate_ref"], item["config_generation"], item["config_fencing_token"],
+                plugin_creation,
             ))
         return cls(mounts)
 

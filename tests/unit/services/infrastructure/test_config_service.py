@@ -16,7 +16,6 @@ import pytest
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from watchfiles import Change
 
-import app.services.infrastructure.config_service.config_source_layers as config_source_layers_module
 import app.services.infrastructure.config_service.config_workspace_plugins as workspace_plugins_module
 from app.agents.policy import ToolMetadata
 from app.core.config_sources import read_stable_config_file
@@ -148,12 +147,12 @@ async def test_plugin_refresh_uses_bound_gateway_address(
         AsyncClient=lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs),
     ))
     monkeypatch.setattr(workspace_plugins_module, "get_gateway_local_token", lambda: "test-token")
-    await service._notify_gateway_workspace_plugins(workspace_id="12345678-1234-5678-1234-567812345678", candidate_id="candidate-test")
+    await service.notify_gateway_workspace_plugins(workspace_id="12345678-1234-5678-1234-567812345678", change_id="candidate-test")
     assert len(requests) == 1
     assert str(requests[0].url) == (
         f"{launched_url or configured_url}/api/internal/service-plugins/workspaces/12345678-1234-5678-1234-567812345678/refresh"
     )
-    assert requests[0].headers["X-Request-ID"] == "config-candidate-test"
+    assert requests[0].headers["X-Request-ID"] == "workspace-plugins-candidate-test"
 
 
 @pytest.mark.parametrize("legacy_logger", [{"level": "info"}, {"level": "verbose"}, {"pretty": False}])
@@ -440,20 +439,23 @@ def test_gateway_skill_update_policy_defaults_to_events_and_reports_current_scop
     assert not decision.policy_missing and decision.policy == "immediate_read" and decision.activation_scope == "current"
 
 
-def test_team_contribution_defaults_to_enabled_and_changes_require_restart(tmp_path: Path) -> None:
-    from app.services.infrastructure.config.policy import workspace_config_policy
+@pytest.mark.usefixtures("bundled_workspace_team")
+def test_team_binding_preserves_explicit_disable_and_rejects_fixed_version():
+    from app.services.infrastructure.config.workspace_plugins import (
+        workspace_plugin_bindings,
+    )
 
-    config = _base_config()
-    config_path = _write_workspace_config(tmp_path, config)
-    assert ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path).is_team_contribution_enabled()
-
-    config["settings"]["workspace"]["runtime"] = {"team": {"enabled": False}}
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    assert not ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path).is_team_contribution_enabled()
-
-    decision, = workspace_config_policy().classify(("/runtime/team/enabled",))
-    assert not decision.policy_missing
-    assert decision.policy == decision.activation_scope == "restart_workspace"
+    workspace_id = "12345678-1234-5678-1234-567812345678"
+    default, = workspace_plugin_bindings({}, workspace_id=workspace_id)
+    assert default.enabled and default.package_id == "boxteam.team"
+    entry = {"package_id": default.package_id, "plugin_id": default.plugin_id,
+             "package_version": "@bundled", "enabled": False}
+    config = {"plugins": {"runtime": {"entries": [entry]}}}
+    explicit, = workspace_plugin_bindings(config, workspace_id=workspace_id)
+    assert not explicit.enabled and explicit.package_version == default.package_version
+    entry["package_version"] = default.package_version
+    with pytest.raises(ValueError, match="@bundled"):
+        workspace_plugin_bindings(config, workspace_id=workspace_id)
 
 
 def test_private_http_sources_load_through_effective_workspace_config(tmp_path: Path) -> None:

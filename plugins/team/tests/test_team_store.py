@@ -2,25 +2,38 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
 
 from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.team import TeamBoardDTO, TeamEventDTO
-from app.services.infrastructure.team.store import TeamStore
+from plugins.team.store import TeamStore
 from tests.support.canonical_id_at import session_id_at, thread_id_at
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
+
+pytestmark = pytest.mark.unit
 
 CREATED = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SESSION_ID, THREAD_ID = session_id_at(CREATED), thread_id_at(CREATED)
 
 
 @pytest.fixture
-def team_store_case(tmp_path):
-    control = SessionControlStore(tmp_path / "session-control.sqlite")
+def control_database():
+    artifacts = Path.cwd() / "out/tests/plugins/team/tests/test_team_store"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    with (TemporaryDirectory(dir=artifacts) as directory,
+          closing(SessionControlStore(Path(directory) / "session-control.sqlite")) as control):
+        yield control
+
+
+@pytest.fixture
+def team_store_case(control_database):
+    control = control_database
     control.initialize_main_thread(THREAD_ID, CREATED, TEST_THREAD_GRAPH_BINDING, agent_id="default", model_plan_id="default")
     control.initialize_fence()
     admissions = []
@@ -44,8 +57,7 @@ def team_store_case(tmp_path):
                          created_at=CREATED, payload={"name": board.name})
     store = TeamStore(open_control=owner, write_admission=write_admission,
                       read_session_archive=lambda _: 0)
-    yield SimpleNamespace(store=store, control=control, board=board, event=event, admissions=admissions)
-    control.close()
+    return SimpleNamespace(store=store, control=control, board=board, event=event, admissions=admissions)
 
 
 @pytest.mark.asyncio
@@ -148,20 +160,25 @@ async def test_team_board_list_preserves_the_ledger_identity(team_store_case):
 async def test_recent_events_reject_other_owner_without_rewriting_ledger(team_store_case, field, value):
     case = team_store_case
     revision = await case.store.commit(case.board, case.event)
+    fanout = case.control.get_collaboration_fanout(revision)
     damaged = case.event.model_dump(mode="json") | {field: value}
     encoded = json.dumps(damaged)
     case.control.connection.execute(
         "UPDATE collaboration_events SET event_json=? WHERE event_id=?", (encoded, case.event.event_id),
     )
-    fanout = case.control.get_collaboration_fanout(revision)
     leases = case.control.list_non_terminal_leases()
     with pytest.raises(RuntimeError, match="团队事件.*owner/ID"):
         case.store.recent_events(SESSION_ID, case.board.team_id)
     assert case.control.collaboration_recent_events(case.board.team_id, 20) == (encoded,)
     assert case.control.get_collaboration_ledger_revision() == revision
-    assert case.control.get_collaboration_fanout(revision) == fanout
     assert case.control.list_non_terminal_leases() == leases
     assert case.store.get(SESSION_ID, case.board.team_id) == case.board
+    with pytest.raises(RuntimeError, match="collaboration fanout"):
+        case.control.get_collaboration_fanout(revision)
+    case.control.connection.execute(
+        "UPDATE collaboration_events SET event_json=? WHERE event_id=?", (fanout.event_json, case.event.event_id),
+    )
+    assert case.control.get_collaboration_fanout(revision) == fanout
 
 
 @pytest.mark.asyncio

@@ -521,6 +521,7 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
                     (original_activation.activation_snapshot_id, tool_model_call),
                 )
                 storage._commit_connection(connection)
+            assert saver.retire_settled_resource_activations(session, thread) == 1
             assert saver.retire_settled_resource_activations(session, thread) == 0
             assert source_detail in saver.gc_context_plan_details(session, thread, expired_before=now)
             assert not detail_path.exists()

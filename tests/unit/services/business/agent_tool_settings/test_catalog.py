@@ -11,7 +11,6 @@ import pytest
 from langchain_core.tools import StructuredTool
 
 from app.agents.model_tool_schema import export_model_tool_json_schema
-from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.policy.tool_capability import metadata_for_tool
 from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
@@ -21,6 +20,7 @@ from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
 from app.services.infrastructure.mcp.catalog_owner import McpCatalogPublication
 from app.services.infrastructure.mcp.tool_definitions import definition_from_tool
 from configs import WORKSPACE_CONFIG_VERSION
+from plugins.team.tools import TEAM_TOOL_SPECS
 
 
 @pytest.fixture

@@ -45,6 +45,7 @@ from app.services.infrastructure.workspace_config_source.workspace_config_source
 )
 
 from .apply import WorkspaceStateStoreApplyMixin
+from .collaboration_maintenance import CollaborationMaintenance
 from .migrations.v28_sqlite_to_v29_sqlite import (
     migrate as migrate_task_session_associations,
 )
@@ -176,6 +177,7 @@ _WORKSPACE_MIGRATIONS: Annotated[
     migrate_task_session_associations,
     load_sql(__package__, "migrations/028.sql"),
     load_sql(__package__, "migrations/v30_sqlite_to_v31_sqlite.sql"),
+    load_sql(__package__, "migrations/v31_sqlite_to_v32_sqlite.sql"),
 )
 
 WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)
@@ -214,6 +216,7 @@ class WorkspaceStateStore(
             migrations=_WORKSPACE_MIGRATIONS,
             require_current=require_current,
         )
+        self.collaboration_maintenance = CollaborationMaintenance(self._database.connection)
 
     @property
     def path(self) -> Path:

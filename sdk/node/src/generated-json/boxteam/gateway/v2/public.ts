@@ -727,6 +727,7 @@ export interface GatewayRuntimeRestartResultDTO {
   backend_generation?: string | undefined;
   affected_workspace_ids: string[];
   gateway_id: string;
+  committed_config_candidate_id?: string | undefined;
 }
 
 export interface GatewayRuntimeStateResultDTO {
@@ -5840,6 +5841,7 @@ function createBaseGatewayRuntimeRestartResultDTO(): GatewayRuntimeRestartResult
     backend_generation: undefined,
     affected_workspace_ids: [],
     gateway_id: "",
+    committed_config_candidate_id: undefined,
   };
 }
 
@@ -5858,6 +5860,9 @@ export const GatewayRuntimeRestartResultDTO: MessageFns<GatewayRuntimeRestartRes
         ? object.affected_workspace_ids.map((e: any) => globalThis.String(e))
         : [],
       gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      committed_config_candidate_id: isSet(object.committed_config_candidate_id)
+        ? globalThis.String(object.committed_config_candidate_id)
+        : undefined,
     };
   },
 
@@ -5887,6 +5892,9 @@ export const GatewayRuntimeRestartResultDTO: MessageFns<GatewayRuntimeRestartRes
     if (message.gateway_id !== "") {
       obj.gateway_id = message.gateway_id;
     }
+    if (message.committed_config_candidate_id !== undefined) {
+      obj.committed_config_candidate_id = message.committed_config_candidate_id;
+    }
     return obj;
   },
 
@@ -5907,6 +5915,7 @@ export const GatewayRuntimeRestartResultDTO: MessageFns<GatewayRuntimeRestartRes
     message.backend_generation = object.backend_generation ?? undefined;
     message.affected_workspace_ids = object.affected_workspace_ids?.map((e) => e) || [];
     message.gateway_id = object.gateway_id ?? "";
+    message.committed_config_candidate_id = object.committed_config_candidate_id ?? undefined;
     return message;
   },
 };

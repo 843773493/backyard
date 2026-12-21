@@ -734,6 +734,7 @@ message GatewayRuntimeRestartResultDTO {
   optional string backend_generation = 6;
   repeated string affected_workspace_ids = 7;
   string gateway_id = 8;
+  optional string committed_config_candidate_id = 9;
 }
 
 message GatewayRuntimeStateResultDTO {

@@ -269,7 +269,6 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule("/runtime/workspace/git/realtime_worktrees", "immediate_read", "current"),
             ConfigPolicyRule("/runtime/workspace/git/realtime_worktrees/**", "immediate_read", "current"),
             ConfigPolicyRule("/runtime/session_stop/**", "immediate_read", "current"),
-            ConfigPolicyRule("/runtime/team/**", "restart_workspace", "restart_workspace"),
             ConfigPolicyRule("/runtime/browser/recording_max_bytes", "immediate_read", "current"),
             ConfigPolicyRule("/ui/default_model", "next_session", "next_session"),
             ConfigPolicyRule("/ui/default_orchestration", "next_session", "next_session"),

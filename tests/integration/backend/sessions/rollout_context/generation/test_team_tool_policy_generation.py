@@ -10,7 +10,6 @@ import pytest
 from langchain_core.messages import messages_to_dict
 
 from app.agents.model_call_execution import ModelCallExecution
-from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.tool_node_adapter import extract_agent_tools_by_name
 from app.core.execution_admission_context import (
     execution_admission_scope,
@@ -35,6 +34,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceOwnerKey,
 )
 from configs.runtime import read_jsonc_object
+from plugins.team.tools import TEAM_TOOL_SPECS
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
     _complete_job,
@@ -42,6 +42,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runner_case,
     runtime_case,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["runner_case", "runtime_case"]
 
@@ -237,7 +238,7 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
         }
         assert retired_source_id not in descriptors
 
-        assemblies = saver.list_context_assemblies(session_id, thread_id)
+        assemblies = read_retained_request_snapshots(saver._storage, session_id, thread_id)
         assert len(assemblies) == step + 1
         snapshot = assemblies[-1]
         assert snapshot.execution_id == admission.execution_id

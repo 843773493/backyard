@@ -9,8 +9,8 @@ from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.identifier import create_prefixed_id
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_service import SessionService
-from app.services.business.team.board_manager import TeamBoardManager
-from app.services.infrastructure.team.store import TeamStore
+from plugins.team.board_manager import TeamBoardManager
+from plugins.team.store import TeamStore
 from tests.unit.services.business.session_children.helpers import (
     _owner_thread_factory,
     _start_real_child_creation_before_publish,

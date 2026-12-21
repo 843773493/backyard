@@ -363,7 +363,10 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
             json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-@pytest.mark.parametrize("workspace_plugin_case", ["normal", "interrupted", "deleted", "cancelled"], indirect=True)
+@pytest.mark.parametrize("workspace_plugin_case", [
+    "normal", "interrupted", "deleted", "cancelled",
+    "team_defaults",
+], indirect=True)
 def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(workspace_plugin_case, request: pytest.FixtureRequest) -> None:
     """模板提交、创建、配置交接与卸载引用均经过真实产品入口。"""
     client, context, workspaces = workspace_plugin_case
@@ -406,6 +409,9 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         return exchange("GET", f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override{query}").raise_for_status().json()["data"]
 
     binding = {"package_id": "probe.defaults", "package_version": "1.0.0", "plugin_id": "probe", "enabled": True}
+    team_disabled = {"package_id": "boxteam.team", "package_version": "@bundled", "plugin_id": "team", "enabled": False}
+    mixed_team_defaults = request.node.callspec.params["workspace_plugin_case"] == "team_defaults"
+    entries = [binding, team_disabled] if mixed_team_defaults else [binding]
     try:
         # 新目录尚无配置；只给用户配置提供本测试的服务地址及不调用模型的依赖。
         config_path = context.boxteam_home_for_node(request.node.nodeid) / "config/workspace.jsonc"
@@ -438,8 +444,18 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             path=str(archive),
             expected_digest=hashlib.sha256(archive.read_bytes()).hexdigest(),
         )
-        saved = defaults([binding]).raise_for_status().json()["data"]
+        if mixed_team_defaults:
+            assert defaults([binding, {**team_disabled, "package_version": "1.0.0"}]).status_code == 422
+        saved = defaults(entries).raise_for_status().json()["data"]
         assert saved["edit"]["state"] == "active"
+        resolved_team = None
+        if mixed_team_defaults:
+            inventory = exchange("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": gateway_id})
+            team, = [item["manifest"] for item in inventory.raise_for_status().json()["data"]["packages"]
+                     if item["manifest"]["package_id"] == "boxteam.team"]
+            resolved_team = {**team_disabled, "package_version": team["version"]}
+        existing_entries = [{**resolved_team, "enabled": True}] if resolved_team else []
+        created_entries = [binding, resolved_team] if resolved_team else [binding]
         assert defaults([binding, binding]).status_code == 422
         template_denied = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
             "package_id": "probe.defaults", "package_version": "1.0.0"})
@@ -447,12 +463,12 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         original_id = load_or_create_workspace_id(workspaces[0])
         existing_id = create(workspaces[0], "Existing", new=False)
         assert existing_id == original_id
-        assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == []
+        assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == existing_entries
         creation_suffix = f"{context.run_root.name}-{context.runtime_root_for_node(request.node.nodeid).name}"
         new_root = context.workspace_root / f"new-project-{creation_suffix}"
         assert not new_root.exists()
         # 普通添加流程选中已有项目目录，首次初始化身份时也要应用模板。
-        preexisting_directory = request.node.callspec.params["workspace_plugin_case"] == "normal"
+        preexisting_directory = request.node.callspec.params["workspace_plugin_case"] in {"normal", "team_defaults"}
         if preexisting_directory:
             new_root.mkdir()
             (new_root / "README.md").write_text("已有项目", encoding="utf-8")
@@ -534,24 +550,33 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         deadline = time.monotonic() + 45
         while True:
             state = exchange("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id}).raise_for_status().json()["data"]
-            slot = next((item for item in state["plugins"] if item["binding"].get("workspace_id") == new_id), None)
-            if slot is not None and slot["state"] == "ready":
+            target_slots = {item["binding"]["package_id"]: item for item in state["plugins"]
+                            if item["binding"].get("workspace_id") == new_id}
+            team_state = target_slots.get("boxteam.team", {}).get("state")
+            if (target_slots.get("probe.defaults", {}).get("state") == "ready"
+                    and (not mixed_team_defaults or team_state == "stopped")):
                 break
             assert time.monotonic() < deadline, state
             time.sleep(0.1)
-        assert document(new_id)["effective"]["plugins"]["runtime"]["entries"] == [binding]
+        if mixed_team_defaults:
+            assert not target_slots["boxteam.team"]["binding"]["enabled"]
+        new_document = document(new_id)
+        assert new_document["effective"]["plugins"]["runtime"]["entries"] == created_entries
+        if mixed_team_defaults:
+            source = commentjson.loads(new_document["jsonc"])
+            assert source["settings"]["workspace"]["plugins"]["runtime"]["entries"] == entries
         if preexisting_directory:
             assert (new_root / "README.md").read_text(encoding="utf-8") == "已有项目"
         defaults([]).raise_for_status()
-        assert document(new_id)["effective"]["plugins"]["runtime"]["entries"] == [binding]
-        assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == []
+        assert document(new_id)["effective"]["plugins"]["runtime"]["entries"] == created_entries
+        assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == existing_entries
         denied = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
             "package_id": "probe.defaults", "package_version": "1.0.0"})
         assert denied.status_code == 409 and f"workspace-configuration:{new_id}:probe" in denied.text, denied.text
         assert f"workspace-create:{new_id}:" not in denied.text, denied.text
         source_doc = document(new_id)
         config = commentjson.loads(source_doc["jsonc"])
-        config["settings"]["workspace"]["plugins"]["runtime"]["entries"] = []
+        config["settings"]["workspace"]["plugins"]["runtime"]["entries"] = [team_disabled] if mixed_team_defaults else []
         exchange("PUT", f"/api/v1/workspaces/{new_id}/config/sources/workspace_root_mutable_override", {
             "gateway_id": gateway_id, "workspace_id": new_id, "source_key": "workspace_root_mutable_override",
             "jsonc": json.dumps(config), "base_file_digest": source_doc["file_digest"],
@@ -562,7 +587,8 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         deadline = time.monotonic() + 20
         while True:
             state = exchange("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id}).raise_for_status().json()["data"]
-            if not any(item["binding"].get("workspace_id") == new_id for item in state["plugins"]):
+            if not any(item["binding"].get("workspace_id") == new_id and item["binding"]["package_id"] == "probe.defaults"
+                       for item in state["plugins"]):
                 break
             assert time.monotonic() < deadline, state
             time.sleep(0.1)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, closing, contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -23,8 +24,11 @@ class SessionControlAccess:
         self._controls: set[SessionControlStore] = set()
         self._collaboration_publication: Callable[[CollaborationFanoutRecord], None] | None = None
         self._collaboration_lock = None
+        self.register_collaboration_maintenance: Callable[[str], None] | None = None
 
-    def bind_collaboration_publication(self, callback: Callable[[CollaborationFanoutRecord], None], publication_lock) -> None:
+    def bind_collaboration_publication(
+        self, callback: Callable[[CollaborationFanoutRecord], None] | None, publication_lock,
+    ) -> None:
         self._collaboration_publication = callback
         self._collaboration_lock = publication_lock
         for control in self._controls:
@@ -40,6 +44,8 @@ class SessionControlAccess:
             try:
                 if not read_only and self._collaboration_publication is not None:
                     control.bind_collaboration_publication(self._collaboration_publication, self._collaboration_lock)
+                if not read_only and self.register_collaboration_maintenance is not None:
+                    control.bind_collaboration_maintenance(partial(self.register_collaboration_maintenance, session_id))
                 yield control
             finally:
                 self._controls.discard(control)

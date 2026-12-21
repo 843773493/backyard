@@ -108,6 +108,7 @@ async def open_communication_triad(
     *,
     browser_plugin_nodes: tuple[str, ...] = (),
     prepared_developer_tools_package: Path | None = None,
+    install_workspace_bundled: Callable[[Path], None] | None = None,
     shared_session_ids: tuple[str, ...] = (),
     ports: TestFilePorts | None = None,
     node_port_offsets: tuple[int, int, int] = (0, 20, 40),
@@ -195,6 +196,9 @@ async def open_communication_triad(
         if same_backend_routes:
             workspaces["b"], backend_ports["b"] = workspaces["a"], backend_ports["a"]
             reset_gateway_persistent_state(workspace_root=workspaces["b"], boxteam_home=gateway_homes["b"])
+        if install_workspace_bundled is not None:
+            for home in gateway_homes.values():
+                await asyncio.to_thread(install_workspace_bundled, home)
 
         async def start_backend_node(name: str, offset: int) -> None:
             workspace = workspaces[name]

@@ -21,6 +21,7 @@ from app.schemas.gateway.plugin_private_inputs import (
     PluginParameterDelivery,
     PluginParameterDeliveryRequest,
 )
+from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginCreation,
     WorkspacePluginOwnerIdentity,
@@ -40,7 +41,6 @@ from app.services.infrastructure.config.source_document import (
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 from configs.plugin_parameters import plugin_parameters
-from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
 router = APIRouter(
     prefix="/api/internal/service-plugins",
@@ -99,12 +99,22 @@ async def workspace_plugin_bindings(
     with config_service.publication_lock:
         active = config_service.get_snapshot()
         bindings, referenced_bindings = config_service.get_workspace_plugin_binding_snapshot()
+        host_plugins = []
+        binding = container.team_plugin_binding
+        if binding is not None and binding in bindings and container.workspace_config_committed.is_set():
+            state, error = container.team_plugin_status()
+            host_plugins.append(PluginSlotStatusDTO(
+                gateway_id=require_current_gateway_id("Workspace 插件状态"), binding=binding,
+                error=error, state=state, revision=active.revision, instance_scope="workspace", declarative=False,
+                workspace_instance_id=container.team_plugin_instance_id if state != "stopped" else None,
+            ))
         snapshot = WorkspacePluginSnapshot(
             parameters=plugin_parameters(active.to_dict()),
             **identity.model_dump(),
             revision=active.revision,
             bindings=bindings,
             referenced_bindings=referenced_bindings,
+            host_plugins=host_plugins,
         )
     return APIResponse(data=snapshot, request_id=request_id)
 
@@ -164,13 +174,10 @@ async def initialize_workspace_plugins(
         plugins = cast(dict[str, dict[str, object]], workspace.get("plugins", {}))
         if "entries" in plugins.get("runtime", {}):
             return APIResponse(data=True, request_id=request_id)
-        entries = [binding.model_dump(mode="json", exclude={"workspace_id"}) for binding in payload.bindings]
-        for entry in entries:
-            if f"{entry['package_id']}/{entry['plugin_id']}" in payload.follow_bundled:
-                version = entry["package_version"]
-                entry["package_version"] = BUNDLED_PLUGIN_VERSION
-                if resolve_plugin_version(entry)["package_version"] != version:
-                    raise HTTPException(409, "发行版本已变更，不能用新版替代未结清创建中的冻结插件版本")
+        try:
+            entries = payload.config_entries()
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
         text = set_source_value(document.jsonc, ("config_version",), service.get_snapshot().to_dict()["config_version"])
         text = set_source_value(text, ("settings", "workspace", "plugins", "runtime", "entries"), entries)
         saved = await service.save_source_edit(source_key=source_key, gateway_id=gateway_id,

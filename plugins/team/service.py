@@ -15,7 +15,6 @@ from app.abstractions.session_subagent import (
     OwnerThreadCreationFactoryProtocol,
 )
 from app.abstractions.state_conflict import ClientStateConflictError
-from app.abstractions.team import TeamFanoutProtocol, TeamStoreProtocol
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
@@ -50,6 +49,7 @@ from app.schemas.internal_v2.team import (
 )
 
 from .board_manager import TeamBoardManager
+from .fanout_service import TeamAdmissionClosedError, TeamFanoutProtocol
 from .rules import (
     TASK_TRANSITIONS,
     find_task,
@@ -58,6 +58,7 @@ from .rules import (
     task_can_be_cancelled,
     wakeup_follows_archive,
 )
+from .store import TeamStoreProtocol
 
 if TYPE_CHECKING:
     from app.services.business.session_service import SessionService
@@ -79,10 +80,14 @@ class TeamCoordinationService:
                  controls: SessionStopService) -> None:
         self._store = store
         self._boards = TeamBoardManager(store=store)
+        self.finalize_wakeup = self._boards.finalize_wakeup
         self._sessions = session_service
         self._fanout = fanout
         self._factory = thread_creation_factory
         self._saver, self._jobs, self._controls = saver, jobs, controls
+
+    def require_ready(self) -> None:
+        self._fanout.require_ready()
 
     async def create_team(self, *, requester_session_id: str, requester_thread_id: str, name: str) -> TeamBoardDTO:
         self._fanout.require_ready()
@@ -385,7 +390,7 @@ class TeamCoordinationService:
         async with self._sessions.session_read_admission(session_id):
             assignments = await run_sync_shielded(archived_assignments)
         for team_id, task_id in assignments:
-            await self._boards.record_task_cancelled(session_id, team_id, task_id, binding=None, target_archived=True)
+            await self._boards.record_task_cancelled(session_id, team_id, task_id, binding=None, reason="target_archived")
 
     async def get_board(self, *, requester_session_id: str, requester_thread_id: str, team_id: str) -> TeamBoardDTO:
         return await run_sync_shielded(self._boards.get_for_member, session_id=requester_session_id, thread_id=requester_thread_id, team_id=team_id)
@@ -460,6 +465,8 @@ class TeamCoordinationService:
         if start_assignee:
             try:
                 job_id = await self._fanout.dispatch(requester_session_id, revision)
+            except TeamAdmissionClosedError:
+                raise
             except Exception as error:
                 detail = (
                     f"团队任务已记录，目标线程调度失败: session_id={requester_session_id}, "
@@ -488,20 +495,3 @@ class TeamCoordinationService:
         )
         job_id = await self._fanout.dispatch(requester_session_id, revision)
         return TeamTaskOperationDTO(board=board, task=task, dispatched_job_id=job_id)
-
-    async def finalize_wakeup(self, record: CollaborationFanoutRecord, receipt: MessageRunAccepted) -> None:
-        """消费原派发回执，恢复时沿用同一任务 Turn。"""
-        wakeup = json.loads(record.wakeup_json)
-        metadata = wakeup["metadata"]
-        if metadata["source"] == "team_member_startup":
-            return
-        if metadata["source"] != "team_task_assignment":
-            raise RuntimeError("collaboration wakeup 不是既有团队任务通知")
-        if (receipt.dispatch.session_id, receipt.thread_id) != (record.session_id, wakeup["target_thread_id"]) or receipt.turn_id is None:
-            raise RuntimeError("团队派发回执缺少原目标 Thread 的任务 Turn")
-        board = next(board for board in json.loads(record.payload_json)["boards"]
-                     if board["team_id"] == metadata["team_id"])
-        await self._boards.set_task_dispatched(
-            session_id=record.session_id, team_id=metadata["team_id"], task_id=metadata["team_task_id"],
-            actor_thread_id=board["coordinator_thread_id"], job_id=receipt.job_id, turn_id=receipt.turn_id,
-        )

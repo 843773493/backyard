@@ -76,13 +76,14 @@ namespaces = false
 [tool.setuptools.package-data]
 "app.schemas.gateway" = ["button_theme_slots.json"]
 "app.services.infrastructure.agent_memory" = ["schema.sql"]
+"app.services.infrastructure.rollout_context.operations" = ["migrations/*.sql"]
 "app.services.infrastructure" = ["llm_request_logs/migrations/*.sql"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
 pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["tests", "plugins/team/tests"]
 norecursedirs = ["out"]
 markers = [
     "unit: 单元测试",

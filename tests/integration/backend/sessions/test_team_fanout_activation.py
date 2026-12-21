@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import hashlib
 import json
 import sqlite3
 import sys
 from collections import Counter
 from contextlib import closing, nullcontext
 from dataclasses import asdict
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from threading import RLock
@@ -38,6 +38,7 @@ from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import TurnExecutionIdentity
+from app.domain.itemized.execution_queue import ComposerQueueInput
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
@@ -49,6 +50,7 @@ from app.schemas.internal_v2.team import TeamBoardDTO, TeamEventDTO
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
 from app.services.business.resource_derivations.team import (
+    TEAM_CONTEXT_SOURCES,
     TEAM_EVENT_SOURCE_ID,
     TEAM_FACETS,
     TEAM_LEDGER_SOURCE_ID,
@@ -56,7 +58,6 @@ from app.services.business.resource_derivations.team import (
     team_facet_id,
 )
 from app.services.business.session_service import SessionService
-from app.services.business.team.service import TeamCoordinationService
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
 )
@@ -73,10 +74,11 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
+    EXECUTION_SCHEDULING_MIGRATION_SQL,
     TEAM_OBSERVATIONS_MIGRATION_SQL,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
-from app.services.infrastructure.team.store import TeamStore
+from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
@@ -87,12 +89,15 @@ from app.services.orchestration.resource_activation import (
     ResourceActivationError,
 )
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
-from app.services.orchestration.team.fanout_service import (
-    TEAM_CONTEXT_SOURCES,
+from app.workspace_lifecycle import _prune_collaboration_payloads
+from plugins.team.fanout_service import (
     TeamFanoutService,
 )
+from plugins.team.service import TeamCoordinationService
+from plugins.team.settlement import settle_disabled
+from plugins.team.store import TeamStore
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
-    create_legacy_team_observations,
+    restore_schema26,
 )
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.unit.services.business.session_service_test_support import (
@@ -110,10 +115,10 @@ from app.core.path_utils import get_session_creation_service,get_session_path_re
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.core.session_control_store import SessionControlStore
 from app.services.business.session_service import SessionService
-from app.services.business.team.service import TeamCoordinationService
+from plugins.team.service import TeamCoordinationService
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.owner_thread_creation_factory import OwnerThreadCreationFactory
-from app.services.orchestration.team.fanout_service import TeamFanoutService
+from plugins.team.fanout_service import TeamFanoutService
 from tests.support.session_catalog_owner import fixture_catalog_scope
 from tests.unit.services.business.session_service_test_support import SessionServiceConfigStub
 workspace,session,mode=sys.argv[1:]
@@ -197,6 +202,94 @@ async def commit_board(case, *, name=None, wakeup=None):
     revision = await case.store.commit(board, event, wakeup=wakeup)
     case.board = board
     return revision
+
+
+@pytest.fixture
+def team_maintenance(team_case):
+    with WorkspaceStateStore(workspace_root=team_case.workspace) as workspace_state:
+        schedule = workspace_state.collaboration_maintenance
+        access = team_case.sessions.path_resolver.control_access
+        access.register_collaboration_maintenance = schedule.register
+        yield schedule
+        access.register_collaboration_maintenance = None
+
+
+@pytest.mark.asyncio
+async def test_team_maintenance_reclaims_settled_payloads_in_resumable_batches(team_case, team_maintenance, monkeypatch):
+    case, schedule = team_case, team_maintenance
+    await case.fanout.reconcile(SESSION)
+    original = case.control.get_collaboration_fanout(1)
+    await commit_board(case, name="更新看板" * 1024)
+    await case.fanout.reconcile(SESSION)
+    for index in range(21):
+        await commit_board(case, name=f"{index} 更新看板" * 1024)
+    await case.fanout.reconcile(SESSION)
+    last_success = case.control.get_collaboration_ledger_revision()
+    pending = await commit_board(case, name="更晚的待投递")
+    await case.fanout.stop()
+
+    def bytes_on_disk():
+        return case.control.connection.execute(
+            "SELECT sum(length(CAST(payload_json AS BLOB))) FROM collaboration_fanouts",
+        ).fetchone()[0]
+    before = bytes_on_disk()
+    async with case.sessions.session_read_admission(SESSION):
+        assert await asyncio.create_task(_prune_collaboration_payloads(case.sessions, schedule)) == 0
+        assert bytes_on_disk() == before and schedule.position(SESSION) == 0
+
+    def interrupt(*_args):
+        raise OSError("回收已提交，维护进度尚未提交")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(schedule, "advance", interrupt)
+        with pytest.raises(ExceptionGroup, match="团队投递快照维护"):
+            await _prune_collaboration_payloads(case.sessions, schedule)
+    assert schedule.position(SESSION) == 0
+    assert case.control.get_collaboration_fanout(1).payload_json is None
+    assert case.control.get_collaboration_fanout(17).payload_json is not None
+
+    for _ in range(4):
+        await _prune_collaboration_payloads(case.sessions, schedule)
+    assert schedule.due(8) == ()
+    after = bytes_on_disk()
+    assert after < before // 5
+    retained = [record.ledger_revision for record in case.control.list_collaboration_fanouts()
+                if record.payload_json is not None]
+    assert retained == [last_success, pending]
+    (case.context.artifacts_dir / "team-fanout-maintenance.json").write_text(
+        json.dumps({"before_bytes": before, "after_bytes": after, "before_snapshots": pending,
+                    "after_snapshots": len(retained)}) + "\n", encoding="utf-8",
+    )
+    with monkeypatch.context() as scoped:
+        scoped.setattr(case.sessions.path_resolver, "maintenance_node_range", interrupt)
+        assert await _prune_collaboration_payloads(case.sessions, schedule) == 0
+    board = json.loads(original.require_payload())["boards"][0]
+    async with case.sessions.session_write_admission(SESSION):
+        with case.sessions.path_resolver.control_access.open(SESSION) as control:
+            args = {"session_id": SESSION, "team_id": board["team_id"], "version": board["version"],
+                    "event_json": original.event_json, "session_archive_sequence": 0}
+            assert control.commit_collaboration_board(board_json=json.dumps(board), **args) == 1
+            with pytest.raises(RuntimeError, match="preimage 冲突"):
+                control.commit_collaboration_board(board_json=json.dumps(board | {"name": "不同的正文"}), **args)
+
+            lease = control.get_lease(control.get_collaboration_fanout(pending).lease_id)
+            control.finish_collaboration_delivery(pending, case.main, fencing_token=lease.fencing_token,
+                                                  outcome="fence_closed")
+            control.finish_collaboration_fanout(pending, fencing_token=lease.fencing_token, cancelled=True)
+    await _prune_collaboration_payloads(case.sessions, schedule)
+    assert case.control.get_collaboration_fanout(last_success).payload_json is not None
+    recovered = TeamFanoutService(sessions=case.sessions, dispatcher=RejectDispatcher(), publication_lock=case.lock)
+    await recovered.start()
+    try:
+        assert recovered._accepted[SESSION, case.main].record.ledger_revision == last_success
+        last = await commit_board(case, name="冷恢复后的成功投递")
+        await recovered.reconcile(SESSION)
+        await recovered.stop()
+        await _prune_collaboration_payloads(case.sessions, schedule)
+        assert case.control.get_collaboration_fanout(last_success).payload_json is None
+        assert case.control.get_collaboration_fanout(last).payload_json is not None
+    finally:
+        await recovered.stop()
 
 
 async def create_member(case, name):
@@ -360,15 +453,14 @@ async def test_schema27_receipts_preserve_frozen_facets_after_explicit_upgrade(t
         del member["team_id"]
     storage = case.saver._storage.storage
     storage.initialize(SESSION, "", thread_id=case.main)
-    with sqlite3.connect(storage.index_path(SESSION, "", thread_id=case.main)) as connection:
-        assert connection.execute("SELECT 1 FROM sqlite_schema WHERE name='team_source_observations'").fetchone() is None
-        create_legacy_team_observations(connection)
+    with storage._connect(case.main, session_id=SESSION) as connection:
+        restore_schema26(connection)
+    storage.migrate_schema(case.main, session_id=SESSION, to_version=27,
+        migration_name="execution_queue_026_027", migration_sql=EXECUTION_SCHEDULING_MIGRATION_SQL)
+    with storage._connect(case.main, session_id=SESSION) as connection:
         connection.execute("INSERT INTO team_source_observations VALUES (?,?,?,?,?)",
                            (SESSION, case.main, record.ledger_revision, record.event_hash, json.dumps(payload)))
-        connection.execute("UPDATE database_meta SET schema_version=27")
-        connection.execute("UPDATE schema_migrations SET to_version=27,migration_name='rollout_sqlite_v27',migration_checksum=? WHERE from_version=0",
-                           (hashlib.sha256(b"rollout_sqlite_v27").hexdigest(),))
-    case.saver._storage.storage.migrate_schema(case.main, session_id=SESSION, to_version=28,
+    storage.migrate_schema(case.main, session_id=SESSION, to_version=28,
         migration_name="team_observations_027_028", migration_sql=TEAM_OBSERVATIONS_MIGRATION_SQL)
     with sqlite3.connect(storage.index_path(SESSION, "", thread_id=case.main)) as connection:
         assert connection.execute("SELECT ledger_revision,event_hash,facet_hashes_json FROM team_source_observations").fetchall() == [
@@ -665,7 +757,9 @@ async def test_real_fanout_uses_versioned_graph_loaders_and_accepted_inputs_only
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["turn", "model_call"])
-async def test_tail_guidance_seal_and_restart_keep_old_item_bytes_and_independent_facets(team_case, frozen_provider_wire, boundary):
+async def test_tail_guidance_seal_and_restart_keep_old_item_bytes_and_independent_facets(
+    team_case, team_maintenance, frozen_provider_wire, boundary,
+):
     case = team_case
     await case.fanout.start()
     active = admission(case, 1)
@@ -699,6 +793,8 @@ async def test_tail_guidance_seal_and_restart_keep_old_item_bytes_and_independen
     assert any("团队工具通过 search_tools 发现" in frame.content for frame in first_frames if frame.role == "user")
     assert second_frames[:len(first_frames)] == first_frames
     assert len(second_frames) == len(first_frames) if boundary == "turn" else len(second_frames) == len(first_frames) + 1
+    assert await _prune_collaboration_payloads(case.sessions, team_maintenance) > 0
+    assert case.control.get_collaboration_fanout(1).payload_json is None
     with RolloutCheckpointSaver(case.root) as restored:
         original = restored.load_sealed_resource_activation(SESSION, thread_id=case.main, assembly_id=first_assembly.assembly_id,
             plan_hash=first_assembly.plan_hash, request_hash=first_assembly.request_hash)
@@ -847,7 +943,7 @@ async def test_process_exit_after_zero_partial_all_delivery_recovers_same_origin
 @pytest.mark.asyncio
 @pytest.mark.parametrize("crash_point", ["receipt", "task_binding"])
 async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
-    team_case, crash_point, native_team_failure, caplog, monkeypatch,
+    team_case, team_maintenance, crash_point, native_team_failure, caplog, monkeypatch,
 ):
     case = team_case
     child = await create_member(case, "receipt-member")
@@ -904,6 +1000,8 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
         await service.assign_task(requester_session_id=SESSION, requester_thread_id=case.main,
             team_id=case.board.team_id, assignee_thread_id=case.main, title=f"无关任务{index}", description="不触发通知",
             phase="test", cycle=1, depends_on_task_ids=[], start_assignee=False)
+    await _prune_collaboration_payloads(case.sessions, team_maintenance)
+    assert case.control.get_collaboration_fanout(original.ledger_revision).wakeup_json == original.wakeup_json
     await case.fanout.stop()
     recovered = TeamFanoutService(sessions=case.sessions,
         dispatcher=dispatcher, publication_lock=case.lock)
@@ -935,8 +1033,76 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
             await fresh.finalize_wakeup(finished, conflicting)
         with sqlite3.connect(case.saver._storage.storage.index_path(SESSION, "", thread_id=child)) as connection:
             assert connection.execute("SELECT count(*) FROM executions").fetchone()[0] == 1
+        for _ in range(6):
+            await _prune_collaboration_payloads(case.sessions, team_maintenance)
+        retired = case.control.get_collaboration_fanout(original.ledger_revision)
+        assert retired.payload_json is None and "content" not in json.loads(retired.wakeup_json)
+        assert retired.matches_wakeup(json.loads(original.wakeup_json))
+        assert not retired.matches_wakeup(json.loads(original.wakeup_json) | {"content": "正文已变化"})
+        assert await recovered.dispatch(SESSION, original.ledger_revision) == job_id
+        assert len(calls) == 1
     finally:
         await recovered.stop()
+
+
+@pytest.mark.asyncio
+async def test_committed_team_disable_retries_original_withdrawal_after_board_write_fails(team_case, monkeypatch):
+    case = team_case
+    child = await create_member(case, "disable-queued-member")
+    messages = MessageService(main_thread_resolver=case.sessions.path_resolver.main_thread_id,
+                              checkpointer=case.saver, workspace_root=case.workspace)
+    queue = ExecutionQueueService(sessions_dir=case.root, owner=case.saver, input_reader=messages.accepted_job_message)
+
+    async def unexpected_execution(job):
+        pytest.fail(f"暂停中的原 Job 不应开始执行: {job.job_id}")
+
+    jobs = JobService(job_event_bus=JobEventBus(), job_executor=SimpleNamespace(run=unexpected_execution),
+        input_owner=messages, execution_queue_service=queue, terminal_status_writer=case.saver,
+        session_lifecycle_guard=case.sessions.path_resolver.resolve_session_node_for_runtime,
+        queue_write_admission=case.sessions.session_write_admission)
+    dispatcher = RuntimeSourceDispatcher(saver=case.saver, session_service=case.sessions, job_service=jobs)
+    case.fanout._dispatcher = dispatcher
+    service = TeamCoordinationService(store=case.store, session_service=case.sessions, fanout=case.fanout,
+        thread_creation_factory=case.factory, saver=case.saver, jobs=jobs, controls=None)
+    case.fanout.bind_wakeup_finalizer(service.finalize_wakeup)
+    await case.fanout.start()
+    await jobs.control_thread_advancement(SESSION, child, action="pause", expected_execution_id=None)
+    assigned = await service.assign_task(requester_session_id=SESSION, requester_thread_id=case.main,
+        team_id=case.board.team_id, assignee_thread_id=child, title="旧团队排队任务", description="停用后结算",
+        phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True)
+    operation_id, message_id = create_prefixed_id("adm"), create_prefixed_id("msg")
+    user_input = case.saver.enqueue_composer_input(SESSION, child, operation_id=operation_id, message_id=message_id,
+        submission_hash=sha256_jcs("普通用户输入"), delivery="after_execution",
+        frozen=ComposerQueueInput("default", "default", None, None, datetime.now(UTC).isoformat(), "普通用户输入", "text", {}))
+    original_job = await queue.record(SESSION, child, assigned.dispatched_job_id)
+    assert original_job.phase == "queued"
+    await case.fanout.stop()
+    assert (await queue.record(SESSION, child, assigned.dispatched_job_id)).phase == "queued"
+
+    async def fail_board_write(*args, **kwargs):
+        raise OSError("队列撤回之后、面板提交之前退出")
+
+    settle = partial(settle_disabled, sessions=case.sessions, queue=queue, jobs=jobs, saver=case.saver, dispatcher=dispatcher)
+    with monkeypatch.context() as failed:
+        failed.setattr(TeamStore, "commit", fail_board_write)
+        with pytest.raises(OSError, match="面板提交之前退出"):
+            await settle()
+    assert (await queue.record(SESSION, child, assigned.dispatched_job_id)).outcome == "cancelled"
+    terminal = case.saver.execution_terminal_result(original_job.cursor.admission)
+    assert terminal.failure == {"code": "workspace_team_disabled", "message": "工作区已停用团队协作，原输入在领取前取消"}
+    assert case.store.get(SESSION, case.board.team_id).tasks[0].status == assigned.task.status
+
+    await settle()
+    board = case.store.get(SESSION, case.board.team_id)
+    task, = board.tasks
+    assert task.status == "cancelled" and task.assigned_job_id == assigned.dispatched_job_id
+    assert task.assigned_turn_id == original_job.cursor.admission.turn_id
+    assert not case.control.list_collaboration_fanouts(pending_only=True)
+    await settle()
+    assert case.store.get(SESSION, case.board.team_id).version == board.version
+    restored = case.saver.composer_queue_receipt(SESSION, child, operation_id)
+    assert restored is not None and restored.disposition == "queued"
+    assert (restored.message_id, restored.received_commit_id) == (user_input.message_id, user_input.received_commit_id)
 
 
 @pytest.mark.asyncio

@@ -4,10 +4,11 @@ import { buildPluginSdk } from "../../scripts/plugins/build-sdk.mjs";
 import { buildBrowserWindowClient } from "../../scripts/build-browser-window-client.mjs";
 
 import { buildRipgrep } from "../../scripts/build-ripgrep.mjs";
+import { brandingDirectory, brandingIcons } from "../../resources/branding/branding.mjs";
 
 const PYTHON_CACHE_DIRECTORY_PATH = `${path.sep}__pycache__${path.sep}`;
 
-export function copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow = false } = {}) {
+export function copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow = false, edition } = {}) {
   buildRipgrep({ projectRoot, outputRoot: applicationRoot });
   if (nativeBrowserWindow) buildBrowserWindowClient({ projectRoot, outputRoot: applicationRoot });
   const copyOptions = {
@@ -51,8 +52,17 @@ export function copyApplicationSources(projectRoot, applicationRoot, { nativeBro
   cpSync(
     path.join(projectRoot, "resources"),
     path.join(applicationRoot, "resources"),
-    copyOptions,
+    {
+      ...copyOptions,
+      filter(source) {
+        return copyOptions.filter(source) && source !== path.join(projectRoot, "resources", "branding");
+      },
+    },
   );
+  const icons = brandingDirectory(projectRoot, edition);
+  const stagedBranding = path.join(applicationRoot, "resources", "branding");
+  mkdirSync(stagedBranding, { recursive: true });
+  for (const name of brandingIcons) cpSync(path.join(icons, name), path.join(stagedBranding, name));
   cpSync(
     path.join(projectRoot, "src", "shared"),
     path.join(applicationRoot, "src", "shared"),

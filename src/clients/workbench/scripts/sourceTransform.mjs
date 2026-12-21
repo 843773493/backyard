@@ -779,7 +779,7 @@ import { getWindowId } from '../../../../base/browser/dom.js';
   };
 }
 
-export function buildSourcePlugin(root, transformSource) {
+export function buildSourcePlugin(root, transformSource, brandingRoot) {
   return {
     name: 'upstream-build-configuration',
     setup(builder) {
@@ -791,7 +791,7 @@ export function buildSourcePlugin(root, transformSource) {
       builder.onLoad({ filter: /.*/, namespace: 'session-stylesheet' }, async ({ path }) => ({ contents: await readFile(path, 'utf8'), loader: 'text' }));
       builder.onResolve({ filter: /^\.\/codicon\.ttf$/ }, () => ({ path: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') }));
       // 产品品牌替换只发生在资源解析阶段，保留上游图标与样式原件。
-      builder.onResolve({ filter: /(^|\/)(?:code-icon|letterpress-(?:light|dark|hcLight|hcDark))\.svg$/ }, () => ({ path: resolve(root, '../../../resources/branding/icon.png') }));
+      builder.onResolve({ filter: /(^|\/)(?:code-icon|letterpress-(?:light|dark|hcLight|hcDark))\.svg$/ }, () => ({ path: join(brandingRoot, 'icon.png') }));
       builder.onLoad({ filter: /\.ts$/ }, async ({ path }) => {
         if (path.endsWith('.d.ts')) return;
         const source = await readFile(path, 'utf8');

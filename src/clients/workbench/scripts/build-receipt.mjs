@@ -5,7 +5,8 @@ import path from "node:path";
 const sourceRoots = [
   "package.json", "bun.lock", "LICENSE", "resources/branding/", "src/shared/",
   "src/clients/web/", "src/clients/shared/core/", "src/clients/shared/web-ui/",
-  "src/clients/workbench/", "packages/ui/", "sdk/node/package.json", "sdk/node/build.mjs", "sdk/node/src/",
+  "src/clients/workbench/", "packages/ui/", "packages/launcher/src/configuration/product-edition.mjs",
+  "sdk/node/package.json", "sdk/node/build.mjs", "sdk/node/src/",
 ];
 const ignored = new Set(["AGENTS.md", "bun.lockb", "dist", "node_modules", "out", "tests", "upstream"]);
 

@@ -272,7 +272,7 @@ async function main() {
 
   const applicationRoot = path.join(runtimePackageRoot, "application");
   mkdirSync(applicationRoot, { recursive: true });
-  copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow: !isMac });
+  copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow: !isMac, edition });
   buildProcessRuntime({ projectRoot, outputRoot: applicationRoot });
   // 内建 SQLite 不导出 C 符号；探针只使用连接注入的 SQLite extension API。
   run("cc", [

@@ -41,7 +41,7 @@ async function collectSourceFiles(folder) {
 }
 
 /** 用一次 esbuild split build 固定上游模块身份，项目模块仍由 Vite 提供。 */
-export async function buildWorkbenchDependencies(root, transformSource, outdir, productIdentity) {
+export async function buildWorkbenchDependencies(root, transformSource, outdir, productIdentity, brandingRoot) {
   const upstream = join(root, 'upstream');
   const appSource = join(root, 'src');
   const isUpstreamScript = path => isWithin(upstream, path) && /\.[jt]sx?$/.test(path) && !path.endsWith('.d.ts');
@@ -87,7 +87,7 @@ export async function buildWorkbenchDependencies(root, transformSource, outdir, 
           });
         },
       },
-      buildSourcePlugin(root, transformSource),
+      buildSourcePlugin(root, transformSource, brandingRoot),
     ],
     logLevel: 'info',
   });

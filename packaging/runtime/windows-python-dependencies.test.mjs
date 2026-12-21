@@ -162,6 +162,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     ["scripts/release/source-policy.mjs", "export {};\n"],
     ["scripts/install/prepare-npm-runtime.mjs", "export {};\n"],
     ["scripts/build-process-runtime.mjs", "export {};\n"],
+    ...["icon.png", "favicon.png", "icon.ico", "icon.icns"].map((name) => [`resources/branding/${name}`, name]),
   ]) {
     const file = path.join(projectRoot, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });

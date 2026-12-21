@@ -4,6 +4,8 @@ import { actionTitleKeys, parseUniqueJson, writeActionTitleProjection, writeBoot
 import { buildExtensions } from './extensions.mjs';
 import { injectStartupFailure } from './startupFailure.mjs';
 import { build, readProductIdentity } from './buildEnvironment.mjs';
+import { brandingDirectory, brandingIcons } from '../../../../resources/branding/branding.mjs';
+import { productEdition } from '../../../../packages/launcher/src/configuration/product-edition.mjs';
 import { createHash } from 'node:crypto';
 import { cp, link, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve, join, relative, dirname, basename, extname, sep } from 'node:path';
@@ -36,6 +38,7 @@ if (commit !== pinned) throw new Error(`上游版本不匹配：${commit}，要�
 const product = JSON.parse(await readFile(join(upstream, 'product.json'), 'utf8'));
 const upstreamPackage = JSON.parse(await readFile(join(upstream, 'package.json'), 'utf8'));
 const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
+const brandingRoot = brandingDirectory(repository, productEdition(process.env.BOXTEAM_PACKAGE_EDITION));
 const sourceDigest = !values['assets-only'] && entry === workbenchEntry ? workbenchSourceDigest(repository, Boolean(desktopRenderer)) : null;
 // 原上游版本继续用于构建核验；嵌入宿主通过原 productConfiguration 提供本产品身份。
 const productIdentity = readProductIdentity(repository);
@@ -126,7 +129,7 @@ for (const id of extensionIds) {
 }
 await writeFile(join(dist, 'localization-assets.json'), JSON.stringify(localizationAssets));
 const transform = sourceTransform(root, { ...product, version: upstreamPackage.version, commit, quality: 'stable' }, extensions, nlsCollector, localizationAssets);
-const inject = buildSourcePlugin(root, transform);
+const inject = buildSourcePlugin(root, transform, brandingRoot);
 if (values['assets-only']) {
   // Vite 按需转换主程序；先沿同一转换器提取注入文案，才能在启动前供应完整资源。
   for (const path of transformedSourcePaths.filter(path => path.startsWith('src/'))) {
@@ -259,8 +262,8 @@ async function copyResources(folder) {
 }
 await copyResources(join(upstream, 'src/vs'));
 await mkdir(join(dist, 'out/branding'), { recursive: true });
-for (const name of ['icon.png', 'favicon.png', 'icon.ico', 'icon.icns']) {
-  await cp(join(repository, 'resources/branding', name), join(dist, 'out/branding', name));
+for (const name of brandingIcons) {
+  await cp(join(brandingRoot, name), join(dist, 'out/branding', name));
 }
 // AMD 和 WASM 加载器使用独立 Web 依赖的原始发行文件。
 for (const name of Object.keys(JSON.parse(await readFile(join(upstream, 'remote/web/package.json'), 'utf8')).dependencies)) {

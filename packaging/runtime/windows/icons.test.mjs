@@ -14,7 +14,7 @@ const resourceCompiler = Bun.which(process.platform === 'win32' ? 'windres' : 'x
 const nsis = process.env.BOXTEAM_NSIS_BIN ?? Bun.which('makensis');
 const root = path.resolve('out/tests/packaging/runtime/windows/icons');
 
-test.skipIf(!compiler || !resourceCompiler || !nsis)('真实 PE 启动器与 NSIS 安装器嵌入全部树叶图标尺寸', async () => {
+async function verifyWindowsIcons(id) {
   const runId = randomUUID();
   const workspace = path.join(root, 'workspace', runId);
   const artifacts = path.join(root, 'artifacts', runId);
@@ -43,13 +43,15 @@ test.skipIf(!compiler || !resourceCompiler || !nsis)('真实 PE 启动器与 NSI
     if (result.status !== 0) throw new Error(`${command} exit=${result.status}: ${result.stderr}`);
   }
   const projectRoot = process.cwd();
-  const edition = productEdition();
-  const launcher = context.buildWindowsLauncher({ projectRoot, stageRoot: path.join(workspace, 'stage'), run, edition });
+  const edition = productEdition(id);
   const packageRoot = path.join(workspace, 'BoxTeam with spaces');
   const iconPath = path.join(packageRoot, 'runtime/application/resources/branding/icon.ico');
   fs.mkdirSync(path.dirname(iconPath), { recursive: true });
-  const icon = fs.readFileSync(path.join(projectRoot, 'resources/branding/icon.ico'));
+  const icon = fs.readFileSync(path.join(projectRoot, 'resources/branding', id === 'insiders' ? 'insiders/icon.ico' : 'icon.ico'));
   fs.writeFileSync(iconPath, icon);
+  const launcher = context.buildWindowsLauncher({
+    projectRoot, stageRoot: path.join(workspace, 'stage'), run, edition, brandingRoot: path.dirname(iconPath),
+  });
   for (const name of ['BoxTeam.exe', 'BoxTeamDoctor.exe']) fs.copyFileSync(launcher, path.join(packageRoot, name));
   const installer = await context.buildWindowsInstaller({
     projectRoot, installerRoot: path.join(workspace, 'installer'), packageRoot, edition,
@@ -67,4 +69,9 @@ test.skipIf(!compiler || !resourceCompiler || !nsis)('真实 PE 启动器与 NSI
     expect(pe.includes(Buffer.from('.rsrc'))).toBe(true);
     for (const frame of frames) expect(pe.includes(frame)).toBe(true);
   }
-}, 30_000);
+}
+
+for (const id of ['stable', 'insiders']) {
+  test.skipIf(!compiler || !resourceCompiler || !nsis)(`${id} 的 PE 启动器和 NSIS 安装器嵌入全部树叶图标尺寸`,
+    () => verifyWindowsIcons(id), 30_000);
+}

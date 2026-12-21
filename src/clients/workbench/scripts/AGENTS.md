@@ -69,4 +69,4 @@ Webview 允许根中的 HTTP 扩展资源沿原 `asWebviewUri`／隔离 Worker�
 
 `editorGroupTransform.mjs` 为原 IEditorOptions 增加可选 sourceGroup 和单次 sideBySideDirection，交原 finder 确定普通／侧开起点及方向；不复制锁定、复用和焦点算法。业务入口不自行查找相邻组。缺失发起组明确拒绝；未传选项的原生调用保持原行为。构建、Vite 和转换源码类型检查共用同一接缝。
 
-产品品牌在构建与 Vite 的资源解析阶段统一替换：标题栏／欢迎页的 code-icon 和四种主题的空编辑器 letterpress 均使用 `resources/branding/icon.png`；不修改固定 upstream 的 SVG 或 CSS 原件。
+产品品牌在构建与 Vite 的资源解析阶段统一替换：标题栏／欢迎页的 code-icon 和四种主题的空编辑器 letterpress 均使用发行类别选中的 `icon.png`；不修改固定 upstream 的 SVG 或 CSS 原件。

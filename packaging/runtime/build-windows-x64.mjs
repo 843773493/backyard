@@ -334,7 +334,7 @@ async function main() {
 
   const applicationRoot = path.join(runtimePackageRoot, "application");
   mkdirSync(applicationRoot, { recursive: true });
-  copyApplicationSources(projectRoot, applicationRoot);
+  copyApplicationSources(projectRoot, applicationRoot, { edition });
   buildProcessRuntime({ projectRoot, outputRoot: applicationRoot });
   const target = prepareInstallPayload ? "windows-x64" : "windows-npm-x64";
   const componentRoot = prepareInstallPayload ? values["desktop-component-cache"] : releaseAssetRoot;

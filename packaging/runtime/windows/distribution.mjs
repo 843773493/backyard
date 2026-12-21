@@ -87,13 +87,14 @@ function stageStandalonePackage({ projectRoot, runtimePackageRoot, launcherPacka
   // Windows 从原生扩展所在目录查找其 MSVC 依赖，沿用固定 Python 发行包内的 x64 DLL。
   cpSync(path.join(runtimeRoot, "python", "vcruntime140.dll"),
     path.join(launcherRoot, "node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"));
-  const windowsLauncher = buildWindowsLauncher({ projectRoot, stageRoot, run, edition });
+  const brandingRoot = path.join(runtimeRoot, "application", "resources", "branding");
+  const windowsLauncher = buildWindowsLauncher({ projectRoot, stageRoot, run, edition, brandingRoot });
   cpSync(windowsLauncher, path.join(packageRoot, "BoxTeam.exe"));
   cpSync(windowsLauncher, path.join(packageRoot, "BoxTeamDoctor.exe"));
   writeStandaloneLauncherScripts(packageRoot, edition);
 }
 
-function buildWindowsLauncher({ projectRoot, stageRoot, run, edition }) {
+function buildWindowsLauncher({ projectRoot, stageRoot, run, edition, brandingRoot }) {
   const compiler =
     process.env.BOXTEAM_WINDOWS_CC ??
     "gcc";
@@ -110,7 +111,7 @@ function buildWindowsLauncher({ projectRoot, stageRoot, run, edition }) {
   }
   // 与 GCC 使用同一工具链环境，将多尺寸树叶图标嵌入 EXE 的资源表。
   run("windres", [
-    "--include-dir", path.join(projectRoot, "resources", "branding"),
+    "--include-dir", brandingRoot,
     "--input", path.join(projectRoot, "packaging/runtime/windows/launcher.rc"),
     "--output-format", "coff", "--output", iconResource,
   ], { env: compilerEnvironment });

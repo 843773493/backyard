@@ -1179,6 +1179,7 @@ async def test_remote_reconnect_refreshes_projection_cursor_and_retires_old_tunn
     class _Runtime:
         def __init__(self, url: str) -> None:
             self.service_urls = {"workspace_api": url}
+            self.route_generation = object()
             self.closed = False
 
         def close(self) -> None:
@@ -1505,8 +1506,7 @@ def test_remote_proxy_headers_preserve_request_id_and_hide_local_token(
         owner="remote_projection",
     )
 
-    headers = _proxy_headers(request, target, gateway_id="gateway_" + "b" * 32,
-                             target_gateway_id="gateway_" + "a" * 32)
+    headers = _proxy_headers(request, target, gateway_id=_OTHER_GATEWAY_ID)
 
     assert headers["X-Request-ID"] == "req_authoritative"
     assert headers["X-Backyard-Gateway-Id"] == "gateway_" + "b" * 32
@@ -1760,8 +1760,8 @@ async def test_remote_restart_is_delegated_with_request_id(
         }, remote_workspaces
 
     original_list = GatewayWorkspaceRegistry.list_dtos
-    async def unchecked_dtos(registry: GatewayWorkspaceRegistry):
-        return await original_list(registry, check_health=False)
+    async def unchecked_dtos(registry: GatewayWorkspaceRegistry, **kwargs):
+        return await original_list(registry, **{**kwargs, "check_health": False})
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr("app.gateway.runtime.controller.httpx.AsyncClient", RemoteRestartClient)

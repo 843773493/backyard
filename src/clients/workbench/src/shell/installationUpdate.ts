@@ -83,6 +83,8 @@ registerAction2(class extends Action2 {
         }
         throw new Error(t('installationUpdate.unknown'));
       });
+    } catch (error) {
+      notifications.error(error);
     } finally {
       running.reset();
     }

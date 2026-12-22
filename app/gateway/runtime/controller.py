@@ -92,18 +92,23 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 async with asyncio.timeout(self._drain_timeout_seconds):
                     for target in targets:
                         status = await self._runtime_status(target, request_id=request_id)
-                        if (
-                            status["lifecycle_state"] != "ready" or self._parse_blockers(status["blockers"], target)
-                            or self._route_reference_blockers(target.workspace_id)
-                        ):
+                        if status["lifecycle_state"] != "ready" or self._parse_blockers(status["blockers"], target):
                             return False
                     for target in targets:
                         draining.append(target)
                         status = await self._runtime_action(target, "/api/v1/runtime/drain", request_id=request_id)
                         if self._parse_blockers(status["blockers"], target):
                             return False
-                    if any(self._route_reference_blockers(target.workspace_id) for target in targets):
-                        return False
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + self._connection_drain_timeout_seconds
+                    while any(any(self._registry.route_reference_counts(target.key, include_observations=False))
+                              for target in targets):
+                        if loop.time() >= deadline:
+                            return False
+                        await asyncio.sleep(self._drain_poll_interval_seconds)
+                # 已确认业务空闲。终止实时观察，让页面在新 Gateway 上从原游标重连。
+                for target in targets:
+                    self._registry.invalidate_route(target.key)
                 # 由同一进程交付退出意图，响应丢失时也不会暂停接单后继续运行。
                 await request_shutdown()
                 self._installation_stopping = True

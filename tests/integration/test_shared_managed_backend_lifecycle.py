@@ -17,6 +17,7 @@ from uuid import uuid4
 import commentjson
 import httpx
 import pytest
+import websockets
 from fastapi import FastAPI, HTTPException
 
 from app.core.gateway_credentials import get_gateway_local_token
@@ -829,8 +830,20 @@ async def test_installation_update_waits_for_active_job_then_stops_managed_gatew
     finally:
         case.replay.control.release(call, "model.response_ready")
     await case.wait_for_completed_turn(secondary, session_id, job)
-    assert await case.data("POST", endpoint) is True
-    assert await asyncio.to_thread(case.gateway.process.wait, 35) == 0
+    # 保持另一挂载的真实实时订阅打开，模拟从仍在观察工作区的页面启动换代。
+    realtime = str(case.client.base_url).replace("http://", "ws://", 1)
+    async with websockets.connect(realtime.rstrip("/") + "/api/gateway/realtime") as socket:
+        await socket.send(json.dumps({"type": "auth", "token": LOCAL_TOKEN_HEADERS["X-Local-Token"]}))
+        assert json.loads(await asyncio.wait_for(socket.recv(), 5))["type"] == "ready"
+        await socket.send(json.dumps({
+            "type": "subscribe", "subscription_id": 1,
+            "path": "/api/v1/session-catalog/snapshot/events",
+            "headers": {"X-Backyard-Workspace-Id": primary},
+        }))
+        opened = json.loads(await asyncio.wait_for(socket.recv(), 5))
+        assert opened["type"] == "headers" and opened["status"] == 200
+        assert await case.data("POST", endpoint) is True
+        assert await asyncio.to_thread(case.gateway.process.wait, 35) == 0
 
 
 @pytest.mark.asyncio

@@ -278,7 +278,7 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`bkyd update` 立即走同一个入口。Launcher 通过运行时代内置的 npm CLI 查询 `backyard-ai@latest`，仅取本地缺失的组件，切换前验证原公钥、来源、有效期和签名序号。工作区仍有运行任务时继续使用旧版。新版实际就绪后保存启用代，同一 Home 和 npm 入口的 `bkyd start` 和 `bkyd restart` 均使用该代。npm 提供新的精确清单后，可用 `bkyd restart` 切到新清单对应的代。`bkyd doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BACKYARD_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
 
-Linux npm 安装也可从 Workbench「帮助 → 更新本机安装」发起同一个流程。用户确认后，由 Launcher 启动更新进程，页面在本次操作期间等待原进程的结果。更新成功且工作台已就绪后重新加载。工作区仍有活动时，页面提示保留当前版本并可重试。本机部署在 systemd 用户服务中时，使用 `ExitType=cgroup` 让更新进程与接替的 Launcher 在原服务组内完成交接。
+Linux npm 安装也可从 Workbench「帮助 → 更新本机安装」发起同一个流程。用户确认后，由 Launcher 启动更新进程，页面在本次操作期间等待原进程的结果。更新成功且工作台已就绪后重新加载。运行任务、在途请求和专用长流仍阻止切换；常驻实时观察在确定工作区空闲后随旧 Gateway 关闭，页面向接替的 Gateway 恢复订阅。本机部署在 systemd 用户服务中时，使用 `ExitType=cgroup` 让更新进程与接替的 Launcher 在原服务组内完成交接。
 
 本地 Insiders 发布随同一候选 Windows 安装包提供 Linux 更新使用的 npm 元数据和组件。镜像的 `/npm/` 仅服务当前 Insiders 发布和已保留的归档。可通过 Linux Launcher 的 `npm_config_registry` 把定时与手动在线更新指向该地址。公开 npm 的发布仍需显式选择。
 

@@ -210,7 +210,8 @@ class RegistryCoreMixin:
         self._runtime_generation: str | None = None
         self._route_revisions: dict[WorkspaceKey, int] = {}
         self._route_change_events: dict[WorkspaceKey, asyncio.Event] = {}
-        self._route_reference_counts: dict[WorkspaceKey, tuple[int, int]] = {}
+        # 普通请求、专用长流、可重连的实时观察。
+        self._route_reference_counts: dict[WorkspaceKey, tuple[int, int, int]] = {}
         self._remote_gateway_reference_counts: dict[tuple[str, int], tuple[int, int]] = {}
         self._route_signatures: dict[WorkspaceKey, tuple[object, ...]] = {}
         self._commit_observers: list[Callable[[], None]] = []

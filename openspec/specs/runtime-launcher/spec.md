@@ -76,6 +76,11 @@ runtime manifest SHALL（必须）区分 npm Launcher 提供的 Node 可执行�
 - **WHEN** 用户在运行中安装的 Workbench 确认更新，渠道包含可用且兼容的候选
 - **THEN** Launcher 准备候选，工作区空闲时切换，并在真实就绪后交付结果；浏览器等待同一操作完成后重新加载
 
+#### Scenario: 浏览器保持实时观察
+
+- **WHEN** 工作区已空闲，Workbench 仍订阅可重连的实时事件
+- **THEN** 原 Gateway 在切换时关闭这些观察；Workbench 可向新 Gateway 恢复订阅
+
 #### Scenario: 工作区仍在运行任务
 
 - **WHEN** 安装切换被工作区生命周期阻止

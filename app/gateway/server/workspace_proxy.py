@@ -45,6 +45,7 @@ from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.protocol.proxy import (
     is_proxied_event_stream_path,
+    is_realtime_subscription_path,
     proxy_target_to_proto,
 )
 from app.gateway.proxy_upstream import (
@@ -497,7 +498,8 @@ async def _proxy_workspace_request(
         require_federation_capability(request, auth, "configuration_read")
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             require_federation_capability(request, auth, "configuration_write")
-    event_stream_route = is_proxied_event_stream_path(request.method, "/api/v1/" + path.lstrip("/"))
+    api_path = "/api/v1/" + path.lstrip("/")
+    event_stream_route = is_proxied_event_stream_path(request.method, api_path)
     upstream_timeout = transfer.timeout_seconds if transfer else UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
     client = _http_client(
         request,
@@ -545,6 +547,7 @@ async def _proxy_workspace_request(
     response: httpx.Response | None = None
     target_url = ""
     reference_streaming = False
+    reference_observation = False
     route_reference_released = False
     route_reference_handed_off = False
     route_lease = navigation_route.lease if navigation_route is not None else acquire_route_reference()
@@ -555,7 +558,9 @@ async def _proxy_workspace_request(
             return
         route_reference_released = True
         if navigation_route is None:
-            registry.release_route_reference(route_lease, streaming=reference_streaming)
+            registry.release_route_reference(
+                route_lease, streaming=reference_streaming, observation=reference_observation,
+            )
 
     try:
         if target.connection_kind == "remote_gateway":
@@ -718,13 +723,15 @@ async def _proxy_workspace_request(
                 "X-Backyard-Route-Revision",
                 route_lease.token,
             )
-            registry.promote_route_reference(route_lease)
+            ndjson = media_type.split(";", 1)[0] == EVENT_MEDIA_TYPE
+            observation = ndjson and is_realtime_subscription_path(request.method, api_path)
+            registry.promote_route_reference(route_lease, observation=observation)
             reference_streaming = True
+            reference_observation = observation
             can_disclose = None
             if auth is not None and auth.kind == "federation":
                 can_disclose = partial(federation_capability_allowed, request, auth,
                                        "configuration_read" if configuration_request else "read")
-            ndjson = media_type.split(";", 1)[0] == EVENT_MEDIA_TYPE
             route_reference_handed_off = True
             return ProxyStreamingResponse(
                 _stream_proxy_response(

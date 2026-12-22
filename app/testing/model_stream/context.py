@@ -38,9 +38,14 @@ def current_model_call_identity() -> ModelCallIdentity:
     if explicit is not None:
         return explicit
     # 此处只读取执行 owner 已有的不可变绑定；不扫描存储或推断 main thread。
-    from app.agents.sealed_assembly_dispatch import read_sealed_assembly_dispatch
+    from app.agents.sealed_assembly_dispatch import (
+        current_composer_prediction_call,
+        read_sealed_assembly_dispatch,
+    )
     from app.core.session_thread_context import require_current_session_thread_owner
 
+    if prediction := current_composer_prediction_call():
+        return ModelCallIdentity(*prediction)
     try:
         dispatch = read_sealed_assembly_dispatch(invocation_purpose="agent")
     except ValueError as error:

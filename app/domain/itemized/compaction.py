@@ -8,13 +8,19 @@ from datetime import datetime
 
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
-from app.domain.itemized.hashing import copy_json_value, validate_hash_token
+from app.domain.itemized.hashing import copy_json_value, sha256_jcs, validate_hash_token
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.serde.registry import parse_context_ref, parse_contribution
 from app.domain.itemized.validation import _non_empty_string
+
+IDLE_COMPACTION_CANDIDATE_PREFIX = "compaction-idle-"
+
+
+def idle_compaction_candidate_id(boundary_id: str) -> str:
+    return IDLE_COMPACTION_CANDIDATE_PREFIX + sha256_jcs(boundary_id).rsplit(":", 1)[1]
 
 
 @dataclass(frozen=True, slots=True)

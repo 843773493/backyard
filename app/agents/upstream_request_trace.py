@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import asdict
 from datetime import date, datetime
@@ -62,6 +63,15 @@ def _safe_value(value: Any, *, key: str | None = None) -> Any:
 
 def begin_upstream_capture() -> Token[list[dict[str, Any]] | None]:
     return _UPSTREAM_ATTEMPTS.set([])
+
+
+@contextmanager
+def suspend_upstream_capture() -> Iterator[None]:
+    token = _UPSTREAM_ATTEMPTS.set(None)
+    try:
+        yield
+    finally:
+        _UPSTREAM_ATTEMPTS.reset(token)
 
 
 def end_upstream_capture(

@@ -6,11 +6,13 @@ interface AvailableUpdate {
   bytes: number;
 }
 
-export const DEFAULT_COMPONENT_ORIGIN: string;
+export function readWindowsComponentInstallation(root: string): Promise<{ trust: { channel: string } } | null>;
+
+export function windowsUpdateDefaultOrigin(channel?: string): URL | null;
 
 export function checkWindowsUpdate(root: string, settings?: { signal?: AbortSignal; source?: URL | null }): Promise<AvailableUpdate
   | { status: 'current'; installed: { version: string } }
-  | { status: 'offline-required' }>;
+  | { status: 'offline-required' | 'source-required' }>;
 
 export function stageWindowsUpdate(plan: AvailableUpdate, cache: string, settings?: {
   signal?: AbortSignal;

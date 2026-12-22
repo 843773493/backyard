@@ -40,6 +40,7 @@ export default function ComposerAgentControl({
   onKeyDown,
   onManage,
   onManageTools,
+  onRestoreIdleTiming,
 }: {
   controlRef: React.RefObject<HTMLDivElement>;
   buttonId?: string;
@@ -55,6 +56,7 @@ export default function ComposerAgentControl({
   onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
   onManage?: () => void;
   onManageTools?: () => void;
+  onRestoreIdleTiming?: () => void;
 }): React.ReactNode {
   const [query, setQuery] = useState("");
   useEffect(() => { if (!open) setQuery(""); }, [open]);
@@ -123,11 +125,15 @@ export default function ComposerAgentControl({
               {t(agents.length ? "composer.agent.noMatches" : "composer.agent.empty")}
             </div>}
           </div>
-          {onManageTools && <div className="composer-agent-menu-footer">
-            <button type="button" className="composer-agent-menu-item" onClick={onManageTools}>
+          {(onManageTools || onRestoreIdleTiming) && <div className="composer-agent-menu-footer">
+            {onManageTools && <button type="button" className="composer-agent-menu-item" onClick={onManageTools}>
               <span className="codicon codicon-tools" aria-hidden="true" />
               <span className="composer-agent-menu-label">{t("configuration.entities.manageAgentTools")}</span>
-            </button>
+            </button>}
+            {onRestoreIdleTiming && <button type="button" className="composer-agent-menu-item" onClick={onRestoreIdleTiming}>
+              <span className="codicon codicon-history" aria-hidden="true" />
+              <span className="composer-agent-menu-label">{t("composer.agent.restoreIdleTiming")}</span>
+            </button>}
           </div>}
         </div>
       </AnchoredOverlay>

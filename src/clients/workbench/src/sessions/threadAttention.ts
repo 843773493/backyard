@@ -1,5 +1,6 @@
 import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { observeThreadExecution } from '../../../web/src/api/jobs.js';
+import { subscribeUserQuestionSummary } from '../../../web/src/api/userQuestions.js';
 import { observeTranscript } from '../../../web/src/hooks/session/useSessionMessageStream.js';
 import { readWorkspaceObservationState, subscribeWorkspaceObservation } from '../../../web/src/hooks/workspace/workspaceObservationLifecycle.js';
 import { sessionScopeKey } from '../../../web/src/state/session/sessionScope.js';
@@ -10,19 +11,33 @@ import { ThreadCatalog } from './threadCatalog.js';
 
 // 未读是当前工作台中已打开的 Thread 的阅读态，不写会话、磁盘或后端。
 const unread = new Map<string, string>();
+const questions = new Map<string, { sessionKey: string; count: number }>();
 const running = new Map<string, string>();
 const changed = new Emitter<void>();
 const activityChanged = new Emitter<void>();
 const sessionBecameUnread = new Emitter<string>();
 const catalogs = new Map<string, ThreadCatalog>();
-let activity: { unread: ReadonlySet<string>; running: ReadonlySet<string> } = {
-  unread: new Set(), running: new Set(),
+let activity: { unread: ReadonlySet<string>; attention: ReadonlySet<string>; running: ReadonlySet<string> } = {
+  unread: new Set(), attention: new Set(), running: new Set(),
 };
 
 function publishUnread() {
-  activity = { ...activity, unread: new Set(unread.values()) };
+  const unreadSessions = new Set(unread.values());
+  const attention = new Set(unreadSessions);
+  for (const { sessionKey } of questions.values()) attention.add(sessionKey);
+  activity = { ...activity, unread: unreadSessions, attention };
   changed.fire();
   activityChanged.fire();
+}
+
+function setQuestions(key: string, sessionKey: string, count: number) {
+  if (count === 0) {
+    if (!questions.delete(key)) return;
+  } else {
+    if (questions.get(key)?.count === count) return;
+    questions.set(key, { sessionKey, count });
+  }
+  publishUnread();
 }
 
 function setRunning(key: string, sessionKey: string | null) {
@@ -82,11 +97,12 @@ export const threadAttention = {
       for (const [id, path] of paths) {
         if (id === owner.sessionId || !path?.some(node => node.node_id === owner.sessionId)) continue;
         const scope = sessionScopeKey(workspace, id);
-        descendantUnread ||= activity.unread.has(scope);
+        descendantUnread ||= activity.attention.has(scope);
         descendantRunning ||= activity.running.has(scope);
       }
     }
-    return { hasChildren, unread: unread.has(key), running: running.has(key), descendantUnread, descendantRunning };
+    return { hasChildren, unread: unread.has(key), questions: questions.get(key)?.count ?? 0,
+      running: running.has(key), descendantUnread, descendantRunning };
   },
   acknowledge(key: string): void {
     if (unread.delete(key)) publishUnread();
@@ -102,7 +118,8 @@ export const threadAttention = {
     const token = label && Array.from(label.classList).find(name => name.startsWith(tabKeyPrefix));
     if (token) this.acknowledge(decodeURIComponent(token.slice(tabKeyPrefix.length)));
   },
-  observe(key: string, owner: ThreadOwner, isFocused: () => boolean, onError: (message: string) => void): () => void {
+  observe(key: string, owner: ThreadOwner, isFocused: () => boolean,
+    onError: (message: string) => void, onQuestionError: (message: string) => void): () => void {
     const workspaceKey = gatewayWorkspaceKey(owner);
     const sessionKey = sessionScopeKey(workspaceKey, owner.sessionId);
     const requestKey = workspaceRequestKey(owner);
@@ -131,9 +148,16 @@ export const threadAttention = {
         },
         failure: onError,
       });
+      const stopQuestions = subscribeUserQuestionSummary({
+        port: 0, workspaceKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId,
+      }, {
+        summary: value => setQuestions(key, sessionKey, value.count),
+        error: error => onQuestionError(errorMessage(error)),
+      });
       const controller = new AbortController();
       stop = () => {
         stopTranscript();
+        stopQuestions();
         controller.abort();
         setRunning(key, null);
       };
@@ -148,6 +172,6 @@ export const threadAttention = {
     };
     const unsubscribe = subscribeWorkspaceObservation(workspaceKey, sync);
     sync();
-    return () => { unsubscribe(); stop?.(); };
+    return () => { unsubscribe(); stop?.(); setQuestions(key, sessionKey, 0); };
   },
 };

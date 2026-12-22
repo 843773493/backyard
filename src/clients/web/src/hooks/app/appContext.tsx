@@ -1,7 +1,5 @@
-import type { ProcessDetailSelection } from "../../api/session/sessionTurnHistory";
-import type { LoadAroundTurn } from "../../api/session/sessionTurnHistory";
+import type { LoadAroundTurn, LoadTurnDetails } from "../../api/session/sessionTurnHistory";
 import React, { createContext, useContext } from "react";
-import type { TurnHistoryInclude } from "../../api/session/sessionTurnHistory";
 import type {
   AddManagedGatewayWorkspaceRequest,
   GatewayRuntimeGroupRequest,
@@ -45,6 +43,7 @@ export interface AppContextType {
     skillRefs?: string[],
     operationId?: string,
     composerScope?: string,
+    onFrozen?: () => void,
   ) => Promise<ComposerInputAccepted | void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   withdrawPendingRequests: (targets: readonly import("../../pendingRequestsApi").PendingWithdrawalTarget[], forEdit?: boolean) => Promise<Record<string, string>>;
@@ -56,14 +55,7 @@ export interface AppContextType {
   loadAroundTurn: LoadAroundTurn;
   loadNewerMessages: () => Promise<void>;
   loadOlderMessages: () => Promise<void>;
-  loadTurnDetails: (
-    turnIds: string[],
-    requestIdentity?: string | null,
-    refreshAfterInFlight?: boolean,
-    include?: TurnHistoryInclude[],
-    toolCallIds?: string[],
-    selection?: ProcessDetailSelection,
-  ) => Promise<void>;
+  loadTurnDetails: LoadTurnDetails;
   loadAgentStateMessageRawContent: (
     sessionId: string,
     messageId: string,
@@ -93,6 +85,7 @@ export interface AppContextType {
   ) => Promise<void>;
   switchAgent: (agentId: string) => Promise<void>;
   switchModelPlan: (modelPlanId?: string | null) => Promise<void>;
+  restoreAgentIdleTiming?: () => Promise<void>;
   selectSession: (sessionId: string) => void;
   selectWorkspaceSession: (
     workspaceId: string,
@@ -189,6 +182,7 @@ type ComposerContextActions = Pick<
   | "clearGoal"
   | "switchAgent"
   | "switchModelPlan"
+  | "restoreAgentIdleTiming"
   | "switchContentView"
   | "createSession"
   | "renameSession"

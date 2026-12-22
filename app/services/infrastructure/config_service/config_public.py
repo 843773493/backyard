@@ -337,8 +337,10 @@ class ConfigPublicMixin:
         return cast(ExecutionModelPlanBinding,
                     prepare_config_for_persistence(thaw(self.get_agent_runtime_config(agent_id, model_plan_id))))
 
-    def freeze_model_plan(self, agent_id: str, model_plan_id: str) -> ModelPlan:
-        return cast(ModelPlan, prepare_config_for_persistence(thaw(self.get_model_plan(agent_id, model_plan_id))))
+    def freeze_model_plan(self, agent_id: str, model_plan_id: str, *, preferred_only: bool = False) -> ModelPlan:
+        return cast(ModelPlan, prepare_config_for_persistence(thaw(
+            self.get_model_plan(agent_id, model_plan_id, preferred_only=preferred_only),
+        )))
 
     async def prepare_frozen_model_plan_binding(self, binding: Mapping[str, object]) -> tuple[ModelPlan, dict[str, ResolvedSecret]]:
         restored = cast(ModelPlan, restore_environment_secret_references(dict(binding)))

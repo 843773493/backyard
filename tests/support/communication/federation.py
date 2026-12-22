@@ -199,6 +199,8 @@ async def open_communication_triad(
         if install_workspace_bundled is not None:
             for home in gateway_homes.values():
                 await asyncio.to_thread(install_workspace_bundled, home)
+        # 首次安装会解析共用 JSONC；先串行物化各 Home，再并行启动节点。
+        gateway_configs = {name: prepare_test_home(home) for name, home in gateway_homes.items()}
 
         async def start_backend_node(name: str, offset: int) -> None:
             workspace = workspaces[name]
@@ -236,7 +238,7 @@ async def open_communication_triad(
                     gateway_homes[name],
                 )
             if name in entry_nodes:
-                config_path = prepare_test_home(gateway_homes[name])
+                config_path = gateway_configs[name]
                 payload = commentjson.loads(config_path.read_text())
                 python = resolve_workspace_python_executable(root)
                 settings = payload.setdefault("settings", {}).setdefault("gateway", {})

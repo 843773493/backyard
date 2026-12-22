@@ -17,7 +17,7 @@ import type { SessionForkSourceSelection } from '../../../web/src/types/frontend
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 
-export const sessionActionCommands = { rename: 'backyard.session.rename', suggestName: 'backyard.session.suggestName', fork: 'backyard.session.fork', delete: 'backyard.session.delete' } as const;
+export const sessionActionCommands = { rename: 'backyard.session.rename', fork: 'backyard.session.fork', delete: 'backyard.session.delete' } as const;
 export type SessionAction = keyof typeof sessionActionCommands;
 export interface SessionActionTarget { owner: WorkspaceRouteOwner; sessionId: string; source?: SessionForkSourceSelection }
 type NamedSessionAction = Exclude<SessionAction, 'fork'>;
@@ -84,7 +84,6 @@ async function runSessionAction(accessor: ServicesAccessor, action: SessionActio
 
 for (const [action, titleKey] of [
   ['rename', 'workbench.sessionAction.rename'],
-  ['suggestName', 'navigation.sessions.suggestName'],
   ['fork', 'workbench.sessionAction.fork'],
   ['delete', 'workbench.sessionAction.delete'],
 ] as const) registerAction2(class extends Action2 {

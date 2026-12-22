@@ -39,8 +39,9 @@ export function useSessionAgentModelActions(context: SessionLifecycleContext) {
   }, [apiPort, threadSelection, workspace, setState]);
 
   const switchAgent = useCallback((agentId: string) => change({ agent_id: agentId }), [change]);
+  const restoreAgentIdleTiming = useCallback(() => change({ use_agent_idle_timing: true }), [change]);
   const switchModelPlan = useCallback((planId?: string | null) => change(
     planId === null ? { use_agent_default: true } : planId === undefined ? undefined : { model_plan_id: planId },
   ), [change]);
-  return { switchAgent, switchModelPlan };
+  return { switchAgent, switchModelPlan, restoreAgentIdleTiming };
 }

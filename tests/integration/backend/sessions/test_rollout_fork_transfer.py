@@ -87,9 +87,16 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
                 settings["agents"]["source_only"] = {
                     **settings["agents"]["default"], "name": "仅来源工作区的 Agent",
                 }
+                settings["llm"]["model_plans"]["source_idle"] = settings["llm"]["model_plans"]["default"]
+                settings["agents"]["source_only"]["derived_tasks"] = {"context_compaction": {"idle": {
+                    "enabled": True, "model_plan_id": "source_idle", "quiet_after": "00:12:00", "trigger": "next_activity",
+                }}}
             elif workspace.parent.name == "c":
                 settings["llm"]["model_plans"]["target_plan"] = settings["llm"]["model_plans"]["default"]
                 settings["agents"]["default"]["model_plan_id"] = "target_plan"
+                settings["agents"]["default"]["derived_tasks"] = {"context_compaction": {"idle": {
+                    "enabled": True, "model_plan_id": "target_plan", "quiet_after": "00:02:00", "trigger": "at_deadline",
+                }}}
             config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         return workspace
 
@@ -741,9 +748,9 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     source_session_id = created.json()["data"]["session_id"]
     attachment_body = b"b" * FORK_TRANSFER_CHUNK_BYTES + b"c"
     await _send(source, source_session_id, original, attachments=_inline_attachment(attachment_body), model=model, reply=reply_text)
-    paged_prefix_message = "来源 B 的第二轮：让冻结制品跨过第一页。"
+    prefix_message = "来源 B 的第二轮：核对选集切点保留的后续正文。"
     if fork_mode == "last_completed_turn_fork":
-        await _send(source, source_session_id, paged_prefix_message, model=model, reply=reply_text)
+        await _send(source, source_session_id, prefix_message, model=model, reply=reply_text)
     source_objective = "跨端来源 Goal：验证实际用量清零后由用户决定继续。"
 
     await _plan_replies(source, model, source_session_id, [
@@ -870,7 +877,8 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         source_capture = _capture_record(source, key)
         capture_root = source.workspace / ".bkyd/navigation" / source_capture["snapshot_relative_locator"]
         marker = json.loads((capture_root / "captured.json").read_bytes())
-        assert marker["schema"] == "source-copy-snapshot:v5"
+        marker_version = 6 if fork_mode == "last_completed_turn_fork" else 5
+        assert marker["schema"] == f"source-copy-snapshot:v{marker_version}"
         assert marker["source_point"] == {
             "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
             "anchor_item_id": point["anchor_item_id"] if fork_mode == "last_completed_turn_fork" else None,
@@ -914,6 +922,20 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert (target_selection.json()["data"]["agent_id"], target_selection.json()["data"]["model_plan_id"]) == (
         "default", "target_plan",
     )
+    assert target_selection.json()["data"]["idle_timing_source"] == "agent"
+    with closing(sqlite3.connect((target.workspace / ".bkyd/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        period, = db.execute(
+            "SELECT boundary_id,agent_id,due_at-settled_at,trigger,entered_by FROM thread_idle_periods "
+            "WHERE session_id=? AND thread_id=?", (target_session_id, published["thread_id"]),
+        )
+        assert period == (key, "default", 7200.0, "at_deadline", None)
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as db:
+        frozen_intent, = db.execute(
+            "SELECT request_intent_json FROM session_creation_records WHERE session_id=?", (target_session_id,),
+        ).fetchone()
+    idle_intent = json.loads(frozen_intent)["idle_fork"]
+    assert set(idle_intent) == {"config_cursor", "quiet_seconds", "trigger"}
+    assert idle_intent["quiet_seconds"] is idle_intent["trigger"] is None
     target_uri = parse_resource_uri(published["thread_uri"])
     assert target_uri.gateway_authority == target.gateway_id
     assert target_uri.scope_id == target.workspace_id
@@ -925,8 +947,6 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     transfer, = (event["details"] for event in control.events
                  if event.get("operation_id") == key and event["phase"] == "copy.target.transfer_verified")
     assert transfer["pages"] >= 1 and transfer["chunk_requests"] >= 2
-    if fork_mode == "last_completed_turn_fork":
-        assert transfer["pages"] > 1, transfer
     assert transfer["content_bytes"] > len(attachment_body)
     (artifacts / "fork-timing.json").write_text(json.dumps({
         "mode": fork_mode,
@@ -1011,7 +1031,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert messages.status_code == 200, messages.text
     assert original in messages.text
     if fork_mode == "last_completed_turn_fork":
-        assert paged_prefix_message in messages.text
+        assert prefix_message in messages.text
     attachment_response = await target.client.get(f"/api/v1/sessions/{target_session_id}/attachments/content", params={
         "file_id": target_file_id, "variant": "original",
     })
@@ -1043,7 +1063,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert original in successor_wire
     assert successor in successor_wire
     if fork_mode == "last_completed_turn_fork":
-        assert paged_prefix_message in successor_wire
+        assert prefix_message in successor_wire
     target_session_node = await target.session_node(target_session_id)
     deletion = await submit_navigation_operation(
         target.client,

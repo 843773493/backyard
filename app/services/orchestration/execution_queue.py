@@ -52,7 +52,7 @@ class ExecutionQueueClaim:
     """持有精确 Thread 的 OS 执行权，直到所有写入与终态结算完成。"""
 
     def __init__(self, record: ExecutionQueueRecord, holder, owner: ExecutionQueueOwner,
-                 first_user_input: Callable[[str, str, str | None, tuple[str, int, str]], None] | None) -> None:
+                 first_user_input: Callable[[str, str, str, str | None, tuple[str, int, str]], None] | None) -> None:
         self.record = record
         self._holder = holder
         self._owner = owner
@@ -70,7 +70,8 @@ class ExecutionQueueClaim:
             completed_execution_id=completed_execution_id,
         )
         if first_input is not None and self._first_user_input is not None:
-            self._first_user_input(admission.session_id, admission.thread_id, record.input.gateway_id, first_input)
+            self._first_user_input(admission.session_id, admission.thread_id, record.input.agent_id,
+                                   record.input.gateway_id, first_input)
         await observe_phase(admission.job_id, "execution.queue.started", details={
             "session_id": admission.session_id, "thread_id": admission.thread_id,
             "execution_id": admission.execution_id, "claim_generation": record.claim_generation,
@@ -90,7 +91,7 @@ class ExecutionQueueService:
 
     def __init__(self, *, sessions_dir: Path, owner: ExecutionQueueOwner,
                  input_reader: Callable[[PendingRequestControl], MessageDTO],
-                 first_user_input: Callable[[str, str, str | None, tuple[str, int, str]], None] | None = None) -> None:
+                 first_user_input: Callable[[str, str, str, str | None, tuple[str, int, str]], None] | None = None) -> None:
         self._path_resolver = get_session_path_resolver(sessions_dir)
         self._owner = owner
         self._input_reader = input_reader

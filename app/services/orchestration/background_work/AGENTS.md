@@ -32,6 +32,7 @@ background_work/
 - handler 的 kind/version、持久身份、消息顺序、期限及错误必须沿原合同保持。
 - `derived_request` 只从已提交 rollout 结果恢复；启动不调用上游，首次访问精确 Thread 后才在旧 holder 失效时接管 fencing 并补确认或终结。`reconcile` 只能有界读取结果，不执行网络请求。
 - 派生后台额度固定为一项运行和四个待运行 task；全部派生从原活动 Task 集合核总运行上限2，不按 Thread 合并、不新增分区计数或交互队列。交互满载不落任务；前台提升复用同一 pending task，有总额度才启动且不重置期限。
+- 从 Session 控制库读取在途派生时按 Thread 和活动状态定位。Composer 预测借原后台额度即时受理，结果由业务 owner 随有限观察持有，满载直接结束且不写任务账本。
 - 新提交的输入冻结作用域在原派生准入锁内进入，满载不冻结、同键只复用原 descriptor；注册失败由原输入 owner 在同一作用域清理，已有 holder 只观察、不再启动替身 Task。资源停止/删除整批复用该调度门，不在取消前项时启动本批 pending。
 - 派生 handler 提供当前 attempt 的固定绝对 deadline，排队、运行与发布共用该期限；首次值来自冻结 descriptor，压缩首次上游失败终结后的唯一补 attempt 在原任务 metadata 登记新前台期限，不改 descriptor／冻结输入。查询、出队和在途提升不重置期限，不新增期限定时器。取消/停止/删除的排空等待在 Session gate 外执行，让原发布与取消结算能取得同一短 gate。
 - 派生 handler 在 `derived_publication` 短准入内提交完整结果，然后返回仅含结果引用的完成 step；不能写普通 mailbox。网络等待必须在发布 gate 外，ready 不持运行 lease 或驻留 blocker。

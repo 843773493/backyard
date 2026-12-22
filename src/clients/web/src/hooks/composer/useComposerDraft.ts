@@ -38,10 +38,12 @@ export function useComposerDraft(key: string | null, onError: (message: string) 
     return () => { alive = false; owner.active = false; unsubscribe(); };
   }, [owner]);
 
-  const edit = useCallback((update: (draft: ComposerDefaultDraft) => ComposerDefaultDraft) => {
+  const edit = useCallback((update: (draft: ComposerDefaultDraft) => ComposerDefaultDraft, acceptedRevision?: string) => {
     if (!owner.active) return Promise.reject(new Error(t("composer.draft.closed")));
+    const apply = (current: ComposerDefaultDraft) =>
+      update(current.revision === acceptedRevision ? EMPTY_COMPOSER_DRAFT : current);
     const before = owner.value;
-    const value = update(before);
+    const value = apply(before);
     if (value === before) return Promise.resolve();
     owner.value = value;
     const revision = ++owner.revision;
@@ -49,7 +51,7 @@ export function useComposerDraft(key: string | null, onError: (message: string) 
     const write = owner.writes.then(async () => {
       await owner.restoring;
       if (composerDraftExceedsLimit(value.content)) throw new Error(t("composer.draft.tooLong"));
-      if (owner.key) await updateComposerDraft(owner.key, update);
+      if (owner.key) await updateComposerDraft(owner.key, apply);
     });
     owner.writes = write.catch(error => {
       if (owner.active && owner.revision === revision) report.current(t("composer.draft.unsaved", errorMessage(error)));
@@ -57,9 +59,9 @@ export function useComposerDraft(key: string | null, onError: (message: string) 
     return write;
   }, [owner]);
 
-  const append = useCallback((text: string) => {
+  const append = useCallback((text: string, acceptedRevision?: string) => {
     const revision = crypto.randomUUID();
-    return edit(draft => ({ ...draft, revision, content: draft.content ? `${draft.content}\n${text}` : text }));
+    return edit(draft => ({ ...draft, revision, content: draft.content ? `${draft.content}\n${text}` : text }), acceptedRevision);
   }, [edit]);
   const setCaret = useCallback((caret: [number, number]) => {
     const revision = owner.value.revision;
@@ -67,7 +69,15 @@ export function useComposerDraft(key: string | null, onError: (message: string) 
     void edit(draft => draft.revision === revision ? { ...draft, caret } : draft).catch(() => {});
   }, [owner, edit]);
 
-  return { value: owner.value, ready: owner.ready, edit, setCaret,
+  // 冻结事务已经清理磁盘版本；同步交接当前页面，避免等下一次订阅读回。
+  const forgetFrozen = (revision: string) => {
+    if (!owner.active || owner.value.revision !== revision) return;
+    owner.revision++;
+    owner.value = EMPTY_COMPOSER_DRAFT;
+    refresh();
+  };
+
+  return { value: owner.value, ready: owner.ready, edit, setCaret, forgetFrozen,
     append: owner.ready ? append : undefined,
     flush: () => owner.writes,
   };

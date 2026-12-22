@@ -84,7 +84,8 @@
 .composer-question { min-width: 0; padding: 8px 0; overflow-wrap: anywhere; }
 .composer-question + .composer-question { border-top: 1px solid var(--bkyd-panel-border); }
 .composer-question-heading { display: flex; align-items: center; justify-content: space-between; color: var(--bkyd-text-muted); font-size: var(--bkyd-font-size-small); }
-.composer-question .markdown-content { color: var(--bkyd-text); }
+.composer-question-actions { display: flex; }
+.composer-question > .chat-markdown { user-select: text; -webkit-user-select: text; }
 .thread-status .chat-pending-drag-handle { cursor: grab; touch-action: none; }
 
 .composer-tool-approvals fieldset {

@@ -15,7 +15,7 @@ export function useThreadCompactionStatus(owner: ThreadNoticeOwner | undefined, 
     const controller = new AbortController();
     void observeThreadCompaction(target.port, target.workspaceKey, target.sessionId, target.threadId, controller.signal, status => {
       if (!controller.signal.aborted) {
-        setObservation(status.status === "failed" || status.status === "recompressing" ? { target, status } : undefined);
+        setObservation(["failed", "recompressing", "preparing_idle"].includes(status.status) ? { target, status } : undefined);
       }
     }).catch(error => {
       if (controller.signal.aborted) return;

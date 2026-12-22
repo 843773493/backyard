@@ -10,7 +10,6 @@ apply_navigation_mutation/set_node_state 等节点写操作。
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -33,6 +32,7 @@ from app.core.session_catalog_store.workspace_copy import (
     record_copy_publication,
     require_copy_publication,
 )
+from app.domain.session_catalog import validate_session_title_width
 
 
 class CatalogNodesMixin:
@@ -411,6 +411,9 @@ class CatalogNodesMixin:
         with self.write_transaction() as connection:
             node = self._require_node(connection, node_id)
             if str(node["kind"]) == "session":
+                display_name = validate_session_title_width(display_name)
+                if not display_name:
+                    raise ValueError("会话名称不能为空")
                 connection.execute(
                     "UPDATE nodes SET display_name = ?, title_source = 'user', "
                     "revision = revision + 1 WHERE node_id = ?",
@@ -598,10 +601,13 @@ class CatalogNodesMixin:
                 updates.append("parent_node_id = ?")
                 params.append(new_parent_node_id)
             if new_display_name is not None:
+                if row["kind"] == "session":
+                    new_display_name = validate_session_title_width(new_display_name)
+                    if not new_display_name:
+                        raise ValueError("会话名称不能为空")
+                    updates.append("title_source = 'user'")
                 updates.append("display_name = ?")
                 params.append(new_display_name)
-                if str(row["kind"]) == "session":
-                    updates.append("title_source = 'user'")
             params.append(node_id)
             active.execute(
                 f"UPDATE nodes SET {', '.join(updates)} WHERE node_id = ?",

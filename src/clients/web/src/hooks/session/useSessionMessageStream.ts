@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RealtimeDisconnectedError } from "../../../../../shared/realtime.js";
 import {
   streamThreadTranscript,
@@ -28,6 +28,7 @@ type TranscriptListener = {
   failure?: (message: string) => void;
   newOutput?: () => void;
   settled?: () => void;
+  prediction?: (eventId?: string) => void;
 };
 
 type TranscriptOwner = {
@@ -84,6 +85,7 @@ export function observeTranscript(
     current = null;
     jobId = undefined;
     position = failure = null;
+    for (const subscriber of listeners) subscriber.prediction?.();
     queueMicrotask(() => start(controller));
   };
 
@@ -95,6 +97,7 @@ export function observeTranscript(
         ? { turnStreamId: current.turnStreamId, afterSeq: current.lastEventSeq }
         : null,
       onDisconnected: error => {
+        for (const subscriber of listeners) subscriber.prediction?.();
         if (current && !isTerminalStatus(current.streamStatus)) {
           publish({ ...current, connectionStatus: "disconnected", protocolError: errorMessage(error) });
         }
@@ -108,12 +111,18 @@ export function observeTranscript(
             publish({ ...current, connectionStatus: "disconnected", protocolError: "原消息流未继续交付，正在核对已提交历史" });
           }
         }
-        for (const subscriber of listeners) subscriber.position?.(next);
+        for (const subscriber of listeners) {
+          subscriber.prediction?.();
+          subscriber.position?.(next);
+        }
       },
-      onSettled: nextJobId => {
-        if (settledJobId === nextJobId) return;
+      onSettled: (nextJobId, predictionEventId) => {
+        const newSettlement = settledJobId !== nextJobId;
         settledJobId = nextJobId;
-        for (const subscriber of listeners) subscriber.settled?.();
+        for (const subscriber of listeners) {
+          if (newSettlement) subscriber.settled?.();
+          subscriber.prediction?.(predictionEventId);
+        }
       },
       onEvent: (event, notices) => {
         let source = current;
@@ -154,6 +163,7 @@ export function observeTranscript(
       },
     }).catch(error => {
       if (controller.signal.aborted) return;
+      for (const subscriber of listeners) subscriber.prediction?.();
       failure = errorMessage(error);
       if (current && !isTerminalStatus(current.streamStatus)) {
         publish({ ...current, connectionStatus: "retry_exhausted", protocolError: failure });
@@ -182,8 +192,10 @@ export function useSessionMessageStream({
   const observationState = useWorkspaceObservationState(observationWorkspaceId);
   const reconcileHistoryRef = useRef(reconcileHistory);
   const lastReload = useRef(reloadNonce);
+  const [prediction, setPrediction] = useState<{ scope: string; eventId: string }>();
   reconcileHistoryRef.current = reconcileHistory;
   useEffect(() => {
+    setPrediction(undefined);
     if (apiPort === null || !sessionId || !threadId || !sessionCacheKey || observationState.paused) return;
     const controller = new AbortController();
     const unregister = registerWorkspaceObservation(observationWorkspaceId, controller);
@@ -217,6 +229,7 @@ export function useSessionMessageStream({
 
     const release = observeTranscript(apiPort, owner, {
       failure: displayFailure,
+      prediction: eventId => setPrediction(eventId ? { scope: sessionCacheKey, eventId } : undefined),
       position: position => {
         pendingPosition = position;
         void reconcile();
@@ -262,4 +275,5 @@ export function useSessionMessageStream({
       controller.abort();
     };
   }, [apiPort, sessionId, threadId, sessionCacheKey, workspaceId, observationWorkspaceId, observationState, setState, reloadNonce]);
+  return prediction?.scope === sessionCacheKey ? prediction?.eventId : undefined;
 }

@@ -1,6 +1,6 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t } from "../../../../../shared/core/i18n/index.js";
-import { memo, useCallback, useContext, useMemo } from "react";
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { Virtuoso } from "react-virtuoso";
 import { chatTranscriptItems } from "../../chat/transcriptItems";
 import { useTurnBodyWindow } from "../../chat/useTurnBodyWindow";
@@ -14,10 +14,12 @@ import { conversationFromTurn } from "../../../state/conversations/turnProjectio
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
 import UserMessageContent from "../../chat/turn/UserMessageContent";
 import MessageSkillSnapshots from "../../chat/turn/MessageSkillSnapshots";
-import { nodeAttributes } from "../../../state/timeline/transcriptNodes";
+import { nodeAttributes, type ReadingAnchor } from "../../../state/timeline/transcriptNodes";
 import { turnUserNode } from "../../chat/transcriptItems";
 import { InternalExecutionActivity, TurnActivitySummary } from "../../chat/turn/TurnActivitySummary";
 import { TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptViewContext";
+import { readEarlierProcessPage } from "../../chat/transcriptHistoryReading";
+import { anchorContentPoint, captureReadingAnchor, findTranscriptNode } from "../../chat/transcriptGeometry";
 import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
 import PanelFeedback from "../../feedback/PanelFeedback";
 import { ChatItemMenuContext, ChatItemOwnerContext, copyItemAction, forkItemActions, useChatItemMenu } from "../../chat/itemContextMenu";
@@ -101,10 +103,50 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
   const rendered = useCallback(() => {}, []);
   const { itemsRendered } = useTurnBodyWindow({ items, scopeKey,
     retain: (turnIds, items) => { void retainBodies(turnIds, items).catch(onError); }, onRendered: rendered });
+  const scroll = useRef({top: 0, intentUntil: 0});
+  const prepend = useRef<{scroller: HTMLElement; anchor: ReadingAnchor; scope: string}>();
+  const pageEarlier = (scroller: HTMLElement, distance = 0) => {
+    if (readEarlierProcessPage(scroller, distance, edge => {
+      if (!scroller.isConnected) return;
+      const anchor = captureReadingAnchor(scroller, edge) ?? captureReadingAnchor(scroller);
+      if (anchor) prepend.current = {scroller, anchor, scope: scopeKey};
+      scroll.current.intentUntil = 0;
+    })) scroll.current.intentUntil = 0;
+  };
+  useLayoutEffect(() => {
+    const pending = prepend.current;
+    prepend.current = undefined;
+    if (!pending || pending.scope !== scopeKey) return;
+    const {scroller, anchor} = pending;
+    const node = findTranscriptNode(scroller, anchor.node_key);
+    if (node && !node.ancestor) scroller.scrollTop += anchorContentPoint(node.element, anchor.content_position)
+      - scroller.getBoundingClientRect().top - anchor.viewport_offset_px;
+  }, [page, scopeKey]);
   if (items.length === 0) return <div className="child-thread-conversation-history">
     {page && !loading ? <p>{t("child.emptyHistory")}</p> : null}
   </div>;
   return <TranscriptViewContext.Provider value={transcriptView}><Virtuoso className="child-thread-conversation-history" style={{ height: 420 }}
+    onWheel={event => {
+      scroll.current.intentUntil = event.deltaY < 0 ? performance.now() + 250 : 0;
+      if (event.deltaY < 0) pageEarlier(event.currentTarget);
+    }}
+    onKeyDown={event => {
+      if (event.defaultPrevented) return;
+      if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
+        scroll.current.intentUntil = performance.now() + 250;
+        pageEarlier(event.currentTarget);
+      } else if (["ArrowDown", "PageDown", "End"].includes(event.key)) scroll.current.intentUntil = 0;
+    }}
+    onTouchMove={() => { scroll.current.intentUntil = performance.now() + 250; }}
+    onPointerMove={event => {
+      if (event.target === event.currentTarget && event.buttons === 1) scroll.current.intentUntil = performance.now() + 250;
+    }}
+    onScroll={event => {
+      const top = event.currentTarget.scrollTop;
+      const distance = scroll.current.top - top;
+      scroll.current.top = top;
+      if (distance > 0 && performance.now() < scroll.current.intentUntil) pageEarlier(event.currentTarget, distance);
+    }}
     data={items} initialItemCount={Math.min(items.length, 4)} computeItemKey={(_, item) => item.key} itemsRendered={itemsRendered}
     itemContent={(_, item) => {
       if (item.kind === "turn") {

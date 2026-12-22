@@ -7,11 +7,15 @@ ContextVar 只承载本次 handler 的不可变绑定，不重建上下文、不
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import cache
 from typing import Literal, cast
+
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from app.agents.providers.wire_finalize import (
     WIRE_PROJECTOR_ID,
@@ -26,7 +30,7 @@ from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.internal_v2.session_context import SessionContextResourceDTO
 
-ProviderInvocationPurpose = Literal["agent", "derived", "compaction", "tool_test", "model_test"]
+ProviderInvocationPurpose = Literal["agent", "derived", "compaction", "composer_prediction", "tool_test", "model_test"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +63,55 @@ _SEALED_ASSEMBLY_DISPATCH: ContextVar[SealedAssemblyDispatch | None] = ContextVa
     "sealed_assembly_dispatch",
     default=None,
 )
+
+
+@dataclass(slots=True)
+class _PredictionDispatch:
+    call: tuple[str, str, str]
+    instruction: str
+    source: str
+    authorize_send: Callable[[], None]
+    sent: bool = False
+
+
+_PREDICTION_DISPATCH: ContextVar[_PredictionDispatch | None] = ContextVar("prediction_dispatch", default=None)
+
+
+@cache
+def _protect_prediction_sdk_logs() -> None:
+    # no-log 只关 SDK 回调；SDK 自身的调试日志仍可能包含原始输入、流片段和异常正文。
+    def visible(_record: logging.LogRecord) -> bool:
+        return _PREDICTION_DISPATCH.get() is None
+
+    for name in ("LiteLLM", "openai._base_client", "anthropic._base_client"):
+        logging.getLogger(name).addFilter(visible)
+
+
+@contextmanager
+def composer_prediction_dispatch_scope(
+    call: tuple[str, str, str], instruction: str, source: str, authorize_send: Callable[[], None],
+) -> Iterator[None]:
+    if _SEALED_ASSEMBLY_DISPATCH.get() is not None or _PREDICTION_DISPATCH.get() is not None:
+        raise RuntimeError("输入预测需要独立的内存派生作用域")
+    _protect_prediction_sdk_logs()
+    token = _PREDICTION_DISPATCH.set(_PredictionDispatch(call, instruction, source, authorize_send))
+    try:
+        yield
+    finally:
+        _PREDICTION_DISPATCH.reset(token)
+
+
+def current_composer_prediction_call() -> tuple[str, str, str] | None:
+    binding = _PREDICTION_DISPATCH.get()
+    return None if binding is None else binding.call
+
+
+def validate_composer_prediction_messages(messages: list[BaseMessage]) -> None:
+    binding = _PREDICTION_DISPATCH.get()
+    if (binding is None or len(messages) != 2 or type(messages[0]) is not SystemMessage
+            or type(messages[1]) is not HumanMessage or messages[0].content != binding.instruction
+            or messages[1].content != binding.source or any(message.additional_kwargs for message in messages)):
+        raise ValueError("输入预测的模型请求与已授权的内存输入不一致")
 
 
 @contextmanager
@@ -99,6 +152,12 @@ def sealed_assembly_dispatch_scope(
 
 
 def authorize_sealed_provider_send() -> None:
+    if prediction := _PREDICTION_DISPATCH.get():
+        if prediction.sent:
+            raise RuntimeError("输入预测只允许一次实际模型发送")
+        prediction.authorize_send()
+        prediction.sent = True
+        return
     binding = _SEALED_ASSEMBLY_DISPATCH.get()
     if binding is not None and binding._authorize_send is not None:
         binding._authorize_send()
@@ -132,6 +191,13 @@ def _require_dispatch(
 ) -> SealedAssemblyDispatch | None:
     """用途由真实构建方给出；缺 binding/admission 不产生直连豁免。"""
     value = _SEALED_ASSEMBLY_DISPATCH.get()
+    prediction = _PREDICTION_DISPATCH.get()
+    if invocation_purpose == "composer_prediction":
+        if value is not None or prediction is None:
+            raise ValueError("输入预测缺少独立的内存请求绑定")
+        return None
+    if prediction is not None:
+        raise ValueError("其他模型用途不能接收输入预测请求")
     if invocation_purpose in {"tool_test", "model_test"}:
         if value is not None:
             raise ValueError(f"source-mismatch: {invocation_purpose} 调用不得消费 Agent assembly binding")

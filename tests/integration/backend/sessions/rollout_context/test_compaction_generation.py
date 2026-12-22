@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +38,7 @@ from app.domain.itemized.compaction import (
     ApplyCompactionCandidateIntent,
     ReadyCompactionCandidate,
     compaction_selection_ids,
+    idle_compaction_candidate_id,
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.refs import ContextRef
@@ -198,6 +199,68 @@ async def test_runtime_registers_one_real_summary_task_without_holding_session_g
     assert recovered.completed and recovered.result["candidate_id"] == frozen.candidate_id
     assert controller.transport.hit_counts == {0: 1}
     assert connection.execute("SELECT COUNT(*) FROM context_compaction_candidates WHERE discarded_reason IS NULL").fetchone() == (1,)
+
+
+@pytest.mark.asyncio
+async def test_ready_and_observable_candidates_seek_separate_purpose_indexes(
+    generation_case, compaction_runtime_case, monkeypatch,
+):
+    saver, session, thread, connection, model, _controller, activation, _freeze = generation_case
+    runtime, _registry, _handler, recipe, _preparations = compaction_runtime_case
+    owner = MutationIntentOwner(session, thread)
+    handle = await runtime.request(owner, agent_id="default", model_plan=recipe)
+    frozen, result = await runtime.wait(handle)
+    storage = saver._storage.storage
+    candidates = saver._storage.compactions
+    original = storage.read_connection
+    statements = []
+
+    @contextmanager
+    def record_queries(*args, **kwargs):
+        with original(*args, **kwargs) as opened:
+            opened.set_trace_callback(statements.append)
+            try:
+                yield opened
+            finally:
+                opened.set_trace_callback(None)
+
+    monkeypatch.setattr(storage, "read_connection", record_queries)
+    assert runtime.ready(owner) == ReadyCompactionCandidate(frozen, result, False)
+    assert candidates.current_status(session, thread, observable=True) is None
+    ready_query, = (sql for sql in statements if "WITH manual AS" in sql)
+    observable, = (sql for sql in statements if "WHERE rowid=COALESCE" in sql)
+    ready_plan = [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {ready_query}")]
+    observable_plan = [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {observable}")]
+    assert any("USING INDEX context_compaction_ready_capacity" in row for row in ready_plan), ready_plan
+    assert any("USING INDEX context_compaction_ready (" in row for row in ready_plan), ready_plan
+    assert any("USING INDEX context_compaction_latest_manual" in row for row in observable_plan), observable_plan
+    assert any("USING INDEX context_compaction_latest_idle" in row for row in observable_plan), observable_plan
+
+    async def publish(candidate_id, *, manual=False, idle=False):
+        scope = candidates.freeze(session, thread, candidate_id=candidate_id, task_id=candidate_id,
+                                  item_ids=[ref.ref_id for ref in frozen.refs], model_config_hash=frozen.model_config_hash)
+        if manual:
+            candidates.request_application(session, thread, scope.task_id)
+        generated = await CompactionGenerator(
+            saver=saver, activation=activation,
+            candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
+            authorize_idle=(lambda: None) if idle else None,
+        ).generate(scope, budget=SummaryCallBudget(time.time() + 60))
+        return ReadyCompactionCandidate(scope, generated, manual)
+
+    manual = await publish("manual-ready", manual=True)
+    previous_idle_id = idle_compaction_candidate_id("previous-period")
+    await publish(previous_idle_id, idle=True)
+    idle = await publish(idle_compaction_candidate_id("current-period"), idle=True)
+    assert runtime.ready(owner) == runtime.ready(owner, include_automatic=False) == manual
+    assert runtime.ready(owner, idle_boundary_id="previous-period") is None
+    assert runtime.ready(owner, idle_boundary_id="current-period") == idle
+    assert candidates.current_status(session, thread, observable=True)["candidate_id"] == manual.frozen.candidate_id
+    assert connection.execute(
+        "SELECT candidate_id FROM context_compaction_candidates WHERE result_detail_ref IS NOT NULL AND discarded_reason IS NULL ORDER BY rowid",
+    ).fetchall() == [(item,) for item in (frozen.candidate_id, manual.frozen.candidate_id, idle.frozen.candidate_id)]
+    assert connection.execute("SELECT status FROM retention_refs WHERE retention_id=?",
+                              (f"compaction:{previous_idle_id}",)).fetchone() == ("released",)
 
 
 @pytest.mark.asyncio
@@ -503,7 +566,7 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
         original = path.read()
         path.replace(None)
         try:
-            with pytest.raises(DetailUnavailableError, match="FileNotFoundError"):
+            with pytest.raises(DetailUnavailableError, match="assembly detail 正文缺失"):
                 await handler.abandon(failed, outcome="cancelled")
         finally:
             path.replace(original)

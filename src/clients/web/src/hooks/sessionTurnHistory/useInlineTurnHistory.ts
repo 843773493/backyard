@@ -178,7 +178,7 @@ export function useInlineTurnHistory({
     controller: new AbortController(), pending: new Map<string, Promise<void>>(),
   }), [apiPort, key, selectionToken, snapshot.view]);
   useEffect(() => () => details.controller.abort(), [details]);
-  const loadProcessDetails = useCallback<LoadTurnDetails>(async (turnIds, _identity, _refresh, include, _tools, selection) => {
+  const loadProcessDetails = useCallback<LoadTurnDetails>(async (turnIds, _identity, _refresh, include, _tools, selection, beforeApply) => {
     if (!selection || !key || !sessionId || !threadId || !workspaceId) throw new Error("子 Thread 详情缺少精确 owner");
     const token = selectionTokenRef.current;
     const view = latestRef.current.view;
@@ -199,6 +199,10 @@ export function useInlineTurnHistory({
         return;
       }
       if (signal.aborted || selectionTokenRef.current !== token) return;
+      const current = latestRef.current[view];
+      if (!current || current.source_view_id !== selection.sourceViewId
+        || current.source_view_revision !== selection.sourceViewRevision) return;
+      beforeApply?.();
       update(key, prior => {
         const current = prior[view];
         if (!current || current.source_view_id !== selection.sourceViewId

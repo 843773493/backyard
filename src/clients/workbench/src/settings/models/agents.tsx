@@ -77,6 +77,7 @@ export function AgentSettings(props: Props) {
   const [failure, setFailure] = useState<string>();
   const list = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const quietInput = useRef<HTMLInputElement>(null);
   const fieldPrefix = useId();
   useEffect(() => { if (props.selectedId) setDetail(true); }, [props.selectedId]);
   useEffect(() => {
@@ -96,9 +97,10 @@ export function AgentSettings(props: Props) {
   const configuredDefault = string(ownDefault)
     || string(document.source_inherited?.default_agent);
   const writable = document.writable && Boolean(draft);
-  const choose = (label: string, items: SearchDropdownChoice[], current: string, apply: (id: string) => void, disabled = false, value?: string) => {
+  const choose = (label: string, items: SearchDropdownChoice[], current: string, apply: (id: string) => void,
+    disabled = false, value?: string, id?: string) => {
     const caption = value ?? items.find(item => item.id === current)?.label ?? (current || '—');
-    return <SearchDropdownField className="configuration-setting-dropdown" label={label} caption={caption} items={items}
+    return <SearchDropdownField id={id} className="configuration-setting-dropdown" label={label} caption={caption} items={items}
       selected={current} focusSelected disabled={disabled} prepareSelection={props.prepareSelection} onSelect={item => apply(item.id)} />;
   };
   const edit = (path: string[], value: unknown) => {
@@ -144,6 +146,59 @@ export function AgentSettings(props: Props) {
   const workspacePlanLabel = t('configuration.agent.effectivePlan');
   const reportLabel = t('configuration.agent.requireReport');
   const effectivePlan = nameOfPlan(active?.default_model_plan_id);
+  const namingPath = ['derived_tasks', 'session_naming'];
+  const namingSchema = ['$defs', 'agentDerivedTasks', 'properties', 'session_naming', 'properties'];
+  const namingDefault = (name: string) => string(definitionValue(document.json_schema, [...namingSchema, name, 'default']));
+  const idlePath = ['derived_tasks', 'context_compaction', 'idle'];
+  const idleSchema = ['$defs', 'agentDerivedTasks', 'properties', 'context_compaction', 'properties', 'idle', 'properties'];
+  const quietPath = [...idlePath, 'quiet_after'];
+  const quietSchema = definitionObject(definitionValue(document.json_schema, [...idleSchema, 'quiet_after']));
+  const quietDefault = string(quietSchema.default);
+  const quietPattern = string(quietSchema.pattern);
+  const quietOverride = string(selected?.ownValue(quietPath));
+  const quietInvalid = Boolean(quietOverride && (quietOverride.length !== 8 || !new RegExp(quietPattern).test(quietOverride)));
+  const quietInputId = fieldPrefix + quietPath.join('.');
+  const quietTriggerId = fieldPrefix + 'quiet-trigger';
+  const useQuietDefault = () => edit(quietPath, quietDefault);
+  const taskSource = (path: string[]) => {
+    if (!selected) return undefined;
+    if (selected.ownValue(path) !== undefined) return document.source_key;
+    const fieldPath = '/agents/' + [selected.id, ...path].map(pointer).join('/');
+    return document.source_inherited_origins.find(origin => origin.path === fieldPath)?.source_key;
+  };
+  const taskRestore = (path: string[]) => writable && selected?.ownValue(path) !== undefined
+    ? resetAction(() => edit(path, undefined)) : undefined;
+  const taskOriginLabel = (path: string[]) => taskSource(path) ?? t('configuration.naming.builtin');
+  const workspacePlan = workspaceScope ? active?.workspace_default_model_plan_id : undefined;
+  const agentPlan = workspacePlan || string(selected?.read(['model_plan_id'])) || active?.default_model_plan_id;
+  const taskModel = (path: string[], label: string, followsAgent = false, children?: ReactNode) => {
+    if (!selected) return null;
+    const enabledPath = [...path, 'enabled'];
+    const planPath = [...path, 'model_plan_id'];
+    const configured = string(selected.read(planPath));
+    const planId = configured || (followsAgent ? agentPlan : undefined);
+    const actual = sourcePlans.find(plan => plan.id === planId);
+    const activeModel = models.value?.plans.find(plan => plan.model_plan_id === planId)?.primary;
+    const planLabel = t('workbench.settings.modelPlans');
+    const planOrigin = !configured && followsAgent
+      ? [t('configuration.plan.useAgent'), workspacePlan ? workspacePlanLabel : taskOriginLabel(['model_plan_id'])]
+      : [taskOriginLabel(planPath)];
+    return <div className="configuration-option-section">
+      <div className="configuration-agent-field configuration-agent-field-heading">
+        <label><input type="checkbox" disabled={!writable} checked={selected.read(enabledPath) === true}
+          onChange={event => edit(enabledPath, event.target.checked)} />{' '}{label}</label>
+        {fieldActions(label, taskRestore(enabledPath))}
+      </div>
+      <small>{taskOriginLabel(enabledPath)}</small>
+      {pickerField(planLabel, choose(planLabel, sourcePlans, configured, id => edit(planPath, id), !writable,
+        configured ? (actual?.label ?? t('configuration.modelPicker.missingPlan'))
+          : (actual?.label ?? (followsAgent ? t('configuration.plan.useAgent') : t('configuration.naming.choosePlan')))),
+        taskRestore(planPath))}
+      <small>{[...planOrigin, actual?.description || (activeModel && configuredModelLabel(activeModel))]
+        .filter(Boolean).join(' · ')}</small>
+      {children}
+    </div>;
+  };
   return <section className={`configuration-entity-content configuration-plans configuration-agents${detail && selected ? ' configuration-plans-detail' : ''}`}>
     <div className="configuration-agent-defaults">
       {Boolean(props.error || failure || directoryError || models.error) && <div className="configuration-agent-problem">
@@ -211,6 +266,69 @@ export function AgentSettings(props: Props) {
               t('configuration.options.reasoningEffortHint'))}
           </div>
           {field(t('configuration.entities.description'), ['description'], 2)}
+          <details className="configuration-definition-details">
+            <summary>{t('configuration.derivedTasks.title')}</summary>
+            {taskModel([...namingPath, 'suggestion'], t('configuration.derivedTasks.namingSuggestion'), true)}
+            {taskModel([...namingPath, 'automatic'], t('configuration.derivedTasks.automaticNaming'))}
+            {pickerField(t('configuration.naming.inputScope'), choose(t('configuration.naming.inputScope'), [
+              { id: 'latest_user_message', label: t('configuration.naming.latest') },
+              { id: 'recent_context', label: t('configuration.naming.recent') },
+            ], string(selected.read([...namingPath, 'input_scope'])) || namingDefault('input_scope'),
+            id => edit([...namingPath, 'input_scope'], id), !writable), taskRestore([...namingPath, 'input_scope']))}
+            <small>{taskOriginLabel([...namingPath, 'input_scope'])}</small>
+            <p>{t('configuration.naming.providerNotice')}</p>
+            <label className="configuration-entity-field">
+              {t('configuration.naming.instruction')}
+              <textarea rows={3} disabled={!writable} maxLength={2048}
+                value={string(selected.ownValue([...namingPath, 'instruction']))}
+                placeholder={string(selected.inheritedValue([...namingPath, 'instruction'])) || namingDefault('instruction')}
+                onChange={event => edit([...namingPath, 'instruction'], event.target.value || undefined)} />
+            </label>
+            <small>{taskOriginLabel([...namingPath, 'instruction'])}</small>
+            {taskModel(idlePath, t('configuration.derivedTasks.idleCompaction'), false, <>
+              <p>{t('configuration.derivedTasks.idleData')}</p>
+              <div className="configuration-agent-field configuration-entity-field">
+                <div className="configuration-agent-field-heading">
+                  <label htmlFor={quietInputId}>{t('configuration.derivedTasks.quietAfter')}</label>
+                  {fieldActions(t('configuration.derivedTasks.quietAfter'), taskRestore(quietPath))}
+                </div>
+                {writable && !quietOverride && selected.inheritedValue(quietPath) === undefined
+                  && <button type="button" onClick={() => {
+                    useQuietDefault();
+                    quietInput.current?.focus();
+                  }}>{t('configuration.derivedTasks.useQuietDefault', quietDefault)}</button>}
+                <input ref={quietInput} id={quietInputId} value={quietOverride}
+                  placeholder={string(selected.inheritedValue(quietPath)) || quietDefault}
+                  disabled={!writable} aria-invalid={quietInvalid} aria-describedby={quietInputId + '-hint'}
+                  pattern={quietPattern} maxLength={8} onChange={event => edit(quietPath, event.target.value || undefined)}
+                  onKeyDown={event => {
+                    if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
+                      && !event.nativeEvent.isComposing && !quietOverride && selected.inheritedValue(quietPath) === undefined) {
+                      const root = event.currentTarget.getRootNode();
+                      if (root instanceof Document || root instanceof ShadowRoot) {
+                        const trigger = root.getElementById(quietTriggerId);
+                        if (trigger instanceof HTMLButtonElement && !trigger.disabled) {
+                          event.preventDefault();
+                          trigger.focus();
+                        }
+                      }
+                      useQuietDefault();
+                    }
+                  }} />
+                <small id={quietInputId + '-hint'}>{t('configuration.derivedTasks.quietFormat')} · {taskOriginLabel(quietPath)}</small>
+              </div>
+              {pickerField(t('configuration.derivedTasks.trigger'), choose(t('configuration.derivedTasks.trigger'), [
+                { id: 'at_deadline', label: t('configuration.derivedTasks.atDeadline') },
+                { id: 'next_activity', label: t('configuration.derivedTasks.nextActivity') },
+              ], string(selected.read([...idlePath, 'trigger']))
+                || string(definitionValue(document.json_schema, [...idleSchema, 'trigger', 'default'])),
+              id => edit([...idlePath, 'trigger'], id), !writable, undefined, quietTriggerId),
+              taskRestore([...idlePath, 'trigger']))}
+              <small>{taskOriginLabel([...idlePath, 'trigger'])}</small>
+            </>)}
+            {taskModel(['derived_tasks', 'composer_predictions'], t('configuration.derivedTasks.predictions'), true,
+              <p>{t('configuration.derivedTasks.predictionData')}</p>)}
+          </details>
           {workspaceScope && active
             ? <AgentToolSettings key={`${selected.id}:${props.toolReveal}`} apiPort={0} agentId={selected.id} target={target} reveal={props.toolReveal > 0} />
             : <details className="configuration-definition-details">

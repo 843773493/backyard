@@ -11215,6 +11215,27 @@ export declare type SessionNameSuggestionDTO = Message<"backyard.workspace.v2.Se
 export declare const SessionNameSuggestionDTOSchema: GenMessage<SessionNameSuggestionDTO>;
 
 /**
+ * @generated from message backyard.workspace.v2.SessionNameSuggestionPolicyDTO
+ */
+export declare type SessionNameSuggestionPolicyDTO = Message<"backyard.workspace.v2.SessionNameSuggestionPolicyDTO"> & {
+  /**
+   * @generated from field: bool enabled = 1;
+   */
+  enabled: boolean;
+
+  /**
+   * @generated from field: uint32 revision = 2;
+   */
+  revision: number;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.SessionNameSuggestionPolicyDTO.
+ * Use `create(SessionNameSuggestionPolicyDTOSchema)` to create a new message.
+ */
+export declare const SessionNameSuggestionPolicyDTOSchema: GenMessage<SessionNameSuggestionPolicyDTO>;
+
+/**
  * @generated from message backyard.workspace.v2.SessionForkRequest
  */
 export declare type SessionForkRequest = Message<"backyard.workspace.v2.SessionForkRequest"> & {
@@ -11321,6 +11342,11 @@ export declare type SessionForkRequest = Message<"backyard.workspace.v2.SessionF
    * @generated from field: optional string naming_intent = 21;
    */
   namingIntent?: string | undefined;
+
+  /**
+   * @generated from field: optional bool use_target_idle_timing = 22;
+   */
+  useTargetIdleTiming?: boolean | undefined;
 };
 
 /**
@@ -14621,6 +14647,11 @@ export declare type ThreadSelectionDTO = Message<"backyard.workspace.v2.ThreadSe
    * @generated from field: backyard.workspace.v2.ThreadDeleteResultDTO thread_delete_operation = 14;
    */
   threadDeleteOperation?: ThreadDeleteResultDTO | undefined;
+
+  /**
+   * @generated from field: optional string idle_timing_source = 15;
+   */
+  idleTimingSource?: string | undefined;
 };
 
 /**
@@ -14842,6 +14873,11 @@ export declare type ThreadSelectionUpdateRequest = Message<"backyard.workspace.v
    * @generated from field: optional bool clear_reasoning_effort = 6;
    */
   clearReasoningEffort?: boolean | undefined;
+
+  /**
+   * @generated from field: optional bool use_agent_idle_timing = 7;
+   */
+  useAgentIdleTiming?: boolean | undefined;
 };
 
 /**

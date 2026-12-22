@@ -197,7 +197,7 @@ test("未读与运行状态共用节点图标并沿导航树逐层下移", async
       .findByProps({ className: "session-status-icon session-status-unread session-status-running" });
     expect(icon.findByProps({ className: "codicon codicon-comment" })).toBeDefined();
     expect(unreadRow.findByProps({ "aria-label": "待看会话" }).props["aria-description"])
-      .toBe("会话正在运行 · 会话有未读结果");
+      .toBe("会话正在运行 · 会话有待看内容");
 
     // 折叠目录：蓝点回到目录行，会话行不再渲染。
     await act(async () => {

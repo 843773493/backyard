@@ -33,10 +33,11 @@ def complete_anthropic_messages(
     config = sdk.AnthropicConfig()
     # TODO: LiteLLM 提供接收最终 Messages body 的公开 completion API 后，替换此内部传输入口。
     # 仅还原响应解码选项，不将历史正文再次交给 Chat→Messages 转换。
+    no_log = params.get("no-log") is True
     options = get_optional_params(
         model=model, messages=[], custom_llm_provider="anthropic",
         **{key: value for key, value in params.items() if key not in {
-            "model", "messages", "custom_llm_provider", "api_key", "api_base", "client",
+            "model", "messages", "custom_llm_provider", "api_key", "api_base", "client", "no-log", "caching",
         }},
     )
     json_mode = bool(options.get("json_mode", False))
@@ -58,12 +59,13 @@ def complete_anthropic_messages(
         start_time=datetime.now(UTC), litellm_call_id=call_id, function_id=call_id,
     )
     logging.update_environment_variables(
-        litellm_params={"custom_llm_provider": "anthropic"}, optional_params=options,
+        litellm_params={"custom_llm_provider": "anthropic", "no-log": no_log}, optional_params=options,
         custom_llm_provider="anthropic",
     )
-    logging.pre_call(input=messages, api_key=api_key, additional_args={
-        "complete_input_dict": body, "api_base": api_base, "headers": headers,
-    })
+    if not no_log:
+        logging.pre_call(input=messages, api_key=api_key, additional_args={
+            "complete_input_dict": body, "api_base": api_base, "headers": headers,
+        })
     timeout = params.get("timeout") or sdk.request_timeout
     common = dict(
         model=model, messages=messages, api_base=api_base, custom_prompt_dict={},

@@ -1207,6 +1207,9 @@
         "model_plan_id": {
           "$ref": "#/$defs/modelPlanId"
         },
+        "derived_tasks": {
+          "$ref": "#/$defs/agentDerivedTasks"
+        },
         "model": {
           "$ref": "#/$defs/agentModel"
         },
@@ -1984,28 +1987,64 @@
         }
       }
     },
-    "sessionNaming": {
+    "derivedTaskModel": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "mode": {
-          "enum": ["off", "manual", "automatic"],
-          "default": "off"
+        "enabled": { "type": "boolean", "default": false },
+        "model_plan_id": { "$ref": "#/$defs/modelPlanId" }
+      }
+    },
+    "agentDerivedTasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_naming": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "suggestion": { "$ref": "#/$defs/derivedTaskModel" },
+            "automatic": { "$ref": "#/$defs/derivedTaskModel" },
+            "instruction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "pattern": "\\S",
+              "default": "用用户的语言生成一个简短的单行任务标题，建议中文 8–14 字或英文 3–6 个词。优先保留可辨识的对象、模块名或编号。只输出标题，不要加引号、Markdown 或句末标点。"
+            },
+            "input_scope": {
+              "enum": ["latest_user_message", "recent_context"],
+              "default": "latest_user_message"
+            }
+          }
         },
-        "model_plan_id": {
-          "$ref": "#/$defs/modelPlanId"
+        "context_compaction": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "idle": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean", "default": false },
+                "model_plan_id": { "$ref": "#/$defs/modelPlanId" },
+                "quiet_after": {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 8,
+                  "pattern": "^(?!00:00:00)[0-9]{2}:(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+                  "default": "00:01:00",
+                  "description": "静默时长，格式为 DD:HH:MM。"
+                },
+                "trigger": {
+                  "enum": ["at_deadline", "next_activity"],
+                  "default": "next_activity"
+                }
+              }
+            }
+          }
         },
-        "instruction": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2048,
-          "pattern": "\\S",
-          "default": "用用户的语言生成一个简短、单行的任务标题，建议不超过 36 字。保留有用的编号和代码名称。不回答问题，只输出标题，不加引号、Markdown 或句末标点。"
-        },
-        "input_scope": {
-          "enum": ["latest_user_message", "recent_context"],
-          "default": "latest_user_message"
-        }
+        "composer_predictions": { "$ref": "#/$defs/derivedTaskModel" }
       }
     },
     "historyInclude": {
@@ -2100,15 +2139,6 @@
             "model_plans"
           ],
           "properties": {
-            "tasks": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "session_naming": {
-                  "$ref": "#/$defs/sessionNaming"
-                }
-              }
-            },
             "model_plans": {
               "type": "object",
               "propertyNames": {
@@ -2741,18 +2771,6 @@
     },
     {
       "pattern": "/llm/model_plans/**",
-      "policy": "next_job",
-      "activation_scope": "next_job",
-      "identity_key": null
-    },
-    {
-      "pattern": "/llm/tasks",
-      "policy": "next_job",
-      "activation_scope": "next_job",
-      "identity_key": null
-    },
-    {
-      "pattern": "/llm/tasks/**",
       "policy": "next_job",
       "activation_scope": "next_job",
       "identity_key": null

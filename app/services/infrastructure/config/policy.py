@@ -281,8 +281,6 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule("/llm/providers/**", "next_job", "next_job"),
             ConfigPolicyRule("/llm/model_plans", "next_job", "next_job"),
             ConfigPolicyRule("/llm/model_plans/**", "next_job", "next_job"),
-            ConfigPolicyRule("/llm/tasks", "next_job", "next_job"),
-            ConfigPolicyRule("/llm/tasks/**", "next_job", "next_job"),
             ConfigPolicyRule("/default_agent", "next_session", "next_session"),
             ConfigPolicyRule("/agents", "next_job", "next_job"),
             ConfigPolicyRule("/agents/**", "next_job", "next_job"),

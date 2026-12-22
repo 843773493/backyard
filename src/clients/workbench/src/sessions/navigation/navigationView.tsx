@@ -291,8 +291,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
   const copySession = useSessionInformationClipboard(0);
   const copyWorkspace = useWorkspaceInformationClipboard(state.gatewayWorkspaces);
   useEffect(() => {
-    bindSessionActions({ rename: (id, title, key, assertAccess) => actions.openRenameDialog(id, title, key, assertAccess), delete: actions.removeSession,
-      suggestName: (id, title, key, assertAccess) => actions.openRenameDialog(id, title, key, assertAccess, true),
+    bindSessionActions({ rename: actions.openRenameDialog, delete: actions.removeSession,
       fork: (id, key, assertAccess, source) => actions.forkSession(key, id, source, { assertAccess }) });
     return () => bindSessionActions();
   }, [bindSessionActions, actions.openRenameDialog, actions.removeSession, actions.forkSession]);
@@ -307,7 +306,6 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       selectedSessionKey={selectedSessionKey}
       onSelectSession={id => { if (state.activeGatewayWorkspaceId) void openNavigationSession(state.activeGatewayWorkspaceId, id).catch(cause => reportError(String(cause))); }}
       onRenameSession={(...args) => runSessionAction('rename', ...args)}
-      onSuggestSessionName={(...args) => runSessionAction('suggestName', ...args)}
       onDeleteSession={(...args) => runSessionAction('delete', ...args)}
       onSetSessionParent={(key, id, parent) => actions.changeSessionParent(workspaceRequestKey(sessionActionOwner(key)), id, parent)}
       onForkSessionContext={(workspaceKey, sessionId) => commands.executeCommand(sessionActionCommands.fork, { owner: sessionActionOwner(workspaceKey), sessionId })}
@@ -336,7 +334,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       onCopySessionInformation={copySession} onCopyWorkspaceInformation={copyWorkspace} onSelectWorkspaceSession={openNavigationSession}
       onPinSession={(workspaceKey, sessionId) => { void openNavigationSession(workspaceKey, sessionId, { pinned: true, sideBySide: gesture.current.sideBySide }).catch(cause => reportError(String(cause))); }}
       sessionAttachmentSummaries={state.sessionAttachmentSummaries}
-      runningSessionKeys={sessionActivity.running} unreadSessionKeys={sessionActivity.unread}
+      runningSessionKeys={sessionActivity.running} unreadSessionKeys={sessionActivity.attention}
       onCreateSession={actions.createSessionInCatalog}
       onCreateSessionFolder={actions.createSessionFolder} onSessionFolderDeleted={async workspaceKey => {
         await runtime.refreshGatewayWorkspaceSessions(workspaceKey); actions.invalidateSessionCatalog(workspaceKey);

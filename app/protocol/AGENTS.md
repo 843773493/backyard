@@ -2,6 +2,8 @@
 
 Gateway 与 Backend 共用 HTTP 目标头、联邦错误码、NDJSON 分帧与流心跳，分别位于 `gateway_http.py`、`federation.py`、`realtime.py`、`event_stream.py` 与心跳辅助模块。传输合同不导入 Gateway 或 Backend 的路由、鉴权和执行实现。
 
+`request_lifetime.py` 在有限 HTTP 请求体读完后观察断开。Gateway 与 Backend 共用该作用域，各自归还本层 upstream 和 observer 引用。
+
 `app/protocol/` 存放 Python 进程边界使用的公开协议绑定、codec 和 adapter。
 
 ## 可修改内容

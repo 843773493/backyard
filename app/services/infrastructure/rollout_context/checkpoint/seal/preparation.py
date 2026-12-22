@@ -170,8 +170,9 @@ class PreparedProviderContext:
     simulate_candidate: Callable[[FrozenCompactionRange, FrozenSummaryResult], ProviderContextRequest] | None
     item_sequence: int = 0
     reassess_sources: Callable[[ContextAssemblySnapshot, Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None
-    project_retained_input: Callable[[], ProviderContextRequest] | None = None
+    project_retained_input: Callable[[FrozenCompactionRange | None], ProviderContextRequest] | None = None
     composer_supplements: tuple[CanonicalItemRecord, ...] = ()
+    compaction_item_ids: Callable[[], tuple[str, ...]] | None = None
 
 
 class ProviderPreparationConflict(RuntimeError):
@@ -785,11 +786,18 @@ def prepare_context_or_reuse_seal(
                 )
                 return project_replacement(coverage, summary, frozen.candidate_id)
 
-            def project_retained_input():
-                historical = compaction_history_items(ordered)
-                if not historical:
+            def project_retained_input(frozen=None):
+                if frozen is None:
+                    coverage = canonical[:len(compaction_history_items(ordered))]
+                else:
+                    replacing = compaction_selection_ids(frozen, tuple(ref.ref_id for ref in canonical))
+                    if replacing is None:
+                        raise ValueError("compaction-coverage-mismatch: 保留输入范围与冻结候选不一致")
+                    replacing_ids = set(replacing)
+                    coverage = tuple(ref for ref in canonical if ref.ref_id in replacing_ids)
+                if not coverage:
                     return project(plan, preparation, items)
-                return project_replacement(canonical[:len(historical)], None, "retained-input")
+                return project_replacement(coverage, None, "retained-input")
 
             def reassess_sources(sealed_snapshot, appended_items):
                 # 仅来源变化时重投影；canonical 正文沿用实际冻结值及索引增量，绝不重扫历史。
@@ -848,6 +856,7 @@ def prepare_context_or_reuse_seal(
                 input_hash, plan, preparation, bodies, omitted, validated_predecessors,
                 activation_snapshot, wire_profile, wire_params, model_capacity, context_source_manager, csm_batch,
                 request, simulate_candidate, item_sequence, reassess_sources, project_retained_input, tuple(supplement_items),
+                lambda: tuple(item.item_id for item in compaction_history_items(ordered)),
             )
         plan = projection.plan
         preimage = _require_sealed_wire(snapshot, projection, wire_profile=wire_profile, wire_params=wire_params)

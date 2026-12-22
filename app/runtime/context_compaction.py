@@ -9,7 +9,7 @@ from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from threading import RLock
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from pydantic import JsonValue
@@ -25,11 +25,13 @@ from app.domain.background_work import (
     BackgroundTaskHandle,
 )
 from app.domain.itemized.compaction import (
+    IDLE_COMPACTION_CANDIDATE_PREFIX,
     FrozenCompactionRange,
     FrozenCompactionTaskInput,
     FrozenSummaryResult,
     ReadyCompactionCandidate,
     compaction_selection_ids,
+    idle_compaction_candidate_id,
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -60,8 +62,12 @@ if TYPE_CHECKING:
     from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
     from app.domain.itemized.plans.contributions import ContextContribution
     from app.domain.itemized.records import CanonicalItemRecord
+    from app.services.business.thread_idle_compaction import ThreadIdleCompaction
     from app.services.infrastructure.rollout_context.checkpoint.owner.context_projection import (
         ProviderContextRequest,
+    )
+    from app.services.infrastructure.workspace_state_store.thread_idle import (
+        ThreadIdlePeriod,
     )
 
 
@@ -238,12 +244,16 @@ class AgentSummarizationCompactor:
 
     def __init__(self, *, config_service: ConfigService, saver: RolloutCheckpointSaver,
                  registry: BackgroundTaskRegistryProtocol, sessions: SessionService,
-                 policy_owner: CompactionPolicyOwner | None = None) -> None:
+                 policy_owner: CompactionPolicyOwner | None = None,
+                 idle: ThreadIdleCompaction | None = None) -> None:
         self._config, self._saver, self._registry, self._sessions = config_service, saver, registry, sessions
         self._preparation_scopes: dict[MutationIntentOwner, _PreparationScope] = {}
-        self._foreground_waits: dict[MutationIntentOwner, tuple[str, bool]] = {}
+        self._foreground_waits: dict[
+            MutationIntentOwner, tuple[str, Literal["preparing_idle", "compressing", "recompressing"]],
+        ] = {}
         self._scope_lock = RLock()
         self.policy_owner = policy_owner
+        self.idle = idle
         from app.runtime.compaction_observation import CompactionObservationWriter
 
         self._observation_writer = None if policy_owner is None else CompactionObservationWriter(policy_owner)
@@ -1040,32 +1050,32 @@ class AgentSummarizationCompactor:
         return bool(handle is not None and handle.thread_id == thread_id
                     and handle.task_name == "context_compaction" and handle.status == "failed"
                     and str(handle.fencing_token) == attempt
-                    and self._saver._storage.compactions.is_manual_task(session_id, thread_id, task_id))
+                    and (task_id.startswith(IDLE_COMPACTION_CANDIDATE_PREFIX)
+                         or self._saver._storage.compactions.is_manual_task(session_id, thread_id, task_id)))
 
     def _progress(self, owner: MutationIntentOwner) -> ThreadCompactionStatusDTO:
         progress = ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id, status="idle")
         with self._scope_lock:
             waiting = self._foreground_waits.get(owner)
         if waiting is not None:
-            waiting_task_id, has_predecessor = waiting
+            waiting_task_id, active_status = waiting
             handle = self._registry.get_handle(owner.session_id, waiting_task_id)
-            if handle is not None:
-                if handle.status == "pending":
-                    return ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id,
-                                                     status="waiting", task_id=waiting_task_id)
-                if handle.status == "running":
-                    return ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id,
-                                                     status="recompressing" if has_predecessor else "compressing",
-                                                     task_id=waiting_task_id)
-            # 前台异常由当前执行终态报告，重试期间也不重复报手动任务错误。
-            return progress
-        candidate = self._saver._storage.compactions.current_status(owner.session_id, owner.thread_id, manual_only=True)
-        if candidate is None or candidate["status"] == "applied" or candidate["reason"] == "superseded-by-successor":
+            if handle is not None and handle.status in {"pending", "running"}:
+                status = "waiting" if handle.status == "pending" and active_status != "preparing_idle" else active_status
+                return ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id,
+                                                 status=status, task_id=waiting_task_id)
+            if active_status != "preparing_idle":
+                # 必要压缩由当前执行终态报告，重试期间不重复报手动任务错误。
+                return progress
+        candidate = self._saver._storage.compactions.current_status(owner.session_id, owner.thread_id, observable=True)
+        if candidate is None or candidate["status"] == "applied":
             return progress
         task_id = cast(str, candidate["task_id"])
         handle = self._registry.get_handle(owner.session_id, task_id)
         if handle is None:
-            raise RuntimeError(f"compaction-task-unavailable: 手动候选缺少原后台任务 {task_id}")
+            raise RuntimeError(f"compaction-task-unavailable: 摘要候选缺少原后台任务 {task_id}")
+        if task_id.startswith(IDLE_COMPACTION_CANDIDATE_PREFIX) and handle.status != "failed":
+            return progress
         error = None
         if handle.status == "failed":
             state = "failed"
@@ -1106,9 +1116,10 @@ class AgentSummarizationCompactor:
         return current
 
     def ready(self, owner: MutationIntentOwner, *, checkpoint_ns: str = "",
-              include_automatic: bool = True) -> ReadyCompactionCandidate | None:
+              include_automatic: bool = True, idle_boundary_id: str | None = None) -> ReadyCompactionCandidate | None:
         return self._saver._storage.compactions.latest_ready(
             owner.session_id, owner.thread_id, checkpoint_ns=checkpoint_ns, include_automatic=include_automatic,
+            idle_boundary_id=idle_boundary_id,
         )
 
     def _in_flight(self, owner: MutationIntentOwner) -> BackgroundTaskHandle | None:
@@ -1116,12 +1127,95 @@ class AgentSummarizationCompactor:
             CompactionTaskHandler,
         )
 
-        return next((handle for handle in self._registry.list_handles(owner.session_id)
-                     if handle.thread_id == owner.thread_id and handle.descriptor.kind == CompactionTaskHandler.kind
-                     and handle.status in ACTIVE_BACKGROUND_TASK_STATUSES), None)
+        return next((handle for handle in self._registry.active_derived_handles(owner.session_id, owner.thread_id)
+                     if handle.descriptor.kind == CompactionTaskHandler.kind), None)
 
     def read_history(self, owner: MutationIntentOwner, *, line_offset: int = 1, limit: int = 200) -> str:
         return self._saver._storage.compactions.read_history(owner.session_id, owner.thread_id, line_offset=line_offset, limit=limit)
+
+    async def prepare_idle(
+        self, period: ThreadIdlePeriod, *, item_ids: Sequence[str], checkpoint_ns: str,
+        target: Mapping[str, object], expected_view_id: str | None, execution_id: str | None = None,
+        deadline: datetime | None = None,
+    ) -> BackgroundTaskHandle | None:
+        if self.idle is None:
+            raise RuntimeError("静默摘要缺少 Workspace 活动 owner")
+        if expected_view_id is None:
+            raise RuntimeError("静默摘要的替换范围缺少已提交上下文视图")
+        if execution_id is not None and not await run_sync_shielded(self.idle.claim_for_execution, period, execution_id):
+            return None
+        plan = await run_sync_shielded(self.idle.generation_plan, period)
+        if plan is None:
+            return None
+        return await self.request(
+            MutationIntentOwner(period.session_id, period.thread_id), agent_id=period.agent_id,
+            model_plan=plan, item_ids=item_ids, checkpoint_ns=checkpoint_ns,
+            target_constraint=target, idle_boundary_id=period.boundary_id,
+            expected_view_id=expected_view_id,
+            deadline=deadline,
+        )
+
+    async def observe_idle_result(self, handle: BackgroundTaskHandle) -> None:
+        """按原结果变更通知等待当前可选摘要，保留它的排队顺序。"""
+        from app.services.orchestration.background_work.compaction import (
+            CompactionTaskHandler,
+        )
+
+        owner = MutationIntentOwner(handle.session_id, handle.thread_id)
+        ref, namespace, _ = CompactionTaskHandler.descriptor_input(handle.descriptor)
+        candidates = self._saver._storage.compactions
+        frozen = (await run_sync_shielded(
+            candidates.read_task_input, handle.session_id, handle.thread_id, ref, checkpoint_ns=namespace,
+        )).frozen
+        with self._scope_lock:
+            self._foreground_waits[owner] = (handle.task_id, "preparing_idle")
+        try:
+            self.notify_progress(owner)
+            async with aclosing(self._registry.changes(
+                handle.session_id, thread_id=handle.thread_id, kind=CompactionTaskHandler.kind,
+            )) as changes:
+                async for _ in changes:
+                    if await run_sync_shielded(
+                        candidates.read_result, handle.session_id, handle.thread_id, frozen.candidate_id,
+                        checkpoint_ns=namespace,
+                    ) is not None:
+                        return
+                    current = self._registry.get_handle(handle.session_id, handle.task_id)
+                    if current is None or current.status not in ACTIVE_BACKGROUND_TASK_STATUSES:
+                        raise RuntimeError(f"compaction-generation-failed: task={handle.task_id}")
+        finally:
+            with self._scope_lock:
+                self._foreground_waits.pop(owner, None)
+            self.notify_progress(owner)
+
+    def cancel_idle(self, period: ThreadIdlePeriod) -> None:
+        self._registry.cancel_derived_soon(period.session_id, idle_compaction_candidate_id(period.boundary_id))
+
+    async def prepare_idle_at_deadline(self, period: ThreadIdlePeriod) -> None:
+        from app.runtime.provider_model import provider_model_capacity
+
+        owner = MutationIntentOwner(period.session_id, period.thread_id)
+        async with self._sessions.session_read_admission(owner.session_id):
+            selection = await self._sessions.thread_selection(owner.session_id, owner.thread_id)
+            if selection.agent_id != period.agent_id or selection.archived_at or selection.session_archived_at:
+                return
+            view_id = await run_sync_shielded(
+                self._saver._storage.storage.idle_compaction_prefix_view, owner.session_id, owner.thread_id,
+            )
+            if view_id is None:
+                return
+            model = self._config.get_model_plan(period.agent_id, selection.model_plan_id, preferred_only=True)["models"][0]
+            capacity = provider_model_capacity(model)
+            if not capacity.capacity_known or capacity.cannot_fit:
+                return
+            item_ids = await run_sync_shielded(self.source_item_ids, owner)
+        if item_ids:
+            policy, _ = self.policy()
+            await self.prepare_idle(
+                period, item_ids=item_ids, checkpoint_ns="", expected_view_id=view_id,
+                target={"capacity": capacity.model_dump(mode="json"),
+                        "policy": policy.model_dump(mode="json", exclude={"prepare_fraction"})},
+            )
 
     async def request(
         self, owner: MutationIntentOwner, *, agent_id: str, item_ids: Sequence[str] | None = None,
@@ -1130,6 +1224,8 @@ class AgentSummarizationCompactor:
         checkpoint_ns: str = "", foreground: bool = False, manual: bool = False,
         predecessor_candidate_id: str | None = None, target_constraint: Mapping[str, object] | None = None,
         initial_sources: tuple[ContextContribution, ...] = (), initial_tool_set: ToolSetSnapshot | None = None,
+        idle_boundary_id: str | None = None,
+        expected_view_id: str | None = None,
     ) -> BackgroundTaskHandle | None:
         """先沿原 registry 裁决额度，再冻结唯一计划；满载时不留下候选。"""
         from app.services.orchestration.background_work.compaction import (
@@ -1137,15 +1233,31 @@ class AgentSummarizationCompactor:
         )
 
         await self._registry.recover_derived_thread(owner.session_id, owner.thread_id)
-        if (active := self._in_flight(owner)) is not None:
+        idle_task_id = None if idle_boundary_id is None else idle_compaction_candidate_id(idle_boundary_id)
+
+        async def resolve_in_flight(active: BackgroundTaskHandle) -> tuple[bool, BackgroundTaskHandle | None]:
+            if idle_task_id is not None:
+                return True, active if active.task_id == idle_task_id else None
+            if active.task_id.startswith(IDLE_COMPACTION_CANDIDATE_PREFIX):
+                if not (foreground or manual):
+                    return True, None
+                # 退出派生准入后再取消原任务；必要或手动压缩可接手该槽位。
+                await self._registry.cancel(owner.session_id, active.task_id)
+                return False, None
             handle = await self._registry.promote_derived(owner.session_id, active.task_id) if foreground else active
-            return await self.request_application(handle) if manual else handle
+            return True, await self.request_application(handle) if manual else handle
+
+        if (active := self._in_flight(owner)) is not None:
+            resolved, handle = await resolve_in_flight(active)
+            if resolved:
+                return handle
         ids = tuple(item_ids) if item_ids is not None else await run_sync_shielded(self.source_item_ids, owner, checkpoint_ns=checkpoint_ns)
         if not ids:
             return None
         # 常规准备复用同一容量和策略下的提案；前台重压缩时另核对保留输入。
         target_hash = None if target_constraint is None else sha256_jcs({
-            key: target_constraint[key] for key in ("capacity", "policy")
+            **{key: target_constraint[key] for key in ("capacity", "policy")},
+            **({"idle_boundary_id": idle_boundary_id} if idle_boundary_id is not None else {}),
         })
         if target_constraint is None:
             # 手动入口没有主请求预算；不构造虚假的容量约束。
@@ -1156,7 +1268,7 @@ class AgentSummarizationCompactor:
         absolute = compaction_deadline(deadline) if foreground else (
             deadline if deadline is not None else datetime.now(UTC) + timedelta(seconds=300)
         )
-        task_id = f"compaction-{create_uuid_hex()}"
+        task_id = idle_task_id if idle_task_id is not None else f"compaction-{create_uuid_hex()}"
         candidates = self._saver._storage.compactions
         model_hash = sha256_jcs(model_plan["models"])
         predecessor = None
@@ -1199,7 +1311,7 @@ class AgentSummarizationCompactor:
                 handle = await self._registry.retry_derived(owner.session_id, original.task_id, deadline=compaction_deadline(absolute), validate=self._validate_retry)
                 return await self.request_application(handle)
             # 只有这次显式手动操作可发起新评估；普通 prepare 始终观察原失败事实。
-        if predecessor is None:
+        if predecessor is None and idle_task_id is None:
             predecessor = await run_sync_shielded(
                 candidates.reusable_prefix, owner.session_id, owner.thread_id, ids, checkpoint_ns=checkpoint_ns,
             )
@@ -1234,11 +1346,13 @@ class AgentSummarizationCompactor:
                         item_ids=ids, model_config_hash=model_hash, checkpoint_ns=checkpoint_ns,
                         predecessor_candidate_id=None if predecessor is None else predecessor.candidate_id,
                         target_constraint_hash=target_hash,
+                        expected_view_id=expected_view_id,
                         initial_sources=initial_sources,
                     )
-                    output_policies = self._resolve_output_policies(owner, model_plan)
+                    output_policies = self._resolve_output_policies(owner, model_plan) if idle_task_id is None else {}
                     frozen_target_constraint = {
                         **target_constraint,
+                        **({"idle_boundary_id": idle_boundary_id} if idle_boundary_id is not None else {}),
                         "output_policies": {
                             key: snapshot.model_dump(mode="json")
                             for key, snapshot in output_policies.items()
@@ -1247,13 +1361,14 @@ class AgentSummarizationCompactor:
                     ref = await run_sync_shielded(candidates.save_task_input, FrozenCompactionTaskInput(
                         frozen, model_plan, absolute, frozen_target_constraint,
                         initial_sources=initial_sources, initial_tool_set=initial_tool_set))
-                    self.note_background(
-                        owner,
-                        task_id,
-                        output_policies=output_policies,
-                        automatic=not manual,
-                        frozen=frozen,
-                    )
+                    if idle_task_id is None:
+                        self.note_background(
+                            owner,
+                            task_id,
+                            output_policies=output_policies,
+                            automatic=not manual,
+                            frozen=frozen,
+                        )
                 yield BackgroundTaskDescriptor(kind=CompactionTaskHandler.kind, version=CompactionTaskHandler.version,
                     payload={"input_ref": cast(JsonValue, ref.to_dict()), "checkpoint_ns": checkpoint_ns, "deadline": absolute.isoformat()})
             except BaseException:
@@ -1263,15 +1378,22 @@ class AgentSummarizationCompactor:
                         reason="task-not-accepted", checkpoint_ns=checkpoint_ns,
                     ))
                 raise
-        try:
-            handle = await self._registry.spawn_derived(session_id=owner.session_id, thread_id=owner.thread_id,
-                agent_id=agent_id, task_id=task_id, descriptor=freeze, foreground=foreground)
-            if handle is None:
-                raise RuntimeError("compaction-capacity-exhausted: 派生任务额度已满，未受理压缩")
-            return await self.request_application(handle) if manual else handle
-        except _CompactionInFlight as merged:
-            handle = await self._registry.promote_derived(owner.session_id, merged.handle.task_id) if foreground else merged.handle
-            return await self.request_application(handle) if manual else handle
+        while True:
+            try:
+                handle = await self._registry.spawn_derived(session_id=owner.session_id, thread_id=owner.thread_id,
+                    agent_id=agent_id, task_id=task_id, descriptor=freeze, foreground=foreground)
+            except _CompactionInFlight as merged:
+                active = merged.handle
+            else:
+                if handle is not None:
+                    return await self.request_application(handle) if manual else handle
+                # 注册器可能在调用冻结函数之前因额度满而拒绝。
+                active = self._in_flight(owner)
+                if active is None:
+                    raise RuntimeError("compaction-capacity-exhausted: 派生任务额度已满，未受理压缩")
+            resolved, handle = await resolve_in_flight(active)
+            if resolved:
+                return handle
 
     async def wait(self, handle: BackgroundTaskHandle, *, deadline: datetime | None = None) -> tuple[FrozenCompactionRange, FrozenSummaryResult]:
         """阻断请求只提升并等待同 task；取消只传给本请求实际等待的任务。"""
@@ -1287,7 +1409,9 @@ class AgentSummarizationCompactor:
             handle.session_id, handle.thread_id, ref, checkpoint_ns=namespace)
         frozen = value.frozen
         with self._scope_lock:
-            self._foreground_waits[owner] = (handle.task_id, frozen.predecessor is not None)
+            self._foreground_waits[owner] = (
+                handle.task_id, "recompressing" if frozen.predecessor is not None else "compressing",
+            )
         try:
             self.notify_progress(owner)
             while True:
@@ -1296,7 +1420,8 @@ class AgentSummarizationCompactor:
                 if result is not None:
                     return frozen, result
                 current = self._registry.get_handle(handle.session_id, handle.task_id)
-                if current is not None and current.status == "failed":
+                if (current is not None and current.status == "failed"
+                        and not handle.task_id.startswith(IDLE_COMPACTION_CANDIDATE_PREFIX)):
                     handle = await self._registry.retry_derived(handle.session_id, handle.task_id, deadline=absolute, validate=self._validate_retry)
                     continue
                 if current is None or current.status not in ACTIVE_BACKGROUND_TASK_STATUSES:

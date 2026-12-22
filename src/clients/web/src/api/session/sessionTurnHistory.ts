@@ -67,6 +67,7 @@ export type LoadTurnDetails = (
   include?: TurnHistoryInclude[],
   toolCallIds?: string[],
   selection?: ProcessDetailSelection,
+  beforeApply?: () => void,
 ) => Promise<void>;
 
 export type TurnHistoryLoadRequestPayload = Omit<TurnHistoryLoadRequest, "include"> & {

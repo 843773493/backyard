@@ -52,6 +52,7 @@ from .migrations.v28_sqlite_to_v29_sqlite import (
 from .pending import WorkspaceStateStorePendingMixin
 from .restart import WorkspaceStateStoreRestartMixin
 from .snapshot import WorkspaceStateStoreSnapshotMixin
+from .thread_idle import ThreadIdlePeriods
 
 __all__ = [
     "WorkspaceActivityCursorGoneError",
@@ -178,6 +179,7 @@ _WORKSPACE_MIGRATIONS: Annotated[
     load_sql(__package__, "migrations/028.sql"),
     load_sql(__package__, "migrations/v30_sqlite_to_v31_sqlite.sql"),
     load_sql(__package__, "migrations/v31_sqlite_to_v32_sqlite.sql"),
+    load_sql(__package__, "migrations/v32_sqlite_to_v33_sqlite.sql"),
 )
 
 WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)
@@ -217,6 +219,7 @@ class WorkspaceStateStore(
             require_current=require_current,
         )
         self.collaboration_maintenance = CollaborationMaintenance(self._database.connection)
+        self.thread_idle_periods = ThreadIdlePeriods(self._database.connection)
 
     @property
     def path(self) -> Path:

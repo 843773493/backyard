@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.compaction import (
+    IDLE_COMPACTION_CANDIDATE_PREFIX,
     ApplyCompactionCandidateIntent,
     CanonicalTextRange,
     CompactionPredecessor,
@@ -20,6 +21,7 @@ from app.domain.itemized.compaction import (
     FrozenSummaryResult,
     ReadyCompactionCandidate,
     compaction_selection_ids,
+    idle_compaction_candidate_id,
     summary_output_text,
 )
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
@@ -308,6 +310,7 @@ class RolloutCompactionCandidates:
         initial_sources: Sequence[ContextContribution] = (),
         predecessor_candidate_id: str | None = None,
         target_constraint_hash: str | None = None,
+        expected_view_id: str | None = None,
     ) -> FrozenCompactionRange:
         """从当前真实 selection 读取有序来源，并在网络调用前保护其原 view。"""
         ids = tuple(item_ids)
@@ -349,6 +352,8 @@ class RolloutCompactionCandidates:
             ).fetchone()
             if branch is None or branch[1] is None:
                 raise ValueError("compaction-source-unavailable: 没有活动 view")
+            if expected_view_id is not None and branch[1] != expected_view_id:
+                raise ValueError("compaction-source-changed: 静默摘要范围已发生变化")
             items = self._source_items(connection, session_id, thread_id, checkpoint_ns, ids)
             refs = [ContextRef.canonical_item(items[item_id][0], session_id=items[item_id][1][0],
                                              thread_id=items[item_id][1][1]) for item_id in ids]
@@ -419,15 +424,28 @@ class RolloutCompactionCandidates:
             return self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)[0]
 
     def current_status(self, session_id: str, thread_id: str, *, checkpoint_ns: str = "",
-                       manual_only: bool = False) -> dict[str, object] | None:
+                       observable: bool = False) -> dict[str, object] | None:
         """只读最近候选的登记事实；运行状态和错误仍由原后台任务提供。"""
+        if observable:
+            # 优先维持最近一次手动操作；两种最新坐标都通过各自部分索引读取。
+            selection = f"""
+                WHERE rowid=COALESCE(
+                    (SELECT rowid FROM (
+                        SELECT rowid,applied_view_id,discarded_reason FROM context_compaction_candidates
+                        WHERE checkpoint_ns=:namespace AND apply_on_next_request=1
+                        ORDER BY created_at DESC,rowid DESC LIMIT 1
+                    ) WHERE applied_view_id IS NULL AND discarded_reason IS NOT 'superseded-by-successor'),
+                    (SELECT rowid FROM context_compaction_candidates WHERE checkpoint_ns=:namespace
+                     AND candidate_id GLOB '{IDLE_COMPACTION_CANDIDATE_PREFIX}*'
+                     ORDER BY created_at DESC,rowid DESC LIMIT 1)
+                )"""
+        else:
+            selection = "WHERE checkpoint_ns=:namespace ORDER BY created_at DESC,rowid DESC LIMIT 1"
         try:
             with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
                 row = connection.execute(
                     "SELECT candidate_id,task_id,applied_view_id,discarded_reason,result_detail_ref,created_at "
-                    "FROM context_compaction_candidates WHERE checkpoint_ns=? "
-                    "AND (NOT ? OR apply_on_next_request=1) ORDER BY created_at DESC,rowid DESC LIMIT 1",
-                    (checkpoint_ns, manual_only),
+                    f"FROM context_compaction_candidates {selection}", {"namespace": checkpoint_ns},
                 ).fetchone()
         except RolloutNotMaterializedError:
             return None
@@ -495,12 +513,15 @@ class RolloutCompactionCandidates:
         ids = tuple(item_ids)
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
             rows = connection.execute(
-                "SELECT candidate_id,applied_summary_item_id FROM context_compaction_candidates WHERE checkpoint_ns=? "
+                "SELECT candidate_id,applied_summary_item_id,created_at,rowid FROM context_compaction_candidates WHERE checkpoint_ns=? "
                 "AND result_detail_ref IS NOT NULL AND discarded_reason IS NULL "
-                "AND (applied_view_id IS NULL OR applied_summary_item_id=?) "
-                "ORDER BY created_at DESC,rowid DESC LIMIT 2", (checkpoint_ns, ids[0] if len(ids) == 1 else None),
+                "AND applied_view_id IS NULL AND candidate_id NOT GLOB ? "
+                "UNION ALL SELECT candidate_id,applied_summary_item_id,created_at,rowid FROM context_compaction_candidates "
+                "WHERE applied_summary_item_id=? AND checkpoint_ns=? "
+                "ORDER BY created_at DESC,rowid DESC LIMIT 2",
+                (checkpoint_ns, f"{IDLE_COMPACTION_CANDIDATE_PREFIX}*", ids[0] if len(ids) == 1 else None, checkpoint_ns),
             ).fetchall()
-            for candidate_id, summary_id in rows:
+            for candidate_id, summary_id, *_ in rows:
                 frozen, _result, _discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
                 selected = compaction_selection_ids(frozen, ids)
                 if summary_id is not None:
@@ -555,16 +576,33 @@ class RolloutCompactionCandidates:
             self._storage._commit_connection(connection)
 
     def latest_ready(self, session_id: str, thread_id: str, *, checkpoint_ns: str = "",
-                     include_automatic: bool = True) -> ReadyCompactionCandidate | None:
+                     include_automatic: bool = True, idle_boundary_id: str | None = None) -> ReadyCompactionCandidate | None:
         """一次快照只读未采用且仍适用的至多两份候选。"""
+        ready = "checkpoint_ns=:namespace AND result_detail_ref IS NOT NULL AND applied_view_id IS NULL AND discarded_reason IS NULL"
+        parameters = {"namespace": checkpoint_ns}
+        if idle_boundary_id is not None:
+            query = ("SELECT candidate_id,apply_on_next_request FROM context_compaction_candidates "
+                     f"WHERE {ready} AND candidate_id=:candidate")
+            parameters["candidate"] = idle_compaction_candidate_id(idle_boundary_id)
+        elif include_automatic:
+            # 两种普通用途各取至多两条，再按原手动优先级裁剪；历史静默候选不会挤占或拖慢列表。
+            query = f"""
+                WITH manual AS (
+                    SELECT candidate_id,apply_on_next_request,created_at,rowid FROM context_compaction_candidates
+                    WHERE {ready} AND apply_on_next_request=1 ORDER BY created_at DESC,rowid DESC LIMIT 2
+                ), capacity AS (
+                    SELECT candidate_id,apply_on_next_request,created_at,rowid FROM context_compaction_candidates
+                    WHERE {ready} AND apply_on_next_request=0 AND candidate_id NOT GLOB '{IDLE_COMPACTION_CANDIDATE_PREFIX}*'
+                    ORDER BY created_at DESC,rowid DESC LIMIT 2
+                )
+                SELECT candidate_id,apply_on_next_request FROM (
+                    SELECT * FROM manual UNION ALL SELECT * FROM capacity
+                ) ORDER BY apply_on_next_request DESC,created_at DESC,rowid DESC LIMIT 2"""
+        else:
+            query = ("SELECT candidate_id,apply_on_next_request FROM context_compaction_candidates "
+                     f"WHERE {ready} AND apply_on_next_request=1 ORDER BY created_at DESC,rowid DESC LIMIT 2")
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
-            rows = connection.execute(
-                "SELECT candidate_id,apply_on_next_request FROM context_compaction_candidates "
-                "WHERE checkpoint_ns=? AND result_detail_ref IS NOT NULL AND (apply_on_next_request=1 OR ?) "
-                "AND applied_view_id IS NULL AND discarded_reason IS NULL "
-                "ORDER BY apply_on_next_request DESC,created_at DESC,rowid DESC LIMIT 2",
-                (checkpoint_ns, include_automatic),
-            ).fetchall()
+            rows = connection.execute(query, parameters).fetchall()
             for candidate_id, requested in rows:
                 frozen, result, _discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
                 error, body = self._applicable_result_manifest(connection, frozen, result)
@@ -1018,18 +1056,25 @@ class RolloutCompactionCandidates:
                         "WHERE candidate_id=? AND applied_view_id IS NULL),0)) WHERE candidate_id=?",
                         (frozen.predecessor.candidate_id, frozen.candidate_id),
                     )
+                idle_pattern = f"{IDLE_COMPACTION_CANDIDATE_PREFIX}*"
+                optional_idle = frozen.candidate_id.startswith(IDLE_COMPACTION_CANDIDATE_PREFIX)
                 ready_count = connection.execute(
                     "SELECT COUNT(*) FROM context_compaction_candidates WHERE result_detail_ref IS NOT NULL "
-                    "AND applied_view_id IS NULL AND discarded_reason IS NULL",
+                    "AND applied_view_id IS NULL AND discarded_reason IS NULL AND (candidate_id GLOB ?) = ?",
+                    (idle_pattern, optional_idle),
                 ).fetchone()[0]
-                if ready_count >= 2:
+                if ready_count >= (1 if optional_idle else 2):
                     retained_predecessor = None if frozen.predecessor is None else frozen.predecessor.candidate_id
                     obsolete = connection.execute(
-                        "SELECT candidate_id FROM context_compaction_candidates WHERE result_detail_ref IS NOT NULL "
+                        "SELECT candidate_id FROM context_compaction_candidates candidate WHERE result_detail_ref IS NOT NULL "
                         "AND applied_view_id IS NULL AND discarded_reason IS NULL AND candidate_id IS NOT ? "
-                        "AND result_detail_ref NOT IN (SELECT predecessor_result_detail_ref FROM context_compaction_candidates "
-                        "WHERE predecessor_result_detail_ref IS NOT NULL AND result_detail_ref IS NULL AND discarded_reason IS NULL) "
-                        "ORDER BY created_at,rowid LIMIT 1", (retained_predecessor,),
+                        "AND (candidate_id GLOB ?) = ? "
+                        "AND NOT EXISTS (SELECT 1 FROM context_compaction_candidates dependent "
+                        "WHERE dependent.predecessor_result_detail_ref=candidate.result_detail_ref "
+                        "AND dependent.predecessor_result_detail_ref IS NOT NULL "
+                        "AND dependent.result_detail_ref IS NULL AND dependent.discarded_reason IS NULL) "
+                        "ORDER BY apply_on_next_request,created_at,rowid LIMIT 1",
+                        (retained_predecessor, idle_pattern, optional_idle),
                     ).fetchone()
                     if obsolete is None:
                         raise ValueError("compaction-candidate-capacity: 两份结果都仍受直接依赖保护")

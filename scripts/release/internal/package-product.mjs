@@ -153,10 +153,10 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
     const runtimeReceipt = path.join(runtimeOutput, "build-result.json");
     const siblingRuntime = windowsDesktop && reuseFrom
       ? path.join(path.dirname(reuseFrom), "runtime", "component-release") : null;
-    const previousRuntime = siblingRuntime && existsSync(path.join(siblingRuntime, "manifest.unsigned.json"))
-      ? siblingRuntime : cache?.runtime.components;
+    const previousSibling = siblingRuntime && existsSync(path.join(siblingRuntime, "manifest.unsigned.json"))
+      ? siblingRuntime : null;
     const localRuntime = existsSync(path.join(runtimeComponents, "manifest.unsigned.json"));
-    const runtimeReuse = (windowsDesktop ? null : reuseFrom) ?? (localRuntime ? null : previousRuntime);
+    const runtimeReuse = (windowsDesktop ? previousSibling : reuseFrom) ?? (localRuntime ? null : cache?.runtime.components);
     const runtimeReuseArgs = runtimeReuse ? ["--reuse-components-from", runtimeReuse] : [];
     const runtimeTarget = target === "windows-x64" ? "windows-npm-x64" : target;
     if (product === "runtime") {

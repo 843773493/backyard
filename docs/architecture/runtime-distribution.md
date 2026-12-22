@@ -242,7 +242,7 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 
 Windows 通过 `--windows-artifacts` 选择交付物。`installer` 生成完整 EXE 和摘要，是试装默认值。`release` 同时生成完整 EXE 和在线更新产物，是正式构建默认值。`components` 生成在线组件、待签名清单和执行器。`portable` 生成连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，首装所需的 Node 由 NSIS 自带，其余组件使用共用解包入口进入安装事务。
 
-Windows 一体桌面包包含本机运行时。传 `--with-standalone-runtime-packages` 时再交付独立后台制品，Linux x64 也可用此选项一次生成后台和桌面制品。Windows CI 与 Insiders 联合构建使用 `--skip-runtime-installer`，只交付验收使用的独立后台 npm 和便携 ZIP，仍生成完整桌面 EXE。Windows 后台单独打包也支持此选项。
+Windows 一体桌面包包含本机运行时。传 `--with-standalone-runtime-packages` 时再交付独立后台制品，Linux x64 也可用此选项一次生成后台和桌面制品。Windows CI 与开启公开 npm 发布的 Insiders 联合构建使用 `--skip-runtime-installer`，生成独立后台 npm、验收使用的便携 ZIP 和完整桌面 EXE。Windows 后台单独打包也支持此选项。
 
 联合构建共享 Workbench 的入口依赖、Worker、扩展和静态资源。在同一文件系统，公共文件通过硬链接进入桌面 renderer 和 Gateway Web 目录。构建结束清理后台展开目录。Windows 一体桌面打包在同一输出目录保留一份渲染构建结果。Workbench 源码、提交和构建工具一致时，直接复用校验后的渲染文件与 Gateway Web 归档。仅打离线 EXE 时，`component-cache/` 保留可按锁定输入复用的组件，以及按实际内容复用的后台应用和 Electron 运行时归档。新归档替换上一轮缓存，其余封装中间件随构建清理。
 
@@ -254,7 +254,7 @@ Workbench 的主包、Worker 和压缩后的静态资源按构建输入跨发行
 
 内置 MCP stdio 在同一 checkout 中按目标 Python 归档摘要、SDK 和锁定输入复用已准备依赖。候选更换暂存目录时沿用同一制品，避免把生成的解释器路径差异传播到应用组件。
 
-正式打包优先复用当前输出目录的组件。换用新输出目录时，默认读取固定 release checkout 的 `out/packaging/.component-cache/`，按发行类别和目标平台保留上次成功构建所需的组件归档、npm 组件包和回执。Windows 桌面和独立后台分别使用 `windows-x64` 和 `windows-npm-x64` 清单。新一代构建缓存就绪后切换并回收旧代。缓存不保存完整 EXE、ZIP 或签名发行物，按版本输出的成品由原发布流程保留。组件签发复用已通过摘要检查的 npm 组件包，包含新签名的平台包重新生成。开发试装继续使用当前输出目录。需要指定旧构建时可用 `--reuse-components-from <component-release 目录>`。
+正式打包默认先复用当前输出目录的组件。换用新输出目录时，默认读取固定 release checkout 的 `out/packaging/.component-cache/`，按发行类别和目标平台保留上次成功构建所需的组件归档、npm 组件包和回执。显式传入的 `--reuse-components-from <component-release 目录>` 优先于这些默认来源。Windows 桌面和独立后台分别使用 `windows-x64` 和 `windows-npm-x64` 清单。联合打包时，若指定的桌面制品目录含有 `runtime/component-release` 清单，独立后台也优先从该处复用。新一代构建缓存就绪后切换并回收旧代。缓存不保存完整 EXE、ZIP 或签名发行物，按版本输出的成品由原发布流程保留。组件签发复用已通过摘要检查的 npm 组件包，包含新签名的平台包重新生成。开发试装默认使用当前输出目录。
 
 Python 解释器、锁定的 Python 依赖、Node 和 Chromium 优先按构建输入匹配旧归档，命中时校验归档本身。Windows 桌面的 Python 依赖和 Chromium 可直接交给安装包与在线发行，无须展开到构建暂存目录。Linux 对已有体积记录的 Python 依赖和 Chromium 也直接复用归档，SQLite 探针运行在验收实例。macOS Chromium 验签和 Windows 独立后台包仍需实际文件。POSIX 后台单独构建时，源码快照、提交身份和构建工具一致的 Workbench 可直接复用已记录体积的归档。联合构建还会生成桌面 renderer。其余已有组件按构建结果的实际内容判断复用。组件归档按字节摘要命名，同卷的构建、缓存和发布目录共享物理文件，跨卷复制。构建输入只写未签名清单，各候选的版本、提交和签名独立。
 
@@ -286,7 +286,7 @@ Linux npm 安装也可从 Workbench「帮助 → 更新本机安装」发起同�
 
 正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-backyard-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过仓库现有的 `boxteam-release` GitHub Environment 取得签名密钥。全部签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。签发失败时已上传的包仍可下载。Windows 目标按渠道、签名和安装协议确定是否可准备，安装前以目标版本对实际持久数据的预检结果为准。
 
-已安装的 Windows 桌面从「设置 → 软件更新」修改或恢复本机下载地址。恢复默认会回到 GitHub Latest Release，请求当前安装对应的渠道附件。本机 Home 只保存自定义地址，检查更新继续使用同一安装的公钥、渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
+已安装的 Windows 桌面从「设置 → 软件更新」修改本机下载地址。普通版恢复默认会回到 GitHub Latest Release。Insiders 清除地址后暂停在线检查。本机 Home 只保存自定义地址，检查更新继续使用同一安装的公钥、渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
 在固定 release 的 `out/update-mirror/.env` 设置 `BACKYARD_UPDATE_MIRROR_PORT` 和原 `BACKYARD_COMPONENT_PUBLIC_KEY`（PEM），从 release 根目录运行 `bun --env-file=out/update-mirror/.env run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
 
@@ -298,9 +298,10 @@ Linux npm 安装也可从 Workbench「帮助 → 更新本机安装」发起同�
 
 在固定 release checkout 对同一提交做原生构建。Insiders 使用独立的 `bkyd-insiders` CLI 和 `@backyard/insiders-runtime-*` 平台包及组件，Windows 默认安装在 `%LOCALAPPDATA%\Programs\Backyard Insiders`。Home 默认是 `~/.backyard-insiders/`，Gateway 和默认 Backend 端口分别为 8114 和 8110。版本仍取根 `package.json`，两版可独立安装和运行。
 
-- 从固定 release 目录运行 `bun --env-file=../../../.env run release:insiders --destination <签名产物目录> --sequence <序号> --expires-at <UTC ISO 时间>`，并提供另一平台的同提交产物。在 Linux 上提供 `--windows <桌面产物目录>`，入口会构建并验收本机后台包。在 Windows 上提供 `--linux <后台产物目录>`，入口使用根 `.env` 中的 `BACKYARD_COMPONENT_PUBLIC_KEY` 构建本机桌面包并验收后台包。私钥在构建后才读取。原生产物分别放在 `out/packaging/linux-x64-insiders/` 和 `out/packaging/electron-insiders/`。
-- 同时提供 `--windows` 与 `--linux` 可复用两边原生产物。签发失败时保留它们及旧渠道。全部签名完成后才可发布测试 npm 包和切换镜像来源。重复传 `--from <旧提交 SHA>` 可指定已核对兼容的 Linux 来源，`--publish-npm` 显式开启测试 npm 发布，安装入口为 `npm install -g backyard-ai-insiders`，命令为 `bkyd-insiders`。
-- 将 `BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE` 指向签名产物目录，把 `BACKYARD_UPDATE_MIRROR_CHANNEL` 设为 `insiders`，在镜像的 `.env` 中指定固定端口和匹配的测试公钥。运行 `bun --env-file=out/update-mirror-insiders/.env run release:mirror`。镜像使用单独缓存。使用本地签发的 Insiders 时，在「设置 → 软件更新」保存镜像目录地址。GitHub 的默认入口只有在发布对应的 `insiders` 签名附件后才能提供该渠道更新。
+- 从固定 release 目录运行 `bun --env-file=../../../.env run release:insiders --destination <签名产物目录> --sequence <序号> --expires-at <UTC ISO 时间>`，并提供另一平台的同提交产物。本地镜像使用 Windows 桌面完整安装器和更新组件，以及 Linux npm 包。在 Linux 上提供 `--windows <桌面产物目录>`，入口会构建并验收本机后台包。在 Windows 上提供 `--linux <后台产物目录>`，入口使用根 `.env` 中的 `BACKYARD_COMPONENT_PUBLIC_KEY` 构建本机桌面产物。私钥在构建后才读取。原生产物分别放在 `out/packaging/linux-x64-insiders/` 和 `out/packaging/electron-insiders/`。
+- 同时提供 `--windows` 与 `--linux` 可复用两边原生产物。签发失败时保留它们及旧渠道。全部签名完成后才可发布测试 npm 包和切换镜像来源。重复传 `--from <旧提交 SHA>` 可指定已核对兼容的 Linux 来源。显式传 `--publish-npm` 时，Windows 本机构建还会产出并验收独立后台包，复用 Windows 构建时则要求桌面产物目录含同提交的后台组件。此模式将两个平台的 npm 包发布到公开仓库，安装入口为 `npm install -g backyard-ai-insiders`，命令为 `bkyd-insiders`。
+- 将 `BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE` 指向签名产物目录，把 `BACKYARD_UPDATE_MIRROR_CHANNEL` 设为 `insiders`，在镜像的 `.env` 中指定固定端口和匹配的测试公钥。运行 `bun --env-file=out/update-mirror-insiders/.env run release:mirror`。镜像使用单独缓存。在「设置 → 软件更新」保存镜像目录地址。
+- 需要在 GitHub 公开 Insiders 时，先为候选建立并推送 `v<版本>-insiders` 标签，再给同一 `release:insiders` 命令加 `--publish-github <owner/repo>`。通过已登录的 GitHub CLI 核对标签提交并发布 Windows 完整安装包、校验和及签名组件到 Pre-release。此预发行与普通版 CI/CD 发布的 `v<版本>` 及 Latest 独立。Windows 也可在软件更新设置保存 `https://github.com/<owner>/<repo>/releases/download/v<版本>-insiders/`，该地址固定到指定版本。需要连续跟进后续预发行时可使用镜像地址。
 
 首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。既有安装按其版本的规则校验渠道，完整 EXE 仍可用于升级。
 

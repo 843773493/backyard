@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../../shared/core/i18n/index";
 import { reconcileMessageSubmissions, submitFrozenMessage } from "../../api/session/sessionMessages";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
@@ -13,7 +13,7 @@ import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
 import PendingAttachmentBadge from "../chat/pending/PendingAttachmentBadge";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
-import type { ConversationView } from "../../types/frontend";
+import type { ObservedSubmission } from "../../state/messageSubmissions/projection";
 
 export interface SubmissionRecoveryView {
   rows: ReactNode[];
@@ -22,12 +22,16 @@ export interface SubmissionRecoveryView {
   rejection?: ThreadSystemNotice;
 }
 
+const IDLE_SUBMISSION_DELAY_MS = 500;
+
 /** 失败输入独立编辑，不覆盖用户后来写下的 Composer 草稿。 */
-export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, conversations, echoOperationId, backendBlocked, requireWrite }: {
+export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, received, deferredSubmissionId,
+  selectionRevision, backendBlocked, requireWrite }: {
   owner: MessageSubmissionOwner | null; port: number; onAccepted: () => void;
   render?: (state: SubmissionRecoveryView) => ReactNode;
-  conversations?: readonly ConversationView[];
-  echoOperationId?: string;
+  received?: ReadonlyMap<string, ObservedSubmission>;
+  deferredSubmissionId?: string;
+  selectionRevision?: number;
   backendBlocked?: boolean;
   requireWrite?: () => void;
 }) {
@@ -64,24 +68,29 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
     const unsubscribe = subscribeBrowserViews(changed => { if (changed === key) read(); });
     return () => { active = false; lifetime.current += 1; unsubscribe(); };
   }, [key, report]);
-  const sessionId = owner?.sessionId, threadId = owner?.threadId;
-  const received = useMemo(() => new Map(conversations?.flatMap(item =>
-    item.queueOperationId && item.userMessage && item.sessionId === sessionId && item.threadId === threadId
-      ? [[item.queueOperationId, item.userMessage.message_id] as const] : [],
-  )), [conversations, sessionId, threadId]);
-  const acknowledged = (record: FrozenMessageSubmission) => received.has(record.request.operation_id);
   useEffect(() => {
-    if (!loaded || loaded.key !== key) return;
-    // 权威队列已证明接收成功，即使发送 HTTP 回执迟到或丢失也无需再发请求。
-    for (const record of loaded.records.filter(acknowledged)) {
-      const messageId = received.get(record.request.operation_id)!;
-      void acceptMessageSubmission(record, { message_id: messageId, disposition: "queued" }).catch(error => report(
+    if (!loaded || loaded.key !== key || !received?.size) return;
+    // 权威队列或 Turn 已证明接收成功，即使 HTTP 回执迟到或丢失也可结算。
+    for (const record of loaded.records) {
+      const receipt = received.get(record.request.operation_id);
+      if (!receipt) continue;
+      void acceptMessageSubmission(record, receipt, "observed").catch(error => report(
         `operation_id=${record.request.operation_id}: ${errorMessage(error)}`));
     }
   }, [key, loaded, received, report]);
-  const records = loaded?.key === key
-    ? loaded.records.filter(record => record.request.operation_id !== echoOperationId
-      && !acknowledged(record)) : [];
+  const outstanding = loaded?.key === key
+    ? loaded.records.filter(record => !received?.has(record.request.operation_id)) : [];
+  const deferred = deferredSubmissionId ? outstanding.find(record => record.request.operation_id === deferredSubmissionId
+    && record.state === "unconfirmed" && !record.error) : undefined;
+  const deadline = deferred ? Date.parse(deferred.createdAt) + IDLE_SUBMISSION_DELAY_MS : 0;
+  const [elapsedSubmissionId, setElapsedSubmissionId] = useState<string>();
+  const hidden = Boolean(deferred && elapsedSubmissionId !== deferredSubmissionId && Date.now() < deadline);
+  useEffect(() => {
+    if (!hidden) return;
+    const timer = setTimeout(() => setElapsedSubmissionId(deferredSubmissionId), Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [hidden, deferredSubmissionId, deadline]);
+  const records = hidden ? outstanding.filter(record => record !== deferred) : outstanding;
   const menuRecord = records.find(record => record.request.operation_id === menuId);
   useEffect(() => { if (backendBlocked) setMenuId(null); }, [backendBlocked]);
   useEffect(() => {
@@ -141,7 +150,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         onClick={() => run(record.request.operation_id, async () => {
         requireWrite?.();
         const input = rejected ? await resubmitRejectedMessage(record,
-            edited[record.request.operation_id] ?? record.request.message.content, omitSkills[record.request.operation_id]) : record;
+            edited[record.request.operation_id] ?? record.request.message.content, omitSkills[record.request.operation_id], selectionRevision) : record;
         if (rejected) {
           try { requireWrite?.(); }
           catch (error) {

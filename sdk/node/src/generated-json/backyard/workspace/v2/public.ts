@@ -2573,6 +2573,11 @@ export interface SessionNameSuggestionDTO {
   task_id: string;
 }
 
+export interface SessionNameSuggestionPolicyDTO {
+  enabled: boolean;
+  revision: number;
+}
+
 export interface SessionForkRequest {
   mode?:
     | string
@@ -2609,6 +2614,7 @@ export interface SessionForkRequest {
   branch_context?: SessionForkBranchContext | undefined;
   reset_fork_number?: boolean | undefined;
   naming_intent?: string | undefined;
+  use_target_idle_timing?: boolean | undefined;
 }
 
 export interface SessionForkBranchContext {
@@ -3416,6 +3422,7 @@ export interface ThreadSelectionDTO {
   display_title?: string | undefined;
   reasoning_effort?: string | undefined;
   thread_delete_operation: ThreadDeleteResultDTO | undefined;
+  idle_timing_source?: string | undefined;
 }
 
 export interface ThreadDeleteRequest {
@@ -3465,6 +3472,7 @@ export interface ThreadSelectionUpdateRequest {
   use_agent_default?: boolean | undefined;
   reasoning_effort?: string | undefined;
   clear_reasoning_effort?: boolean | undefined;
+  use_agent_idle_timing?: boolean | undefined;
 }
 
 export interface StaleTurnCursorErrorDTO {
@@ -22087,6 +22095,42 @@ export const SessionNameSuggestionDTO: MessageFns<SessionNameSuggestionDTO> = {
   },
 };
 
+function createBaseSessionNameSuggestionPolicyDTO(): SessionNameSuggestionPolicyDTO {
+  return { enabled: false, revision: 0 };
+}
+
+export const SessionNameSuggestionPolicyDTO: MessageFns<SessionNameSuggestionPolicyDTO> = {
+  fromJSON(object: any): SessionNameSuggestionPolicyDTO {
+    return {
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : false,
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+    };
+  },
+
+  toJSON(message: SessionNameSuggestionPolicyDTO): unknown {
+    const obj: any = {};
+    if (message.enabled !== false) {
+      obj.enabled = message.enabled;
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionNameSuggestionPolicyDTO>, I>>(base?: I): SessionNameSuggestionPolicyDTO {
+    return SessionNameSuggestionPolicyDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionNameSuggestionPolicyDTO>, I>>(
+    object: I,
+  ): SessionNameSuggestionPolicyDTO {
+    const message = createBaseSessionNameSuggestionPolicyDTO();
+    message.enabled = object.enabled ?? false;
+    message.revision = object.revision ?? 0;
+    return message;
+  },
+};
+
 function createBaseSessionForkRequest(): SessionForkRequest {
   return {
     mode: undefined,
@@ -22107,6 +22151,7 @@ function createBaseSessionForkRequest(): SessionForkRequest {
     branch_context: undefined,
     reset_fork_number: undefined,
     naming_intent: undefined,
+    use_target_idle_timing: undefined,
   };
 }
 
@@ -22139,6 +22184,9 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
         : undefined,
       reset_fork_number: isSet(object.reset_fork_number) ? globalThis.Boolean(object.reset_fork_number) : undefined,
       naming_intent: isSet(object.naming_intent) ? globalThis.String(object.naming_intent) : undefined,
+      use_target_idle_timing: isSet(object.use_target_idle_timing)
+        ? globalThis.Boolean(object.use_target_idle_timing)
+        : undefined,
     };
   },
 
@@ -22198,6 +22246,9 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     if (message.naming_intent !== undefined) {
       obj.naming_intent = message.naming_intent;
     }
+    if (message.use_target_idle_timing !== undefined) {
+      obj.use_target_idle_timing = message.use_target_idle_timing;
+    }
     return obj;
   },
 
@@ -22228,6 +22279,7 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
       : undefined;
     message.reset_fork_number = object.reset_fork_number ?? undefined;
     message.naming_intent = object.naming_intent ?? undefined;
+    message.use_target_idle_timing = object.use_target_idle_timing ?? undefined;
     return message;
   },
 };
@@ -27063,6 +27115,7 @@ function createBaseThreadSelectionDTO(): ThreadSelectionDTO {
     display_title: undefined,
     reasoning_effort: undefined,
     thread_delete_operation: undefined,
+    idle_timing_source: undefined,
   };
 }
 
@@ -27095,6 +27148,7 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
       thread_delete_operation: isSet(object.thread_delete_operation)
         ? ThreadDeleteResultDTO.fromJSON(object.thread_delete_operation)
         : undefined,
+      idle_timing_source: isSet(object.idle_timing_source) ? globalThis.String(object.idle_timing_source) : undefined,
     };
   },
 
@@ -27142,6 +27196,9 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
     if (message.thread_delete_operation !== undefined) {
       obj.thread_delete_operation = ThreadDeleteResultDTO.toJSON(message.thread_delete_operation);
     }
+    if (message.idle_timing_source !== undefined) {
+      obj.idle_timing_source = message.idle_timing_source;
+    }
     return obj;
   },
 
@@ -27173,6 +27230,7 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
       (object.thread_delete_operation !== undefined && object.thread_delete_operation !== null)
         ? ThreadDeleteResultDTO.fromPartial(object.thread_delete_operation)
         : undefined;
+    message.idle_timing_source = object.idle_timing_source ?? undefined;
     return message;
   },
 };
@@ -27468,6 +27526,7 @@ function createBaseThreadSelectionUpdateRequest(): ThreadSelectionUpdateRequest 
     use_agent_default: undefined,
     reasoning_effort: undefined,
     clear_reasoning_effort: undefined,
+    use_agent_idle_timing: undefined,
   };
 }
 
@@ -27481,6 +27540,9 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
       reasoning_effort: isSet(object.reasoning_effort) ? globalThis.String(object.reasoning_effort) : undefined,
       clear_reasoning_effort: isSet(object.clear_reasoning_effort)
         ? globalThis.Boolean(object.clear_reasoning_effort)
+        : undefined,
+      use_agent_idle_timing: isSet(object.use_agent_idle_timing)
+        ? globalThis.Boolean(object.use_agent_idle_timing)
         : undefined,
     };
   },
@@ -27505,6 +27567,9 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
     if (message.clear_reasoning_effort !== undefined) {
       obj.clear_reasoning_effort = message.clear_reasoning_effort;
     }
+    if (message.use_agent_idle_timing !== undefined) {
+      obj.use_agent_idle_timing = message.use_agent_idle_timing;
+    }
     return obj;
   },
 
@@ -27519,6 +27584,7 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
     message.use_agent_default = object.use_agent_default ?? undefined;
     message.reasoning_effort = object.reasoning_effort ?? undefined;
     message.clear_reasoning_effort = object.clear_reasoning_effort ?? undefined;
+    message.use_agent_idle_timing = object.use_agent_idle_timing ?? undefined;
     return message;
   },
 };

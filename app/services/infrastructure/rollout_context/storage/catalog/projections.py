@@ -7,7 +7,11 @@ import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 from zlib import compress, decompressobj
 
-from app.domain.itemized.derived_execution import BoundedDerivedText, DerivedTextField
+from app.domain.itemized.derived_execution import (
+    BoundedDerivedText,
+    ComposerPredictionSource,
+    DerivedTextField,
+)
 from app.domain.itemized.enums import (
     CanonicalItemStatus,
     PayloadKind,
@@ -15,6 +19,9 @@ from app.domain.itemized.enums import (
     TurnScope,
 )
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    page_in_set_sql,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
     RolloutReadSnapshot,
@@ -64,16 +71,111 @@ WITH selected_set AS MATERIALIZED (
     WHERE entry.{facet}_ordinal<=:cutoff
     ORDER BY entry.{facet}_ordinal DESC LIMIT 1
 ), selected AS MATERIALIZED (
-    SELECT member.item_sequence FROM candidate_block candidate
+    SELECT member.item_sequence,member.logical_item_ordinal,candidate.block_id FROM candidate_block candidate
     CROSS JOIN context_text_members member ON member.block_id=candidate.block_id AND member.facet=:facet
     WHERE member.logical_item_ordinal<=:cutoff
     ORDER BY member.logical_item_ordinal DESC LIMIT 1
 )
-SELECT item.item_id, projection.content
+SELECT item.item_id,CASE WHEN :length_only THEN projection.content_length ELSE projection.content END,
+       item.turn_id,selected.logical_item_ordinal,membership.source_kind
 FROM candidate_block LEFT JOIN selected ON 1
 LEFT JOIN item_catalog item USING(item_sequence)
 LEFT JOIN item_projections projection ON projection.item_sequence=selected.item_sequence
+LEFT JOIN context_membership_items membership
+  ON membership.block_id=selected.block_id AND membership.logical_item_ordinal=selected.logical_item_ordinal
 """ for facet, _ in _RECENT_TEXT}
+
+# 沿发布回执的物理段查找最近的入选正文。目录范围和截断页各走原索引；
+# 页内只检验固定数量的块与成员，不打开未选中的正文。
+_READ_FROZEN_TEXT = {facet: f"""
+WITH selected_set AS MATERIALIZED (
+    SELECT sets.set_sequence,sets.directory_id,sets.prefix_end
+    FROM context_views view JOIN context_block_sets sets ON sets.set_sequence=view.block_set_sequence
+    WHERE view.view_id=:view
+), directory_boundary AS MATERIALIZED (
+    SELECT ref.first_context_ordinal FROM selected_set
+    CROSS JOIN context_block_page_refs ref ON ref.directory_id=selected_set.directory_id
+    WHERE ref.page_ordinal<selected_set.prefix_end
+    ORDER BY ref.page_ordinal DESC LIMIT 1
+), cutoff_page AS MATERIALIZED (
+    SELECT ref.page_id FROM selected_set
+    CROSS JOIN context_block_page_refs ref INDEXED BY block_directory_context_cutoff
+      ON ref.directory_id=selected_set.directory_id
+    WHERE ref.directory_id IS NOT NULL AND ref.page_ordinal<selected_set.prefix_end
+      AND ref.first_context_ordinal<=MIN(:context_cutoff,
+          COALESCE((SELECT first_context_ordinal FROM directory_boundary), :context_cutoff))
+    ORDER BY ref.first_context_ordinal DESC,ref.page_ordinal DESC LIMIT 1
+), directory_end AS MATERIALIZED (
+    SELECT MAX(member.logical_item_ordinal) AS last_ordinal FROM cutoff_page
+    CROSS JOIN context_block_page_entries entry USING(page_id)
+    CROSS JOIN context_membership_items member ON member.block_id=entry.block_id
+), directory_candidates AS MATERIALIZED (
+    SELECT ref.page_id,ref.page_ordinal FROM selected_set
+    CROSS JOIN context_block_page_refs ref INDEXED BY block_directory_{facet}_seek
+      ON ref.directory_id=selected_set.directory_id
+    WHERE ref.directory_id IS NOT NULL AND ref.page_ordinal<selected_set.prefix_end
+      AND ref.{facet}_ordinal<=(SELECT last_ordinal FROM directory_end)
+    ORDER BY ref.{facet}_ordinal DESC,ref.page_ordinal DESC LIMIT 9
+), candidate_pages AS MATERIALIZED (
+    SELECT page_id,page_ordinal FROM directory_candidates
+    UNION ALL
+    SELECT ref.page_id,ref.page_ordinal FROM selected_set
+    CROSS JOIN context_block_page_refs ref ON ref.owner_set=selected_set.set_sequence
+    WHERE ref.{facet}_ordinal IS NOT NULL AND ref.first_context_ordinal<=:context_cutoff
+), selected AS MATERIALIZED (
+SELECT item.item_id,projection.content,member.logical_item_ordinal
+FROM candidate_pages page
+CROSS JOIN context_block_page_entries entry ON entry.page_id=page.page_id
+CROSS JOIN context_membership_items member ON member.block_id=entry.block_id
+CROSS JOIN context_text_members text ON text.block_id=member.block_id
+    AND text.logical_item_ordinal=member.logical_item_ordinal AND text.facet=:facet
+CROSS JOIN item_catalog item ON item.item_sequence=member.item_sequence
+LEFT JOIN item_projections projection ON projection.item_sequence=member.item_sequence
+WHERE entry.{facet}_ordinal IS NOT NULL
+  AND member.source_kind='canonical' AND member.context_selected=1
+  AND member.context_ordinal<=:context_cutoff AND item.commit_id<=:commit_cutoff
+ORDER BY page.page_ordinal DESC,entry.block_ordinal DESC,member.logical_item_ordinal DESC LIMIT 1
+)
+SELECT selected.item_id,selected.content,selected.logical_item_ordinal,more.overflow
+FROM (SELECT COUNT(*)=9 AS overflow FROM directory_candidates) more
+LEFT JOIN selected ON 1
+""" for facet, _ in _RECENT_TEXT}
+
+# 最新 Turn 由当前选集的末个坐标页确定。final 指针来自原 TurnRecord。
+_LATEST_PREDICTION_TURN = """
+WITH tail AS MATERIALIZED (
+    SELECT page.page_id
+    FROM context_views view
+    CROSS JOIN context_turn_set_pages page ON page.set_sequence=view.turn_set_sequence
+    WHERE view.view_id=:view
+    ORDER BY page.page_ordinal DESC LIMIT 1
+), latest AS MATERIALIZED (
+    SELECT coordinate.turn_ordinal
+    FROM tail CROSS JOIN context_turn_page_coordinates coordinate USING(page_id)
+    ORDER BY coordinate.logical_turn_ordinal DESC LIMIT 1
+)
+SELECT turn.root_input_item_id,turn.final_item_id
+FROM latest
+CROSS JOIN turn_records turn USING(turn_ordinal)
+CROSS JOIN executions execution ON execution.execution_id=turn.last_execution_id
+WHERE turn.turn_id=:turn AND turn.session_id=:session AND turn.thread_id=:thread
+  AND turn.status='completed' AND execution.job_id=:job
+  AND execution.session_id=turn.session_id AND execution.thread_id=turn.thread_id
+  AND execution.turn_id=turn.turn_id
+"""
+
+_PREDICTION_ITEM = f"""
+SELECT item.item_id,projection.content,item.semantic_kind,item.turn_scope,member.logical_item_ordinal
+FROM context_views view
+CROSS JOIN item_catalog item ON item.item_id=:item
+CROSS JOIN context_membership_items member USING(item_sequence)
+CROSS JOIN context_block_page_entries entry USING(block_id)
+LEFT JOIN item_projections projection ON projection.item_sequence=item.item_sequence
+WHERE view.view_id=:view AND item.turn_id=:turn AND item.status='completed'
+  AND member.visible=1 AND member.source_kind='canonical'
+  AND {page_in_set_sql('entry', 'view.block_set_sequence')}
+LIMIT 1
+"""
 
 
 def pack_projection_text(text: str) -> str | bytes:
@@ -291,13 +393,55 @@ class RolloutProjectionMixin:
         ).fetchone()
         return view_id, None if row is None else row[0]
 
-    def published_fork_text_cut(self, session_id: str, thread_id: str) -> tuple[str, int | None]:
+    def published_fork_text_cut(self, session_id: str, thread_id: str) -> tuple[str, int | None] | None:
         """首次发布 owner 尚持准入 gate 时，绑定已物化目标的实际成员尾端。"""
-        with self.read_connection(session_id, thread_id) as connection:
-            cut = self._view_text_cut(connection)
-            if cut is None:
-                raise RuntimeError("已物化 Fork 缺少目标视图")
-            return cut
+        try:
+            with self.read_connection(session_id, thread_id) as connection:
+                cut = self._view_text_cut(connection)
+                if cut is None:
+                    raise RuntimeError("已物化 Fork 缺少目标视图")
+                return cut
+        except RolloutNotMaterializedError:
+            if self.fork_history_segments(session_id, thread_id):
+                return None
+            raise
+
+    def read_shared_fork_title_text(
+        self, session_id: str, thread_id: str, *, recent_context: bool,
+    ) -> BoundedDerivedText | None:
+        """未物化子 Thread 只消费发布的不可变共享段。"""
+        facets = dict(_RECENT_TEXT if recent_context else _RECENT_TEXT[:1])
+        remaining = set(facets)
+        fields: dict[str, DerivedTextField] = {}
+        cut = None
+        for segment in reversed(self.fork_history_segments(session_id, thread_id)):
+            with self.open_frozen_fork_snapshot(session_id, segment) as (source, _):
+                for facet in tuple(remaining):
+                    row = source.connection.execute(_READ_FROZEN_TEXT[facet], {
+                        "view": segment.view_id, "facet": facet,
+                        "context_cutoff": segment.context_cutoff, "commit_cutoff": segment.commit_cutoff,
+                    }).fetchone()
+                    item_id, packed, ordinal, overflow = row
+                    if item_id is None:
+                        if overflow:
+                            raise RuntimeError(f"Fork 命名的冻结候选超出读取上限: {segment.view_id}/{facet}")
+                        continue
+                    if packed is None:
+                        raise RuntimeError(f"Fork 命名缺少已选 Item 的文本投影: {segment.view_id}/{item_id}")
+                    text = self.read_projection_texts(
+                        source.session_id, source.thread_id, ((item_id, packed),), snapshot=source,
+                    )[item_id].encode("utf-8")[:facets[facet]].decode("utf-8", errors="ignore").strip()
+                    remaining.remove(facet)
+                    if text:
+                        fields[facet] = DerivedTextField(name=facet, item_id=item_id, text=text)
+                        if facet == "question":
+                            cut = segment.view_id, ordinal
+            if not remaining:
+                break
+        if cut is None:
+            return None
+        return BoundedDerivedText(view_id=cut[0], last_included_ordinal=cut[1],
+                                  fields=tuple(fields[facet] for facet in facets if facet in fields))
 
     def read_bounded_view_text(
         self, session_id: str, thread_id: str, *,
@@ -322,13 +466,13 @@ class RolloutProjectionMixin:
                 fields = []
                 for facet, limit in _RECENT_TEXT if recent_context else _RECENT_TEXT[:1]:
                     row = connection.execute(
-                        _READ_VIEW_TEXT[facet], {"view": view_id, "facet": facet, "cutoff": upper},
+                        _READ_VIEW_TEXT[facet], {"view": view_id, "facet": facet, "cutoff": upper, "length_only": False},
                     ).fetchone()
                     if row is not None and (row[0] is None or row[1] is None):
                         raise RuntimeError(f"命名视图的文本定位缺少投影: {view_id}/{facet}/{upper}")
                     text = ""
                     if row is not None:
-                        item_id, packed = row
+                        item_id, packed = row[:2]
                         text = self.read_projection_texts(
                             session_id, thread_id, ((item_id, packed),), snapshot=snapshot,
                         )[item_id].encode("utf-8")[:limit].decode("utf-8", errors="ignore").strip()
@@ -344,6 +488,101 @@ class RolloutProjectionMixin:
             if cut is not None:
                 raise
             return None
+
+    def read_composer_prediction_source(
+        self, session_id: str, thread_id: str, *, turn_id: str, job_id: str,
+    ) -> ComposerPredictionSource | None:
+        """在同一只读快照内按当前选集和精确终态取最多四份正文。"""
+        try:
+            with self.open_read_snapshot(session_id, thread_id) as snapshot:
+                cut = self._view_text_cut(snapshot.connection)
+                if cut is None or cut[1] is None:
+                    return None
+                view_id, upper = cut
+                return self._read_composer_prediction_fields(
+                    session_id, thread_id, turn_id, job_id, view_id, upper, snapshot,
+                )
+        except RolloutNotMaterializedError:
+            return None
+
+    def idle_compaction_prefix_view(self, session_id: str, thread_id: str) -> str | None:
+        """最多检查八条可见用户正文长度；这里只判断是否值得继续定位冻结闭合范围。"""
+        try:
+            with self.open_read_snapshot(session_id, thread_id) as snapshot:
+                cut = self._view_text_cut(snapshot.connection)
+                if cut is None or cut[1] is None:
+                    return None
+                view_id, upper = cut
+                text_chars = 0
+                for index in range(9):
+                    row = snapshot.connection.execute(_READ_VIEW_TEXT["question"], {
+                        "view": view_id, "facet": "question", "cutoff": upper, "length_only": True,
+                    }).fetchone()
+                    if row is None or row[3] is None:
+                        return None
+                    upper = row[3] - 1
+                    # 最新用户输入及后面的记录不在原预备范围内。
+                    if index and row[4] == "canonical":
+                        text_chars += row[1] or 0
+                        if text_chars >= 64_000:
+                            return view_id
+                    if upper < 1:
+                        return None
+        except RolloutNotMaterializedError:
+            return None
+        return None
+
+    def _read_composer_prediction_fields(
+        self, session_id: str, thread_id: str, turn_id: str, job_id: str,
+        view_id: str, upper: int, snapshot: RolloutReadSnapshot,
+    ) -> ComposerPredictionSource | None:
+        connection = snapshot.connection
+        identity = {"view": view_id, "turn": turn_id, "job": job_id, "session": session_id, "thread": thread_id}
+        turn = connection.execute(_LATEST_PREDICTION_TURN, identity).fetchone()
+        if turn is None:
+            return None
+        root = connection.execute(_PREDICTION_ITEM, {**identity, "item": turn[0]}).fetchone()
+        if root is None or root[2:4] != ("user_input", "turn_root"):
+            return None
+        final = connection.execute(_PREDICTION_ITEM, {**identity, "item": turn[1]}).fetchone()
+        if final is None or final[2] != "assistant_output" or not root[4] < final[4] <= upper:
+            raise RuntimeError(f"预测来源与当前 Turn 的最终回复不一致: {turn_id}/{turn[1]}")
+        question = connection.execute(_READ_VIEW_TEXT["question"], {
+            "view": view_id, "facet": "question", "cutoff": upper, "length_only": False,
+        }).fetchone()
+        if question is None or question[2] != turn_id or question[4] != "canonical":
+            return None
+        if not root[4] <= question[3] <= upper:
+            raise RuntimeError(f"预测来源的当前需求超出 Turn 范围: {turn_id}/{question[0]}")
+        before_root = root[4] - 1
+        prior = root if question[0] != root[0] else connection.execute(_READ_VIEW_TEXT["question"], {
+            "view": view_id, "facet": "question", "cutoff": before_root, "length_only": False,
+        }).fetchone()
+        if question[0] == root[0] and prior is not None and (prior[2] in {None, turn_id} or prior[4] != "canonical"):
+            prior = None
+        # 准备本轮请求时采用的摘要，逻辑位置可以在用户根消息之后。
+        summary = connection.execute(_READ_VIEW_TEXT["summary"], {
+            "view": view_id, "facet": "summary", "cutoff": final[4] - 1, "length_only": False,
+        }).fetchone()
+        selected = (("question", 4096, question), ("final_reply", 6144, final),
+                    ("previous_intent", 2048, prior), ("applied_summary", 2048, summary))
+        bodies: dict[str, str | bytes] = {}
+        for facet, _, row in selected:
+            if row is not None:
+                if row[0] is None or row[1] is None:
+                    raise RuntimeError(f"预测来源缺少 Item 文本投影: {view_id}/{facet}/{turn_id}")
+                bodies[row[0]] = row[1]
+        texts = self.read_projection_texts(session_id, thread_id, bodies.items(), snapshot=snapshot)
+        fields = []
+        for name, limit, row in selected:
+            if row is None:
+                continue
+            excerpt = texts[row[0]].encode("utf-8")[:limit].decode("utf-8", errors="ignore").strip()
+            if excerpt:
+                fields.append(DerivedTextField(name=name, item_id=row[0], text=excerpt))
+            elif name in {"question", "final_reply"}:
+                return None
+        return ComposerPredictionSource(view_id=view_id, last_included_ordinal=upper, fields=tuple(fields))
 
     def _insert_item_projection(
         self,

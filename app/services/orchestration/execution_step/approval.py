@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -11,6 +12,7 @@ from langchain_core.messages import AIMessage
 from langgraph.types import Command, StateSnapshot
 from pydantic import TypeAdapter
 
+from app.core.execution_pause import current_execution_pause
 from app.core.turn_execution_scope import AgentControlCommand, AgentControlInbox
 from app.schemas.internal_v2.tool_approval import (
     ToolApprovalActionDTO,
@@ -115,7 +117,11 @@ class ToolApprovalService:
                     detail={"approval_id": requests[0].approval_id, "required_action": "approve_or_reject"},
                 )
                 await activity.updated(activity_id=activity_id, kind="approval.wait", status="waiting")
-            result = await waiting.response
+            pause = current_execution_pause()
+            with pause.wait_for_external_input() if pause is not None else nullcontext():
+                result = await waiting.response
+            if pause is not None:
+                pause.record_progress()
             if activity is not None:
                 await activity.completed(activity_id=activity_id, kind="approval.wait", summary="用户已提交工具审批决定")
             return result

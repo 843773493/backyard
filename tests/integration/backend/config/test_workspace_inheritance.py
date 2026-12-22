@@ -18,6 +18,7 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.config import ConfigSourceEditRequest
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
+from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.inheritance.values import thaw
@@ -204,6 +205,7 @@ async def test_source_document_reports_actual_inherited_entity_owners(
     user_document = read_jsonc_object(user)
     shared = deepcopy(read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")["settings"]["workspace"]["agents"]["default"])
     shared["name"] = "User Shared"
+    shared["derived_tasks"] = {"session_naming": {"suggestion": {"enabled": True}}}
     user_document["settings"]["workspace"]["agents"] = {
         "default": {"name": "User Agent"},
         "shared": shared,
@@ -220,12 +222,61 @@ async def test_source_document_reports_actual_inherited_entity_owners(
     origins = {origin.path: origin.source_key for origin in document.source_inherited_origins}
     assert origins["/agents/default"] == "workspace_mutable_override"
     assert origins["/agents/shared"] == "workspace_local_mutable_override"
+    assert origins["/agents/shared/derived_tasks/session_naming/suggestion/enabled"] == "workspace_mutable_override"
     assert origins["/llm/providers/primary"] == "workspace_mutable_override"
     assert origins["/llm/providers/backup_1"] == "inline"
     assert {path for path in origins if path.startswith(("/agents/", "/llm/providers/"))} == {
         *(f"/agents/{identity}" for identity in document.source_inherited["agents"]),
+        *(f"/agents/{identity}/model_plan_id" for identity, agent in document.source_inherited["agents"].items()
+          if "model_plan_id" in agent),
+        "/agents/shared/derived_tasks/session_naming/suggestion/enabled",
         *(f"/llm/providers/{identity}" for identity in document.source_inherited["llm"]["providers"]),
     }
+
+
+async def test_derived_policy_uses_source_cas_and_retains_disabled_plan_reference(
+    installed_workspace: InstalledWorkspace,
+) -> None:
+    case = installed_workspace
+    gateway_id = "gateway_" + "8" * 32
+    source_key = "workspace_root_mutable_override"
+    source = case.config_root / "workspace.jsonc"
+    parent = read_jsonc_object(source)
+    parent["settings"]["workspace"]["agents"] = {
+        "default": {"derived_tasks": {"session_naming": {"suggestion": {"enabled": True}}}},
+    }
+    source.write_text(json.dumps(parent), encoding="utf-8")
+    assert await case.service.reload()
+    assert case.service.get_agent_derived_tasks("default").session_naming.suggestion.enabled
+    document = case.service.get_source_document(source_key=source_key, gateway_id=gateway_id)
+    candidate = read_jsonc_object(case.workspace / ".bkyd/workspace.jsonc")
+    workspace = candidate.setdefault("settings", {}).setdefault("workspace", {})
+    workspace["llm"] = {"model_plans": {"rename-fixture": {"name": "命名专用方案",
+                        "primary": {"provider_id": "primary", "model_id": "default"}}}}
+    workspace["agents"] = {"default": {"derived_tasks": {"session_naming": {"suggestion": {
+        "enabled": False, "model_plan_id": "rename-fixture",
+    }}}}}
+
+    def edit(baseline, key):
+        return ConfigSourceEditRequest(gateway_id=gateway_id, workspace_id=baseline.workspace_id,
+            source_key=source_key, jsonc=json.dumps(candidate, ensure_ascii=False),
+            base_file_digest=baseline.file_digest, base_layer_revision=baseline.layer_revision,
+            base_layer_digest=baseline.layer_digest, expected_active_revision=baseline.active_revision,
+            expected_active_digest=baseline.active_digest, idempotency_key=key)
+
+    saved = await case.service.save_source_edit(source_key=source_key, gateway_id=gateway_id, request=edit(document, "disable-naming"))
+    assert saved.edit is not None and saved.edit.state == "active"
+    assert not case.service.get_agent_derived_tasks("default").session_naming.suggestion.enabled
+    with pytest.raises(ConfigConflictError, match="CAS 基线已改变"):
+        await case.service.save_source_edit(source_key=source_key, gateway_id=gateway_id, request=edit(document, "stale-editor"))
+    del workspace["llm"]["model_plans"]["rename-fixture"]
+    with pytest.raises(ValueError, match="field=/agents/default/derived_tasks/session_naming/suggestion/model_plan_id"):
+        await case.service.preflight_source_edit(source_key=source_key, gateway_id=gateway_id, request=edit(saved, "remove-used-plan"))
+    still_saved = case.service.get_source_document(source_key=source_key, gateway_id=gateway_id)
+    assert still_saved.file_digest == saved.file_digest
+    del workspace["agents"]
+    await case.service.save_source_edit(source_key=source_key, gateway_id=gateway_id, request=edit(saved, "restore-naming"))
+    assert case.service.get_agent_derived_tasks("default").session_naming.suggestion.enabled
 
 
 async def test_missing_declared_parent_is_not_created_and_can_be_repaired(installed_workspace: InstalledWorkspace) -> None:

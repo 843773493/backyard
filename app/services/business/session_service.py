@@ -13,7 +13,7 @@ from contextlib import (
 )
 from datetime import datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope
 
@@ -102,6 +102,9 @@ from app.services.infrastructure.session_trace.trace_cursor import (
 from app.services.mapping.thread_deletion import thread_delete_result
 from app.services.mapping.trace_event_mapper import trace_event_to_dto
 
+if TYPE_CHECKING:
+    from app.services.business.thread_idle_compaction import ThreadIdleCompaction
+
 
 class SessionService:
     DEFAULT_SESSION_TITLES: ClassVar[set[str]] = {"", "新会话", "未命名"}
@@ -129,6 +132,7 @@ class SessionService:
         )
         self._path_resolver.initialize()
         self._job_service: JobServiceProtocol | None = None
+        self._idle: ThreadIdleCompaction | None = None
         self._archive_stop: Callable[[str, str | None], Awaitable[None]] | None = None
         self._archive_fork_abort: Callable[[str, ThreadCreationRecord], Awaitable[bool]] | None = None
         self._thread_archives = LifetimeScope(f"thread-archives:{workspace_id}")
@@ -153,6 +157,9 @@ class SessionService:
 
     def bind_job_service(self, job_service: JobServiceProtocol) -> None:
         self._job_service = job_service
+
+    def bind_idle_compaction(self, idle: ThreadIdleCompaction) -> None:
+        self._idle = idle
 
     def bind_archive_stop(
         self, stop: Callable[[str, str | None], Awaitable[None]],
@@ -529,7 +536,10 @@ class SessionService:
             raise NotFoundError(f"Session {session_id} not found")
         path = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
         with closing(SessionControlStore(path, read_only=True)) as control, control.read_transaction():
-            return self._thread_selection_state(node, thread_id, control)
+            selected = self._thread_selection_state(node, thread_id, control)
+        if self._idle is not None:
+            selected.idle_timing_source = "fork" if self._idle.fork_timing(session_id, thread_id) is not None else "agent"
+        return selected
 
     def _thread_selection_state(
         self, node: SessionCatalogSessionProjection, thread_id: str, control: SessionControlStore,
@@ -734,6 +744,12 @@ class SessionService:
                         f"Thread 的 Agent 或模型方案已变更: expected_revision={payload.expected_revision}, "
                         f"revision={current.revision}"
                     )
+                if payload.use_agent_idle_timing:
+                    if self._idle is None:
+                        raise RuntimeError("Thread 静默计时 owner 未装配")
+                    self._idle.restore_agent_timing(session_id, thread_id)
+                    SessionControlStore.notify_change(path, thread_id=thread_id)
+                    return self._read_thread_selection(session_id, thread_id)
                 agent_id = current.agent_id if payload.agent_id is None else config.validate_agent_id(payload.agent_id)
                 model_plan_id = current.model_plan_id
                 if payload.use_agent_default:

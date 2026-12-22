@@ -9,6 +9,7 @@ workspace_state_store/
 ├── pending.py           pending candidate 状态与读取
 ├── restart.py           重启状态和恢复边界
 ├── snapshot.py          active config snapshot 生命周期
+├── thread_idle.py       Thread 静默周期、到期索引及 Fork 计时回执
 ├── sql_statements.py    多个职责族共享的 SQL 语句
 └── migrations/
     ├── 001.sql–013.sql  有序 schema 迁移
@@ -47,5 +48,6 @@ workspace_state_store/
 
 - `WorkspaceStateStore` 是唯一数据库 owner；mixins 只使用 owner 提供的 `_database`。
 - 保持配置生命周期的事务、revision、冲突及错误归属语义。
+- 静默结构在 v33 登记。到期读取只查部分索引并按 64 条交付，首个请求按精确 Thread、收敛边界和执行身份消费。策略及是否生成摘要由调用方裁决。
 - SQL 迁移由 Python 显式排序和执行；迁移资源缺失时直接失败。
 - 修改后运行 `uv run ruff check` 和受保护的对应 pytest。

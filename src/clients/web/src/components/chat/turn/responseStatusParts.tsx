@@ -1,6 +1,6 @@
 import PanelFeedback from '../../feedback/PanelFeedback.js';
-import { ActionButton } from '../../feedback/ActionButton.js';
 import { useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
+import { useVisibleHistoryRead } from "../transcriptHistoryReading";
 import { nodeAttributes, itemPresentationNode, responseNodeMembers, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
@@ -47,7 +47,7 @@ export function ResponsePart({
   }
   if (item.kind === "aggregated_text" && item.partKind === "markdown") {
     return (
-      <div className="chat-response-text" {...nodeAttributes(itemPresentationNode(item), parentNode)}><MarkdownContent
+      <MarkdownResponse item={item} parentNode={parentNode} load={load}><MarkdownContent
         value={item.text}
         className="chat-response-bubble"
         streaming={item.active}
@@ -56,7 +56,7 @@ export function ResponsePart({
         contextMenu={{ ...menu, "aria-label": t("chat.itemMenu.response") }}
         rootRef={timing ? timingHover : undefined}
         description={timing ? `${timing.label}: ${timing.value}` : undefined}
-      /></div>
+      /></MarkdownResponse>
     );
   }
   if (item.kind === "aggregated_text" && item.partKind === "compaction") {
@@ -68,24 +68,39 @@ export function ResponsePart({
 type PresentableText = Extract<TimelineItem, {kind: "aggregated_text"}>;
 type ReadResponseBody = (item: PresentableText) => Promise<void>;
 
-/** 占位不是正文。仅打开折叠或导航确实需要当前正文时，沿该 Item 的原 reader 水合。 */
+/** 正文进入视区、显式展开或定点定位时，沿原 Item 读取。 */
 function useResponseBody(item: PresentableText, disclosureOpen: boolean | undefined, load?: ReadResponseBody) {
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const inFlight = React.useRef(false);
   const { watchDetailFailure } = React.useContext(MessageSearchLocationContext);
   const key = itemPresentationNode(item);
-  const pending = item.responseSources?.some(source => source.projection === "summary") === true;
+  const pending = item.responseSources?.some(source => source.projection === "summary"
+    && (item.partKind !== "markdown" || source.final || source.kind === "final_text")) === true;
   const report = pending ? watchDetailFailure?.([key]) : undefined;
   const read = async () => {
-    if (!load || loading) return;
+    if (!load || inFlight.current) return;
+    inFlight.current = true;
     setLoading(true); setError(null);
     try { await load(item); }
     catch (cause) { setError(errorMessage(cause)); report?.(cause); }
-    finally { setLoading(false); }
+    finally { inFlight.current = false; setLoading(false); }
   };
   const shouldRead = pending && (disclosureOpen ?? Boolean(report));
   React.useEffect(() => { if (shouldRead) void read(); }, [shouldRead, load]);
   return {key, pending, loading, error, read};
+}
+
+function MarkdownResponse({item, parentNode, load, children}: {
+  item: PresentableText; parentNode?: TranscriptNodeKey; load?: ReadResponseBody; children: React.ReactNode;
+}) {
+  const {key, pending, loading, error, read} = useResponseBody(item, undefined, load);
+  const ref = useVisibleHistoryRead<HTMLDivElement>(item.id, pending && Boolean(load), () => void read());
+  return <div ref={ref} className="chat-response-text" {...nodeAttributes(key, parentNode)} aria-busy={loading || undefined}
+    data-transcript-pending={pending ? loading ? "loading" : "true" : undefined}>
+    {pending && !item.text ? error ? null : <p role="status">{t(loading ? "chat.activity.loading" : "chat.output.pending")}</p> : children}
+    {error && <PanelFeedback message={error} summary={failureSummary(error)} retry={read} />}
+  </div>;
 }
 
 function OutputContentPart({item, parentNode, menu, load}: {
@@ -95,9 +110,10 @@ function OutputContentPart({item, parentNode, menu, load}: {
   const [mediaError, setMediaError] = React.useState(false);
   React.useEffect(() => setMediaError(false), [item.media?.source]);
   const {key, pending, loading, error, read} = useResponseBody(item, undefined, load);
-  return <section className="chat-response-bubble chat-output-content" {...nodeAttributes(key, parentNode)} {...menu} aria-busy={loading}
+  const ref = useVisibleHistoryRead<HTMLElement>(item.id, pending && Boolean(load), () => void read());
+  return <section ref={ref} className="chat-response-bubble chat-output-content" {...nodeAttributes(key, parentNode)} {...menu} aria-busy={loading}
     data-transcript-pending={pending ? loading ? "loading" : "true" : undefined}>
-    {pending ? <ActionButton disabled={!load} busy={loading} onClick={() => void read()} label={t("chat.output.load")} progress={t("chat.activity.loading")} />
+    {pending ? error ? null : <p role="status">{t(loading ? "chat.activity.loading" : "chat.output.pending")}</p>
       : item.truncated ? <p role="status">{t("chat.output.tooLarge")}</p>
         : item.media ? <TranscriptMedia kind={item.media.kind} source={item.media.source}
           name={t(item.media.kind === "image" ? "chat.output.image" : item.media.kind === "audio" ? "chat.output.audio" : "chat.output.video")}
@@ -126,7 +142,7 @@ function CompactionPart({item, parentNode, menu, load}: {
     <button ref={focus.header} type="button" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
       aria-expanded={open} aria-busy={loading} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>{t("chat.status.compactionSummary")}</button>
     {open ? <div {...nodeAttributes(bodyKey, key)} data-transcript-pending={pending ? loading ? "loading" : "true" : undefined}>
-      {pending ? <ActionButton disabled={!load} busy={loading} onClick={() => void read()} label={t("chat.output.load")} progress={t("chat.activity.loading")} />
+      {pending ? error ? null : <span role="status">{t(loading ? "chat.activity.loading" : "chat.output.pending")}</span>
         : <MarkdownContent value={item.text} renderMode="plain" />}
       {error && <PanelFeedback message={error} summary={failureSummary(error)} retry={read} />}
     </div> : null}

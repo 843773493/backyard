@@ -180,6 +180,8 @@ def build_model_from_provider(
             ) if capacity is not None
         },
     }
+    if invocation_purpose == "composer_prediction":
+        model.cache = False
     endpoint = compaction_endpoint(provider, invocation_purpose=invocation_purpose)
     model.compaction_endpoint = None if endpoint is None else endpoint.model_dump(exclude_none=True)
     return model

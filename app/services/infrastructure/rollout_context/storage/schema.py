@@ -105,6 +105,9 @@ def ensure_query_indexes(connection: sqlite3.Connection) -> None:
         load_sql(__package__, "migrations/catalog/runtime_state_locator_index.sql"),
     ):
         _execute_migration_sql(connection, script)
+    # 较早的停写转换也调用本入口，当时尚未创建候选表。
+    if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='context_compaction_candidates'").fetchone():
+        _execute_migration_sql(connection, load_sql(__package__, "migrations/context_sources/compaction_candidate_query_indexes.sql"))
 
 
 def has_fork_indexes(connection: sqlite3.Connection) -> bool:

@@ -72,7 +72,7 @@ describe("ChatPanel 历史错误", () => {
 });
 
 describe("ChatPanel transcript 投影", () => {
-  test("首发回显可进入 transcript，普通排队和拒绝输入留在 Composer", () => {
+  test("本地待确认、排队和拒绝输入留在 Composer", () => {
     const queued = {
       pending: true,
       activeJobOverlay: false,
@@ -86,13 +86,12 @@ describe("ChatPanel transcript 投影", () => {
       activeJobOverlay: false,
     } as ConversationView;
 
-    const echo: ConversationView = { ...queued, pendingSubmissionId: "opening", localTranscriptEcho: true };
+    const unconfirmed: ConversationView = { ...queued, pendingSubmissionId: "opening" };
     const rejected: ConversationView = { ...queued, pendingSubmissionId: "rejected", status: "error", pending: false };
 
-    expect(transcriptConversationsForDisplay([queued, active, history, echo, rejected])).toEqual([
+    expect(transcriptConversationsForDisplay([queued, active, history, unconfirmed, rejected])).toEqual([
       active,
       history,
-      echo,
     ]);
   });
 

@@ -52,10 +52,10 @@ export async function sessionActionContract(mode) {
       return mode === 'pick-folder' ? [{ id: 'folder', label: '目录' }] : [{ sessionTarget: { owner: owners[0], sessionId } }];
     } },
   };
-  const view = { async runSessionAction(action, id, title, workspaceKey, assertAccess, source) {
+  const view = { async runSessionAction({ assertAccess, ...invocation }) {
     if (mode === 'late-view') await new Promise(resolve => { releaseView = resolve; });
     assertAccess();
-    calls.push({ action, sessionId: id, title, workspaceKey, ...(source ? { source } : {}) });
+    calls.push(invocation);
     if (mode === 'accepted') await new Promise(resolve => { releaseWrite = resolve; });
   } };
   const services = new Map([[IQuickInputService, quick], [IEditorService, { activeEditor }], [IViewsService, { openView: async () => view }]]);

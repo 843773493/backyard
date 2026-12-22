@@ -797,6 +797,35 @@ try {
   await input('此提示词来自真实管理表单');
   const agentName = agent.getByRole('textbox', { name: '显示名', exact: true });
   await expect(agentName).toHaveValue('定义管理 Agent');
+  const derived = agent.locator('details').filter({ has: page.getByText('派生任务', { exact: true }) });
+  await openDetails(derived);
+  await derived.getByRole('checkbox', { name: '在改名时生成建议', exact: true }).check();
+  const quietAfter = derived.getByRole('textbox', { name: '静默时长', exact: true });
+  await expect(quietAfter).toHaveAttribute('placeholder', '00:01:00');
+  await quietAfter.fill('00:24:00');
+  await expect(quietAfter).toHaveAttribute('aria-invalid', 'true');
+  await quietAfter.fill('');
+  const recommendation = derived.getByRole('button', { name: '使用 00:01:00', exact: true });
+  await recommendation.scrollIntoViewIfNeeded();
+  const touchTarget = await recommendation.boundingBox();
+  assert(touchTarget);
+  const cdp = await browser.newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{
+      x: touchTarget.x + touchTarget.width / 2, y: touchTarget.y + touchTarget.height / 2,
+    }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(quietAfter).toHaveValue('00:01:00');
+  } finally {
+    await cdp.detach();
+  }
+  await quietAfter.fill('');
+  await quietAfter.press('Tab');
+  await expect(quietAfter).toHaveValue('00:01:00');
+  await expect(quietAfter).toHaveAttribute('aria-invalid', 'false');
+  await expect(derived.getByRole('button', { name: '压缩时机', exact: true })).toBeFocused();
+  result.idleDuration = { acceptedBy: ['touch', 'Tab'], value: await quietAfter.inputValue() };
+  await checkContrast('agent-derived-tasks', '.configuration-agents .configuration-definition-details[open]');
   const advancedAgent = agent.locator('details').filter({ has: page.getByText('高级设置与来源', { exact: true }) });
   await openDetails(advancedAgent);
   const agentId = await advancedAgent.locator('code').innerText();
@@ -807,6 +836,10 @@ try {
   assert.equal(parse(created.jsonc).settings.workspace.agents[agentId].name, '修改后的显示名');
   assert.equal(created.source_effective.agents[agentId].instructions.system_prompt, '此提示词来自真实管理表单');
   assert.equal(created.source_effective.agents[agentId].model_plan_id, 'default');
+  assert.deepEqual(parse(created.jsonc).settings.workspace.agents[agentId].derived_tasks, {
+    session_naming: { suggestion: { enabled: true } },
+    context_compaction: { idle: { quiet_after: '00:01:00' } },
+  });
   // 来源保存与运行应用分开断言，不能把待重启的候选冒充当前生效值。
   if (created.status.restart_required) {
     assert.equal(created.effective.agents[agentId], undefined);

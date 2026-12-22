@@ -16,7 +16,7 @@ export function useComposerSelection({
   setError: (message: string) => void;
   backendBlocked?: boolean;
 }) {
-  const { state, switchAgent, switchModelPlan, onPickModel, onManageConfiguration } = useComposerState();
+  const { state, switchAgent, switchModelPlan, restoreAgentIdleTiming, onPickModel, onManageConfiguration } = useComposerState();
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const agentMenuRef = useRef<HTMLDivElement>(null);
   const selectionKey = sessionId ? JSON.stringify([workspaceId, sessionId, threadId]) : null;
@@ -88,6 +88,14 @@ export function useComposerSelection({
       onManageTools: onManageConfiguration && agentId ? () => {
         setAgentMenuOpen(false);
         onManageConfiguration("agents", agentId, undefined, true);
+      } : undefined,
+      onRestoreIdleTiming: restoreAgentIdleTiming && selection?.idle_timing_source === "fork" ? () => {
+        setAgentMenuOpen(false);
+        setError("");
+        if (backendBlockedRef.current) return;
+        void restoreAgentIdleTiming().catch(error => {
+          if (currentScope.current === selectionKey) setError(errorMessage(error));
+        });
       } : undefined,
     },
     model: {

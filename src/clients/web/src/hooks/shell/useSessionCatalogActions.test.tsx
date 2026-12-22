@@ -5,6 +5,7 @@ import * as ReactDOM from "react-dom";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import * as gatewayApi from "../../gatewayApi";
 import * as sessionApi from "../../api/session/sessions";
+import * as catalogApi from "../../api/session/sessionCatalog";
 import { ReportedError } from "../../utils/errorMessage";
 import { HttpRequestError } from "../../api/http";
 import type { GatewayRuntimeGroupRequest, GatewayWorkspace, SessionForkRequest, SessionForkResult, SessionForkSourcePoint } from "../../types/backend";
@@ -110,12 +111,12 @@ function mountHook(options: MountOptions = {}) {
         deleted.push([sessionId, workspaceId]);
         await options.deleteSession?.(sessionId, workspaceId);
       },
-      renameSession: async (sessionId, title, workspaceId) => {
+      renameSession: async (sessionId, title, workspaceId, expectedRevision) => {
         renamed.push([sessionId, title, workspaceId]);
         if (renameShouldFail) {
           throw new Error("重命名被后端拒绝");
         }
-        await options.renameSession?.(sessionId, title, workspaceId);
+        await options.renameSession?.(sessionId, title, workspaceId, expectedRevision);
       },
       forkSessionContext: options.forkSessionContext ?? (async () => { throw new Error("此目录测试未装配 fork"); }),
       onForkCreated: options.onForkCreated,
@@ -201,7 +202,8 @@ describe("会话目录编排链路", () => {
   });
 
   test("重命名对话框：失败时错误留在对话框且不关闭", async () => {
-    const mounted = mountHook();
+    spies.push(spyOn(catalogApi, "readSessionNameSuggestionPolicy").mockResolvedValue({ enabled: false, revision: 1 }));
+    const mounted = mountHook({ gatewayWorkspaces: [workspace({ workspace_id: "ws-1" })] });
     await mounted.mount();
 
     act(() => { void mounted.hook().openRenameDialog("ses-1", "旧标题", workspaceKey("ws-1")); });
@@ -224,20 +226,36 @@ describe("会话目录编排链路", () => {
     expect(mounted.hook().nameDialogSubmitting).toBe(false);
   });
 
-  test("重命名成功后关闭对话框并刷新目录", async () => {
-    const mounted = mountHook();
+  test("保存建议时将原目录版本交给写入方，成功后关闭对话框", async () => {
+    const revisions: Array<number | undefined> = [];
+    spies.push(spyOn(catalogApi, "readSessionNameSuggestionPolicy").mockResolvedValue({ enabled: true, revision: 7 }));
+    const suggest = spyOn(catalogApi, "suggestSessionName").mockResolvedValue({ title: "新标题", task_id: "derived-suggestion" });
+    spies.push(suggest);
+    const mounted = mountHook({
+      gatewayWorkspaces: [workspace({ workspace_id: "ws-1" })],
+      renameSession: async (_sessionId, _title, _workspaceId, revision) => { revisions.push(revision); },
+    });
     await mounted.mount();
 
-    const before = mounted.hook().sessionCatalogRefreshVersions.get(workspaceKey("ws-1")) ?? 0;
     act(() => { void mounted.hook().openRenameDialog("ses-1", "旧标题", workspaceKey("ws-1")); });
     await act(async () => {
-      mounted.hook().submitNameDialog("新标题");
+      await Promise.resolve();
+    });
+    const generate = mounted.hook().nameDialog?.suggest;
+    expect(generate).toBeFunction();
+    expect(suggest).not.toHaveBeenCalled();
+    const proposed = await generate!(new AbortController().signal);
+    expect(suggest.mock.calls[0][3].expected_revision).toBe(7);
+    await act(async () => {
+      mounted.hook().submitNameDialog(proposed.title, proposed.revision);
       await Promise.resolve();
       await Promise.resolve();
     });
 
     expect(mounted.hook().nameDialog).toBeNull();
-    expect(mounted.hook().sessionCatalogRefreshVersions.get(workspaceKey("ws-1"))).toBe(before + 1);
+    expect(mounted.renamed).toEqual([["ses-1", "新标题", workspaceKey("ws-1")]]);
+    expect(revisions).toEqual([7]);
+    expect(mounted.hook().sessionCatalogRefreshVersions.size).toBe(0);
   });
 
   test("重命名命令在原对话框取消后才释放，取消不写目录", async () => {

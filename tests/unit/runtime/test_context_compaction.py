@@ -21,7 +21,10 @@ from app.domain.context_compaction import (
     ModelCapacity,
 )
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.compaction import FrozenCompactionRange
+from app.domain.itemized.compaction import (
+    FrozenCompactionRange,
+    idle_compaction_candidate_id,
+)
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef
@@ -43,7 +46,7 @@ def compaction_runtime_case():
     owner = MutationIntentOwner("session-runtime", "thread-runtime")
     candidates = SimpleNamespace(freeze=Mock(side_effect=AssertionError("未受理任务不得冻结候选")),
                                  reusable_prefix=Mock(return_value=None), existing_proposal=Mock(return_value=None))
-    registry = SimpleNamespace(recover_derived_thread=AsyncMock(), list_handles=Mock(return_value=[]),
+    registry = SimpleNamespace(recover_derived_thread=AsyncMock(), active_derived_handles=Mock(return_value=[]),
         spawn_derived=AsyncMock(return_value=None), promote_derived=AsyncMock(), cancel=AsyncMock())
     compactor = AgentSummarizationCompactor(config_service=SimpleNamespace(get_compaction_policy=Mock(return_value=CompactionPolicy())),
         registry=registry, sessions=None,
@@ -134,15 +137,53 @@ async def test_active_request_reuses_original_task_and_only_foreground_promotes(
     owner, compactor, registry, candidates = compaction_runtime_case
     active = SimpleNamespace(task_id="existing", session_id=owner.session_id, thread_id=owner.thread_id,
         descriptor=SimpleNamespace(kind=CompactionTaskHandler.kind), status="running")
-    registry.list_handles.return_value = [active]
+    registry.active_derived_handles.return_value = [active]
     registry.promote_derived.return_value = active
     assert await compactor.request(owner, agent_id="coder", model_plan={}, foreground=foreground) is active
+    registry.active_derived_handles.assert_called_once_with(owner.session_id, owner.thread_id)
     registry.spawn_derived.assert_not_awaited()
     candidates.freeze.assert_not_called()
     if foreground:
         registry.promote_derived.assert_awaited_once_with(owner.session_id, active.task_id)
     else:
         registry.promote_derived.assert_not_awaited()
+
+
+@pytest.mark.parametrize("foreground,manual", [(True, False), (False, True), (False, False)])
+@pytest.mark.parametrize("full", [False, True])
+async def test_ordinary_summary_resolves_idle_winner_after_first_lookup(compaction_runtime_case, foreground, manual, full):
+    owner, compactor, registry, candidates = compaction_runtime_case
+    idle = SimpleNamespace(task_id=idle_compaction_candidate_id("prior-turn"),
+                           descriptor=SimpleNamespace(kind=CompactionTaskHandler.kind))
+    accepted = SimpleNamespace(task_id="ordinary-summary")
+
+    async def spawn(*, descriptor, **_kwargs):
+        if registry.spawn_derived.await_count == 1:
+            registry.active_derived_handles.return_value = [idle]
+            if full:
+                return None
+            async with descriptor(None):
+                pytest.fail("静默任务赢得准入后，不应冻结普通候选")
+        return accepted
+
+    registry.spawn_derived.side_effect = spawn
+    registry.cancel.side_effect = lambda *_: setattr(registry.active_derived_handles, "return_value", [])
+    compactor.request_application = AsyncMock(return_value=accepted)
+    handle = await compactor.request(owner, agent_id="coder", item_ids=("history",), model_plan={"models": []},
+                                     foreground=foreground, manual=manual)
+    if foreground or manual:
+        assert handle is accepted
+        registry.cancel.assert_awaited_once_with(owner.session_id, idle.task_id)
+        assert registry.spawn_derived.await_count == 2
+    else:
+        assert handle is None
+        registry.cancel.assert_not_awaited()
+        registry.spawn_derived.assert_awaited_once()
+    if manual:
+        compactor.request_application.assert_awaited_once_with(accepted)
+    else:
+        compactor.request_application.assert_not_awaited()
+    candidates.freeze.assert_not_called()
 
 
 @pytest.mark.parametrize("has_predecessor", [False, True])
@@ -657,7 +698,7 @@ async def test_new_task_freezes_output_policy_for_cold_runtime(observed_compacto
 
     registry = SimpleNamespace(
         recover_derived_thread=AsyncMock(),
-        list_handles=Mock(return_value=[]),
+        active_derived_handles=Mock(return_value=[]),
         spawn_derived=AsyncMock(side_effect=spawn_derived),
         get_handle=Mock(side_effect=lambda *_args: handle_box.get("value")),
     )

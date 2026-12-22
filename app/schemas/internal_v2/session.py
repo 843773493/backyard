@@ -136,6 +136,11 @@ class SessionNameSuggestionDTO(BaseModel):
     task_id: str
 
 
+class SessionNameSuggestionPolicyDTO(BaseModel):
+    enabled: bool
+    revision: int = Field(ge=1)
+
+
 class SessionForkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -160,6 +165,7 @@ class SessionForkRequest(BaseModel):
     persistent_task_ids: list[str] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
     branch_context: SessionForkBranchContext | None = Field(default=None, exclude_if=lambda value: value is None)
     naming_intent: Literal["after_publish"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    use_target_idle_timing: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_fork_point(self) -> Self:
@@ -278,6 +284,7 @@ class ThreadSelectionDTO(BaseModel):
     session_archive_operation: ArchiveOperationDTO | None = None
     thread_archive_operation: ArchiveOperationDTO | None = None
     thread_delete_operation: ThreadDeleteResultDTO | None = None
+    idle_timing_source: Literal["fork", "agent"] | None = None
 
 
 class ThreadArchiveRequest(BaseModel):
@@ -303,6 +310,7 @@ class ThreadSelectionUpdateRequest(BaseModel):
     use_agent_default: bool = False
     reasoning_effort: ReasoningEffort | None = None
     clear_reasoning_effort: bool = False
+    use_agent_idle_timing: bool = False
 
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
@@ -310,8 +318,11 @@ class ThreadSelectionUpdateRequest(BaseModel):
             raise ValueError("显式模型方案与采用 Agent 默认互斥")
         if self.reasoning_effort is not None and self.clear_reasoning_effort:
             raise ValueError("设置与清除思考强度互斥")
-        if (self.agent_id is None and self.model_plan_id is None and not self.use_agent_default
-                and "reasoning_effort" not in self.model_fields_set and not self.clear_reasoning_effort):
+        changes_model = (self.agent_id is not None or self.model_plan_id is not None or self.use_agent_default
+                         or "reasoning_effort" in self.model_fields_set or self.clear_reasoning_effort)
+        if self.use_agent_idle_timing and changes_model:
+            raise ValueError("恢复静默计时继承须独立提交")
+        if not changes_model and not self.use_agent_idle_timing:
             raise ValueError("请选择 Agent、模型方案、思考强度或采用默认")
         return self
 
@@ -573,7 +584,7 @@ class ThreadCompactionStatusDTO(BaseModel):
 
     session_id: str
     thread_id: str
-    status: Literal["idle", "waiting", "compressing", "recompressing", "scheduled", "generating", "ready", "failed"]
+    status: Literal["idle", "preparing_idle", "waiting", "compressing", "recompressing", "scheduled", "generating", "ready", "failed"]
     task_id: str | None = None
     error: str | None = None
     attempt: int | None = Field(default=None, ge=0)

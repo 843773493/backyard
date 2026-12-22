@@ -22,11 +22,19 @@ from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.derived_execution import NamingAdoption
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.model_plan import ExecutionModelPlanBinding
+from app.domain.session_catalog import (
+    SessionTitleWidthError,
+    validate_session_title_width,
+)
 from app.schemas.internal_v2.derived_execution import (
     DerivedExecutionDTO,
     DerivedExecutionSubmitRequest,
 )
-from app.schemas.internal_v2.session import SessionNameSuggestionDTO
+from app.schemas.internal_v2.session import (
+    SessionNameSuggestionDTO,
+    SessionNameSuggestionPolicyDTO,
+)
 from app.schemas.internal_v2.session_navigation.operations import validate_operation_id
 from app.services.business.derived_execution_service import (
     DerivedExecutionConflictError,
@@ -39,12 +47,14 @@ from app.services.business.session_service import SessionService
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.config_service.config_agents import (
-    SessionNamingSettings,
+    AgentNamingSettings,
+    DerivedTaskModelSettings,
 )
 from app.services.infrastructure.rollout_context.storage.service import RolloutStorage
 
 TITLE_MAX_WORDS = 8
 TITLE_MAX_CHARS = 80
+MODEL_TITLE_MAX_CHARS = 200
 NAMING_TIMEOUT_SECONDS = 30
 logger = logging.getLogger(__name__)
 TITLE_TOKEN_RE = re.compile(
@@ -81,13 +91,13 @@ def normalize_session_title(raw_title: str) -> str:
 
 def validate_model_title(output: str) -> str | None:
     title = output.strip()
-    if not title or len(title) > TITLE_MAX_CHARS or len(title.splitlines()) != 1:
+    if not title or len(title) > MODEL_TITLE_MAX_CHARS or len(title.splitlines()) != 1:
         return None
     if any(unicodedata.category(char).startswith("C") for char in title):
         return None
     if title.startswith(("'", '"', "`", "**", "# ", "- ", "> ", "“", "「", "[拒绝]")):
         return None
-    return title
+    return validate_session_title_width(title)
 
 
 class SessionTitleService:
@@ -107,33 +117,34 @@ class SessionTitleService:
         self._config, self._history, self._registry = config, history, registry
         self._store, self._derived = background_store, derived
 
-    def _settings(self) -> SessionNamingSettings:
-        return self._config.get_session_naming_settings()
-
-    def first_admitted(self, session_id: str, thread_id: str, gateway_id: str | None,
+    def first_admitted(self, session_id: str, thread_id: str, agent_id: str, gateway_id: str | None,
                        first_input: tuple[str, int, str]) -> None:
         view_id, upper, root = first_input
         try:
-            settings = self._settings()
+            with self._config.publication_lock:
+                settings = self._config.get_agent_derived_tasks(agent_id).session_naming
+                binding = self._bind_model(agent_id, settings.automatic) if settings.automatic.enabled else None
             self._offer(session_id, thread_id, (view_id, upper), gateway_id=gateway_id,
-                        question_id=root, settings_at_admission=settings)
+                        question_id=root, settings=settings, binding=binding)
         except Exception as error:  # noqa: BLE001 - 原执行已经准入，命名错误单独诊断。
             report_failure(error, detail=f"会话自动命名未受理: {session_id}/{thread_id}")
 
-    async def fork_published(self, session_id: str, thread_id: str, creation_key: str, placeholder: str) -> None:
+    async def fork_published(self, session_id: str, thread_id: str, agent_id: str, creation_key: str, placeholder: str) -> None:
         try:
-            settings = self._settings()
-            if settings.mode != "automatic":
-                return
+            with self._config.publication_lock:
+                settings = self._config.get_agent_derived_tasks(agent_id).session_naming
+                if not settings.automatic.enabled:
+                    return
+                binding = self._bind_model(agent_id, settings.automatic)
             cut = await run_sync_shielded(self._history.published_fork_text_cut, session_id, thread_id)
             self._offer(session_id, thread_id, cut, gateway_id=get_current_gateway_id(),
-                        creation_key=creation_key, placeholder=placeholder, settings_at_admission=settings)
+                        creation_key=creation_key, placeholder=placeholder, settings=settings, binding=binding)
         except Exception as error:  # noqa: BLE001 - Fork 已发布，命名失败不能逆转回执。
             report_failure(error, detail=f"发布后的 Fork 无法冻结命名边界: {session_id}/{thread_id}")
 
     def _offer(
-        self, session_id: str, thread_id: str, cut: tuple[str, int | None], *, gateway_id: str | None,
-        settings_at_admission: SessionNamingSettings,
+        self, session_id: str, thread_id: str, cut: tuple[str, int | None] | None, *, gateway_id: str | None,
+        settings: AgentNamingSettings, binding: tuple[str, ExecutionModelPlanBinding] | None,
         question_id: str | None = None, creation_key: str | None = None, placeholder: str | None = None,
     ) -> None:
         async def submit() -> None:
@@ -143,8 +154,8 @@ class SessionTitleService:
                 if adoption is None:
                     return
                 digest = sha256_jcs([session_id, thread_id, creation_key]).rsplit(":", 1)[1]
-                if settings_at_admission.mode == "automatic":
-                    await self._submit(session_id, thread_id, settings_at_admission, f"session-name:{digest}",
+                if binding is not None:
+                    await self._submit(session_id, thread_id, settings, binding, f"session-name:{digest}",
                                        adoption=adoption, cut=cut, question_id=question_id)
                 else:
                     texts = await run_sync_shielded(
@@ -188,20 +199,29 @@ class SessionTitleService:
         return NamingAdoption(expected_revision=node.revision, expected_title=placeholder,
                               creation_key=creation_key, target_kind="child_thread")
 
-    async def _submit(self, session_id: str, thread_id: str, settings: SessionNamingSettings,
-                      identity: str, *, adoption: NamingAdoption | None = None,
+    def _bind_model(self, agent_id: str, choice: DerivedTaskModelSettings) -> tuple[str, ExecutionModelPlanBinding]:
+        plan_id = choice.model_plan_id or self._config.get_workspace_default_model_plan_id(agent_id)
+        return agent_id, self._config.freeze_model_plan_binding(agent_id, plan_id)
+
+    async def _submit(self, session_id: str, thread_id: str, settings: AgentNamingSettings,
+                      binding: tuple[str, ExecutionModelPlanBinding], identity: str, *, adoption: NamingAdoption | None = None,
                       cut: tuple[str, int | None] | None = None, question_id: str | None = None,
                       suggestion_revision: int | None = None) -> DerivedExecutionDTO | None:
-        texts = await run_sync_shielded(self._history.read_bounded_view_text, session_id, thread_id,
-                                      recent_context=settings.input_scope == "recent_context",
-                                      cut=cut, required_question_id=question_id)
+        recent_context = settings.input_scope == "recent_context"
+        if adoption is not None and adoption.creation_key is not None and cut is None:
+            texts = await run_sync_shielded(self._history.read_shared_fork_title_text, session_id, thread_id,
+                                          recent_context=recent_context)
+        else:
+            texts = await run_sync_shielded(self._history.read_bounded_view_text, session_id, thread_id,
+                                          recent_context=recent_context, cut=cut, required_question_id=question_id)
         if texts is None:
             return None
         return await self._derived.submit(DerivedExecutionSubmitRequest(
             session_id=session_id, thread_id=thread_id, idempotency_key=identity,
-            instruction=settings.instruction, model_plan_id=settings.model_plan_id,
+            instruction=settings.instruction, model_plan_id=binding[1]["model_plan_id"],
             timeout_seconds=NAMING_TIMEOUT_SECONDS, max_model_calls=2,
-        ), bounded_text=texts, naming_adoption=adoption, naming_suggestion_revision=suggestion_revision)
+        ), bounded_text=texts, naming_adoption=adoption, naming_suggestion_revision=suggestion_revision,
+            naming_binding=binding)
 
     async def suggest(self, session_id: str, *, operation_id: str, expected_revision: int) -> SessionNameSuggestionDTO:
         validate_operation_id(operation_id)
@@ -218,11 +238,15 @@ class SessionTitleService:
 
         receipt = await find()
         if receipt is None:
-            settings = self._settings()
-            if settings.mode == "off":
-                raise ClientStateConflictError("会话命名未启用，请在设置的「模型方案 → 会话命名」中启用")
+            selection = await self._session_service.thread_selection(session_id, thread_id)
+            with self._config.publication_lock:
+                settings = self._config.get_agent_derived_tasks(selection.agent_id).session_naming
+                if not settings.suggestion.enabled:
+                    raise ClientStateConflictError("命名建议未启用，请在「Agent 管理 → 派生任务」中启用")
+                binding = self._bind_model(selection.agent_id, settings.suggestion)
             try:
-                receipt = await self._submit(session_id, thread_id, settings, identity, suggestion_revision=expected_revision)
+                receipt = await self._submit(session_id, thread_id, settings, binding, identity,
+                                             suggestion_revision=expected_revision)
             except DerivedExecutionConflictError:
                 # 同一命令的两个观察者可能在不同快照取材；只使用最先受理的输入。
                 receipt = await find()
@@ -235,17 +259,30 @@ class SessionTitleService:
         if receipt.result is None:
             raise ClientStateConflictError(receipt.error or "命名未在本次等待期限内完成")
         ids = tuple(ref.item_id for ref in receipt.result.output_refs)
-        title = await run_sync_shielded(self._read_title, session_id, thread_id, ids)
+        try:
+            title = await run_sync_shielded(self._read_title, session_id, thread_id, ids)
+        except SessionTitleWidthError as error:
+            raise ClientStateConflictError(str(error)) from error
         if title is None:
             raise ClientStateConflictError("模型未返回有效的单行会话名")
+        self._session_service.assert_new_work(session_id, thread_id)
+        if self._session_catalog_service.operations.node_revision(session_id) != expected_revision:
+            raise ClientStateConflictError("会话已变化，请重新打开改名")
         return SessionNameSuggestionDTO(title=title, task_id=receipt.task_id)
+
+    async def suggestion_policy(self, session_id: str) -> SessionNameSuggestionPolicyDTO:
+        thread_id = await self._session_service.resolve_main_thread(session_id)
+        selection = await self._session_service.thread_selection(session_id, thread_id)
+        with self._config.publication_lock:
+            enabled = self._config.get_agent_derived_tasks(selection.agent_id).session_naming.suggestion.enabled
+        return SessionNameSuggestionPolicyDTO(
+            enabled=enabled, revision=self._session_catalog_service.operations.node_revision(session_id),
+        )
 
     def _read_title(self, session_id: str, thread_id: str, ids: tuple[str, ...]) -> str | None:
         if not ids or len(ids) > TITLE_MAX_CHARS:
             return None
         projections = self._history.read_item_projections(session_id, thread_id, item_ids=ids)
-        if sum(int(row["content_length"]) for row in projections) > TITLE_MAX_CHARS + 16:
-            return None
         return validate_model_title("".join(str(row["content"]) for row in projections))
 
     async def adopt_result(self, session_id: str, thread_id: str, task_id: str, adoption: NamingAdoption,
@@ -255,7 +292,11 @@ class SessionTitleService:
             node = self._session_service.path_resolver.catalog_store.get_node(session_id)
             if node.revision != adoption.expected_revision:
                 return
-            title = await run_sync_shielded(self._read_title, session_id, thread_id, ids)
+            try:
+                title = await run_sync_shielded(self._read_title, session_id, thread_id, ids)
+            except SessionTitleWidthError as error:
+                logger.warning("自动命名保留原名: %s/%s/%s, %s", session_id, thread_id, task_id, error)
+                return
             if title is None:
                 logger.warning("自动命名未返回有效单行标题，保留原名: %s/%s/%s", session_id, thread_id, task_id)
                 return

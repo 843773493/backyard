@@ -1,7 +1,7 @@
 import type { InstalledUpdateState } from '../../../../electron/main/installed-updates.mjs';
 
 export interface InstalledUpdateSource {
-  defaultUrl: string;
+  defaultUrl: string | null;
   sourceUrl: string | null;
 }
 

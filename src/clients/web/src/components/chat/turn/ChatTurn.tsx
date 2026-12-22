@@ -1,9 +1,8 @@
-import type { ProcessDetailSelection } from "../../../api/session/sessionTurnHistory";
+import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
 import { ChatItemOwnerContext } from "../itemContextMenu";
 import React from "react";
 import { TurnLeadingContext } from "../ContextNotice";
 import { MessageSearchLocation } from "../messageSearchLocation";
-import type { TurnHistoryInclude } from "../../../api/session/sessionTurnHistory";
 import type { AttachmentRef } from "../../../types/backend";
 import { isLiveConversationView } from "../../../state/trace/traceAggregation";
 import type { ConversationView } from "../../../types/frontend";
@@ -27,14 +26,7 @@ export interface ChatTurnProps extends ChatTurnHandlers {
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
-  onLoadTurnDetails?: (
-    turnIds: string[],
-    requestIdentity?: string | null,
-    refreshAfterInFlight?: boolean,
-    include?: TurnHistoryInclude[],
-    toolCallIds?: string[],
-    selection?: ProcessDetailSelection,
-  ) => Promise<void>;
+  onLoadTurnDetails?: LoadTurnDetails;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
 }
 
@@ -70,7 +62,7 @@ function ChatTurn({
         onOpenAttachment={onOpenAttachment}
         onForkConversation={onForkConversation}
       />
-      {(!conversation.localTranscriptEcho || conversation.turnId) && <div className="chat-assistant-row chat-assistant-content">
+      <div className="chat-assistant-row chat-assistant-content">
         <ChatTurnResponseBody
           apiPort={apiPort}
           conversation={conversation}
@@ -80,7 +72,7 @@ function ChatTurn({
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
         />
-      </div>}
+      </div>
     </article></ChatItemOwnerContext.Provider>
   );
 }

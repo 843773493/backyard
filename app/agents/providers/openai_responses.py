@@ -63,6 +63,7 @@ from app.agents.sealed_assembly_dispatch import (
     ProviderInvocationPurpose,
     read_sealed_assembly_dispatch,
     read_sealed_provider_request,
+    validate_composer_prediction_messages,
 )
 from app.agents.upstream_request_trace import (
     apply_upstream_call_details,
@@ -260,6 +261,9 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             "include": list(self.responses_include),
             "store": self.responses_store,
         })
+        if self.invocation_purpose == "composer_prediction":
+            validate_composer_prediction_messages(messages)
+            payload.pop("include", None)
         wire_params = wire_request_params(self, payload, preserve_extra_body=True)
         sdk_params = {key: value for key, value in payload.items() if key in WIRE_EXCLUDED_KEYS}
         sealed = read_sealed_provider_request(
@@ -568,8 +572,13 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         prepare_model_request()
         payload["client"] = self._provider_http_client(is_async=asynchronous)
         payload["max_retries"] = payload["num_retries"] = 0
+        if self.invocation_purpose == "composer_prediction":
+            payload["no-log"] = True
+            payload["caching"] = False
 
     def _record_responses_error(self, error: Exception, payload: dict[str, Any]) -> None:
+        if self.invocation_purpose == "composer_prediction":
+            return
         mark_provider_failure(error, secrets=(self.api_key, payload.get("api_key")), diagnostic_logger=logger)
         classify_provider_failure(error)
         record_upstream_error(error)
@@ -943,7 +952,7 @@ def build_openai_responses_model(
         api_base=provider.get("endpoint"),
         extra_headers=extra_headers or None,
         custom_llm_provider=provider["custom_llm_provider"],
-        max_retries=0 if invocation_purpose in {"model_test", "derived", "compaction"} else 3,
+        max_retries=0 if invocation_purpose in {"model_test", "derived", "compaction", "composer_prediction"} else 3,
         streaming=api_mode.streaming,
         disable_streaming=not api_mode.streaming,
         model_kwargs=request_parameters,

@@ -55,6 +55,16 @@ class TranscriptPositionDTO(TranscriptHistoryVersionDTO):
 
 class TranscriptSettledDTO(_MessageStreamDTO):
     job_id: str = Field(min_length=1)
+    prediction_event_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+
+class ComposerPredictionRequest(_MessageStreamDTO):
+    event_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class ComposerPredictionDTO(_MessageStreamDTO):
+    status: Literal["ready", "empty", "stale", "busy", "failed"]
+    suggestion: str | None = Field(default=None, min_length=1, max_length=480)
 
 
 class MessageStreamFailureDTO(_MessageStreamDTO):

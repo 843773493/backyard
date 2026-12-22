@@ -307,6 +307,7 @@ class RolloutCheckpointQueriesMixin:
         predecessor: ContextAssemblySnapshot | None,
         include_pending_notices: bool = True,
         selected_tail: tuple[str, ...] | None = None,
+        shared_owners: dict[str, tuple[str, str]] | None = None,
     ) -> tuple[CanonicalItemRecord, ...]:
         """canonical 历史加当前准入来源；已 applied 前缀只精确继承。"""
         view_id = self.active_view_id(snapshot)
@@ -338,6 +339,8 @@ class RolloutCheckpointQueriesMixin:
         missing_ids = tuple(item_id for item_id in selected_ids if item_id not in by_id and item_id not in inherited)
         if missing_ids:
             inherited.update(self._storage.read_shared_fork_items(snapshot.session_id, snapshot.thread_id, missing_ids))
+        if shared_owners is not None:
+            shared_owners.update((item_id, owner) for item_id, (_, owner) in inherited.items())
         by_id.update((item_id, item) for item_id, (item, _) in inherited.items())
         selected = tuple(by_id[item_id] for item_id in selected_ids)
         if selected_tail is None:

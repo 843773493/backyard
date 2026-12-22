@@ -128,6 +128,18 @@
   --bkyd-settings-select-border: var(--vscode-settings-dropdownBorder, var(--vscode-dropdown-border, transparent));
 }
 
+/* 状态标记在壁纸与选中色上共用可读的轮廓，组件位置由原样式持有。 */
+.monaco-workbench.backyard-theme-background {
+  --bkyd-session-status-color: color-mix(in srgb, var(--bkyd-progress-background) 48%, white);
+  --bkyd-session-status-outline: color-mix(in srgb, var(--bkyd-progress-background) 20%, black);
+  --bkyd-session-status-outline-width: 1.5px;
+  --bkyd-session-unread-size: 7px;
+}
+
+.monaco-workbench.backyard-theme-sidebar-mask {
+  --bkyd-session-tree-row-background: color-mix(in srgb, var(--bkyd-hover-background) 44%, transparent);
+}
+
 /* 只有普通编辑器页直接面对壁纸；模态编辑器叠在其它内容上，保留可读的阅读底。 */
 .monaco-workbench.backyard-theme-background .editor-container:not(.modal-editor-part *) {
   --bkyd-reading-page-wallpaper-background: var(--vscode-backyard-readingPage-background);

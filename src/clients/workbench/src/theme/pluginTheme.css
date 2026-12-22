@@ -62,7 +62,18 @@
   background-color: var(--vscode-titleBar-inactiveBackground) !important;
 }
 .monaco-workbench.backyard-theme-chrome-radius :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-radius: var(--backyard-theme-chrome-radius); }
-.monaco-workbench.backyard-theme-chrome-filter :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { backdrop-filter: var(--backyard-theme-chrome-filter); }
+.monaco-workbench.backyard-theme-chrome-filter :is(.part.activitybar, .part.statusbar, .editor-group-container > .title) { backdrop-filter: var(--backyard-theme-chrome-filter); }
+/* 原生下拉菜单按窗口定位。模糊层独立绘制，避免把菜单困在标题栏的裁剪范围内。 */
+.monaco-workbench.backyard-theme-chrome-filter .part.titlebar,
+.monaco-workbench.backyard-theme-chrome-filter .part.titlebar > .titlebar-container { position: relative; }
+.monaco-workbench.backyard-theme-chrome-filter .part.titlebar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  backdrop-filter: var(--backyard-theme-chrome-filter);
+  pointer-events: none;
+}
 .monaco-workbench.backyard-plugin-theme.backyard-theme-chrome-tint :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { background: var(--backyard-theme-chrome-tint) !important; }
 .monaco-workbench.backyard-theme-chrome-border_width :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-width: var(--backyard-theme-chrome-border-width) !important; }
 .monaco-workbench.backyard-theme-chrome-border_color :is(.part.titlebar, .part.activitybar, .part.statusbar, .editor-group-container > .title) { border-color: var(--backyard-theme-chrome-border-color) !important; }

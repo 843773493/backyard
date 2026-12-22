@@ -61,7 +61,12 @@ def compaction_config(integration_workspace_config_path):
     path = Path(integration_workspace_config_path)
     config = commentjson.loads(path.read_text(encoding="utf-8"))
     config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]["max_input_tokens"] = 34000
-    config["settings"]["workspace"].setdefault("ui", {})["auto_summarize"] = True
+    settings = config["settings"]["workspace"]
+    settings.setdefault("ui", {})["auto_summarize"] = True
+    retention = settings.setdefault("logging", {}).setdefault("llm_requests", {}).setdefault("retention", {})
+    retention.setdefault("by_task_type", {})["generic_derived"] = {
+        "max_records": 4, "max_bytes": 8 * 1024 * 1024,
+    }
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

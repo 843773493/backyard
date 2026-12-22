@@ -625,8 +625,9 @@ class WorkspaceConfigEventMixin:
         try:
             row = connection.execute(
                 """
-                SELECT MIN(event_seq), MAX(event_seq)
+                SELECT event_seq
                 FROM config_events WHERE config_domain = ?
+                ORDER BY event_seq LIMIT 1
                 """,
                 (config_domain,),
             ).fetchone()
@@ -634,9 +635,17 @@ class WorkspaceConfigEventMixin:
                 "SELECT seq FROM sqlite_sequence WHERE name = 'config_events'"
             ).fetchone()
             return (
-                int(row[0]) if row[0] is not None else None,
+                int(row[0]) if row is not None else None,
                 int(sequence_row[0]) if sequence_row is not None else 0,
             )
+        finally:
+            connection.close()
+
+    def config_event_high_water(self) -> int:
+        connection = self._database.connection()
+        try:
+            row = connection.execute("SELECT seq FROM sqlite_sequence WHERE name = 'config_events'").fetchone()
+            return 0 if row is None else int(row[0])
         finally:
             connection.close()
 

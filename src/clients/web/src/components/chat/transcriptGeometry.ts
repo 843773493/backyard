@@ -60,9 +60,9 @@ export function revealNestedTranscriptNode(scroller: HTMLElement, element: HTMLE
   }
 }
 
-export function captureReadingAnchor(scroller: HTMLElement): ReadingAnchor | null {
+export function captureReadingAnchor(scroller: HTMLElement, root = scroller): ReadingAnchor | null {
   const viewport = scroller.getBoundingClientRect();
-  const visible = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")].flatMap(element => {
+  const visible = [...root.querySelectorAll<HTMLElement>("[data-transcript-node]")].flatMap(element => {
     if (element.dataset.transcriptPending) return [];
     const rect = element.getBoundingClientRect();
     return rect.height > 0 && rect.top + rect.height > viewport.top && rect.top < viewport.bottom ? [{element,rect}] : [];

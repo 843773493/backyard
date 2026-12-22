@@ -6,6 +6,10 @@
 .native-session-navigation .session-resource-explorer { flex: 1; }
 .native-session-navigation .session-resource-list.navigation-root { flex: 1; min-height: 64px; outline-offset: -1px; }
 .native-session-navigation .sessions-search-box { padding: 4px 8px; }
+/* 行底色透出侧栏已有材质，交互态使用原会话树配色。 */
+:where(.native-session-navigation .session-resource-row) {
+  background-color: var(--bkyd-session-tree-row-background, transparent);
+}
 .navigation-diagnostic-dialog .dialog-scroll-body { margin: 0; padding: 12px 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .navigation-diagnostic-dialog h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

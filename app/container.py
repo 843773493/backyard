@@ -131,6 +131,7 @@ from app.services.business.session_turn_history import (
 )
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.business.thread_deletion import ThreadDeletionService
+from app.services.business.thread_idle_compaction import ThreadIdleCompaction
 from app.services.infrastructure.agent_memory.store import AgentMemoryStore
 from app.services.infrastructure.artifact_service import ArtifactService
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
@@ -980,6 +981,12 @@ def _build_app_container(
             text_mutations=text_mutations, artifact_reader=read_artifact, output_store=artifact_outputs,
         ),
     )
+    idle_compaction = ThreadIdleCompaction(
+        workspace_activity_service.store, config_service, wall=clock_ports.wall, monotonic=clock_ports.residency,
+        selection=session_path_resolver.thread_selection,
+        cancel_generation=lambda session_id, task_id: background_task_registry.cancel_derived_soon(session_id, task_id),
+    )
+    session_service.bind_idle_compaction(idle_compaction)
     compaction_handler = CompactionTaskHandler(
         model_logs=model_logs,
         saver=checkpointer, config=config_service, trace_sink=trace_event_store,
@@ -990,6 +997,7 @@ def _build_app_container(
         generation_completed=lambda handle: summarization_compactor.settle_generation(handle),
         summary_dispatch=lambda handle, endpoint: summarization_compactor.observe_summary_dispatch(handle, endpoint),
         observe_output=lambda handle, observation: summarization_compactor.observe_summary_output(handle, observation),
+        authorize_idle=idle_compaction.authorize_generation,
     )
     background_task_registry = BackgroundTaskRegistry(
         store=background_work_store, residency_tracker=thread_residency_tracker,
@@ -1007,7 +1015,7 @@ def _build_app_container(
     )
     summarization_compactor = AgentSummarizationCompactor(
         config_service=config_service, saver=checkpointer, registry=background_task_registry, sessions=session_service,
-        policy_owner=compaction_policy_owner,
+        policy_owner=compaction_policy_owner, idle=idle_compaction,
     )
     compaction_policy_catalog_service = CompactionPolicyCatalogService(
         owner=compaction_policy_owner,
@@ -1074,6 +1082,7 @@ def _build_app_container(
         transport=workspace_session_context_transport,
         persistent_tasks=lambda: persistent_task_service,
         offer_published_name=lambda *args: session_title_service.fork_published(*args),
+        idle=idle_compaction,
     )
     user_question_service = UserQuestionService(sessions=session_service, store=checkpointer.user_questions, events=job_event_bus.event_channel_service)
     thread_notice_service = ThreadNoticeService(
@@ -1335,6 +1344,9 @@ def _build_app_container(
     job_service.bind_thread_settlement(
         wake_continuations=persistent_task_runtime.wake_continuation_check,
         publish=message_stream_store.publish_thread_settled,
+        composer_prediction_enabled=config_service.composer_predictions_enabled,
+        publish_idle=idle_compaction.settled,
+        enter_activity=idle_compaction.enter,
     )
     persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service, history=checkpointer)
     dependency_provider.set_persistent_task_service(persistent_task_service)
@@ -1466,6 +1478,7 @@ def _build_app_container(
         advancement_changed=persistent_task_runtime.advancement_changed,
         pause_persistent_tasks=persistent_task_runtime.pause_for_stop,
         resume_execution=runtime_source_dispatcher.resume_execution,
+        clear_idle=idle_compaction.clear,
     )
     session_service.bind_archive_stop(session_stop_service.stop_for_archive, checkpointer.forks.abort_prepared_child_fork)
     async def drain_thread_resources(session_id: str, thread_id: str) -> None:

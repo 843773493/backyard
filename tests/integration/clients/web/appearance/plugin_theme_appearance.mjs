@@ -55,7 +55,7 @@ const state = () => root.evaluate(node => ({ background: getComputedStyle(node).
     ['filter', 'tint', 'mask', 'mask-right'].map(key => getComputedStyle(node).getPropertyValue(`--backyard-theme-${role}-${key}`))])),
   materialLayerCount: node.querySelectorAll('.backyard-theme-corner-material').length,
   tabBackground: getComputedStyle(node.querySelector('.part.editor .tab.active > .tab-fill')).backgroundColor,
-  chromeBlur: getComputedStyle(node.querySelector('.part.titlebar')).backdropFilter }));
+  chromeBlur: getComputedStyle(node.querySelector('.part.titlebar'), '::before').backdropFilter }));
 const paint = async () => {
   const paintId = crypto.randomUUID();
   await root.evaluate((node, id) => {
@@ -154,6 +154,26 @@ const captureEditorColors = async () => {
   await selectBaseTheme('Light Modern', 'vs');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
 };
+const inspectTitlebarMenu = async name => {
+  const titlebar = page.locator('.part.titlebar');
+  const menubar = titlebar.getByRole('menubar');
+  const help = menubar.getByRole('menuitem', { name: /^(帮助|Help)$/ });
+  if (!await help.isVisible()) await menubar.getByRole('menuitem', { name: /^(更多|More)$/ }).click();
+  await help.click();
+  const about = page.getByRole('menuitem', { name: /^(关于|About) Backyard$/ });
+  await about.click({ trial: true });
+  const ratio = contrast(await colorsAt(about));
+  assert(ratio >= 4.5, `关于菜单项的对比度 ${ratio}`);
+  result[name] = { contrast: ratio, direct: await help.evaluate(node => node.classList.contains('menubar-menu-button')) };
+  await scanContrast(name, '.menubar-menu-items-holder');
+  await page.screenshot({ path: path.join(input.artifacts, `${name}.png`) });
+  await about.click();
+  const dialog = page.getByRole('dialog').filter({ hasText: 'Backyard' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(about).toBeHidden();
+};
 const capturePluginSurfaces = async () => {
   await selectBaseTheme('Light Modern', 'vs');
   const first = await choose(true);
@@ -203,6 +223,15 @@ const capturePluginSurfaces = async () => {
   const overviewTab = details.getByText(/^(详细信息|Details)$/);
   const contributionsTab = details.getByText(/^(功能贡献|Feature Contributions)$/);
   await expect(heading).toBeVisible();
+  if (!input.performanceBaseline) {
+    await inspectTitlebarMenu('alpine-titlebar-menu-light');
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 1560, height: viewport.height });
+    await selectBaseTheme('Dark Modern', 'vs-dark');
+    await inspectTitlebarMenu('alpine-titlebar-menu-dark');
+    await page.setViewportSize(viewport);
+    await selectBaseTheme('Light Modern', 'vs');
+  }
   measurements.details = await Promise.all([
     colorsAt(heading), colorsAt(overviewTab), colorsAt(contributionsTab),
     colorsAt(details.locator('.service-plugin-owner').first()),
@@ -580,7 +609,8 @@ try {
   await paint();
   await expect(thread.locator('.chat-user-bubble').first()).toHaveCSS('border-radius', '20px');
   await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('color', 'rgb(16, 42, 57)');
-  await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.1)');
+  await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'none');
+  assert.equal((await state()).chromeBlur, 'blur(3px) saturate(1.1)');
   const sidebarSlot = page.locator('.split-view-view').filter({ has: page.locator(':scope > .part.sidebar') });
   await expect(sidebarSlot).toHaveCSS('backdrop-filter', 'none');
   await expect(sidebarSlot).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');

@@ -39,7 +39,6 @@ interface AgentSessionsContextMenusProps {
   onCloseSessionMenu: () => void;
   onCloseWorkspaceMenu: () => void;
   onRenameSession: (sessionId: string, title: string, workspaceId: string) => void;
-  onSuggestSessionName?: (sessionId: string, title: string, workspaceId: string) => void;
   onDeleteSession: (sessionId: string, title: string, workspaceId: string) => void;
   onUnbindSession: (sessionId: string, workspaceId: string) => void;
   onBindClipboardSession: (
@@ -81,7 +80,6 @@ export default function AgentSessionsContextMenus({
   onArchiveSession, onOpenArchivedSessions,
   onCloseWorkspaceMenu,
   onRenameSession,
-  onSuggestSessionName,
   onDeleteSession,
   onUnbindSession,
   onBindClipboardSession,
@@ -281,14 +279,6 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-edit agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.rename')}</span>
           </button>
-          {onSuggestSessionName ? <button type="button" role="menuitem" onClick={() => {
-            const target = sessionMenu;
-            onCloseSessionMenu();
-            onSuggestSessionName(target.sessionId, target.title, target.workspaceId);
-          }}>
-            <span className="codicon codicon-sparkle agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">{t('navigation.sessions.suggestName')}</span>
-          </button> : null}
           {sessionMenu.parentSessionId ? (
             <button
               type="button"

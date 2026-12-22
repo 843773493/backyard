@@ -20,8 +20,46 @@ export async function deleteUserQuestions(owner: UserQuestionOwner, signal: Abor
     { method: "DELETE", signal, headers: workspaceHeader(owner.workspaceKey) }));
 }
 
-/** 只订阅数量与版本；每次重连获得当前快照，不补读留言正文或工具历史。 */
-export async function watchUserQuestions(owner: UserQuestionOwner, signal: AbortSignal, onSummary: (value: UserQuestionSummaryDTO) => void) {
+type SummaryListener = { summary(value: UserQuestionSummaryDTO): void; error(error: unknown): void };
+const observations = new Map<string, {
+  controller: AbortController;
+  listeners: Set<SummaryListener>;
+  latest?: UserQuestionSummaryDTO;
+  failure?: { error: unknown };
+}>();
+
+/** Composer 和标签页共享当前 Thread 的实时摘要，最后一个观察者离开时释放订阅。 */
+export function subscribeUserQuestionSummary(owner: UserQuestionOwner, listener: SummaryListener): () => void {
+  const key = JSON.stringify([owner.port, owner.workspaceKey, owner.sessionId, owner.threadId]);
+  let entry = observations.get(key);
+  if (!entry) {
+    entry = { controller: new AbortController(), listeners: new Set() };
+    observations.set(key, entry);
+    const observation = entry;
+    const signal = observation.controller.signal;
+    void watchUserQuestions(owner, signal, value => {
+      if (signal.aborted || (observation.latest && value.revision < observation.latest.revision)) return;
+      observation.latest = value;
+      for (const current of observation.listeners) current.summary(value);
+    }).catch(error => {
+      if (signal.aborted) return;
+      observation.failure = { error };
+      for (const current of observation.listeners) current.error(error);
+    });
+  }
+  const observation = entry;
+  observation.listeners.add(listener);
+  if (observation.latest) listener.summary(observation.latest);
+  if (observation.failure) listener.error(observation.failure.error);
+  return () => {
+    if (!observation.listeners.delete(listener) || observation.listeners.size) return;
+    observation.controller.abort();
+    observations.delete(key);
+  };
+}
+
+/** 每次重连获得当前摘要，不补读留言正文或工具历史。 */
+async function watchUserQuestions(owner: UserQuestionOwner, signal: AbortSignal, onSummary: (value: UserQuestionSummaryDTO) => void) {
   await consumeRealtimeSubscription(owner.port, () => ({ path: path(owner) + '/events', headers: workspaceHeader(owner.workspaceKey) }), { signal, events: {
     changed: defineRealtimeEvent((data, frame) => {
       const value: unknown = data;

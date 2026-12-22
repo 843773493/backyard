@@ -8,7 +8,7 @@ import math
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import wraps
 from pathlib import Path
@@ -105,7 +105,8 @@ from app.services.business.session_navigation.operations_service import (
     local_navigation_scope,
 )
 from app.services.infrastructure.config_service.config_agents import (
-    SessionNamingSettings,
+    AgentNamingSettings,
+    DerivedTaskModelSettings,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_OWNER_CATALOG_SOURCE_ID,
@@ -406,8 +407,15 @@ async def test_first_input_naming_keeps_model_independent_of_directory(
     container = case.runner.container
     catalog = container.session_catalog_service
     scope = local_navigation_scope(catalog.workspace_id)
-    settings = SessionNamingSettings(mode, "default", "生成标题", "latest_user_message")
-    monkeypatch.setattr(container.config_service, "get_session_naming_settings", lambda: settings)
+    config = container.config_service
+    read_tasks = config.get_agent_derived_tasks
+    settings = AgentNamingSettings(
+        DerivedTaskModelSettings(mode == "manual", None),
+        DerivedTaskModelSettings(mode == "automatic", "default"),
+        "生成标题", "latest_user_message",
+    )
+    monkeypatch.setattr(config, "get_agent_derived_tasks", lambda agent_id:
+                        replace(read_tasks(agent_id), session_naming=settings))
     session = await container.session_service.create(SessionCreateRequest())
     session_id = session.session_id
     thread_id = container.session_service.path_resolver.main_thread_id(session_id)

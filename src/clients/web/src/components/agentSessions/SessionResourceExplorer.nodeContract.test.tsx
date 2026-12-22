@@ -326,9 +326,9 @@ test("真实搜索流按完整 owner 隔离同 UUID 会话的运行、未读与�
     expect(searchCalls).toBe(1);
     expect(rows.map(row => row.findByType("strong").props.children)).toEqual(["结果 0", "结果 1"]);
     expect(rows[0].findAllByProps({ "aria-label": "会话正在运行" })).toHaveLength(1);
-    expect(rows[0].findAllByProps({ "aria-label": "会话有未读结果" })).toHaveLength(0);
+    expect(rows[0].findAllByProps({ "aria-label": "会话有待看内容" })).toHaveLength(0);
     expect(rows[1].findAllByProps({ "aria-label": "会话正在运行" })).toHaveLength(0);
-    expect(rows[1].findAllByProps({ "aria-label": "会话有未读结果" })).toHaveLength(1);
+    expect(rows[1].findAllByProps({ "aria-label": "会话有待看内容" })).toHaveLength(1);
     const summary = tree.root.findByProps({ className: "session-resource-offline-summary" });
     expect(summary.props.children[1].map((row: React.ReactElement) => row.key)).toEqual(owners.map(gatewayWorkspaceKey));
   } finally {

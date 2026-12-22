@@ -491,8 +491,10 @@ export async function planGoldenLoop(sessionId, threadId) {
 
 /** Web 只声明响应内容；原始 stream 资产由 Python model_stream 统一生成。 */
 export async function planChatCalls(sessionId, threadId, responses, model = 'big-pickle', url = 'https://opencode.ai/zen/v1/chat/completions') {
-  const planned = responses.map(({ label, reasoning = "", text = "", calls = [], usage }) => ({
+  const planned = responses.map(({ label, reasoning = "", text = "", calls = [], usage, status, model: responseModel }) => ({
     response_id: label,
+    ...(responseModel ? { model: responseModel } : {}),
+    ...(status ? { status } : {}),
     deltas: [
       { role: "assistant", ...(reasoning ? { reasoning_content: reasoning } : {}) },
       ...calls.map((call, index) => ({ tool_calls: [{ index, id: call.id, type: "function",

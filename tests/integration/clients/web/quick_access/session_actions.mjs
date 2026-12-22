@@ -63,6 +63,9 @@ try {
     await expect(row).toBeVisible(); return row;
   };
   const nameDialog = page.getByRole('dialog', { name: '重命名会话', exact: true });
+  const suggestName = nameDialog.getByRole('button', { name: '生成会话名称', exact: true });
+  const suggestionPath = `/api/v1/sessions/${sessions[1].session_id}/name-suggestion`;
+  const suggestionRequests = () => result.reads.filter(({ path, method }) => path === suggestionPath && method === 'POST');
   const rename = async title => {
     await expect(nameDialog).toBeVisible(); await nameDialog.getByLabel('会话名称', { exact: true }).fill(title);
     await nameDialog.getByRole('button', { name: '保存', exact: true }).click();
@@ -83,7 +86,26 @@ try {
   await checkpoint('original-menu');
   const treeRow = page.getByTestId(`catalog-node-${JSON.stringify([owner.gateway_id, owner.workspace_id])}-${sessions[1].session_id}`);
   await expect(treeRow).toContainText('Quick Session Renamed');
-  await treeRow.click({ button: 'right' }); await page.getByRole('menuitem', { name: '重命名', exact: true }).click();
+  await treeRow.click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '生成会话名称', exact: true })).toHaveCount(0);
+  const policyRead = page.waitForResponse(response => new URL(response.url()).pathname === suggestionPath
+    && response.request().method() === 'GET');
+  await page.getByRole('menuitem', { name: '重命名', exact: true }).click();
+  const policy = await (await policyRead).json();
+  expect(policy.data.enabled).toBe(false);
+  await expect(suggestName).toHaveCount(0);
+  await expect(nameDialog.getByLabel('会话名称', { exact: true })).toHaveValue('Quick Session Renamed');
+  const overLimit = '中'.repeat(15) + 'a'.repeat(11);
+  const titleInput = nameDialog.getByLabel('会话名称', { exact: true });
+  await titleInput.fill(overLimit);
+  await expect(titleInput).toHaveValue(overLimit);
+  await expect(nameDialog).toContainText('40 显示列');
+  const saveName = nameDialog.getByRole('button', { name: '保存', exact: true });
+  await expect(saveName).toBeDisabled();
+  await titleInput.fill(overLimit.slice(0, -1));
+  await expect(saveName).toBeEnabled();
+  expect(suggestionRequests()).toEqual([]);
+  expect(phaseWrites(result.phase)).toEqual([]);
   await rename('Quick Session Final');
   expect(phaseWrites(result.phase)).toHaveLength(1); result.originalMenu = true;
 

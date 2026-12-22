@@ -6,6 +6,33 @@
   position: relative;
 }
 
+.composer-prediction {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: var(--bkyd-chat-input-foreground);
+}
+
+.composer-prediction > span {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.composer-prediction > button {
+  flex: none;
+  white-space: nowrap;
+  color: var(--bkyd-button-secondary-foreground);
+  background: var(--bkyd-button-secondary-background);
+  border: 1px solid var(--bkyd-button-border, transparent);
+  border-radius: var(--bkyd-radius-small);
+}
+
+.composer-prediction > button:hover {
+  background: var(--bkyd-button-secondary-hover-background);
+}
+
 .composer-attachments {
   --composer-attachment-size: 72px;
   display: flex;

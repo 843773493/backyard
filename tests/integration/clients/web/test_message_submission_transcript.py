@@ -28,7 +28,7 @@ from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 
 
-async def test_first_message_stays_visible_across_acceptance(
+async def test_transcript_displays_only_authoritative_messages(
     chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request,
 ):
     backend_url, workspace, replay = chat_backend
@@ -44,7 +44,7 @@ async def test_first_message_stays_visible_across_acceptance(
         extra_env={"BACKYARD_WEB_ASSETS": str(chat_loop_web_assets)},
     )
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
-               "node", "tests/integration/clients/web/optimistic_transcript.mjs"]
+               "node", "tests/integration/clients/web/message_submission_transcript.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(

@@ -53,6 +53,7 @@ import { sessionActionCommands } from '../search/sessionActions.js';
 import { taskActionCommand } from '../persistentTasks/actions.js';
 import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTaskPanel.js';
 import { WorkspaceMcpService } from '../mcp/service.js';
+import { TabFocus } from '../../upstream/src/vs/editor/browser/config/tabFocus.js';
 
 
 
@@ -310,7 +311,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
         onLoadOlderRequestLogs={state.llmRequestLogsNextCursor ? () => {
           void content.refreshLLMRequestLogs(owner.sessionId, state.llmRequestLogsNextCursor!);
         } : undefined}
-        conversations={runtime.transcriptConversations} activeTurnTimeline={timeline}
+        conversations={runtime.conversations} activeTurnTimeline={timeline}
         initialDisclosures={initialDisclosures}
         onLoadAroundTurn={history.loadAroundTurn} onLoadNewerMessages={history.loadNewerTurns} onLoadLatestMessages={history.loadLatestTurns} onLoadOlderMessages={history.loadOlderTurns}
         messageNavigation={messageNavigation}
@@ -334,10 +335,10 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
           input.resourcesVisible = true; input.resourceTab = 'files'; onUpdate();
         }} />}
       <Composer accessDenied={accessDenied} historyReadBlocked={availability.history !== null} threadId={owner.threadId} onDraftReady={onDraftReady}
+        predictionEvent={runtime.composerPredictionEvent} tabMovesFocus={() => TabFocus.getTabFocusMode()}
         onReplayTurn={availability.submit === null ? replayWithFeedback : undefined}
         status={{ conversations: accessDenied ? [] : runtime.conversations, timeline: accessDenied ? null : timeline,
           availability: composerAvailability,
-          echoOperationId: runtime.echoOperationId,
           systemNotices: { selected: accessDenied ? undefined : selectedSystemNotice,
             onCloseHistoricalNotice: clearSystemNotice,
             notices: [navigationNotice, replayFeedback?.owner === owner ? replayFeedback.notice : undefined]

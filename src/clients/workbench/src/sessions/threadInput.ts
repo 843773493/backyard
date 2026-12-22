@@ -138,20 +138,21 @@ export class ThreadInput extends EditorInput {
   private refreshLabelState(): void {
     const current = this.labelState;
     const next = threadAttention.labelState(this.resource.toString(), this.owner);
-    if (current.hasChildren === next.hasChildren && current.unread === next.unread && current.running === next.running
+    if (current.hasChildren === next.hasChildren && current.unread === next.unread && current.questions === next.questions && current.running === next.running
       && current.descendantUnread === next.descendantUnread && current.descendantRunning === next.descendantRunning) return;
     this.labelState = next;
     this._onDidChangeLabel.fire();
   }
   override getIcon() { return this.labelState.hasChildren ? Codicon.commentDiscussion : Codicon.comment; }
   get activity() {
-    const { unread, running, descendantUnread, descendantRunning } = this.labelState;
-    return { unread: unread || descendantUnread, running: running || descendantRunning };
+    const { unread, questions, running, descendantUnread, descendantRunning } = this.labelState;
+    return { unread: unread || questions > 0 || descendantUnread, running: running || descendantRunning };
   }
   get activityDescription(): string {
-    const { unread, running, descendantUnread, descendantRunning } = this.labelState;
+    const { unread, questions, running, descendantUnread, descendantRunning } = this.labelState;
     return [
       unread && t('thread.attention.newReply'),
+      questions > 0 && t('composer.questions.count', questions),
       running && t('navigation.activity.running'),
       descendantUnread && t('navigation.activity.unreadInside'),
       descendantRunning && t('navigation.activity.runningInside'),

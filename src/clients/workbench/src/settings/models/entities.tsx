@@ -26,7 +26,7 @@ import { ThreadPane } from '../../sessions/threadPane.js';
 import { ReactSurface } from '../../react/surface.js';
 import { createManagementTargetLifecycle } from '../../workspace/managementTarget.js';
 import type { ModelReference } from '../../../../web/src/types/backend.js';
-import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sessionNamingPath, sourcePlanChoices, sourcePlanOptions } from './modelPlans.js';
+import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sourcePlanChoices, sourcePlanOptions } from './modelPlans.js';
 import { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { SaveStatus } from '../saveStatus.js';
 import { ProviderSettings } from './providers.js';
@@ -165,7 +165,6 @@ export class ConfigurationEntityView extends Disposable {
           if (path[0] === 'primary' || path[0] === 'fallbacks') this.assertDraftParent();
           this.source.editPath([...modelPlansPath, id, ...path], value);
         })}
-        onEditNaming={(field, value) => this.run(() => this.source.editPath([...sessionNamingPath, field], value))}
         prepareSelection={this.prepareDropdownSelection}
         prepareModelChoice={apply => this.guardDropdownSelection(apply)}
         inspectPlanModels={this.inspectPlanModels}

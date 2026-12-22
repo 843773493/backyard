@@ -10,6 +10,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from langgraph.types import Interrupt, StateSnapshot
 
+from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.turn_execution_scope import AgentControlCommand, AgentControlInbox
 from app.schemas.internal_v2.tool_approval import ToolApprovalSubmitRequest
 from app.services.orchestration.execution_step.approval import ToolApprovalService
@@ -77,6 +78,50 @@ def approval_request() -> ToolApprovalSubmitRequest:
             "approval_id": "approval", "decisions": [{"tool_call_id": "call", "type": "approve"}],
         }],
     })
+
+
+@pytest.mark.parametrize("manual_pause", [False, True])
+async def test_approval_wait_preserves_job_idle_budget(
+    approval_inbox: ControlledInbox, approval_snapshot: StateSnapshot,
+    approval_request: ToolApprovalSubmitRequest, monkeypatch: pytest.MonkeyPatch, manual_pause: bool,
+) -> None:
+    now = 100.0
+    monkeypatch.setattr("app.core.execution_pause.monotonic", lambda: now)
+    pause = ExecutionPause()
+    service = ToolApprovalService()
+    with bind_execution_pause(pause):
+        waiting = asyncio.create_task(service.wait(
+            approval_snapshot, job_id="job", session_id="session", thread_id="thread", inbox=approval_inbox,
+        ))
+    idle_budget = 600
+    watchdog = asyncio.create_task(pause.sleep_until(lambda: pause.last_progress + idle_budget))
+    try:
+        await asyncio.sleep(0)
+        now += idle_budget + 1
+        await asyncio.sleep(0)
+        assert not watchdog.done()
+        assert pause.clock() == 100
+        assert pause.state == "running"
+        if manual_pause:
+            pause.request()
+
+        await service.submit("job", approval_request)
+        approval_inbox.finish.set()
+        assert await service.process(await approval_inbox.next()) == {"status": "consumed"}
+        assert (await waiting).resume == {"approval": {"decisions": [{"type": "approve"}]}}
+
+        if manual_pause:
+            now += idle_budget + 1
+            assert pause.state == "paused"
+            assert pause.clock() == 100
+            pause.resume()
+        now += idle_budget + 1
+        assert pause.clock() == 100 + idle_budget + 1
+        await asyncio.wait_for(pause.sleep_until(lambda: pause.last_progress + idle_budget), 1)
+    finally:
+        waiting.cancel()
+        watchdog.cancel()
+        await asyncio.gather(waiting, watchdog, return_exceptions=True)
 
 
 @pytest.mark.parametrize("cancel_wait", [False, True])

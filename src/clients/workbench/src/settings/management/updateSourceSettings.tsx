@@ -41,19 +41,21 @@ export function UpdateSourceSettings() {
     <form aria-busy={!source && !error} className="settings-update-source" onSubmit={event => { event.preventDefault(); if (source && !saving) void save(draft); }}>
       <label className="configuration-entity-field">
         {t('settings.updateSource.address')}
-        <input type="url" value={draft} placeholder={source?.defaultUrl} disabled={!source || saving}
+        <input type="url" value={draft} placeholder={source?.defaultUrl ?? undefined} disabled={!source || saving}
           onChange={event => { setDraft(event.target.value); setSaved(undefined); }} />
       </label>
       <div className="settings-update-actions">
         <ActionButton type="submit" className="settings-management-form-button" busy={saving}
           disabled={!source || !draft.trim() || draft === source.sourceUrl} label={t('settings.updateSource.save')} />
         <button type="button" className="settings-management-form-button"
-          disabled={!source || saving || source.sourceUrl === null} onClick={() => void save(null)}>{t('settings.updateSource.reset')}</button>
+          disabled={!source || saving || source.sourceUrl === null} onClick={() => void save(null)}>
+          {t(source?.defaultUrl === null ? 'settings.updateSource.clear' : 'settings.updateSource.reset')}
+        </button>
         {source && error && <PanelFeedback message={error} />}
         {saved && <TooltipText role="status" tabIndex={0} aria-label={saved.message} tooltip={saved.message}
           className="codicon codicon-check" />}
       </div>
-      {source ? <p>{t('settings.updateSource.default', source.defaultUrl)}</p>
+      {source ? <p>{source.defaultUrl ? t('settings.updateSource.default', source.defaultUrl) : t('settings.updateSource.insiders')}</p>
         : error ? <ListFeedback kind="error" message={error} retry={() => { setError(''); setAttempt(n => n + 1); }} />
         : <ListFeedback kind="loading" message={t('gateway.diagnostics.loading')} />}
     </form>

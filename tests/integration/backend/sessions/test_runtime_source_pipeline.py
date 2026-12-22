@@ -12,9 +12,9 @@ import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, closing
+from contextlib import AsyncExitStack, ExitStack, aclosing, asynccontextmanager, closing
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -35,6 +35,7 @@ from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.terminal.resources import TerminalCompletionSuperseded
 from app.agents import middleware_assembly
 from app.agents.graph_binding import compute_capability_profile_hash
+from app.agents.model_call_execution import ModelCallExecution
 from app.container import AppContainer
 from app.core import identifier, phase_observer
 from app.core.checkpoint_config import build_checkpoint_config
@@ -58,6 +59,7 @@ from app.core.text_diff import apply_source_unified_diff
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.agent_memory import MemorySource
+from app.domain.itemized.compaction import idle_compaction_candidate_id
 from app.domain.itemized.epoch.source_protocol import (
     parse_source_blocks,
 )
@@ -78,9 +80,13 @@ from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.secrets.vault import SecretVault
 from app.prompting import PromptSection, internal_message_factory
-from app.protocol.gateway_http import GATEWAY_ID_HEADER
+from app.protocol.gateway_http import GATEWAY_ID_HEADER, NAVIGATION_ACTOR_HEADER
 from app.runtime.model_stream import configure_model_stream_from_environment
 from app.schemas.internal_v2.communication import CommunicationAcceptanceRequest
+from app.schemas.internal_v2.message_stream import (
+    TranscriptHistoryVersionDTO,
+    TranscriptSettledDTO,
+)
 from app.services.business.communication.admission import (
     CollaborationDelivery,
     CommunicationPayload,
@@ -90,9 +96,11 @@ from app.services.business.runtime_reminder import (
     submit_execution_interruption_reminder,
     submit_runtime_reminder,
 )
+from app.services.infrastructure import message_stream_store
 from app.services.infrastructure.agent_memory.store import (
     AgentMemoryStore,
 )
+from app.services.infrastructure.config import ConfigRestartRequiredError
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_GUIDANCE_SOURCE_ID,
 )
@@ -193,6 +201,8 @@ class ModelReplayCase:
         self, session_id: str, responses: list[dict[str, object]], *, thread_id: str | None = None,
         usage: dict[str, int] | None = None, status: int = 200,
         first_attempt_failure: int | None = None,
+        provider_ids: tuple[str, ...] | None = None,
+        response_statuses: tuple[int, ...] | None = None,
     ) -> list[str]:
         if thread_id is None:
             main_thread = await self.client.get(f"/api/v1/sessions/{session_id}/main-thread")
@@ -200,12 +210,23 @@ class ModelReplayCase:
             thread_id = main_thread.json()["data"]["thread_id"]
         config = commentjson.loads((self.workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
         primary = config["profiles"]["provider.primary"]["settings"]["model_options"]
-        planned = [(primary, status, response) for response in responses]
+        planned = [
+            (config["profiles"][f"provider.{provider_id}"]["settings"]["model_options"], wire_status, response)
+            for provider_id, response, wire_status in zip(
+                provider_ids or ("primary",) * len(responses), responses,
+                response_statuses or (status,) * len(responses), strict=True,
+            )
+        ]
         if first_attempt_failure is not None:
             backup = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
             planned = [(primary, first_attempt_failure, {"content": ""}), *((backup, status, value) for value in responses)]
         interactions = []
         for index, (options, attempt_status, response) in enumerate(planned, start=len(self.planned_calls)):
+            model = next(
+                provider["models"]["default"]["model"]
+                for provider_id, provider in config["settings"]["workspace"]["llm"]["providers"].items()
+                if config["profiles"][f"provider.{provider_id}"]["settings"]["model_options"] is options
+            )
             native = options["api_mode"]["protocol"] == "responses"
             protocol = "openai_responses_sse" if native else "openai_chat_sse"
             suffix = "/responses" if native else "/chat/completions"
@@ -222,16 +243,16 @@ class ModelReplayCase:
                                       ]})
                 if "reasoning" in response:
                     output.insert(0, response["reasoning"])
-                frames = responses_frames(response_id=f"resp_runtime_{index}", model="e2e-stub-model",
+                frames = responses_frames(response_id=f"resp_runtime_{index}", model=model,
                                           output=output, usage=usage)
             else:
                 frames = chat_completion_frames(
-                    response_id=f"chatcmpl-runtime-source-{index}", model="e2e-stub-model",
+                    response_id=f"chatcmpl-runtime-source-{index}", model=model,
                     deltas=({"role": "assistant", **response},),
                     finish_reason="tool_calls" if "tool_calls" in response else "stop",
                     usage=usage,
                 )
-            cassette = build_cassette(asset_id="runtime-source-restart", model="e2e-stub-model",
+            cassette = build_cassette(asset_id="runtime-source-restart", model=model,
                                       url=options["endpoint"] + suffix, status=attempt_status, protocol=protocol, frames=frames)
             interactions.append({**cassette.raw["interactions"][0], "protocol": protocol})
         calls = self.control.plan_model_calls(session_id, thread_id, interactions)
@@ -359,6 +380,49 @@ async def _managed_gateway_skill_source(
             await owner.close()
 
 
+def _enable_idle_compaction(workspace: Path, trigger: str, *, known_capacity: bool = True) -> None:
+    config_path = workspace / ".bkyd/workspace.jsonc"
+    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+    settings = config["settings"]["workspace"]
+    settings["agents"]["default"].setdefault("derived_tasks", {})["context_compaction"] = {"idle": {
+        "enabled": True, "model_plan_id": "idle-summary", "quiet_after": "00:00:01", "trigger": trigger,
+    }}
+    llm = settings["llm"]
+    llm["model_plans"]["idle-summary"] = {
+        "name": "静默摘要",
+        "primary": {"provider_id": "backup_1", "model_id": "default"},
+        "fallbacks": [{"provider_id": "backup_2", "model_id": "default"}],
+    }
+    llm["providers"]["backup_1"]["models"]["default"]["model"] = "e2e-idle-summary"
+    if known_capacity:
+        config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]["max_input_tokens"] = 240_000
+    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _enable_composer_predictions(workspace: Path, *, agent_default: bool = False) -> None:
+    config_path = workspace / ".bkyd/workspace.jsonc"
+    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+    settings = config["settings"]["workspace"]
+    prediction = {"enabled": True}
+    if agent_default:
+        llm = settings["llm"]
+        llm["model_plans"]["prediction-alt"] = {
+            "name": "预测备用方案", "primary": {"provider_id": "backup_1", "model_id": "default"},
+        }
+        llm["model_plans"]["thread-only"] = {
+            "name": "Thread 独立方案", "primary": {"provider_id": "backup_2", "model_id": "default"},
+        }
+        llm["providers"]["backup_1"]["models"]["default"]["model"] = "e2e-workspace-prediction"
+        llm["providers"]["backup_2"]["models"]["default"]["model"] = "e2e-thread-selected"
+    else:
+        prediction["model_plan_id"] = "default"
+    settings["agents"]["default"].setdefault("derived_tasks", {})["composer_predictions"] = prediction
+    settings.setdefault("logging", {}).setdefault("llm_requests", {})["retention"] = {
+        "max_records": 9_007_199_254_740_991, "max_bytes": 9_007_199_254_740_991,
+    }
+    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 @pytest.fixture
 async def source_case(
     request: pytest.FixtureRequest,
@@ -378,12 +442,35 @@ async def source_case(
         model_protocol=options.get("model_protocol", "chat_completions"),
         fallback_protocol=options.get("fallback_protocol"),
     )
-    if options.get("automatic_naming"):
+    if naming := options.get("automatic_naming"):
         config_path = workspace / ".bkyd/workspace.jsonc"
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        config["settings"]["workspace"]["llm"]["tasks"] = {"session_naming": {
-            "mode": "automatic", "model_plan_id": "default",
-        }}
+        workspace_settings = config["settings"]["workspace"]
+        agent = workspace_settings["agents"]["default"]
+        if naming is True:
+            naming = {purpose: {"enabled": True, "model_plan_id": "default"} for purpose in ("suggestion", "automatic")}
+        else:
+            llm = workspace_settings["llm"]
+            llm["model_plans"]["naming"] = {"name": "命名", "primary": {"provider_id": "backup_1", "model_id": "default"}}
+            llm["providers"]["backup_1"]["models"]["default"]["model"] = "e2e-naming-model"
+            naming = {purpose: {"enabled": purpose == naming, "model_plan_id": "naming"}
+                      for purpose in ("suggestion", "automatic")}
+        agent["derived_tasks"] = {"session_naming": naming}
+        if "naming_input_scope" in options:
+            naming["input_scope"] = options["naming_input_scope"]
+        config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]["supports_vision"] = True
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if options.get("composer_predictions"):
+        _enable_composer_predictions(workspace, agent_default=options["composer_predictions"] == "agent-default")
+    if idle_trigger := options.get("idle_compaction"):
+        _enable_idle_compaction(workspace, idle_trigger, known_capacity=not options.get("unknown_capacity"))
+    if "capacity_summary" in options:
+        config_path = workspace / ".bkyd/workspace.jsonc"
+        config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+        config["settings"]["workspace"].setdefault("ui", {})["auto_summarize"] = options["capacity_summary"]
+        if not options.get("unknown_capacity"):
+            options_primary = config["profiles"]["provider.primary"]["settings"]["model_options"]
+            options_primary["api_mode"]["model_info"]["max_input_tokens"] = 240_000
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if options.get("responses_prefix_features"):
         config_path = workspace / ".bkyd/workspace.jsonc"
@@ -818,6 +905,7 @@ async def test_execution_steer_replaces_only_unfinished_model_response(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("control_action", [None, "pause", "interrupt"])
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "idle_compaction": "next_activity"}], indirect=True)
 async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeSourceCase, control_action: str | None) -> None:
     case = source_case
     session_id = await create_session(case.client, "整批工具后补充")
@@ -828,6 +916,15 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
         {"tool_calls": [*fast["tool_calls"], *slow["tool_calls"]]}, {"content": "整批收尾完成"},
     ])
     fast_tool, slow_tool = first + ":tool-call:fast-read", first + ":tool-call:slow-read"
+    periods = case.container.workspace_activity_service.store
+
+    def idle_boundary():
+        with closing(periods.connection()) as connection:
+            row = connection.execute(
+                "SELECT boundary_id FROM thread_idle_periods WHERE session_id=? AND thread_id=?", (session_id, thread_id),
+            ).fetchone()
+        return row[0] if row else None
+
     case.control.arm(fast_tool, "test.tool_result.committed")
     case.control.arm(slow_tool, "canonical.tool_result.before_commit")
     if control_action == "pause":
@@ -866,6 +963,7 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
         if control_action != "interrupt":
             pending = await case.client.get(path + "/batch-steer")
             assert pending.json()["data"]["status"] == ("pending" if control_action is None else "not_applied")
+        assert idle_boundary() is None
         assert not (case.model.artifacts / (following + ".json")).exists()
         case.control.release(slow_tool, "canonical.tool_result.before_commit")
         if stopping is not None:
@@ -882,6 +980,7 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
                 json={"action": "resume", "expected_execution_id": execution_id})
             assert resumed.status_code == 200, resumed.text
             await asyncio.to_thread(case.control.acknowledged, following, "model.response_ready", 20)
+            assert idle_boundary() is None
             saver = case.container.checkpointer
             admission = saver.execution_admission_for_job(session_id, thread_id=thread_id, job_id=accepted["job_id"])
             with (session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
@@ -897,6 +996,8 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
             ]
             case.control.release(following, "model.response_ready")
         await _job(case, accepted["job_id"], "cancelled" if control_action == "interrupt" else "completed")
+        if control_action != "interrupt":
+            await _wait_until(lambda: idle_boundary() == accepted["job_id"])
         final = (await case.client.get(path + "/batch-steer")).json()["data"]
         assert final["status"] == ("applied" if control_action is None else "not_applied")
         if control_action != "interrupt":
@@ -951,6 +1052,20 @@ def _team_tool_reply(name: str, arguments: dict[str, object], call_id: str) -> d
     return _tool_reply("invoke_extension_tool", {"tool_name": name, "arguments": arguments}, call_id)
 
 
+async def _archive_session(case: RuntimeSourceCase, session: str, kind: str) -> None:
+    catalog = case.container.session_service.path_resolver.catalog_store
+    snapshot = (await case.client.get("/api/v1/session-catalog/snapshot")).raise_for_status().json()["data"]
+    operation_id = f"op_{uuid4().hex}"
+    response = await case.client.post("/api/v1/session-catalog/operations:enqueue", json={"intents": [{
+        "client_operation_id": operation_id, "client_sequence": 1, "kind": kind,
+        "base_catalog_revision": snapshot["catalog_revision"], "target_node_id": session,
+        "expected_revision": catalog.get_node(session).revision,
+    }]})
+    assert response.status_code == 202, response.text
+    result = await wait_for_navigation_operation(case.client, operation_id)
+    assert result["state"] == "committed", result
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True, "automatic_naming": True}], indirect=True)
 async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: RuntimeSourceCase) -> None:
@@ -963,17 +1078,1243 @@ async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: Ru
     await _wait_until(lambda: catalog.operations.node_revision(session) > 1)
     named = (await case.client.get(f"/api/v1/sessions/{session}")).raise_for_status().json()["data"]
     assert named["title"] == "安排版本检查"
+    policy = (await case.client.get(f"/api/v1/sessions/{session}/name-suggestion")).raise_for_status().json()["data"]
+    assert policy == {"enabled": True, "revision": catalog.operations.node_revision(session)}
 
     by_call = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
     assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 200
     suggestion, = await case.plan(session, [{"content": "版本检查记录"}])
-    proposed = (await case.client.post(f"/api/v1/sessions/{session}/name-suggestion", json={
+    request_body = {
         "operation_id": f"op_{uuid4().hex}", "expected_revision": catalog.operations.node_revision(session),
-    })).raise_for_status().json()["data"]
+    }
+    endpoint = f"/api/v1/sessions/{session}/name-suggestion"
+    proposed = (await case.client.post(endpoint, json=request_body)).raise_for_status().json()["data"]
     assert proposed["title"] == "版本检查记录"
+    assert (await case.client.post(endpoint, json=request_body)).raise_for_status().json()["data"] == proposed
+    assert case.call_count(session, thread) == 3
     assert (await case.client.get(f"{by_call}/{suggestion}")).status_code == 200
     assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 404
     assert (await case.client.get(f"{by_call}/{chat}")).status_code == 200
+    await case.plan(session, [{"content": "中" * 15 + "a" * 11}])
+    rejected = await case.client.post(f"/api/v1/sessions/{session}/name-suggestion", json={
+        "operation_id": f"op_{uuid4().hex}", "expected_revision": policy["revision"],
+    })
+    assert rejected.status_code == 409, rejected.text
+    assert "40 显示列" in rejected.text
+    assert catalog.operations.node_revision(session) == policy["revision"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case,purpose", [
+    ({"managed_gateway": True, "automatic_naming": "automatic" if purpose == "automatic" else "suggestion"}, purpose)
+    for purpose in ("automatic", "suggestion", "archive")
+], indirect=["source_case"])
+async def test_naming_switches_and_concurrent_rename_use_the_exact_target(source_case: RuntimeSourceCase, purpose: str) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    title_path = f"/api/v1/sessions/{session}/name-suggestion"
+    text = "请留存版本发布检查清单。"
+    title = "版本检查清单"
+    if purpose == "automatic":
+        image_attachment = {
+            "file_id": "inline:naming-pixel", "name": "naming-pixel.png", "content_type": "image/png",
+            "data_url": "data:image/png;base64,"
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQCegBAAFsAPH6cDjBAAAAAElFTkSuQmCC",
+        }
+        image_call, = await case.plan(session, [{"content": "图片已收到。"}])
+        image_only = (await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+            "message": {"content": "", "attachments": [image_attachment]}, "run": {"mode": "single_agent", "agent_id": "default"},
+        }))).raise_for_status().json()["data"]
+        await _composer_job(case, image_only)
+        assert '"type": "image_url"' in json.dumps(case.request(image_call)["messages"])
+        assert case.container.session_catalog_service.operations.node_revision(session) == 1
+        assert case.call_count(session, thread) == 1
+    candidates = ([{"content": title}, {"content": "已留存。"}] if purpose == "automatic"
+                  else [{"content": "已留存。"}])
+    providers = ("backup_1", "primary") if purpose == "automatic" else ("primary",)
+    first_call, *_ = await case.plan(session, candidates, provider_ids=providers)
+    await _composer_job(case, await _send(case, session, text))
+    await _wait_until(lambda: case.container.session_catalog_service.operations.node_revision(session) > 1)
+    policy = (await case.client.get(title_path)).raise_for_status().json()["data"]
+    assert policy["enabled"] is (purpose != "automatic")
+    body = {"operation_id": f"op_{uuid4().hex}", "expected_revision": policy["revision"]}
+    if purpose == "automatic":
+        response = await case.client.post(title_path, json=body)
+        assert response.status_code == 409 and "未启用" in response.text
+        assert case.call_count(session, thread) == 3
+        assert case.request(first_call)["model"] == "e2e-naming-model"
+        name_wire = _wire_text(case.request(first_call)["messages"])
+        assert text in name_wire and "图片已收到" not in name_wire and "data:image" not in name_wire
+        assert (await case.client.get(f"/api/v1/sessions/{session}")).json()["data"]["title"] == title
+        return
+
+    assert case.call_count(session, thread) == 1
+    original_name = case.container.session_service.path_resolver.catalog_store.get_node(session).display_name
+    suggestion, = await case.plan(session, [{"content": title}], provider_ids=("backup_1",))
+    phase = "model.response_ready"
+    case.control.arm(suggestion, phase)
+    waiting = asyncio.create_task(case.client.post(title_path, json=body))
+    try:
+        await asyncio.to_thread(case.control.acknowledged, suggestion, phase, 10)
+        case.client.headers[NAVIGATION_ACTOR_HEADER] = "user:concurrent-rename"
+        if purpose == "archive":
+            await _archive_session(case, session, "archive_session")
+        else:
+            competing = await submit_navigation_operation(case.client, "rename_node", target_node_id=session, name="另一端改名")
+            assert competing["state"] == "committed", competing
+    finally:
+        case.control.release(suggestion, phase)
+        response = await waiting
+    assert response.status_code == 409
+    if purpose == "suggestion":
+        assert "会话已变化" in response.text
+    assert case.request(suggestion)["model"] == "e2e-naming-model"
+    assert text in _wire_text(case.request(suggestion)["messages"])
+    current = case.container.session_service.path_resolver.catalog_store.get_node(session)
+    if purpose == "archive":
+        assert current.archived_at and current.display_name == original_name
+        assert (await case.client.post(title_path, json=body)).status_code == 409
+    else:
+        assert current.display_name == "另一端改名"
+    assert case.call_count(session, thread) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{
+    "managed_gateway": True, "automatic_naming": "automatic", "naming_input_scope": "recent_context",
+}], indirect=True)
+@pytest.mark.parametrize("creation_kind", ["new_session_main", "new_child_thread"])
+async def test_quick_fork_publishes_before_naming_and_uses_the_exact_cut(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, creation_kind: str,
+) -> None:
+    case = source_case
+    assert case.gateway_id is not None
+    case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
+    source = await create_session(case.client, "已人工命名的来源")
+    early = "请核对早期发布流程。"
+    early_reply = "早期核对完成。"
+    later = "后续新增的检查范围不属于早期分支。"
+    await case.plan(source, [{"content": early_reply}, {"content": "稍后补齐检查。"}])
+    first = await _send(case, source, early)
+    await _composer_job(case, first)
+    await _composer_job(case, await _send(case, source, later))
+    path = f"/api/v1/sessions/{source}"
+    final_id, = case.sql(source, first["thread_id"], "SELECT final_item_id FROM turn_records WHERE turn_id=?",
+                         (first["turn_id"],))[0]
+    response = await case.client.get(path + "/fork-source-point", params={
+        "thread_id": first["thread_id"], "item_id": final_id, "quick": True,
+    })
+    assert response.status_code == 200, response.text
+    point = response.json()["data"]
+    handler = case.container.derived_execution_service._handler
+    step = handler.step
+    entered = asyncio.Event()
+    ready = asyncio.Event()
+
+    async def delay_naming(handle):
+        if "naming_adoption" in handle.descriptor.payload:
+            entered.set()
+            await ready.wait()
+        return await step(handle)
+
+    monkeypatch.setattr(handler, "step", delay_naming)
+    child = creation_kind == "new_child_thread"
+    request = {
+        "idempotency_key": "quick-fork-naming", "mode": "view_prefix_fork", "creation_kind": creation_kind,
+        "source_uri": point["source_uri"], "source_view_id": point["source_view_id"],
+        "source_view_revision": point["source_view_revision"], "anchor_item_id": point["anchor_item_id"],
+        "target_container_uri": point["child_container_uri" if child else "main_container_uri"],
+    }
+    try:
+        async with asyncio.timeout(15):
+            response = await case.client.post(path + "/fork-context", json={
+                **request, "naming_intent": "after_publish", "branch_context": {},
+            })
+            assert response.status_code == 200, response.text
+            fork = response.json()["data"]
+            await entered.wait()
+        session, thread = fork["session"]["session_id"], fork["thread_id"]
+        catalog = case.container.session_service.path_resolver.catalog_store
+        before = catalog.get_node(session)
+        title = "早期发布流程核对"
+        assert before.display_name != title and before.revision == 1
+        assert case.call_count(session, thread) == 0
+        call, = await case.plan(session, [{"content": title}], thread_id=thread, provider_ids=("backup_1",))
+    finally:
+        ready.set()
+    if child:
+        async with asyncio.timeout(10):
+            while (await case.client.get(f"{path}/threads/{thread}/selection")).raise_for_status().json()[
+                "data"
+            ]["display_title"] != title:
+                await asyncio.sleep(0.05)
+    else:
+        await _wait_until(lambda: catalog.get_node(session).display_name == title)
+    request_wire = case.request(call)
+    assert request_wire["model"] == "e2e-naming-model"
+    naming_input = _wire_text(request_wire["messages"])
+    assert early in naming_input and early_reply in naming_input and later not in naming_input
+    assert catalog.get_node(source).display_name == "已人工命名的来源"
+    repeat = (await case.client.post(path + "/fork-context", json={
+        **request, "naming_intent": "after_publish", "branch_context": {},
+    })).raise_for_status().json()["data"]
+    assert repeat["thread_id"] == thread and case.call_count(session, thread) == 1
+    advanced = (await case.client.post(path + "/fork-context", json={
+        **request, "idempotency_key": "advanced-fork-naming",
+        "creation_kind": "new_session_main", "target_container_uri": point["main_container_uri"],
+    })).raise_for_status().json()["data"]
+    advanced_id = advanced["session"]["session_id"]
+    assert catalog.get_node(advanced_id).display_name == advanced["title"]
+    assert case.call_count(advanced_id, advanced["thread_id"]) == 0
+    next_call, = await case.plan(session, [{"content": "继续处理分支。"}], thread_id=thread)
+    continued = (await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages",
+        json=with_message_run_operation_id({"message": {"content": "继续处理这个分支。"}, "run": {}}),
+    )).raise_for_status().json()["data"]
+    await _composer_job(case, continued)
+    continuation_input = _wire_text(case.request(next_call)["messages"])
+    assert early in continuation_input and early_reply in continuation_input and later not in continuation_input
+    assert case.call_count(session, thread) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_composer_prediction_source_uses_latest_turn_and_authoritative_final(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={"title": "预测取材"})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    saver = case.container.checkpointer
+    history = saver._storage.storage
+    first_text = "上一次请核对构建日志。"
+    await case.plan(session, [{"content": "上一次的模型正文不进入预测。"}])
+    first = await _composer_job(case, await _send(case, session, first_text))
+    prior = saver.execution_admission_for_job(session, thread_id=thread, job_id=first["job_id"])
+    request = "需" * 1400
+    reply = "答" * 2500
+    await case.plan(session, [{"content": reply}])
+    second = await _composer_job(case, await _send(case, session, request))
+    latest = saver.execution_admission_for_job(session, thread_id=thread, job_id=second["job_id"])
+    final_id, = case.sql(session, thread, "SELECT final_item_id FROM turn_records WHERE turn_id=?", (latest.turn_id,))[0]
+    source = history.read_composer_prediction_source(session, thread, turn_id=latest.turn_id, job_id=second["job_id"])
+    assert source is not None
+    assert [(field.name, field.text) for field in source.fields] == [
+        ("question", "需" * (4096 // 3)), ("final_reply", "答" * (6144 // 3)), ("previous_intent", first_text),
+    ]
+    assert source.fields[1].item_id == final_id
+    assert history.read_composer_prediction_source(session, thread, turn_id=latest.turn_id, job_id=first["job_id"]) is None
+    assert history.read_composer_prediction_source(session, thread, turn_id=prior.turn_id, job_id=first["job_id"]) is None
+
+    root_text = "请核对工作区使用说明。"
+    steer_text = "补充：只核对构建步骤。"
+    final_text = "构建步骤已完成核对。"
+    interrupted, tool, answer = await case.plan(session, [
+        {"content": "中断的正文不进入预测。"},
+        _tool_reply("read_file", {"path": "README.md"}, "prediction-read"),
+        {"content": final_text},
+    ])
+    phase = "model.response_frame/1"
+    case.control.arm(interrupted, phase)
+    attachment = case.workspace / "prediction-attachment-only.txt"
+    attachment.write_text("这个附件正文不进入预测", encoding="utf-8")
+    try:
+        third = (await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages",
+            json=with_message_run_operation_id({
+                "message": {"content": root_text, "attachments": [{"file_id": attachment.name}]},
+                "run": {"mode": "single_agent", "agent_id": "default"},
+            }))).raise_for_status().json()["data"]
+        await asyncio.to_thread(case.control.acknowledged, interrupted, phase, 20)
+        control = (await case.client.get("/api/v1/jobs/control", params={
+            "session_id": session, "thread_id": thread,
+        })).raise_for_status().json()["data"]
+        receipt = (await case.client.post(
+            f"/api/v1/sessions/{session}/threads/{thread}/executions/{control['execution_id']}/steer",
+            json={"operation_id": f"prediction-steer-{uuid4().hex}", "message": {"content": steer_text}},
+        )).raise_for_status().json()["data"]
+        await _composer_job(case, third)
+    finally:
+        case.control.release(interrupted, phase)
+    assert case.request(tool)
+    assert any(message["role"] == "tool" for message in case.request(answer)["messages"])
+    source = history.read_composer_prediction_source(
+        session, thread, turn_id=receipt["turn_id"], job_id=third["job_id"],
+    )
+    assert source is not None
+    assert [(field.name, field.text) for field in source.fields] == [
+        ("question", steer_text), ("final_reply", final_text), ("previous_intent", root_text),
+    ]
+    assert source.fields[0].item_id == receipt["item_id"]
+
+    assert case.gateway_id is not None
+    case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
+    fork_url = f"/api/v1/sessions/{session}"
+    point = (await case.client.get(f"{fork_url}/fork-source-point", params={
+        "mode": "full_rollout_copy", "thread_id": thread,
+    })).raise_for_status().json()["data"]
+    child = (await case.client.post(f"{fork_url}/fork-context", json={
+        "idempotency_key": "prediction-branch", "mode": "full_rollout_copy", "creation_kind": "new_child_thread",
+        "source_uri": point["source_uri"], "target_container_uri": point["child_container_uri"],
+        "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
+    })).raise_for_status().json()["data"]["thread_id"]
+    await case.plan(session, [{"content": "只属于源 Thread 的新回复。"}])
+    await _composer_job(case, await _send(case, session, "只属于源 Thread 的新增意图。"))
+    child_text, child_reply = "从构建步骤继续。", "已将构建步骤整理完毕。"
+    await case.plan(session, [{"content": child_reply}], thread_id=child)
+    accepted = (await case.client.post(f"{fork_url}/threads/{child}/messages", json=with_message_run_operation_id({
+        "message": {"content": child_text}, "run": {"mode": "single_agent", "agent_id": "default"},
+    }))).raise_for_status().json()["data"]
+    child_job = await _composer_job(case, accepted)
+    child_source = history.read_composer_prediction_source(
+        session, child, turn_id=accepted["turn_id"], job_id=child_job["job_id"],
+    )
+    assert child_source is not None
+    assert [(field.name, field.text) for field in child_source.fields] == [
+        ("question", child_text), ("final_reply", child_reply), ("previous_intent", steer_text),
+    ]
+
+    case.sql(session, child, "DELETE FROM item_projections WHERE item_sequence=(SELECT item_sequence "
+             "FROM item_catalog WHERE item_id=?)", (child_source.fields[1].item_id,))
+    with pytest.raises(RuntimeError, match="预测来源缺少 Item 文本投影.*final_reply"):
+        history.read_composer_prediction_source(session, child, turn_id=accepted["turn_id"], job_id=child_job["job_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case,prediction_protocol,prediction_status", [
+    ({"managed_gateway": True, "composer_predictions": True, "model_protocol": protocol,
+      "fallback_protocol": protocol if status != 200 else None}, protocol, status)
+    for protocol, status in (("chat_completions", 200), ("responses", 200), ("chat_completions", 400))
+], indirect=["source_case"])
+async def test_composer_prediction_dispatch_shares_a_bounded_wire_request(
+    source_case: RuntimeSourceCase, prediction_protocol: str, prediction_status: int, caplog: pytest.LogCaptureFixture,
+) -> None:
+    case = source_case
+    caplog.set_level("DEBUG")
+    opened = (await case.client.post("/api/v1/sessions", json={"title": "输入建议"})).raise_for_status().json()["data"]
+    session, thread = opened["session_id"], opened["thread_id"]
+    streams = case.container.message_stream_store
+
+    async def history_position() -> TranscriptHistoryVersionDTO:
+        return TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+
+    async with asyncio.timeout(30), aclosing(streams.thread_records(
+        session_id=session, thread_id=thread, turn_stream_id=None, after_seq=0, read_history_version=history_position,
+    )) as records:
+        await anext(records)
+        await case.plan(session, [{"content": "资料核对已经完成，可以继续修订。"}], thread_id=thread)
+        await _composer_job(case, await _send(case, session, "请检查备份。"))
+        async for record in records:
+            if isinstance(record, TranscriptSettledDTO):
+                break
+        assert record.prediction_event_id is not None
+        suggestion = "fixture-prediction-private-suggestion"
+        usage = ({"input_tokens": 19, "output_tokens": 5, "total_tokens": 24} if prediction_protocol == "responses"
+                 else {"prompt_tokens": 19, "completion_tokens": 5, "total_tokens": 24})
+        call, = await case.plan(session, [{"content": suggestion}], thread_id=thread, status=prediction_status, usage=usage)
+        path = f"/api/v1/sessions/{session}/threads/{thread}/composer-predictions"
+        payload = {"event_id": record.prediction_event_id}
+        override = await case.client.post(path, json={**payload, "model_plan_id": "another-plan", "instruction": "override"})
+        assert override.status_code == 422, override.text
+        assert case.call_count(session, thread) == 1
+        responses = await asyncio.gather(*(case.client.post(path, json=payload) for _ in range(2)))
+        expected = {"status": "ready", "suggestion": suggestion} if prediction_status == 200 else {"status": "failed"}
+        for response in responses:
+            assert response.headers["cache-control"] == "no-store"
+            assert response.raise_for_status().json()["data"] == expected
+        request = case.request(call)
+        messages = request.get("messages", request.get("input"))
+        assert "tools" not in request or not request["tools"]
+        assert not request.get("include")
+        wire = json.dumps(messages, ensure_ascii=False)
+        assert "请检查备份。" in wire and "资料核对已经完成，可以继续修订。" in wire
+        assert "预测用户最可能继续输入的一条消息" in wire or "预测用户最可能继续输入的一条消息" in request.get("instructions", "")
+        assert case.call_count(session, thread) == 2
+        by_call = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call/{call}"
+        assert (await case.client.get(by_call)).status_code == 404
+        assert case.sql(session, thread, "SELECT model_call_id FROM model_calls WHERE model_call_id=?", (call,)) == []
+        session_root = case.container.session_service.path_resolver.resolve_session_node(session)
+        markers = (suggestion, "预测用户最可能继续输入的一条消息")
+        leaking_loggers = {(entry.name, entry.lineno) for entry in caplog.records
+                           if any(marker in entry.getMessage() for marker in markers)}
+        assert not leaking_loggers
+        if prediction_status == 200:
+            assert any(f"call={call}" in entry.getMessage() and "usage=24" in entry.getMessage()
+                       for entry in caplog.records if entry.name == "app.services.business.derived_execution_service")
+        for product_file in session_root.rglob("*"):
+            if product_file.is_file() and not product_file.is_symlink():
+                raw = product_file.read_bytes()
+                assert all(marker.encode() not in raw for marker in markers), product_file.relative_to(session_root)
+        streams.publish_history_changed(session, thread)
+        assert (await case.client.post(path, json=payload)).raise_for_status().json()["data"] == {"status": "stale"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "composer_predictions": "agent-default"}], indirect=True)
+async def test_prediction_only_invalidates_the_exact_agent_default(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={"title": "预测策略"})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    streams = case.container.message_stream_store
+    other_agent = next(agent for agent in case.container.config_service.list_agents() if agent != "default")
+
+    async def history_position() -> TranscriptHistoryVersionDTO:
+        return TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+
+    async with asyncio.timeout(30), aclosing(streams.thread_records(
+        session_id=session, thread_id=thread, turn_stream_id=None, after_seq=0, read_history_version=history_position,
+    )) as records:
+        await anext(records)
+        for agent, status in ((other_agent, "ready"), ("default", "stale")):
+            await case.plan(session, [{"content": "已阅读本次检查结果。"}])
+            await _composer_job(case, await _send(case, session, "请提取检查信息。"))
+            async for record in records:
+                if isinstance(record, TranscriptSettledDTO):
+                    break
+            assert record.prediction_event_id is not None
+            response_text = "请按日期整理。"
+            prediction_call, = await case.plan(session, [{"content": response_text}])
+            phase = "model.response_ready"
+            case.control.arm(prediction_call, phase)
+            path = f"/api/v1/sessions/{session}/threads/{thread}/composer-predictions"
+            body = {"event_id": record.prediction_event_id}
+            pending = asyncio.create_task(case.client.post(path, json=body))
+            try:
+                await asyncio.to_thread(case.control.acknowledged, prediction_call, phase, 3)
+                update = await case.client.put(f"/api/v1/agents/{agent}/workspace-default-model-plan", json={
+                    "model_plan_id": "prediction-alt",
+                })
+                assert update.is_success, update.text
+            finally:
+                case.control.release(prediction_call, phase)
+                response = await pending
+            expected = {"status": status, **({"suggestion": response_text} if status == "ready" else {})}
+            assert response.raise_for_status().json()["data"] == expected
+            assert (await case.client.post(path, json=body)).raise_for_status().json()["data"] == expected
+
+        selector = f"/api/v1/sessions/{session}/threads/{thread}/selection"
+        previous = (await case.client.get(selector)).raise_for_status().json()["data"]
+        selected = await case.client.patch(selector, json={"expected_revision": previous["revision"], "model_plan_id": "thread-only"})
+        assert selected.raise_for_status().json()["data"]["model_plan_id"] == "thread-only"
+        foreground, = await case.plan(session, [{"content": "本轮检查已经结束。"}], provider_ids=("backup_2",))
+        await _composer_job(case, await _send(case, session, "请核对剩余事项。"))
+        async for record in records:
+            if isinstance(record, TranscriptSettledDTO) and record.prediction_event_id is not None:
+                break
+        prediction, = await case.plan(session, [{"content": "请给出剩余事项列表。"}], provider_ids=("backup_1",))
+        body = {"event_id": record.prediction_event_id}
+        delivered = await case.client.post(path, json=body)
+        assert delivered.raise_for_status().json()["data"]["status"] == "ready"
+        assert case.request(foreground)["model"] == "e2e-thread-selected"
+        assert case.request(prediction)["model"] == "e2e-workspace-prediction"
+        await case.client.delete("/api/v1/agents/default/workspace-default-model-plan")
+        async with asyncio.timeout(3):
+            async for revoked in records:
+                if isinstance(revoked, TranscriptSettledDTO):
+                    assert revoked.job_id == record.job_id and revoked.prediction_event_id is None
+                    break
+        assert (await case.client.post(path, json=body)).raise_for_status().json()["data"] == {"status": "stale"}
+    assert case.call_count(session, thread) == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "composer_predictions": True}], indirect=True)
+async def test_prediction_expiry_and_deletion_close_the_original_delivery(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    assert case.gateway_id is not None
+    case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
+    case.client.headers[NAVIGATION_ACTOR_HEADER] = "user:prediction-lifecycle"
+    created = (await case.client.post("/api/v1/sessions", json={"title": "预测失效验收"})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    path = f"/api/v1/sessions/{session}/threads/{thread}/composer-predictions"
+    streams = case.container.message_stream_store
+
+    async def history_position() -> TranscriptHistoryVersionDTO:
+        return TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+
+    async with asyncio.timeout(35), aclosing(streams.thread_records(
+        session_id=session, thread_id=thread, turn_stream_id=None, after_seq=0, read_history_version=history_position,
+    )) as records:
+        await anext(records)
+
+        async def finish_turn(question: str):
+            await case.plan(session, [{"content": "这一轮已结束。"}])
+            job = await _composer_job(case, await _send(case, session, question))
+            async for record in records:
+                if isinstance(record, TranscriptSettledDTO) and record.job_id == job["job_id"]:
+                    assert record.prediction_event_id is not None
+                    return {"event_id": record.prediction_event_id}
+            pytest.fail("缺少实时收敛事件")
+
+        expired = await finish_turn("预测过期后不能采样。")
+        with monkeypatch.context() as clock:
+            now = time.monotonic()
+            clock.setattr(message_stream_store, "monotonic", lambda: now + 31)
+            response = await case.client.post(path, json=expired)
+            assert response.raise_for_status().json()["data"] == {"status": "stale"}
+        assert case.call_count(session, thread) == 1
+
+        source = await finish_turn("删除时仍有在途建议。")
+        independent = await create_session(case.client, "独立持久任务保持执行")
+        task_call, _ = await case.plan(independent, [
+            _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_prediction_independent_goal"),
+            {"content": "独立任务已完成。"},
+        ])
+        call, = await case.plan(session, [{"content": "删除后不可交付。"}])
+        phase = "model.response_ready"
+        case.control.arm(task_call, phase)
+        case.control.arm(call, phase)
+        pending = None
+        try:
+            goal_path = f"/api/v1/sessions/{independent}/goal"
+            goal = await case.client.put(goal_path, json=await goal_control_payload(case.client, independent, {
+                "objective": "完成独立目标并调用 manage_task。",
+            }))
+            goal_id = goal.raise_for_status().json()["data"]["goal"]["goal_id"]
+            await asyncio.to_thread(case.control.acknowledged, task_call, phase, 10)
+            pending = asyncio.create_task(case.client.post(path, json=source))
+            await asyncio.to_thread(case.control.acknowledged, call, phase, 6)
+            operation = await submit_navigation_operation(case.client, "delete_session", target_node_id=session, wait_for_settlement=True)
+            assert operation["state"] == "committed"
+            response = await pending
+            assert response.raise_for_status().json()["data"] == {"status": "stale"}
+            assert "删除后不可交付" not in response.text
+        finally:
+            case.control.release(task_call, phase)
+            case.control.release(call, phase)
+            if pending is not None:
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+        independent_thread = await case.container.session_service.resolve_main_thread(independent)
+        jobs = case.sql(independent, independent_thread, "SELECT job_id FROM executions WHERE execution_origin='turn'")
+        (goal_job_id,), = jobs
+        await _job(case, goal_job_id)
+        saved = (await case.client.get(goal_path)).raise_for_status().json()["data"]["goal"]
+        assert (saved["goal_id"], saved["status"]) == (goal_id, "complete")
+    assert case.call_count(session, thread) == 3
+    assert case.call_count(independent, independent_thread) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case,idle_enabled,capacity_enabled,known_capacity", [
+    ({"capacity_summary": capacity_enabled, "idle_compaction": "next_activity" if idle_enabled else None},
+     idle_enabled, capacity_enabled, True)
+    for idle_enabled in (False, True) for capacity_enabled in (False, True)
+] + [({"capacity_summary": True, "idle_compaction": "next_activity", "unknown_capacity": True}, True, True, False)],
+    indirect=["source_case"])
+async def test_idle_summary_and_capacity_switches_are_independent(
+    source_case: RuntimeSourceCase, idle_enabled: bool, capacity_enabled: bool, known_capacity: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    compactor = case.container.summarization_compactor
+    assert compactor.policy()[1] is capacity_enabled
+    runtime = compactor.idle
+    assert runtime is not None
+    wall, clock = datetime.now(UTC), time.monotonic()
+    advance = 0
+    monkeypatch.setattr(runtime, "_wall", lambda: wall + timedelta(seconds=advance))
+    monkeypatch.setattr(runtime, "_monotonic", lambda: clock + advance)
+    session = await create_session(case.client, "容量与静默独立")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    path = case.container.session_service.path_resolver.resolve_thread_node(session, thread)
+    (await case.client.get(f"/api/v1/sessions/{session}/bootstrap", params={"thread_id": thread})).raise_for_status()
+    assert not (path / "rollout/index.sqlite").exists()
+
+    def registered():
+        with case.container.workspace_activity_service.store.connection() as connection:
+            return [row[0] for row in connection.execute("SELECT boundary_id FROM thread_idle_periods WHERE thread_id=?", (thread,))]
+
+    assert registered() == []
+    await case.plan(session, [{"content": "原任务的核对要求已记录。"}])
+    historic = "summary-matrix-history " * 4400
+    first = await _composer_job(case, await _send(case, session, historic))
+    if idle_enabled:
+        await _wait_until(lambda: registered() == [first["job_id"]])
+    else:
+        await _wait_until(lambda: not case.container.job_service.pending_thread_settlements())
+        assert registered() == []
+    resumed = {"content": "已确认新的要求。"}
+    expect_summary = idle_enabled and known_capacity
+    calls = await case.plan(session, [resumed, {"content": "原任务必须核对。"}] if expect_summary else [resumed],
+                            provider_ids=("primary", "backup_1") if expect_summary else ("primary",))
+    advance = 61
+    await _composer_job(case, await _send(case, session, "只回复新的检查结果。"))
+    assert case.call_count(session, thread) == (3 if expect_summary else 2)
+    foreground = _wire_text(case.request(calls[0])["messages"])
+    assert "只回复新的检查结果。" in foreground
+    if expect_summary:
+        summary_request = case.request(calls[1])
+        assert summary_request["model"] == "e2e-idle-summary" and not summary_request.get("tools")
+        assert "This conversation has been quiet" in _wire_text(summary_request["messages"])
+        assert "原任务必须核对。" in foreground and "summary-matrix-history" not in foreground
+    else:
+        assert "summary-matrix-history" in foreground
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "fallback_protocol": "responses"}], indirect=True)
+async def test_manual_summary_dispatch_keeps_the_thread_plan_fallback(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session = await create_session(case.client, "普通摘要备用验证")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    agents = case.workspace / "AGENTS.md"
+    agents.write_text("# 工作区要求\n\nREGULAR_SUMMARY_ROOT\n", encoding="utf-8")
+    await case.plan(session, [{"content": "确认旧任务约束。"}, {"content": "新的尾部已保留。"}], thread_id=thread)
+    await _composer_job(case, await _send(case, session, "old-summary-constraint " * 500))
+    await _composer_job(case, await _send(case, session, "KEEP_LATEST_TAIL_OUT_OF_SUMMARY"))
+    first, fallback = await case.plan(session, [{"content": "保留旧任务约束。"}], thread_id=thread,
+                                      first_attempt_failure=503)
+
+    result = (await case.client.post(f"/api/v1/sessions/{session}/compact")).raise_for_status().json()["data"]
+    assert result["status"] == "scheduled"
+    registry = case.container.background_task_registry
+    await _wait_until(lambda: registry.get_handle(session, result["task_id"]).status not in {"pending", "running"})
+    assert registry.get_handle(session, result["task_id"]).status == "completed"
+    assert case.call_count(session, thread) == 4
+    for messages in (case.request(first)["messages"], case.request(fallback)["input"]):
+        wire = _wire_text(messages)
+        assert "old-summary-constraint" in wire and "REGULAR_SUMMARY_ROOT" in wire
+        assert "KEEP_LATEST_TAIL_OUT_OF_SUMMARY" not in wire
+        assert "This conversation has been quiet" not in wire
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_manual_summary_in_flight_lookup_is_scoped_to_each_child(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    assert case.gateway_id is not None
+    case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
+    session = await create_session(case.client, "同会话的独立压缩")
+    main_thread = await case.container.session_service.resolve_main_thread(session)
+    path = f"/api/v1/sessions/{session}"
+    await case.plan(session, [{"content": "旧任务结束。"}, {"content": "新的约束已记录。"}])
+    await _composer_job(case, await _send(case, session, "child-summary-history " * 400))
+    await _composer_job(case, await _send(case, session, "新输入仍会保留。"))
+    point = (await case.client.get(
+        path + "/fork-source-point", params={"mode": "full_rollout_copy"},
+    )).raise_for_status().json()["data"]
+    children = []
+    for index in range(2):
+        fork = (await case.client.post(path + "/fork-context", json={
+            "idempotency_key": f"compaction-child-{index}", "mode": "full_rollout_copy",
+            "source_uri": point["source_uri"], "target_container_uri": point["child_container_uri"],
+            "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
+        })).raise_for_status().json()["data"]
+        children.append(fork["thread_id"])
+    first, second = children
+    first_call, = await case.plan(session, [{"content": "首个分支保留旧任务。"}], thread_id=first)
+    await case.plan(session, [{"content": "第二个分支保留旧任务。"}], thread_id=second)
+    registry = case.container.background_task_registry
+    phase = "model.response_ready"
+
+    async def start(thread_id):
+        result = (await case.client.post(path + "/compact", params={"thread_id": thread_id})).raise_for_status().json()["data"]
+        assert result["status"] == "scheduled" and result["thread_id"] == thread_id
+        return result["task_id"]
+
+    case.control.arm(first_call, phase)
+    try:
+        first_task = await start(first)
+        await asyncio.to_thread(case.control.acknowledged, first_call, phase, 10)
+        second_task = await start(second)
+        assert registry.get_handle(session, first_task).status == "running"
+        assert registry.get_handle(session, second_task).status == "pending"
+        assert registry.active_derived_handles(session, main_thread) == []
+        for child, task in zip(children, (first_task, second_task), strict=True):
+            assert [handle.task_id for handle in registry.active_derived_handles(session, child)] == [task]
+        with registry._store.control(session, read_only=True) as control:
+            statements = []
+            control.connection.set_trace_callback(statements.append)
+            assert [handle.task_id for handle in control.list_background_tasks(thread_id=second, active_only=True)] == [second_task]
+            (active_query,) = statements
+            plan = control.connection.execute(f"EXPLAIN QUERY PLAN {active_query}").fetchall()
+            assert any("USING INDEX idx_background_tasks_active (thread_id=?" in row[3] for row in plan)
+    finally:
+        case.control.release(first_call, phase)
+    await _wait_until(lambda: all(registry.get_handle(session, task).status == "completed" for task in (first_task, second_task)))
+    assert [case.call_count(session, child) for child in children] == [1, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "idle_compaction": "at_deadline"}], indirect=True)
+async def test_manual_summary_preempts_in_flight_idle_generation(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    compactor = case.container.summarization_compactor
+    idle = compactor.idle
+    assert idle is not None
+    wall, tick = datetime.now(UTC), time.monotonic()
+    advance = 0
+    monkeypatch.setattr(idle, "_wall", lambda: wall + timedelta(seconds=advance))
+    monkeypatch.setattr(idle, "_monotonic", lambda: tick + advance)
+    session = await create_session(case.client, "手动压缩接手静默额度")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    await case.plan(session, [{"content": "旧任务已核对。"}, {"content": "新要求留在原对话。"}], thread_id=thread)
+    await _composer_job(case, await _send(case, session, "manual-preempts-idle " * 4400))
+    tail = await _composer_job(case, await _send(case, session, "保留新的输入。"))
+    periods = case.container.workspace_activity_service.store
+
+    def is_registered():
+        with closing(periods.connection()) as connection:
+            row = connection.execute("SELECT boundary_id FROM thread_idle_periods WHERE session_id=? AND thread_id=?",
+                                     (session, thread)).fetchone()
+            return row is not None and row[0] == tail["job_id"]
+
+    await _wait_until(is_registered)
+    idle_id = idle_compaction_candidate_id(tail["job_id"])
+    idle_call, manual_call = await case.plan(session, [{"content": "已失效的静默结果。"}, {"content": "手动压缩保留核对事实。"}],
+                                            thread_id=thread, provider_ids=("backup_1", "primary"))
+    registry = case.container.background_task_registry
+    phase = "model.response_ready"
+    case.control.arm(idle_call, phase)
+    try:
+        advance = 61
+        idle._wake()
+        await asyncio.to_thread(case.control.acknowledged, idle_call, phase, 10)
+        assert registry.get_handle(session, idle_id).status == "running"
+        manual = (await case.client.post(f"/api/v1/sessions/{session}/compact")).raise_for_status().json()["data"]
+        assert manual["status"] == "scheduled" and manual["task_id"] != idle_id
+        assert registry.get_handle(session, idle_id).status == "cancelled"
+    finally:
+        case.control.release(idle_call, phase)
+    await _wait_until(lambda: registry.get_handle(session, manual["task_id"]).status not in {"pending", "running"})
+    assert registry.get_handle(session, manual["task_id"]).status == "completed"
+    ready = compactor.ready(MutationIntentOwner(session, thread))
+    assert ready is not None and ready.apply_on_next_request and ready.frozen.task_id == manual["task_id"]
+    assert compactor.ready(MutationIntentOwner(session, thread), idle_boundary_id=tail["job_id"]) is None
+    assert "This conversation has been quiet" in _wire_text(case.request(idle_call))
+    assert "This conversation has been quiet" not in _wire_text(case.request(manual_call))
+    assert case.call_count(session, thread) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case,trigger,outcome", [
+    ({"managed_gateway": True, "idle_compaction": trigger, "fallback_protocol": "responses" if outcome == "fallback" else None},
+     trigger, outcome)
+    for trigger, outcome in (("next_activity", "ready"), ("at_deadline", "ready"),
+                             ("next_activity", "failed"), ("next_activity", "timeout"), ("next_activity", "fallback"),
+                             ("next_activity", "revoked-before-adoption"),
+                             ("next_activity", "re-enabled-before-adoption"),
+                             ("next_activity", "staged-before-adoption"),
+                             ("next_activity", "unrelated-save-before-adoption"))
+], indirect=["source_case"])
+async def test_idle_summary_applies_before_first_new_provider_call(
+    source_case: RuntimeSourceCase, trigger: str, outcome: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    runtime = case.container.summarization_compactor.idle
+    assert runtime is not None
+    saver = case.container.checkpointer
+    wall, tick = datetime.now(UTC), time.monotonic()
+    advance = 0
+    monkeypatch.setattr(runtime, "_wall", lambda: wall + timedelta(seconds=advance))
+    monkeypatch.setattr(runtime, "_monotonic", lambda: tick + advance)
+    opened = (await case.client.post("/api/v1/sessions", json={"title": "静默摘要"})).raise_for_status().json()["data"]
+    session, thread = opened["session_id"], opened["thread_id"]
+    historical = "fixture-history-constraint " * 3500
+    agents = case.workspace / "AGENTS.md"
+    first_responses = [{"content": "已完成历史中的核对。"}]
+    if outcome == "fallback":
+        agents.write_text("# 工作区要求\n\nOLD_WORKSPACE_CSM_CONSTRAINT\n", encoding="utf-8")
+        (case.workspace / "summary-evidence.txt").write_text("CLOSED_SUMMARY_TOOL_EVIDENCE", encoding="utf-8")
+        first_responses.insert(0, _tool_reply("read_file", {"path": "summary-evidence.txt"}, "closed-summary-read"))
+    first_calls = await case.plan(session, first_responses, thread_id=thread)
+    first_job = await _composer_job(case, await _send(case, session, historical))
+    periods = case.container.workspace_activity_service.store
+
+    def boundary():
+        with closing(periods.connection()) as connection:
+            value = connection.execute(
+                "SELECT boundary_id FROM thread_idle_periods WHERE session_id=? AND thread_id=?", (session, thread),
+            ).fetchone()
+        return value[0] if value is not None else None
+
+    await _wait_until(lambda: boundary() is not None)
+    summary = {"content": "原任务约束必须保留，历史核对已完成。"}
+    answer = {"content": "继续办理新的要求。"}
+    if trigger == "at_deadline":
+        previous = boundary()
+        await case.plan(session, [{"content": "保留当前讨论。"}], thread_id=thread)
+        tail_job = await _composer_job(case, await _send(case, session, "定时摘要应保留这个较新的要求。"))
+        await _wait_until(lambda: boundary() != previous)
+        task_id = idle_compaction_candidate_id(boundary())
+        tracker = case.container.thread_residency_tracker
+        resident = tracker.snapshot(session, thread)
+        assert resident.residency == "resident"
+        monkeypatch.setattr(tracker, "_clock", lambda: time.monotonic() + tracker._idle_timeout_seconds + 1)
+        unloaded = await tracker.sweep()
+        assert any(snapshot.thread_id == thread and snapshot.generation == resident.generation for snapshot in unloaded)
+        assert tracker.snapshot(session, thread).residency == "cold"
+        assert idle_compaction_candidate_id(boundary()) == task_id
+        summary_call, foreground_call, tool_resume_call = await case.plan(
+            session, [summary, _tool_reply("read_file", {"path": "README.md"}, "adopted-summary-tool"), answer],
+            thread_id=thread, provider_ids=("backup_1", "primary", "primary"),
+        )
+        advance = 61
+        runtime._wake()
+        await _wait_until(lambda: (handle := case.container.background_task_registry.get_handle(session, task_id)) is not None
+                          and handle.status == "completed")
+        assert tracker.snapshot(session, thread).residency == "cold"
+        tail_admission = saver.execution_admission_for_job(session, thread_id=thread, job_id=tail_job["job_id"])
+        before = saver.read_composer_prediction_source(session, thread, turn_id=tail_admission.turn_id,
+                                                       job_id=tail_job["job_id"])
+        assert before is not None
+        assert "applied_summary" not in {field.name for field in before.fields}
+    elif outcome == "failed":
+        advance = 61
+        foreground_call, summary_call = await case.plan(
+            session, [answer, {"content": "idle-primary-rejected"}], thread_id=thread,
+            provider_ids=("primary", "backup_1"), response_statuses=(200, 400),
+        )
+    elif outcome == "fallback":
+        advance = 61
+        agents.write_text("# 工作区要求\n\nCURRENT_WORKSPACE_CSM_CONSTRAINT\n", encoding="utf-8")
+        foreground_call, summary_call, fallback_call = await case.plan(
+            session, [{"content": "拒绝主请求"}, summary, answer], thread_id=thread,
+            provider_ids=("primary", "backup_1", "backup_1"), response_statuses=(503, 200, 200),
+        )
+    else:
+        advance = 61
+        # 主请求先分配 call id，完成准备后才发送；静默摘要先抵达模型 transport。
+        foreground_call, summary_call = await case.plan(
+            session, [answer, summary], thread_id=thread, provider_ids=("primary", "backup_1"),
+        )
+    new_input = "新要求：仅整理核对结果。"
+    phase = "model.response_ready"
+    revoked = outcome in {"revoked-before-adoption", "re-enabled-before-adoption"}
+    changed_config = False
+    if outcome.endswith("-before-adoption"):
+        original_adopt = ModelCallExecution._adopt_compaction
+        config_service = case.container.config_service
+        source_key = "workspace_root_mutable_override"
+        source_path = f"/api/v1/config/sources/{source_key}"
+
+        async def save_config_edit(*, enabled: bool | None):
+            source = (await case.client.get(source_path)).raise_for_status().json()["data"]
+            config = commentjson.loads(source["jsonc"])
+            workspace = config["settings"]["workspace"]
+            if enabled is None:
+                workspace.setdefault("ui", {})["ignored_paths"] = ["idle-authorization-unrelated"]
+            else:
+                workspace["agents"]["default"]["derived_tasks"]["context_compaction"]["idle"]["enabled"] = enabled
+            edit = {
+                "gateway_id": source["gateway_id"], "workspace_id": source["workspace_id"], "source_key": source_key,
+                "jsonc": json.dumps(config, ensure_ascii=False, indent=2) + "\n", "idempotency_key": uuid4().hex,
+                "base_file_digest": source["file_digest"], "base_layer_revision": source["layer_revision"],
+                "base_layer_digest": source["layer_digest"], "expected_active_revision": source["active_revision"],
+                "expected_active_digest": source["active_digest"],
+            }
+            (await case.client.post(f"{source_path}/preflight", json=edit)).raise_for_status()
+            return (await case.client.put(source_path, json=edit)).raise_for_status().json()["data"]
+
+        async def apply_configuration_change(execution, request, context, activation, callback_id, work):
+            nonlocal changed_config
+            if not changed_config and work.idle_period is not None:
+                if outcome == "staged-before-adoption":
+                    async def require_restart(*_arguments):
+                        raise ConfigRestartRequiredError("测试待重启配置", changed_sections=("agents",))
+
+                    with monkeypatch.context() as staged:
+                        staged.setattr(config_service, "_candidate_applier", require_restart)
+                        saved = await save_config_edit(enabled=False)
+                    assert saved["edit"]["state"] == "pending_restart"
+                    assert saved["source_effective"]["agents"]["default"]["derived_tasks"]["context_compaction"]["idle"]["enabled"] is False
+                else:
+                    saved = await save_config_edit(enabled=False if revoked else None)
+                    assert saved["edit"]["source_saved"] and not saved["status"]["restart_required"], saved["status"]
+                if revoked:
+                    assert config_service.idle_compaction_authorization("default") is None
+                    assert config_service.get_agent_derived_tasks("default").idle_compaction.model.enabled
+                if outcome == "re-enabled-before-adoption":
+                    assert (await save_config_edit(enabled=True))["edit"]["state"] == "active"
+                if not revoked or outcome == "re-enabled-before-adoption":
+                    assert config_service.idle_compaction_authorization("default") is not None
+                changed_config = True
+            return await original_adopt(execution, request, context, activation, callback_id, work)
+
+        monkeypatch.setattr(ModelCallExecution, "_adopt_compaction", apply_configuration_change)
+
+    if outcome == "timeout":
+        cancelled_id = idle_compaction_candidate_id(boundary())
+        original_wait = ModelCallExecution._wait_idle_compaction
+        wait_window: list[tuple[float, float, float]] = []
+
+        async def record_wait(execution, context, work):
+            deadline = work.idle_wait_until
+            assert deadline is not None
+            started = time.monotonic()
+            try:
+                return await original_wait(execution, context, work)
+            finally:
+                wait_window.append((started, deadline, time.monotonic()))
+
+        monkeypatch.setattr(ModelCallExecution, "_wait_idle_compaction", record_wait)
+        case.control.arm(summary_call, phase)
+        case.control.arm(foreground_call, phase)
+        observation_path = f"/api/v1/sessions/{session}/threads/{thread}/compaction/events"
+        backend_port = integration_ports_for_file(Path(__file__)).port(12)
+
+        async def open_observer(stack: AsyncExitStack) -> AsyncIterator[dict]:
+            client = await stack.enter_async_context(httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{backend_port}", headers=case.client.headers, trust_env=False, timeout=None,
+            ))
+            stream = await stack.enter_async_context(client.stream("GET", observation_path))
+            assert stream.status_code == 200
+
+            async def statuses() -> AsyncIterator[dict]:
+                async for line in stream.aiter_lines():
+                    event = json.loads(line)
+                    if event.get("event") == "compaction_status":
+                        status = event["data"]
+                        assert (status["session_id"], status["thread_id"]) == (session, thread)
+                        yield status
+            return await stack.enter_async_context(aclosing(statuses()))
+
+        try:
+            async with asyncio.timeout(25), AsyncExitStack() as first, AsyncExitStack() as second:
+                observers = [await open_observer(stack) for stack in (first, second)]
+                for observer in observers:
+                    assert (await anext(observer))["status"] == "idle"
+                send_started = time.monotonic()
+                accepted = await _send(case, session, new_input)
+                accepted_at = time.monotonic()
+                for observer in observers:
+                    status = await anext(observer)
+                    assert (status["status"], status["task_id"]) == ("preparing_idle", cancelled_id)
+                await first.aclose()
+                await asyncio.to_thread(case.control.acknowledged, summary_call, phase, 10)
+                await asyncio.to_thread(case.control.acknowledged, foreground_call, phase, 12)
+                foreground_arrived = time.monotonic()
+                assert (await anext(observers[1]))["status"] == "idle"
+            (wait_started, deadline, wait_ended), = wait_window
+            (case.artifacts_dir / "idle-timeout.json").write_text(json.dumps({
+                "job_id": accepted["job_id"], "summary_call": summary_call, "foreground_call": foreground_call,
+                "send_accept_seconds": accepted_at - send_started,
+                "optional_wait_budget_seconds": deadline - wait_started,
+                "optional_wait_seconds": wait_ended - wait_started,
+                "deadline_overshoot_seconds": wait_ended - deadline,
+                "post_wait_to_main_request_seconds": foreground_arrived - wait_ended,
+                "send_to_main_request_seconds": foreground_arrived - send_started,
+            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            assert 0 < deadline - wait_started <= 8
+            # 单独测量 asyncio 唤醒和取消的开销，主请求准备仍完整记录。
+            assert 0 <= wait_ended - deadline <= 0.25
+            assert accepted_at < wait_ended < foreground_arrived
+        finally:
+            case.control.release(foreground_call, phase)
+            case.control.release(summary_call, phase)
+        await _composer_job(case, accepted)
+        await _wait_until(lambda: (handle := case.container.background_task_registry.get_handle(session, cancelled_id))
+                          is not None and handle.status not in {"pending", "running"}, seconds=5)
+        cancelled = case.container.background_task_registry.get_handle(session, cancelled_id)
+        assert cancelled is not None and cancelled.status in {"cancelled", "failed"}
+    else:
+        resumed_job = await _composer_job(case, await _send(case, session, new_input))
+    if outcome.endswith("-before-adoption"):
+        assert changed_config
+    if revoked:
+        assert case.sql(session, thread, "SELECT applied_view_id FROM context_compaction_candidates") == [(None,)]
+    summary_request = case.request(summary_call)
+    assert summary_request["model"] == "e2e-idle-summary"
+    assert not summary_request.get("tools")
+    summary_text = _wire_text(summary_request)
+    assert "fixture-history-constraint" in summary_text
+    assert "This conversation has been quiet" in summary_text
+    assert new_input not in summary_text
+    foreground_request = case.request(foreground_call)
+    assert foreground_request["model"] == "e2e-stub-model"
+    resumed_text = _wire_text(foreground_request)
+    assert new_input in resumed_text
+    if outcome in {"failed", "timeout"} or revoked:
+        assert "fixture-history-constraint" in resumed_text
+        assert "idle-primary-rejected" not in resumed_text
+        first_messages = case.request(first_calls[0])["messages"]
+        assert foreground_request["messages"][:len(first_messages)] == first_messages
+    else:
+        assert "原任务约束必须保留" in resumed_text
+        assert "fixture-history-constraint" not in resumed_text
+        resumed_admission = saver.execution_admission_for_job(session, thread_id=thread, job_id=resumed_job["job_id"])
+        after = saver.read_composer_prediction_source(session, thread, turn_id=resumed_admission.turn_id,
+                                                      job_id=resumed_job["job_id"])
+        assert after is not None
+        fields = {field.name: field.text for field in after.fields}
+        assert fields["question"] == new_input
+        assert fields["final_reply"] == answer["content"]
+        assert summary["content"] in fields["applied_summary"]
+        assert json.dumps(fields["applied_summary"], ensure_ascii=False)[1:-1] in resumed_text
+    if trigger == "at_deadline":
+        assert "定时摘要应保留这个较新的要求。" in resumed_text
+        assert "定时摘要应保留这个较新的要求。" not in summary_text
+        resumed_messages = case.request(tool_resume_call)["messages"]
+        foreground_messages = foreground_request["messages"]
+        assert resumed_messages[:len(foreground_messages)] == foreground_messages
+        assert any(message["role"] == "tool" and message["tool_call_id"] == "adopted-summary-tool"
+                   for message in resumed_messages)
+        assert case.sql(session, thread, "SELECT COUNT(*) FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL") == [(1,)]
+
+        # 在已采用摘要之前的历史切点 Fork，首次发送从该视图开始，独立计时。
+        session_path = f"/api/v1/sessions/{session}"
+        assert case.gateway_id is not None
+        case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
+        first_admission = saver.execution_admission_for_job(session, thread_id=thread, job_id=first_job["job_id"])
+        (anchor,), = case.sql(session, thread, "SELECT final_item_id FROM turn_records WHERE turn_id=?", (first_admission.turn_id,))
+        point = (await case.client.get(session_path + "/fork-source-point", params={
+            "thread_id": thread, "item_id": anchor, "quick": True,
+        })).raise_for_status().json()["data"]
+        fork = (await case.client.post(session_path + "/fork-context", json={
+            "idempotency_key": "idle-adopted-early-fork", "mode": "view_prefix_fork", "creation_kind": "new_session_main",
+            "source_uri": point["source_uri"], "target_container_uri": point["main_container_uri"],
+            "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
+            "anchor_item_id": point["anchor_item_id"], "branch_context": {},
+        })).raise_for_status().json()["data"]
+        child, child_thread = fork["session"]["session_id"], fork["thread_id"]
+        (child_call,) = await case.plan(child, [{"content": "从原历史继续。"}], thread_id=child_thread)
+        await _composer_job(case, await _send(case, child, "继续早期分支。"))
+        child_wire = _wire_text(case.request(child_call)["messages"])
+        assert "fixture-history-constraint" in child_wire and "原任务约束必须保留" not in child_wire
+        assert "定时摘要应保留这个较新的要求。" not in child_wire and new_input not in child_wire
+        assert case.call_count(child, child_thread) == 1
+    if outcome == "fallback":
+        fallback_request = case.request(fallback_call)
+        assert "input" in fallback_request
+        fallback_wire = _wire_text(fallback_request)
+        assert "CLOSED_SUMMARY_TOOL_EVIDENCE" in summary_text
+        assert "closed-summary-read" in summary_text
+        assert "CURRENT_WORKSPACE_CSM_CONSTRAINT" in resumed_text and "CURRENT_WORKSPACE_CSM_CONSTRAINT" in fallback_wire
+        assert "WORKSPACE_CSM_CONSTRAINT" not in summary_text
+        assert summary["content"] in fallback_wire and new_input in fallback_wire
+        assert "fixture-history-constraint" not in fallback_wire
+        assert len(case.sql(session, thread, "SELECT candidate_id FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL")) == 1
+    if outcome == "failed":
+        thread_url = f"/api/v1/sessions/{session}/threads/{thread}"
+        backend_port = integration_ports_for_file(Path(__file__)).port(12)
+        async with asyncio.timeout(8), AsyncExitStack() as resources:
+            client = await resources.enter_async_context(httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{backend_port}", headers=case.client.headers, trust_env=False, timeout=None,
+            ))
+            stream = await resources.enter_async_context(client.stream("GET", f"{thread_url}/compaction/events"))
+            async for line in stream.raise_for_status().aiter_lines():
+                event = json.loads(line)
+                if event.get("event") == "compaction_status":
+                    failed = event["data"]
+                    break
+            else:
+                pytest.fail("静默摘要失败没有从原状态通道返回")
+        assert failed["status"] == "failed" and failed["error"]
+        notice = {"notice_ids": [f"compaction:{failed['task_id']}:{failed['attempt']}"]}
+        acknowledgement = await case.client.put(f"{thread_url}/status-notices/acknowledged", json=notice)
+        assert acknowledgement.raise_for_status().json()["data"]["acknowledged_ids"] == notice["notice_ids"]
+        read = await case.client.post(f"{thread_url}/status-notices/state", json=notice)
+        assert read.raise_for_status().json()["data"]["acknowledged_ids"] == notice["notice_ids"]
+    expected_calls = 3 + 2 * (trigger == "at_deadline" or outcome == "fallback")
+    assert case.call_count(session, thread) == expected_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "idle_compaction": "next_activity"}], indirect=True)
+async def test_idle_period_ends_at_stop_archive_and_deletion(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    assert case.gateway_id is not None
+    case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
+    case.client.headers[NAVIGATION_ACTOR_HEADER] = "user:idle-period-lifecycle"
+    created = (await case.client.post("/api/v1/sessions", json={"title": "静默周期生命周期"})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    path = f"/api/v1/sessions/{session}"
+    store = case.container.workspace_activity_service.store
+
+    def boundary():
+        with closing(store.connection()) as connection:
+            row = connection.execute(
+                "SELECT boundary_id FROM thread_idle_periods WHERE session_id=? AND thread_id=?", (session, thread),
+            ).fetchone()
+        return row[0] if row else None
+
+    async def settle(message: str):
+        await case.plan(session, [{"content": "本轮完成。"}])
+        finished = await _composer_job(case, await _send(case, session, message))
+        await _wait_until(lambda: boundary() == finished["job_id"])
+        return finished["job_id"]
+
+    first = await settle("产生首个静默周期。")
+    assert (await case.client.post(path + "/stop")).raise_for_status().json()["data"]["status"] == "stopped"
+    assert boundary() is None
+    second = await settle("显式停止之后重新活动。")
+    assert second != first
+    await _archive_session(case, session, "archive_session")
+    assert boundary() is None
+    await _archive_session(case, session, "restore_session")
+    assert boundary() is None
+    third = await settle("恢复归档之后才建立新周期。")
+    assert third not in {first, second}
+    deleted = await submit_navigation_operation(case.client, "delete_session", target_node_id=session, wait_for_settlement=True)
+    assert deleted["state"] == "committed", deleted
+    assert boundary() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "idle_compaction": "next_activity"}], indirect=True)
+@pytest.mark.parametrize("successor", ["queued", "goal"])
+async def test_idle_period_waits_for_successor_and_exact_submission_replay(
+    source_case: RuntimeSourceCase, successor: str,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "连续提交不产生中途静默")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    path = f"/api/v1/sessions/{session}/messages"
+    store = case.container.workspace_activity_service.store
+
+    def idle_boundary():
+        with closing(store.connection()) as connection:
+            row = connection.execute(
+                "SELECT boundary_id, settled_at, entered_by FROM thread_idle_periods WHERE session_id=? AND thread_id=?",
+                (session, thread),
+            ).fetchone()
+        return tuple(row) if row else None
+
+    payload = with_message_run_operation_id({
+        "message": {"content": "等这一轮结束后处理。"},
+        "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution"},
+    })
+    assert idle_boundary() is None
+    if successor == "goal":
+        create, first, finish, second = await case.plan(session, [
+            _tool_reply("manage_task", {"kind": "goal", "action": "create", "goal": {
+                "objective": "继续原 Thread 的持久任务", "token_budget": 345,
+            }}, "call_idle_goal_create"),
+            {"content": "用户执行完成。"},
+            _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_idle_goal_finish"),
+            {"content": "持久任务完成。"},
+        ])
+        phase = "model.response_ready"
+        case.control.arm(first, phase)
+        case.control.arm(finish, phase)
+        try:
+            accepted = (await case.client.post(path, json=payload)).raise_for_status().json()["data"]
+            await asyncio.to_thread(case.control.acknowledged, first, phase, 10)
+            assert idle_boundary() is None
+            case.control.release(first, phase)
+            await asyncio.to_thread(case.control.acknowledged, finish, phase, 20)
+            await _job(case, accepted["job_id"])
+            assert idle_boundary() is None
+            (goal_job_id,), = case.sql(session, thread, "SELECT job_id FROM runtime_execution_wakeups")
+            case.control.release(finish, phase)
+            await _job(case, goal_job_id)
+            await _wait_until(lambda: (period := idle_boundary()) is not None and period[0] == goal_job_id)
+            period = idle_boundary()
+            replayed = (await case.client.post(path, json=payload)).raise_for_status().json()["data"]
+            assert replayed["message_id"] == accepted["message_id"]
+            assert idle_boundary() == period and period[2] is None
+            assert case.call_count(session, thread) == 4
+            assert case.tool_result(create + ":tool-call:call_idle_goal_create")["goal_id"]
+            assert "call_idle_goal_finish" in _wire_text(case.request(second))
+        finally:
+            case.control.release(first, phase)
+            case.control.release(finish, phase)
+        return
+    first, second = await case.plan(session, [{"content": "首轮完成。"}, {"content": "后继完成。"}])
+    phase = "model.response_ready"
+    case.control.arm(first, phase)
+    case.control.arm(second, phase)
+    try:
+        first_receipt = await _send(case, session, "先停在已封存的请求。")
+        await asyncio.to_thread(case.control.acknowledged, first, phase, 10)
+        queued = (await case.client.post(path, json=payload)).raise_for_status().json()["data"]
+        assert (queued["disposition"], queued["job_id"]) == ("queued", None)
+        assert idle_boundary() is None
+        case.control.release(first, phase)
+        await asyncio.to_thread(case.control.acknowledged, second, phase, 10)
+        await _job(case, first_receipt["job_id"])
+        assert idle_boundary() is None
+        case.control.release(second, phase)
+        finished = await _composer_job(case, queued)
+        await _wait_until(lambda: (period := idle_boundary()) is not None and period[0] == finished["job_id"])
+        period = idle_boundary()
+        repeated = (await case.client.post(path, json=payload)).raise_for_status().json()["data"]
+        assert repeated["message_id"] == queued["message_id"]
+        assert idle_boundary() == period and period[2] is None
+        assert case.call_count(session, thread) == 2
+    finally:
+        case.control.release(first, phase)
+        case.control.release(second, phase)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "idle_compaction": "next_activity"}], indirect=True)
+async def test_fork_freezes_only_idle_timing_and_replays_the_published_anchor(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    assert case.gateway_id is not None
+    case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
+    source = await create_session(case.client, "Fork 静默时钟来源")
+    path = f"/api/v1/sessions/{source}"
+    point = (await case.client.get(
+        path + "/fork-source-point", params={"mode": "last_completed_turn_fork"},
+    )).raise_for_status().json()["data"]
+    store = case.container.workspace_activity_service.store
+
+    def period(session_id, thread_id):
+        with closing(store.connection()) as connection:
+            return connection.execute(
+                "SELECT boundary_id, settled_at, due_at, trigger, entered_by, timer_consumed "
+                "FROM thread_idle_periods WHERE session_id=? AND thread_id=?", (session_id, thread_id),
+            ).fetchone()
+
+    req = {
+        "idempotency_key": "fork-idle-timing", "mode": "last_completed_turn_fork",
+        "source_uri": point["source_uri"], "target_container_uri": point["child_container_uri"],
+        "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
+    }
+    forks = case.container.session_context_fork_service
+    missing_receipt: list[str] = []
+
+    async def interrupt_after_publish(session_id, record, *, live):
+        assert session_id == source and live
+        missing_receipt.append(record.child_thread_id)
+        assert period(source, record.child_thread_id) is None
+        raise RuntimeError("fixture: Fork 已发布，静默登记前中断")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(forks, "_register_fork_idle", interrupt_after_publish)
+        interrupted = await case.client.post(path + "/fork-context", json=req)
+        assert interrupted.status_code == 500
+    (child_id,) = missing_receipt
+    assert period(source, child_id) is None
+    assert (await case.client.get(path + f"/threads/{child_id}/selection")).status_code == 200
+    await forks.recover_prepared_forks()
+    recovered = tuple(period(source, child_id))
+    branch = (await case.client.post(path + "/fork-context", json=req)).raise_for_status().json()["data"]
+    thread = branch["thread_id"]
+    fork_period = tuple(period(source, thread))
+    assert thread == child_id and fork_period == recovered
+    child_selection = (await case.client.get(
+        path + f"/threads/{thread}/selection",
+    )).raise_for_status().json()["data"]
+    assert child_selection["idle_timing_source"] == "fork"
+    assert fork_period[2] - fork_period[1] == 60
+    assert fork_period[3:] == ("next_activity", None, 0)
+    repeated = (await case.client.post(path + "/fork-context", json=req)).raise_for_status().json()["data"]
+    assert repeated["thread_id"] == thread
+    assert tuple(period(source, thread)) == fork_period
+
+    restored = (await case.client.patch(path + f"/threads/{thread}/selection", json={
+        "expected_revision": child_selection["revision"], "use_agent_idle_timing": True,
+    })).raise_for_status().json()["data"]
+    assert restored["idle_timing_source"] == "agent"
+    assert period(source, thread) is None
+    await forks.recover_prepared_forks()
+    assert store.thread_idle_periods.fork_timing(source, thread) is None
+    assert period(source, thread) is None
+
+    independent = (await case.client.post(path + "/fork-context", json={
+        **req, "idempotency_key": "fork-target-agent-idle-timing", "use_target_idle_timing": True,
+        "creation_kind": "new_session_main", "target_container_uri": point["main_container_uri"],
+    })).raise_for_status().json()["data"]
+    session_id, main = independent["session"]["session_id"], independent["thread_id"]
+    assert store.thread_idle_periods.fork_timing(session_id, main) is None
+    assert period(session_id, main)[3] == "next_activity"
 
 
 @pytest.mark.asyncio
@@ -4348,6 +5689,10 @@ async def restart_source_case(
     ports = integration_ports_for_file(Path(request.node.path))
     workspace = prepare_source_workspace(context, ports.port(10))
     params = getattr(request, "param", {})
+    if idle_trigger := params.get("idle_compaction"):
+        _enable_idle_compaction(workspace, idle_trigger)
+    if params.get("composer_predictions"):
+        _enable_composer_predictions(workspace)
     if "agents_content" in params:
         (workspace / "AGENTS.md").write_text(params["agents_content"], encoding="utf-8")
     runtime_root = context.runtime_root_for_node(request.node.nodeid)
@@ -4394,6 +5739,118 @@ async def restart_source_case(
                 case.write_actual("h6-wire", {
                     "requests": case.requests(), "backend_pids": [handle.process.pid for handle in backends],
                 })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart_source_case", [{"managed_gateway": True, "composer_predictions": True}], indirect=True)
+async def test_backend_restart_cannot_deliver_or_replay_interrupted_prediction(restart_source_case: RestartRuntimeSourceCase) -> None:
+    case = restart_source_case
+    created = (await case.client.post("/api/v1/sessions", json={"title": "预测重启验收"})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    path = f"/api/v1/sessions/{session}/threads/{thread}"
+    control = case.control
+    async with asyncio.timeout(55), case.client.stream("GET", f"{path}/transcript/events") as stream:
+        records = stream.raise_for_status().aiter_lines()
+        await anext(records)
+        await case.plan(session, [{"content": "停止前对话已完成。"}], thread_id=thread)
+        completed = await _composer_job(case, await _send(case, session, "请核对停止前的对话。"))
+        async for line in records:
+            frame = json.loads(line)
+            if frame.get("event") == "transcript.settled" and frame["data"]["job_id"] == completed["job_id"]:
+                event = frame["data"]["prediction_event_id"]
+                assert event
+                break
+        else:
+            pytest.fail("未收到重启前的预测事件")
+        call, = await case.plan(session, [{"content": "进程退出后不可交付。"}], thread_id=thread)
+        phase = "model.response_ready"
+        control.arm(call, phase)
+        pending = asyncio.create_task(case.client.post(f"{path}/composer-predictions", json={"event_id": event}))
+        try:
+            await asyncio.to_thread(control.acknowledged, call, phase, 6)
+            await case.restart(hard=True, while_stopped=lambda: control.release(call, phase))
+            with pytest.raises(httpx.TransportError):
+                await pending
+        finally:
+            control.release(call, phase)
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+    response = await case.client.post(f"{path}/composer-predictions", json={"event_id": event})
+    assert response.raise_for_status().json()["data"] == {"status": "stale"}
+    await case.plan(session, [{"content": "新进程可处理新消息。"}], thread_id=thread)
+    await _composer_job(case, await _send(case, session, "重启后继续原对话。"))
+    assert len(case.requests()) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart_source_case", [{"managed_gateway": True, "idle_compaction": "next_activity"}], indirect=True)
+async def test_idle_adoption_survives_backend_crash_before_first_seal(restart_source_case: RestartRuntimeSourceCase) -> None:
+    case = restart_source_case
+    session = await create_session(case.client, "摘要采用以后、封存以前退出")
+    source_call, = await case.plan(session, [{"content": "已核对历史约束。"}])
+    original = await _send(case, session, "crash-fixture-history-constraint " * 3500)
+    thread = original["thread_id"]
+    await _composer_job(case, original)
+    state = case.workspace / ".bkyd/state/workspace.sqlite"
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
+    database = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
+
+    def read(path: Path, sql: str, params: tuple = ()) -> list[tuple]:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+            return connection.execute(sql, params).fetchall()
+
+    await _wait_until(lambda: bool(read(state,
+        "SELECT boundary_id FROM thread_idle_periods WHERE session_id=? AND thread_id=?", (session, thread))))
+    case.control.advance_wait(61)
+    case.control.advance_residency(61)
+    summary_text = "恢复时仍应保留这条已采用的核对约束。"
+    unused, summary_call, resumed_call = await case.plan(session, [
+        {"content": "本请求在送出前被中断。"}, {"content": summary_text}, {"content": "恢复后已完成核对。"},
+    ], provider_ids=("primary", "backup_1", "primary"))
+    barrier_id = "idle-adoption-before-first-seal"
+    phase = "compaction.adoption.committed"
+    case.control.arm_match(barrier_id, phase, {"session_id": session, "thread_id": thread})
+    control_address = json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"])
+
+    def release() -> None:
+        control_request(control_address, {"action": "release_match", "barrier_id": barrier_id})
+
+    new_input = "请继续核对未完成的约束。"
+    adoption_sql = "SELECT candidate_id,applied_view_id,applied_summary_item_id FROM context_compaction_candidates"
+    seal_sql = "SELECT assembly_id,status,outcome FROM context_assemblies WHERE model_call_id=?"
+    old_seal = read(database, seal_sql, (source_call,))
+    assert len(old_seal) == 1
+    try:
+        accepted = await _send(case, session, new_input)
+        barrier = await asyncio.to_thread(case.control.acknowledged_match, barrier_id)
+        assert barrier["operation_id"] == unused
+        candidate, = read(database, adoption_sql)
+        assert candidate[0] == barrier["details"]["candidate_id"]
+        assert candidate[1] and candidate[2]
+        assert not read(database, seal_sql, (unused,))
+        assert not (case.model.artifacts / (unused + ".json")).exists()
+        original_pid = case.backends[-1].process.pid
+        await case.restart(hard=True, while_stopped=release)
+    finally:
+        release()
+    recovered_pid = case.backends[-1].process.pid
+    assert recovered_pid != original_pid
+    assert read(database, adoption_sql) == [candidate]
+    assert read(database, seal_sql, (source_call,)) == old_seal
+    resumed_job = await _composer_job(case, accepted)
+    wire = _wire_text(case.request(resumed_call)["messages"])
+    assert summary_text in wire and new_input in wire and "crash-fixture-history-constraint" not in wire
+    assert case.request(summary_call)["model"] == "e2e-idle-summary"
+    assert read(database, "SELECT execution_id,outcome FROM executions WHERE job_id=?", (resumed_job["job_id"],)) == [
+        (barrier["details"]["execution_id"], "completed"),
+    ]
+    assert read(database, adoption_sql) == [candidate]
+    assert [wire["model"] for wire in case.requests()] == ["e2e-stub-model", "e2e-idle-summary", "e2e-stub-model"]
+    case.write_actual("idle-adoption-crash", {
+        "barrier": barrier, "candidate": candidate, "old_seal": old_seal, "pids": [original_pid, recovered_pid],
+        "summary_call": summary_call, "recovered_call": resumed_call, "recovered_turn": accepted["turn_id"],
+    })
 
 
 @pytest.mark.asyncio

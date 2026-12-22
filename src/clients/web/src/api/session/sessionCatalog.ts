@@ -7,7 +7,7 @@ import type {
 } from "../../types/backend";
 import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "../http";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
-import type { SessionNameSuggestionDTO, SessionNameSuggestionRequest } from "../../types/protocol_generated/backyard/workspace/v2/public.js";
+import type { SessionNameSuggestionDTO, SessionNameSuggestionPolicyDTO, SessionNameSuggestionRequest } from "../../types/protocol_generated/backyard/workspace/v2/public.js";
 
 type CatalogReadOptions = { signal?: AbortSignal; minimumCatalogRevision?: number; knownRevision?: string; requireCurrent?: boolean };
 
@@ -156,6 +156,15 @@ export async function suggestSessionName(port: number, target: GatewayWorkspaceR
   return unwrapApiData(await requestJson<APIResponse<SessionNameSuggestionDTO>>(
     port, `/api/v1/sessions/${encodeURIComponent(sessionId)}/name-suggestion`, {
       method: "POST", headers: gatewayWorkspaceRequestHeaders(target), body: JSON.stringify(payload), signal,
+    },
+  ));
+}
+
+export async function readSessionNameSuggestionPolicy(port: number, target: GatewayWorkspaceRequestTarget,
+    sessionId: string, signal: AbortSignal): Promise<SessionNameSuggestionPolicyDTO> {
+  return unwrapApiData(await requestJson<APIResponse<SessionNameSuggestionPolicyDTO>>(
+    port, `/api/v1/sessions/${encodeURIComponent(sessionId)}/name-suggestion`, {
+      headers: gatewayWorkspaceRequestHeaders(target), signal,
     },
   ));
 }

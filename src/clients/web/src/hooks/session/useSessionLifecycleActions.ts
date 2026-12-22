@@ -31,5 +31,6 @@ export function useSessionLifecycleActions(context: SessionLifecycleContext) {
     selectWorkspaceSession: selectionActions.selectWorkspaceSession,
     switchAgent: agentModelActions.switchAgent,
     switchModelPlan: agentModelActions.switchModelPlan,
+    restoreAgentIdleTiming: agentModelActions.restoreAgentIdleTiming,
   };
 }

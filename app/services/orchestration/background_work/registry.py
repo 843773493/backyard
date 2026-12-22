@@ -66,8 +66,10 @@ class BackgroundTaskRegistry:
             raise ValueError("后台恢复 handler kind/version 重复")
         self._holders = OperationHolderGate(store.sessions_dir, namespace="background_tasks")
         self._running_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._derived_cancellations: dict[tuple[str, str], asyncio.Task[BackgroundTaskHandle]] = {}
         self._derived_queue: deque[tuple[str, str]] = deque()
         self._derived_background: tuple[str, str] | None = None
+        self._composer_prediction: tuple[str, str, asyncio.Task[str | None]] | None = None
         self._derived_admission = asyncio.Lock()
         self._derived_offer: asyncio.Task[None] | None = None
         self._active_session_ids: set[str] | None = None
@@ -156,7 +158,8 @@ class BackgroundTaskRegistry:
                 existing = self.get_handle(session_id, task_id)
                 running = self._derived_running_count()
                 if existing is None and (running >= 2 if foreground else (
-                    (self._derived_background is not None or running >= 2) and len(self._derived_queue) >= 4
+                    (self._derived_background is not None or self._composer_prediction is not None or running >= 2)
+                    and len(self._derived_queue) >= 4
                 )):
                     return None
                 async with AsyncExitStack() as frozen_input:
@@ -180,7 +183,8 @@ class BackgroundTaskRegistry:
                         else:
                             self._promote_derived(handle)
                     elif existing is None:
-                        if self._derived_background is None and self._derived_running_count() < 2:
+                        if (self._derived_background is None and self._composer_prediction is None
+                                and self._derived_running_count() < 2):
                             self._derived_background = key
                             self._launch(handle)
                         else:
@@ -190,16 +194,42 @@ class BackgroundTaskRegistry:
                 self._start_next_derived()
 
     def _derived_running_count(self) -> int:
-        return sum(
+        return int(self._composer_prediction is not None and not self._composer_prediction[2].done()) + sum(
             self._handler(handle.descriptor).effect == "derived_request"
             for (session_id, task_id), task in self._running_tasks.items()
             if not task.done() and (handle := self.get_handle(session_id, task_id)) is not None
         )
 
+    async def run_composer_prediction(
+        self, session_id: str, thread_id: str, run: Callable[[], Awaitable[str | None]],
+    ) -> tuple[bool, str | None]:
+        """瞬时运行占普通后台槽，当前忙时直接结束，不创建 task 账本。"""
+        if self._stopping or self._derived_admission.locked():
+            return False, None
+        async with self._derived_admission:
+            if (self._derived_background is not None or self._composer_prediction is not None
+                    or self._derived_queue or self._derived_running_count() >= 2):
+                return False, None
+            async with self._store.admission(session_id):
+                if self._stopping:
+                    return False, None
+                self._store.resolve_thread(session_id, thread_id)
+                self._residency.assert_blocker_admission(session_id, thread_id)
+                if self._assert_new_work is not None:
+                    self._assert_new_work(session_id, thread_id)
+                task = asyncio.create_task(run(), name="composer-prediction")
+                self._composer_prediction = (session_id, thread_id, task)
+        try:
+            return True, await task
+        finally:
+            self._composer_prediction = None
+            if not self._derived_admission.locked():
+                self._start_next_derived()
+
     def _derived_deadline(self, handle: BackgroundTaskHandle) -> datetime:
         return cast(DerivedBackgroundTaskHandler, self._handler(handle.descriptor)).deadline(handle)
 
-    def _derived_handles(self, session_id: str, thread_id: str) -> list[BackgroundTaskHandle]:
+    def active_derived_handles(self, session_id: str, thread_id: str) -> list[BackgroundTaskHandle]:
         with self._store.control(session_id, read_only=True) as control:
             return [handle for handle in control.list_background_tasks(thread_id=thread_id, active_only=True)
                     if self._handler(handle.descriptor).effect == "derived_request"]
@@ -273,7 +303,8 @@ class BackgroundTaskRegistry:
                 self._start_next_derived()
 
     def _start_next_derived(self) -> None:
-        if self._stopping or self._derived_background is not None or self._derived_running_count() >= 2:
+        if (self._stopping or self._derived_background is not None or self._composer_prediction is not None
+                or self._derived_running_count() >= 2):
             return
         while self._derived_queue:
             key = self._derived_queue.popleft()
@@ -353,7 +384,7 @@ class BackgroundTaskRegistry:
     async def recover_derived_thread(self, session_id: str, thread_id: str) -> tuple[BackgroundTaskHandle, ...]:
         """只在真实访问该 Thread 时结算旧 holder；没有 ready 结果就终结，不重放。"""
         recovered = []
-        for handle in self._derived_handles(session_id, thread_id):
+        for handle in self.active_derived_handles(session_id, thread_id):
             key = (session_id, handle.task_id)
             if self._derived_deadline(handle) <= datetime.now(UTC):
                 recovered.append(await self._settle_derived(handle, "failed", "派生请求已超过本次 attempt 期限"))
@@ -530,6 +561,11 @@ class BackgroundTaskRegistry:
 
     async def stop(self) -> None:
         self._stopping = True
+        if self._derived_cancellations:
+            await asyncio.gather(*tuple(self._derived_cancellations.values()), return_exceptions=True)
+        if current := self._composer_prediction:
+            current[2].cancel()
+            await asyncio.gather(current[2], return_exceptions=True)
         if self._derived_offer is not None:
             self._derived_offer.cancel()
             await asyncio.gather(self._derived_offer, return_exceptions=True)
@@ -609,6 +645,28 @@ class BackgroundTaskRegistry:
             handle = self._finish(handle, "reconcile_required" if handle.external_effect_pending else "cancelled", "任务已取消")
         return handle
 
+    def cancel_derived_soon(self, session_id: str, task_id: str) -> None:
+        """可选调用释放等待后，由原 registry 继续关闭及结算独占任务。"""
+        key = (session_id, task_id)
+        if self._stopping or key in self._derived_cancellations:
+            return
+        handle = self.get_handle(session_id, task_id)
+        if handle is None or handle.status not in ACTIVE_BACKGROUND_TASK_STATUSES:
+            return
+        if self._handler(handle.descriptor).effect != "derived_request":
+            raise ValueError("异步取消只接受派生请求")
+        task = asyncio.create_task(self.cancel(session_id, task_id), name=f"cancel-derived:{task_id}")
+        self._derived_cancellations[key] = task
+
+        def completed(result: asyncio.Task[BackgroundTaskHandle]) -> None:
+            self._derived_cancellations.pop(key, None)
+            if not result.cancelled() and (error := result.exception()) is not None:
+                asyncio.get_running_loop().call_exception_handler({
+                    "message": "派生取消结算失败", "exception": error, "task": result,
+                })
+
+        task.add_done_callback(completed)
+
     async def cancel_all_active(self, *, reason: str) -> int:
         async with self._derived_admission:
             try:
@@ -666,6 +724,10 @@ class BackgroundTaskRegistry:
         # 整批排空共用原调度门，前项退出不能启动本批尚未取消的 pending。
         async with self._derived_admission:
             try:
+                if ((current := self._composer_prediction) is not None and current[0] == session_id
+                        and (thread_id is None or current[1] == thread_id)):
+                    current[2].cancel()
+                    await asyncio.gather(current[2], return_exceptions=True)
                 with self._store.control(session_id, read_only=True) as control:
                     handles = [handle for handle in control.list_background_tasks()
                         if handle.status != "deleted" and (thread_id is None or handle.thread_id == thread_id)]

@@ -47,6 +47,8 @@ async def run_composer_status(chat_backend, chat_backend_backyard_home, chat_loo
     timeout_seconds = 320 if scenario == "composer_status_notices" else 150
     script = "async_user_questions" if scenario == "composer_stop_session" else scenario
     scenario_env = {"BACKYARD_BROWSER_STOP_SESSION_CDP_PORT": str(ports.port(21))} if scenario == "composer_stop_session" else {}
+    if scenario == "async_user_questions" and not retirement:
+        scenario_env["BACKYARD_BROWSER_QUESTIONS_CDP_PORT"] = str(ports.port(21))
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", str(timeout_seconds), "--",
                "node", f"tests/integration/clients/web/{script}.mjs"]
     try:

@@ -90,6 +90,7 @@ from app.agents.sealed_assembly_dispatch import (
     SealedAssemblyDispatch,
     read_sealed_assembly_dispatch,
     read_sealed_provider_request,
+    validate_composer_prediction_messages,
 )
 from app.agents.upstream_request_trace import (
     apply_upstream_call_details,
@@ -364,6 +365,9 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     if key.casefold() != "x-opencode-session"
                 }
         kwargs["max_retries"] = kwargs["num_retries"] = 0
+        if self.invocation_purpose == "composer_prediction":
+            kwargs["no-log"] = True
+            kwargs["caching"] = False
         return binding
 
     def _record_completion(self, kwargs: dict[str, Any], *, asynchronous: bool,
@@ -383,6 +387,8 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         )
 
     def _record_completion_error(self, error: Exception) -> None:
+        if self.invocation_purpose == "composer_prediction":
+            return
         mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
         classify_provider_failure(error)
         record_upstream_error(error)
@@ -500,6 +506,8 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             stream=stream,
         )
         profile = chat_wire_profile(self)
+        if self.invocation_purpose == "composer_prediction":
+            validate_composer_prediction_messages(messages)
         sealed = read_sealed_provider_request(
             invocation_purpose=self.invocation_purpose, profile=profile,
             params=chat_wire_request_params(self, params),
@@ -1257,7 +1265,7 @@ def build_litellm_chat_model(
         "model": model_name,
         "api_key": provider["api_key"],
         "custom_llm_provider": provider["custom_llm_provider"],
-        "max_retries": 0 if invocation_purpose in {"model_test", "derived", "compaction"} else 3,
+        "max_retries": 0 if invocation_purpose in {"model_test", "derived", "compaction", "composer_prediction"} else 3,
         "streaming": api_mode.streaming,
         "disable_streaming": not api_mode.streaming,
         "model_kwargs": request_parameters,

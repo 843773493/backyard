@@ -2,7 +2,6 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const COMPONENT_PROTOCOL = 1;
 export const DEFAULT_COMPONENT_ORIGIN = "https://github.com/843773493/backyard/releases/latest/download/";
-const githubReleases = new URL("../../", DEFAULT_COMPONENT_ORIGIN);
 const digestPattern = /^[a-f0-9]{64}$/;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const componentIdPattern = /^[a-z][a-z0-9-]*$/;
@@ -80,8 +79,8 @@ export function pinnedComponentOrigin(base, version) {
 }
 
 export function componentAssetUrl(base, object) {
-  const github = base.href === DEFAULT_COMPONENT_ORIGIN || (base.origin === githubReleases.origin &&
-    base.pathname.startsWith(githubReleases.pathname) && /^download\/v[\d.]+\/$/.test(base.pathname.slice(githubReleases.pathname.length)));
+  const github = base.href === DEFAULT_COMPONENT_ORIGIN || (base.origin === "https://github.com" &&
+    /^\/[^/]+\/[^/]+\/releases\/download\/v\d+\.\d+\.\d+(?:-insiders)?\/$/.test(base.pathname));
   return new URL(github ? githubReleaseAssetName(object) : object, base);
 }
 

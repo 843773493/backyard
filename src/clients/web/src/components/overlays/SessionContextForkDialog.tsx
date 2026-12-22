@@ -31,6 +31,7 @@ export default function SessionContextForkDialog({
   const [title, setTitle] = useState<string>();
   const [resetForkNumber, setResetForkNumber] = useState(false);
   const [independentCopy, setIndependentCopy] = useState(false);
+  const [useTargetIdleTiming, setUseTargetIdleTiming] = useState(false);
   const [branchInstructions, setBranchInstructions] = useState("");
   const [resourceChoices, setResourceChoices] = useState<Record<string, "copy_snapshot" | "omit">>({});
   const [liveChoices, setLiveChoices] = useState<Set<string>>(() => new Set());
@@ -146,6 +147,7 @@ export default function SessionContextForkDialog({
       branch_context: { instructions: branchInstructions.trim() || undefined },
       ...(canChooseIndependentCopy && independentCopy ? { relationship: "detached" } : {}),
       ...(resetForkNumber ? { reset_fork_number: true } : {}),
+      ...(tasksSameWorkspace && useTargetIdleTiming ? { use_target_idle_timing: true } : {}),
       ...(creationKind === "new_session_main" && explicitAgent ? { target_agent_id: explicitAgent } : {}),
       title: title?.trim() || null,
       resources: [
@@ -244,6 +246,10 @@ export default function SessionContextForkDialog({
               <label className="fork-task-choice"><input type="checkbox" checked={resetForkNumber} disabled={locked}
                 onChange={event => setResetForkNumber(event.target.checked)} />{t('navigation.fork.resetNumber')}</label>
               <p className="fork-secondary">{t('navigation.fork.resetNumberHint')}</p>
+              {tasksSameWorkspace && <label className="fork-task-choice">
+                <input type="checkbox" checked={useTargetIdleTiming} disabled={locked}
+                  onChange={event => setUseTargetIdleTiming(event.target.checked)} />{t('navigation.fork.useTargetIdleTiming')}
+              </label>}
               <label className="session-name-field">
                 <span>{t('navigation.fork.branchInstructions')}</span>
                 <textarea rows={2} maxLength={4000} placeholder={t('navigation.fork.branchInstructionsPlaceholder')}

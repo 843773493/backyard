@@ -1,5 +1,5 @@
 import { t } from "../../../../shared/core/i18n/index.js";
-import React, { useCallback, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import type { ChatTurnHandlers } from "../chat/turn/types";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError, queryMessageSubmission } from "../../api/session/sessionMessages";
@@ -7,13 +7,14 @@ import { useAttachmentUpload } from "../../hooks/composer/useAttachmentUpload";
 import { useComposerState } from "../../hooks/app/appContext";
 import { useComposerSlashCommands } from "../../hooks/composer/useComposerSlashCommands";
 import { useComposerDraft } from "../../hooks/composer/useComposerDraft";
+import { useComposerPrediction } from "../../hooks/composer/useComposerPrediction";
 import { useComposerInputHistory, type ComposerEditorController } from "../../hooks/composer/useComposerInputHistory";
 import { useSkillUntrackCommand } from "../../hooks/composer/useSkillUntrackCommand";
 import { useExecutionControls } from "../../hooks/composer/useExecutionControls";
 import {
   composerDraftScopeKey,
   composerDraftExceedsLimit,
-  EMPTY_COMPOSER_DRAFT, updateComposerDraft, upsertComposerInput,
+  EMPTY_COMPOSER_DRAFT, upsertComposerInput,
   type ComposerInputEntry,
 } from "../../state/composerDrafts/storage";
 import { VIEW_OPTIONS } from "../../state/contentViews";
@@ -47,7 +48,8 @@ import {
 import { errorMessage } from "../../utils/errorMessage";
 import ThreadStatusBar, { type ThreadStatusBarProps } from "./ThreadStatusBar";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
-import { latestThreadExecution, threadExecutionNotice, type ThreadSystemNotice } from "../../state/threadStatus";
+import { latestThreadExecution, queuedThreadMessages, threadExecutionNotice, type ThreadSystemNotice } from "../../state/threadStatus";
+import { observedSubmissions } from "../../state/messageSubmissions/projection";
 
 const appleKeyboard = typeof navigator !== "undefined" && /^(Mac|iPad|iPhone)/.test(navigator.platform);
 
@@ -61,9 +63,12 @@ interface ComposerUserPreferences {
 
 export const ComposerUserPreferencesContext = React.createContext<ComposerUserPreferences | undefined>(undefined);
 
-function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, historyReadBlocked }: Pick<ChatTurnHandlers, "onReplayTurn"> & {
+function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, historyReadBlocked,
+  predictionEvent, tabMovesFocus }: Pick<ChatTurnHandlers, "onReplayTurn"> & {
   accessDenied?: boolean; threadId?: string; onDraftReady?: (controller: ComposerEditorController | undefined) => void;
   historyReadBlocked?: boolean;
+  predictionEvent?: string;
+  tabMovesFocus?: () => boolean;
   status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId" | "queueEditAction"> }) {
   const readOnly = status?.availability?.kind === "archived";
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
@@ -101,10 +106,9 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const confirm = useWarmConfirm();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
-  // 同一份输入内容的重入闸门。产品明确支持「生成中继续排队下一条消息」
-  // （运行状态显示在输入区上方），因此不能
-  // 禁用发送或整个会话级加锁——那会一并挡掉合法的排队。这里只挡「同一次提交
-  const sending = useRef(new Set<string>());
+  // 按输入身份禁止重复发送，生成期间仍可提交新的草稿版本。
+  const sending = useRef(new Map<string, string>());
+  const [deferredSubmissionId, setDeferredSubmissionId] = useState<string>();
   const currentSessionId = state.currentSession?.session_id ?? null;
   const currentWorkspaceId =
     state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId;
@@ -123,6 +127,9 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const currentComposerFailure = composerFailure?.scope === currentThreadScopeKey ? composerFailure : undefined;
   const draftScopeKey = composerDraftScopeKey(currentWorkspaceId, currentSessionId, state.browserViewScope, threadId);
   const draft = useComposerDraft(draftScopeKey, setComposerError);
+  const observedConversations = accessDenied ? undefined : status?.conversations;
+  const received = useMemo(() => observedSubmissions(observedConversations, currentSessionId, selectedThreadId),
+    [observedConversations, currentSessionId, selectedThreadId]);
   const onInputOpen = useRef<(text: string) => void>(() => {});
   const inputHistory = useComposerInputHistory({ port: state.apiPort ?? DEFAULT_BACKEND_PORT,
     workspaceId: currentWorkspaceId, sessionId: currentSessionId, threadId: selectedThreadId, scope: draftScopeKey,
@@ -130,11 +137,44 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
       && (status?.active ?? true)),
     draftText: draft.value.content, draftCaret: draft.value.caret, onSaveCaret: draft.setCaret, textarea: textareaRef, onOpen: text => onInputOpen.current(text), onError: setComposerError });
   const entry = inputHistory.selected;
+  const entrySubmission = entry && sending.current.get(JSON.stringify([draftScopeKey, entry.id]));
+  const confirmedEntry = entry?.operationId && received.has(entry.operationId)
+    && (entry.state === "submitting" || entrySubmission === entry.operationId) ? entry.id : undefined;
+  useLayoutEffect(() => {
+    if (confirmedEntry) inputHistory.leave(confirmedEntry);
+  }, [confirmedEntry, inputHistory.leave]);
+  const draftSubmission = inputHistory.submissionForDraft(draft.value.revision);
+  const confirmedDraft = draftSubmission && (draftSubmission.messageId
+    || draftSubmission.operationId && received.has(draftSubmission.operationId));
+  const acceptedDraftRevision = confirmedDraft ? draft.value.revision : undefined;
+  const visibleDraft = acceptedDraftRevision ? EMPTY_COMPOSER_DRAFT : draft.value;
+  const pendingDraft = draftSubmission?.state === "submitting";
   const selectionLocked = entry?.state === "queued" || entry?.state === "submitting"
-    || Boolean(entry && sending.current.has(JSON.stringify([draftScopeKey, entry.id])));
-  const input = entry?.content ?? draft.value.content;
-  const attachments = entry?.attachments ?? draft.value.attachments;
-  const skills = entry?.skills ?? draft.value.skills;
+    || Boolean(entrySubmission);
+  const input = entry?.content ?? visibleDraft.content;
+  const attachments = entry?.attachments ?? visibleDraft.attachments;
+  const skills = entry?.skills ?? visibleDraft.skills;
+  const draftRevision = draft.value.revision;
+  const prediction = useComposerPrediction({
+    eventId: predictionEvent, port: state.apiPort ?? DEFAULT_BACKEND_PORT,
+    workspace: currentWorkspaceId, session: currentSessionId, thread: selectedThreadId,
+    owner: JSON.stringify([draftScopeKey, draftRevision, state.threadSelection?.revision]),
+    enabled: Boolean(draft.ready && inputHistory.ready && !entry && !input && !attachments.length && !skills.length
+      && !pendingDraft && !readOnly && !accessDenied && !historyReadBlocked && !backendBlocked && !submitBlocked
+      && (status?.active ?? true)),
+    input: textareaRef, onError: reportDiagnostic,
+  });
+  const acceptPrediction = () => {
+    const text = prediction.suggestion;
+    if (!text) return;
+    const expected = acceptedDraftRevision ? EMPTY_COMPOSER_DRAFT.revision : draftRevision;
+    const revision = crypto.randomUUID();
+    prediction.dismiss();
+    void draft.edit(current => current.revision === expected && !current.content && !current.attachments.length
+      && !current.skills.length ? { ...current, revision, content: text, caret: [text.length, text.length] } : current,
+    acceptedDraftRevision).catch(() => {});
+    textareaRef.current?.focus();
+  };
   const setInput: Dispatch<SetStateAction<string>> = action => {
     if (entry) {
       inputHistory.edit(entry.id, current => ({ ...current, state: current.state === "recent" ? "editing" : current.state,
@@ -142,7 +182,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     } else {
       const revision = crypto.randomUUID();
       void draft.edit(current => ({ ...current, revision,
-        content: typeof action === "function" ? action(current.content) : action })).catch(() => {});
+        content: typeof action === "function" ? action(current.content) : action }), acceptedDraftRevision).catch(() => {});
     }
   };
   const setAttachments: Dispatch<SetStateAction<ComposerAttachment[]>> = action => {
@@ -152,7 +192,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     } else {
       const revision = crypto.randomUUID();
       void draft.edit(current => ({ ...current, revision,
-        attachments: typeof action === "function" ? action(current.attachments) : action })).catch(() => {});
+        attachments: typeof action === "function" ? action(current.attachments) : action }), acceptedDraftRevision).catch(() => {});
     }
   };
   const setSkills: Dispatch<SetStateAction<ComposerSkill[]>> = action => {
@@ -162,7 +202,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     } else {
       const revision = crypto.randomUUID();
       void draft.edit(current => ({ ...current, revision,
-        skills: typeof action === "function" ? action(current.skills) : action })).catch(() => {});
+        skills: typeof action === "function" ? action(current.skills) : action }), acceptedDraftRevision).catch(() => {});
     }
   };
   const setComposerNotice = useCallback((message: string, kind: "feedback" | "compaction" = "feedback") => {
@@ -176,6 +216,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     attachments, setAttachments, inputId: entry?.id, setError: setComposerError, reportDiagnostic, requireWrite: threadWrite?.require,
   });
   const attachFiles = (files: File[]) => {
+    prediction.dismiss();
     setComposerNotice("");
     if (!draft.ready) { setComposerError(t("composer.draft.restoring")); return; }
     attachmentUpload.addFiles(files);
@@ -462,11 +503,11 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const selectedInputId = entry?.id;
   useEffect(() => {
     onDraftReady?.(readOnly || !appendDraft ? undefined : {
-      append: selectedInputId ? text => appendInput(selectedInputId, text) : appendDraft,
+      append: selectedInputId ? text => appendInput(selectedInputId, text) : text => appendDraft(text, acceptedDraftRevision),
       recallRecent: inputHistory.recallRecent,
     });
     return () => onDraftReady?.(undefined);
-  }, [onDraftReady, appendDraft, appendInput, selectedInputId, Boolean(readOnly), inputHistory.recallRecent]);
+  }, [onDraftReady, appendDraft, appendInput, selectedInputId, acceptedDraftRevision, Boolean(readOnly), inputHistory.recallRecent]);
   const highlightedSlashCommand = slashMenuQuery === null ? undefined : matchingSlashCommands[slashCommandIndex];
   const slashMenuSelection = highlightedSlashCommand?.disabled ? undefined : highlightedSlashCommand;
   const hintedSlashCommand = slashMenuSelection ?? slashInput?.command;
@@ -533,12 +574,17 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     const content = input.trim();
     if (!content && attachments.length === 0) return;
     const revision = entry ? undefined : draft.value.revision;
-    if (revision && inputHistory.hasPendingDraft(revision)) return;
+    if (revision && pendingDraft) return;
     const key = JSON.stringify([draftScopeKey, entry?.id ?? revision]);
     if (sending.current.has(key)) return;
-    sending.current.add(key);
-
     const operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
+    const execution = executionControls.snapshot;
+    if (delivery !== "supplement" && execution?.state === "idle" && !execution.advancement_paused
+      && !sending.current.size && !observedConversations?.some(item => item.pending && item.pendingSubmissionId)
+      && !queuedThreadMessages(observedConversations ?? []).length) {
+      setDeferredSubmissionId(operationId);
+    }
+    sending.current.set(key, operationId);
     const submitted: ComposerInputEntry = {
       id: entry?.id ?? crypto.randomUUID(), content, attachments, skills, operationId, draftRevision: revision,
       state: "editing", createdAt: new Date().toISOString(),
@@ -550,16 +596,14 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     setSendFailure(undefined);
 
     void draft.flush().then(async () => {
-      if (currentSessionId) await changeEntries(entries => upsertComposerInput(entries, submitted));
+      await changeEntries(entries => upsertComposerInput(entries, submitted));
       return sendMessage(content, attachments.map(composerAttachmentInput), delivery, skills.map(skill => skill.id),
-        operationId, currentSessionId ? draftScopeKey ?? undefined : undefined);
-    }).then(async () => {
-      if (currentSessionId) {
-        if (entry) inputHistory.leave(entry.id);
-      } else if (revision) {
-        await updateComposerDraft(draftScopeKey, current => current.revision === revision ? EMPTY_COMPOSER_DRAFT : current);
-      }
+        operationId, draftScopeKey ?? undefined, () => {
+          if (entry) inputHistory.leave(entry.id);
+          else if (revision) draft.forgetFrozen(revision);
+        });
     }).catch((error: unknown) => {
+      setDeferredSubmissionId(id => id === operationId ? undefined : id);
       if (error instanceof MessageSubmissionUnknownError || error instanceof MessageSubmissionRejectedError) return;
       if (currentScopeKeyRef.current === currentThreadScopeKey) setSendFailure({ scope: currentThreadScopeKey,
         notice: { id: `send-failure-${++sendFailureSequence.current}`, kind: "submission", message: errorMessage(error) } });
@@ -612,6 +656,15 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
       e.preventDefault();
       return;
     }
+    if (prediction.suggestion && (e.key === "Escape" || (
+      e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !tabMovesFocus?.()
+    ))) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Tab") acceptPrediction();
+      else prediction.dismiss();
+      return;
+    }
     if (e.key !== "Enter") {
       return;
     }
@@ -631,10 +684,12 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
 
   return (
     <>
-      <footer className="composer">
+      <footer className="composer" onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) prediction.dismiss();
+      }}>
         <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT} backendBlocked={submitBlocked} requireWrite={threadWrite?.requireSubmit}
-          conversations={accessDenied ? undefined : status?.conversations}
-          echoOperationId={status?.echoOperationId}
+          received={received}
+          deferredSubmissionId={deferredSubmissionId} selectionRevision={state.threadSelection?.revision}
           owner={currentWorkspaceId && currentSessionId && (threadId ?? state.currentSession?.thread_id)
             ? { workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: (threadId ?? state.currentSession!.thread_id)! } : null}
           onAccepted={refreshTurnHistory} render={submission => {
@@ -698,6 +753,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             id: "input", "data-testid": "composer-input", placeholder: t("composer.placeholder"), value: input,
             readOnly: selectionLocked,
             onChange: event => {
+              prediction.dismiss();
               setInput(event.target.value);
               references.capture(true);
               setDismissedSlashDraft(null);
@@ -722,6 +778,16 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
           /> : references.menu}
           afterInput={<>
             <ComposerSkillChips skills={skills} onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />
+            {prediction.suggestion && <div className="composer-prediction">
+              <span aria-live="polite">{prediction.suggestion}</span>
+              <button type="button"
+                onClick={acceptPrediction} onKeyDown={event => {
+                  if (event.key !== "Escape") return;
+                  event.stopPropagation();
+                  prediction.dismiss();
+                  textareaRef.current?.focus();
+                }}>{t("composer.prediction.accept")}</button>
+            </div>}
           </>}
           toolbarLeft={<>
             <ComposerViewControl
@@ -747,7 +813,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             key={currentThreadScopeKey}
             hasContent={hasContent}
             backendBlocked={backendBlocked}
-            sendBlocked={selectionLocked || !entry && inputHistory.hasPendingDraft(draft.value.revision) || (!slashInput && (!draft.ready || submitBlocked || selection.blocked || attachmentUpload.blocksSubmit()))}
+            sendBlocked={selectionLocked || !entry && pendingDraft || (!slashInput && (!draft.ready || submitBlocked || selection.blocked || attachmentUpload.blocksSubmit()))}
             slashSubmitLabel={slashInput ? t(slashInput.command && !slashInput.command.disabled
               ? "composer.slash.execute" : "composer.slash.submit") : undefined}
             hasActiveJob={hasActiveJob}

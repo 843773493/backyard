@@ -71,3 +71,21 @@ test("恢复后存储被换成未知格式时，原附加动作拒绝写入并�
   expect(errors.join()).toContain("草稿尚未保存");
   expect(await readBrowserView<typeof original>(`draft:${key}`)).toEqual(original);
 });
+
+test("正式消息已显示但草稿尚未清理时，新输入从空草稿开始", async () => {
+  const key = "composer-draft-accepted-before-cleanup";
+  await updateComposerDraft(key, draft => ({ ...draft, revision: "accepted", content: "已发送正文",
+    attachments: [{ slotId: "image", file_id: "backyard://gateway/image", mediaKind: "image" }], caret: [2, 2] }));
+  let current: ReturnType<typeof useComposerDraft>;
+  function Draft() {
+    current = useComposerDraft(key, message => { throw new Error(message); });
+    return <span>{current.value.content}</span>;
+  }
+  await act(async () => { renderer = create(<Draft />); await flush(); });
+  expect(current!.value.content).toBe("已发送正文");
+  await act(async () => { await current!.append!("下一条草稿", "accepted"); });
+  expect(await readComposerDraft(key)).toMatchObject({ content: "下一条草稿", attachments: [], skills: [] });
+  expect((await readComposerDraft(key)).caret).toBeUndefined();
+  await act(async () => { await current!.append!("补充", "accepted"); });
+  expect((await readComposerDraft(key)).content).toBe("下一条草稿\n补充");
+});

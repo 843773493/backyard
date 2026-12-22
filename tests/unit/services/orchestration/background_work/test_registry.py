@@ -747,7 +747,7 @@ async def test_time_emitter_resumes_exact_checkpoint_without_duplicate_messages(
     bus = BackgroundMailbox(store=store)
     # 第二次 step 开始前，第一条消息与 checkpoint 已在同一事务提交。
     await asyncio.wait_for(first_committed.wait(), 5)
-    messages = await bus.list_messages(session_id, thread_id, "agent")
+    messages = await bus.list_messages(session_id, thread_id, source_id="clock-stream")
     assert len(messages) == 1
     await registry.stop()
     assert registry.get_handle(session_id, handle.task_id).checkpoint["next_index"] == 1
@@ -758,7 +758,8 @@ async def test_time_emitter_resumes_exact_checkpoint_without_duplicate_messages(
     await task
     completed = restarted.get_handle(session_id, handle.task_id)
     assert completed.status == "completed"
-    assert [message.message_id for message in await bus.list_messages(session_id, thread_id, "agent")] == [f"bgt_resume:message:{index}" for index in range(3)]
+    messages = await bus.list_messages(session_id, thread_id, source_id="clock-stream")
+    assert [message.message_id for message in messages] == [f"bgt_resume:message:{index}" for index in range(3)]
     assert completed.metadata["result"]["message_count"] == 3
     assert len(completed.metadata["result"]["messages"]) == 3
     retry = await restarted.spawn(session_id=session_id, thread_id=thread_id, agent_id="agent", task_id="bgt_resume", descriptor=descriptor)

@@ -27,7 +27,6 @@ import { isDefinitiveHttpRejection } from "../../api/http";
 import type { PendingWithdrawalTarget } from "../../pendingRequestsApi";
 
 export interface ThreadStatusBarProps extends ThreadStatusInput {
-  echoOperationId?: string;
   backendBlocked?: boolean;
   noticeReadBlocked?: boolean;
   queueActions?: Pick<React.ComponentProps<typeof PendingQueueDetails>, "onChangePolicy" | "onReorder"> & {
@@ -52,6 +51,7 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
 const sections = {
   availability: { title: "thread.status.label", icon: "codicon-warning" },
   system: { title: "thread.status.system", countTitle: "thread.status.systemCount", icon: "codicon-info" },
+  "idle-compaction": { title: "thread.status.preparingIdleCompaction", icon: "codicon-fold" },
   recompaction: { title: "thread.status.recompressing", icon: "codicon-fold" },
   tasks: { title: "thread.status.tasks", countTitle: "composer.tasks.count", icon: "codicon-checklist" },
   approval: { title: "chat.approval.title", icon: "codicon-shield" },
@@ -77,7 +77,7 @@ function focusWasLost(doc: Document, root: Node): boolean {
 
 type StatusItem = (
   | { id: "availability"; archived?: boolean }
-  | { id: "approval" | "mcp-authorization" | "recompaction" }
+  | { id: "approval" | "mcp-authorization" | "idle-compaction" | "recompaction" }
   | { id: "system" | "tasks" | "questions" | "teams"; count: number }
   | { id: "queue"; count: number; recoveryCount: number }
 ) & {
@@ -101,7 +101,7 @@ function statusTitle(item: StatusItem): string {
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions: queue, queueEditAction, submission, tasks, teams, threadOwner, mcpAuthorizationHref, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, echoOperationId, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions: queue, queueEditAction, submission, tasks, teams, threadOwner, mcpAuthorizationHref, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
   const queueActions = backendBlocked ? undefined : queue;
   const availabilityScope = useMemo(() => ({ current: false }), [
     backendBlocked, threadOwner?.port, threadOwner?.workspaceKey, threadOwner?.sessionId, threadOwner?.threadId,
@@ -118,11 +118,10 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const currentWithdrawal = withdrawal?.scope === availabilityScope ? withdrawal : undefined;
   const withdrawing = Boolean(currentWithdrawal?.ids.length);
   const queued = queuedThreadMessages(input.conversations).filter(item =>
-    (!echoOperationId || item.queueOperationId !== echoOperationId)
-    && !currentWithdrawal?.ids.includes(item.userMessage?.message_id ?? ""));
+    !currentWithdrawal?.ids.includes(item.userMessage?.message_id ?? ""));
   const queueTargets = queued.map(item => ({ messageId: item.userMessage!.message_id, operationId: item.queueOperationId }));
   const queueVersion = queued[0]?.queueSnapshotVersion;
-  const coversQueue = !echoOperationId && queueVersion !== undefined
+  const coversQueue = queueVersion !== undefined
     && queued.every(item => item.source === "pending" && item.queueSnapshotVersion === queueVersion);
   const latestQueueTargets = useRef(queueTargets);
   latestQueueTargets.current = queueTargets;
@@ -229,7 +228,9 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
     const id = `compaction:${compaction.task_id}:${compaction.attempt}`;
     sources.push({ id, sharedId: id, kind: "compaction", message: compaction.error ?? "" });
   }
-  if (compaction?.status === "recompressing") {
+  if (compaction?.status === "preparing_idle") {
+    items.push({ id: "idle-compaction", content: <p>{t("thread.status.preparingIdleCompactionDetail")}</p> });
+  } else if (compaction?.status === "recompressing") {
     const pickModel = systemNotices?.onPickModel;
     items.push({
       id: "recompaction",

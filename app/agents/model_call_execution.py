@@ -13,8 +13,9 @@ from contextlib import (
 )
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast, overload
 from uuid import UUID
 
@@ -45,7 +46,7 @@ from app.agents.model_retry_policy import (
     admit_model_attempt,
     prepare_model_attempt_retry,
 )
-from app.agents.providers.request_budget import request_capacity
+from app.agents.providers.request_budget import estimate_wire_input, request_capacity
 from app.agents.providers.wire_finalize import (
     ChatWireProfile,
     ResponsesWireProfile,
@@ -152,6 +153,9 @@ if TYPE_CHECKING:
     from app.runtime.context_compaction import AgentSummarizationCompactor
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
+    )
+    from app.services.infrastructure.workspace_state_store.thread_idle import (
+        ThreadIdlePeriod,
     )
 
 logger = logging.getLogger(__name__)
@@ -328,6 +332,7 @@ class DerivedModelRequest:
     observe_output: Callable[[BaseChatModel, AIMessage, str, bool], None] | None = None
     observe_dispatch: Callable[[BaseChatModel], None] | None = None
     log_task_type: str | None = None
+    authorize_send: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.reference, DerivedExecutionReference) or not isinstance(self.admission, ExecutionAdmission):
@@ -406,6 +411,9 @@ class _CompactionPreparation:
     sufficient: bool = True
     manual_requested: bool = False
     retained_budget: ContextBudget | None = None
+    idle_period: ThreadIdlePeriod | None = None
+    idle_item_ids: tuple[str, ...] = ()
+    idle_wait_until: float | None = None
 
 
 @dataclass(slots=True)
@@ -636,7 +644,11 @@ class ModelCallExecution:
     ) -> tuple[ContextRequestPlan, ContextSealPreparation, dict[str, object]]:
         from app.domain.itemized.hashing import contribution_content_hash
         from app.domain.itemized.plans.contributions import SourceBinding
-        from app.prompting import PromptSection, internal_message_factory, validate_internal_message
+        from app.prompting import (
+            PromptSection,
+            internal_message_factory,
+            validate_internal_message,
+        )
         from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
             closed_source_boundaries,
             compile_derived_request,
@@ -1161,6 +1173,22 @@ class ModelCallExecution:
         runtime = self._compaction_runtime
         if runtime is None:
             raise RuntimeError("compaction-runtime-unavailable: 压缩裁决缺少原执行端口")
+        if work.idle_period is not None:
+            observed = await self._wait_idle_compaction(context, work)
+            async with self._context_control_admission(
+                context.creation_key, {"kind": "tool_set", "execution_id": context.admission.execution_id,
+                "checkpoint_ns": context.checkpoint_ns, "seal_key": context.seal_key}, context.seal_key,
+            ):
+                refreshed = await run_sync_shielded(
+                    self._complete_preparation, request, context, None, activation, callback_id,
+                    prepared_idle=work.idle_period if observed else None,
+                    idle_wait_until=work.idle_wait_until,
+                )
+                if isinstance(refreshed, _CompactionPreparation) and refreshed.candidate is not None and refreshed.sufficient:
+                    refreshed = await self._adopt_compaction(request, context, activation, callback_id, refreshed)
+                if not isinstance(refreshed, _CompactionPreparation):
+                    return refreshed
+                work = refreshed
         deadline = compaction_deadline(None)
         # 最多先结清旧 S1，再生成一次 S2；在途旧任务不能令缩窗行为与 ready 起步不同。
         for preparation_attempt in range(2):
@@ -1193,13 +1221,89 @@ class ModelCallExecution:
                     if preparation_attempt == 0 and completed.predecessor is None:
                         continue
                     raise ContextCapacityError(work.budget, apply_fraction=work.policy.apply_fraction)
-                return await self._adopt_compaction(request, context, activation, callback_id, work)
+                refreshed = await self._adopt_compaction(request, context, activation, callback_id, work)
+                if not isinstance(refreshed, _CompactionPreparation):
+                    return refreshed
+                work = refreshed
         raise RuntimeError("compaction-result-unavailable: 期限内未取得适用候选")
+
+    async def _wait_idle_compaction(self, context: _ProviderPreparation, work: _CompactionPreparation) -> bool:
+        runtime = self._compaction_runtime
+        assert runtime is not None and work.idle_period is not None and work.idle_wait_until is not None
+        remaining = work.idle_wait_until - monotonic()
+        if remaining <= 0:
+            return False
+        observed = False
+        try:
+            async with asyncio.timeout(remaining):
+                handle = await runtime.prepare_idle(
+                    work.idle_period, item_ids=work.idle_item_ids, checkpoint_ns=context.checkpoint_ns,
+                    target=self._compaction_target(work.budget, work.policy, work.retained_budget),
+                    expected_view_id=work.prepared.plan.active_view_id,
+                    execution_id=context.admission.execution_id,
+                    deadline=datetime.now(UTC) + timedelta(seconds=remaining),
+                )
+                if handle is not None:
+                    await runtime.observe_idle_result(handle)
+                    observed = True
+        except Exception as error:  # noqa: BLE001 — 可选准备失败后仍用本次实际预算决定能否发送。
+            report_failure(error, detail="静默摘要未在当前请求期限内准备完成", diagnostic_logger=logger)
+        finally:
+            if not observed:
+                runtime.cancel_idle(work.idle_period)
+        return observed
+
+    def _idle_preparation(
+        self, request: ModelRequest[Any], context: _ProviderPreparation, prepared: PreparedProviderContext,
+        original: ContextBudget, policy: CompactionPolicy, period: ThreadIdlePeriod, *, can_start: bool,
+        idle_wait_until: float | None,
+    ) -> _CompactionPreparation | None:
+        runtime = self._compaction_runtime
+        assert runtime is not None and prepared.compaction_item_ids is not None
+        assert prepared.project_retained_input is not None and prepared.request is not None
+        wait_until = monotonic() + 8 if can_start else idle_wait_until
+        ready = runtime.ready(
+            MutationIntentOwner(period.session_id, period.thread_id), checkpoint_ns=context.checkpoint_ns,
+            idle_boundary_id=period.boundary_id,
+        )
+        if ready is None and (not can_start or period.timer_consumed):
+            return None
+        retained_request = prepared.project_retained_input(ready.frozen if ready is not None else None)
+        retained = retained_request.budget(context.capacity)
+        retained_tokens = estimate_wire_input(retained_request.wire_request).input_tokens
+        original_tokens = estimate_wire_input(prepared.request.wire_request).input_tokens
+        if original_tokens is None or retained_tokens is None or retained.exceeds_capacity:
+            return None
+        replaceable_tokens = original_tokens - retained_tokens
+        if replaceable_tokens < 16_000:
+            return None
+        if ready is not None:
+            assert prepared.simulate_candidate is not None
+            replacement = prepared.simulate_candidate(ready.frozen, ready.result)
+            budget = replacement.budget(context.capacity)
+            estimated = estimate_wire_input(replacement.wire_request).input_tokens
+            if estimated is None or budget.exceeds_capacity or estimated - retained_tokens > replaceable_tokens // 2:
+                return None
+            try:
+                require_provider_capabilities(request.model, replacement.semantic_messages)
+            except ProviderCapabilityError:
+                return None
+            return _CompactionPreparation(
+                prepared, budget, ready.frozen, policy, retained_budget=retained,
+                idle_period=period, idle_wait_until=wait_until,
+            )
+        item_ids = prepared.compaction_item_ids()
+        if not item_ids:
+            return None
+        return _CompactionPreparation(
+            prepared, original, None, policy, retained_budget=retained, idle_period=period, idle_item_ids=item_ids,
+            idle_wait_until=wait_until,
+        )
 
     async def _adopt_compaction(
         self, request: ModelRequest[Any], context: _ProviderPreparation,
         activation: ResourceActivationSnapshotRef, callback_id: str, work: _CompactionPreparation,
-    ) -> _PreparedModelCall:
+    ) -> _PreparedModelCall | _CompactionPreparation:
         """持原控制准入采用已核实候选；等待路径与就绪路径共用唯一提交链。"""
         state = self._graph_request.get()
         if state is None:
@@ -1209,11 +1313,30 @@ class ModelCallExecution:
         if work.budget.input_fraction is not None and work.budget.input_fraction > work.policy.target_fraction:
             logger.info("压缩候选未达到软目标，完整请求仍满足应用阈值: input_fraction=%s target_fraction=%s candidate=%s",
                         work.budget.input_fraction, work.policy.target_fraction, work.candidate.candidate_id)
-        adopted = await self._checkpointer.aadopt_candidate(
-            build_checkpoint_config(self._thread_id, checkpoint_ns=context.checkpoint_ns,
-                                    checkpoint_id=request.runtime.execution_info.checkpoint_id),
-            ApplyCompactionCandidateIntent(work.candidate, work.prepared.plan.active_view_id),
-        )
+        config = build_checkpoint_config(self._thread_id, checkpoint_ns=context.checkpoint_ns,
+                                        checkpoint_id=request.runtime.execution_info.checkpoint_id)
+        intent = ApplyCompactionCandidateIntent(work.candidate, work.prepared.plan.active_view_id)
+        if work.idle_period is None:
+            adopted = await self._checkpointer.aadopt_candidate(config, intent)
+        else:
+            idle = self._compaction_runtime.idle
+            assert idle is not None
+            adopted = await run_sync_shielded(
+                idle.adopt_if_authorized, work.idle_period, wait_until=work.idle_wait_until,
+                adopt=partial(self._checkpointer.adopt_candidate, config, intent),
+            )
+            if adopted is None:
+                original = await run_sync_shielded(
+                    self._complete_preparation, request, context, None, activation, callback_id,
+                    idle_wait_until=0,
+                )
+                if isinstance(original, _CompactionPreparation) and original.candidate is not None and original.sufficient:
+                    return await self._adopt_compaction(request, context, activation, callback_id, original)
+                return original
+        await observe_phase(callback_id, "compaction.adoption.committed", details={
+            "session_id": self._session_id, "thread_id": self._thread_id,
+            "execution_id": context.admission.execution_id, "candidate_id": work.candidate.candidate_id,
+        })
         try:
             owner = MutationIntentOwner(self._session_id, self._thread_id)
             self._compaction_runtime.notify_progress(owner)
@@ -1235,7 +1358,8 @@ class ModelCallExecution:
     def _complete_preparation(
         self, request: ModelRequest[Any], context: _ProviderPreparation,
         sealed: ContextPlanRegistration | None, activation: ResourceActivationSnapshotRef,
-        callback_id: str, *, allow_compaction: bool = True,
+        callback_id: str, *, allow_compaction: bool = True, prepared_idle: ThreadIdlePeriod | None = None,
+        idle_wait_until: float | None = None,
     ) -> _PreparedModelCall | _CompactionPreparation:
         admission = context.admission
         session_id, thread_id, turn_id = admission.session_id, admission.thread_id, admission.turn_id
@@ -1297,6 +1421,17 @@ class ModelCallExecution:
                 if not allow_compaction and enabled and budget.input_fraction is not None and budget.input_fraction >= policy.apply_fraction:
                     raise ContextCapacityError(budget, apply_fraction=policy.apply_fraction)
             if allow_compaction and self._compaction_runtime is not None:
+                idle_runtime = self._compaction_runtime.idle
+                idle_policy = None
+                idle_period = prepared_idle
+                if (idle_runtime is not None and self._agent_id is not None and sealed is None and not checkpoint_ns
+                        and (idle_wait_until is None or monotonic() < idle_wait_until)):
+                    if idle_period is None:
+                        idle = idle_runtime.check_first_request(session_id, thread_id, admission.execution_id, self._agent_id)
+                        if idle is not None:
+                            idle_period, idle_policy = idle
+                    else:
+                        idle_policy = idle_runtime.policy(idle_period)
                 decision = budget.decision(policy, auto_summarize=enabled)
                 state = self._graph_request.get()
                 if enabled and state is not None and state.overflow_model is request.model:
@@ -1323,10 +1458,19 @@ class ModelCallExecution:
                             raise
                         # 可选自动采用不应阻塞仍可发送的原请求；不改变完整候选事实。
                         sufficient = False
+                if (decision == "compact" and not manual_requested and not sufficient
+                        and idle_period is not None and idle_policy is not None and budget.capacity.capacity_known
+                        and prepared_context.project_retained_input is not None and prepared_context.compaction_item_ids is not None):
+                    idle_work = self._idle_preparation(
+                        request, context, prepared_context, budget, policy, idle_period,
+                        can_start=False, idle_wait_until=idle_wait_until,
+                    )
+                    if idle_work is not None and (idle_wait_until is None or monotonic() < idle_wait_until):
+                        return idle_work
                 if decision == "compact" or manual_requested or ready is not None and sufficient and enabled:
                     if prepared_context.project_retained_input is None:
                         raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
-                    retained = prepared_context.project_retained_input().budget(context.capacity)
+                    retained = prepared_context.project_retained_input(None).budget(context.capacity)
                     if retained.exceeds_capacity or retained.input_fraction is not None and retained.input_fraction >= policy.apply_fraction:
                         # 连历史全部省去都不能适配时，生成摘要也无助于本次请求。
                         raise ContextCapacityError(retained, apply_fraction=policy.apply_fraction, retained_only=True)
@@ -1339,11 +1483,22 @@ class ModelCallExecution:
                         )
                     require_provider_capabilities(request.model, prepared_context.request.semantic_messages)
                     return _CompactionPreparation(prepared_context, budget, None, policy, retained_budget=retained)
+                if (idle_policy is not None and idle_period is not None and budget.capacity.capacity_known
+                        and prepared_context.compaction_item_ids is not None and prepared_context.project_retained_input is not None):
+                    idle_work = self._idle_preparation(
+                        request, context, prepared_context, budget, policy, idle_period,
+                        can_start=prepared_idle is None and idle_policy.trigger == "next_activity",
+                        idle_wait_until=idle_wait_until,
+                    )
+                    if idle_work is not None and (idle_wait_until is None or monotonic() < idle_wait_until):
+                        return idle_work
+                if idle_wait_until is not None and budget.exceeds_capacity and not enabled:
+                    raise ContextCapacityError(budget)
                 if decision == "prepare" and (simulated is None or simulated.decision(policy, auto_summarize=True) in {"prepare", "compact"}):
                     # 以假设采用 S1 后的完整请求判断是否需要 S2，不能被尚未采用的大 view 反复触发。
                     if prepared_context.project_retained_input is None:
                         raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
-                    background_target = self._compaction_target(budget, policy, prepared_context.project_retained_input().budget(context.capacity))
+                    background_target = self._compaction_target(budget, policy, prepared_context.project_retained_input(None).budget(context.capacity))
             require_provider_capabilities(request.model, prepared_context.request.semantic_messages)
         else:
             # 重用原封存正文仍须核实际模型能力，不能因跳过新计划而绕过检查。
@@ -1582,7 +1737,7 @@ class ModelCallExecution:
             with sealed_assembly_dispatch_scope(
                 prepared["dispatch_ref"], prepared["snapshot"], resource_refs=prepared["resource_refs"],
                 provider_params=prepared["provider_params"],
-                authorize_send=prepared.get("authorize_send"),
+                authorize_send=request.authorize_send,
             ):
                 async def invoke() -> ModelResponse[Any]:
                     return await self._ainvoke(

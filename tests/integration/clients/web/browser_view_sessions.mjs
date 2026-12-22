@@ -326,7 +326,7 @@ async function assertUnreadSearch(page) {
   const searchResult = page.getByRole("region", { name: "跨工作区搜索结果", exact: true })
     .getByRole("button").filter({ has: page.locator("strong", { hasText: node.name }) });
   await expect(searchResult).toHaveCount(1);
-  await expect(searchResult.getByRole("status", { name: "会话有未读结果", exact: true })).toBeVisible();
+  await expect(searchResult.getByRole("status", { name: "会话有待看内容", exact: true })).toBeVisible();
   unreadReadProof.search = { requestId, gatewayId, workspaceId, sessionId: node.session_id };
   await header.hover();
   await searchButton.click();
@@ -415,7 +415,7 @@ async function verifyUnreadReplies(pageB) {
     await completeNotificationJob(pageB, "已打开但在后台的测试消息");
     for (const page of [pageA, pageB]) {
       await expect(notificationBadge(page)).toBeVisible({ timeout: 30_000 });
-      await expect(notificationRow(page)).toHaveAttribute("aria-description", "有新回复");
+      await expect(notificationRow(page)).toHaveAttribute("aria-description", "会话有待看内容");
       await expect(page.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true })).toBeVisible();
     }
     const desktop = () => pageA.evaluate(() => globalThis.desktopReplyNotifications);

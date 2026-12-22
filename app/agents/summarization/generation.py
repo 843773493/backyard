@@ -139,6 +139,7 @@ class CompactionGenerator:
         output_policies: Mapping[str, ResolvedPolicySnapshot] | None = None,
         observe_output: Callable[[OutputObservation], None] | None = None,
         observe_dispatch: Callable[[BaseChatModel], None] | None = None,
+        authorize_idle: Callable[[], None] | None = None,
     ) -> None:
         if not candidates or any(getattr(candidate.model, "invocation_purpose", None) != "compaction" for candidate in candidates):
             raise ValueError("摘要生成必须使用已冻结的 compaction 模型，禁用隐藏 SDK 重试")
@@ -152,6 +153,7 @@ class CompactionGenerator:
         self._output_policies = dict(output_policies or {})
         self._observe_output = observe_output
         self._observe_dispatch = observe_dispatch
+        self._authorize_idle = authorize_idle
 
     def _output_policy(self, model: BaseChatModel) -> ResolvedPolicySnapshot | None:
         endpoint = model.compaction_endpoint
@@ -295,11 +297,14 @@ class CompactionGenerator:
             source_bytes += len(message.content.encode("utf-8")) if isinstance(message.content, str) else len(canonical_json_bytes(message.content))
             if isinstance(message, AIMessage) and message.tool_calls:
                 source_bytes += len(canonical_json_bytes(message.tool_calls))
-        if len(result.text.encode("utf-8")) >= source_bytes:
+        source_limit = source_bytes if self._authorize_idle is None else (source_bytes + 1) // 2
+        if len(result.text.encode("utf-8")) >= source_limit:
             raise CompactionReductionError("compaction-summary-did-not-reduce: 完整摘要没有缩短冻结输入")
         budget.require_calls(0)
         async with publication_gate if publication_gate is not None else nullcontext():
             budget.require_calls(0)
+            if self._authorize_idle is not None:
+                self._authorize_idle()
             await run_sync_shielded(candidates.publish_result, frozen, output_refs=result.output_refs,
                                     dispatch_ref=result.dispatch_ref, completion_deadline=datetime.fromtimestamp(budget.deadline, UTC))
         return result
@@ -322,10 +327,12 @@ class CompactionGenerator:
             "text_range": None if sources.text_range is None else sources.text_range.to_dict(),
         }).rsplit(":", 1)[1]
         reference = DerivedExecutionReference(frozen.task_id, f"summary-{identity}")
+        idle = self._authorize_idle is not None
         plan, preparation, bodies = owner.compile_summary_request(
             reference=reference, checkpoint_ns=frozen.checkpoint_ns, model=candidates[0].model,
-            instruction=build_summary_instruction(stage, self._target_constraint).content, items=sources.items, source_refs=sources.refs,
-            derived_summaries=sources.summaries, source_assembly_id=frozen.source_assembly_id,
+            instruction=build_summary_instruction(stage, self._target_constraint, idle=idle).content,
+            items=sources.items, source_refs=sources.refs,
+            derived_summaries=sources.summaries, source_assembly_id=None if idle else frozen.source_assembly_id,
             text_range=sources.text_range,
             initial_sources=self._initial_sources, initial_tool_set=self._initial_tool_set,
         )
@@ -481,6 +488,7 @@ class CompactionGenerator:
                             stage,
                         ),
                         observe_dispatch=self._observe_dispatch,
+                        authorize_send=self._authorize_idle,
                     ), execution=owner, max_model_calls=MAX_DERIVED_CALLS, candidates=self._stage_candidates(request.stage),
                         charge_dispatch=charge_dispatch, accept_output=accept_output,
                         completion_deadline=datetime.fromtimestamp(budget.deadline, UTC),

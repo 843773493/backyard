@@ -7,7 +7,7 @@ from functools import partial
 from typing import Annotated
 
 from backyard_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from google.protobuf import json_format
 from pydantic import ValidationError
@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.api.deps import (
+    get_derived_execution_service,
     get_job_service,
     get_message_stream_store,
     get_session_service,
@@ -27,6 +28,7 @@ from app.api.errors import (
     state_conflict_http_error,
 )
 from app.core.exceptions import NotFoundError
+from app.core.phase_observer import observe_phase
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.protocol.codecs.message_stream import (
     message_stream_to_json,
@@ -39,15 +41,19 @@ from app.protocol.event_stream import (
     stream_events_with_heartbeat,
 )
 from app.protocol.realtime import REALTIME_MAX_LINE_BYTES
+from app.protocol.request_lifetime import cancel_on_client_disconnect
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.message_stream import (
+    ComposerPredictionDTO,
+    ComposerPredictionRequest,
     MessageStreamSnapshotDTO,
     TranscriptPositionDTO,
     TranscriptSettledDTO,
 )
 from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
+from app.services.business.derived_execution_service import DerivedExecutionService
 from app.services.business.session_service import SessionService
 from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.infrastructure.message_stream_store import (
@@ -73,6 +79,31 @@ async def _message_stream_read_scope() -> AsyncIterator[MessageStreamRead]:
 
 
 MessageStreamReadScope = Annotated[MessageStreamRead, Depends(_message_stream_read_scope)]
+
+
+@router.post("/{session_id}/threads/{thread_id}/composer-predictions",
+             response_model=APIResponse[ComposerPredictionDTO], response_model_exclude_none=True)
+async def observe_composer_prediction(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, body: ComposerPredictionRequest,
+    request: Request, response: Response,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    derived: Annotated[DerivedExecutionService, Depends(get_derived_execution_service)],
+    jobs: Annotated[JobServiceProtocol, Depends(get_job_service)],
+    streams: Annotated[MessageStreamStore, Depends(get_message_stream_store)],
+) -> APIResponse[ComposerPredictionDTO]:
+    def live():
+        source = streams.composer_prediction_event(session_id, thread_id, body.event_id)
+        return source if source is not None and jobs.can_start_thread_derivation(session_id, thread_id) else None
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        async with cancel_on_client_disconnect(request):
+            await observe_phase(request_id, "composer_prediction.before_observe")
+            status, suggestion = await derived.observe_composer_prediction(session_id, thread_id, live=live)
+    finally:
+        await observe_phase(request_id, "composer_prediction.request_closed")
+    return APIResponse(data=ComposerPredictionDTO(status=status, suggestion=suggestion), request_id=request_id)
 
 
 async def _admit_read(
@@ -236,7 +267,7 @@ async def _stream_message_events(
                 yield encode_event("transcript.context_notices", item)
                 continue
             if isinstance(item, TranscriptSettledDTO):
-                yield encode_event("transcript.settled", item)
+                yield encode_event("transcript.settled", item.model_dump(mode="json", exclude_none=True))
                 continue
             # 恢复快照包含整轮正文，严格协议投影不能占住事件循环。
             if item.get("type") == "stream.snapshot":

@@ -10,7 +10,9 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
+from time import perf_counter
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -174,6 +176,7 @@ def _rollout_db(sessions_dir: Path, session_id: str) -> Path:
 def _assistant_item(
     item_id: str,
     *,
+    payload: str = "一个待写入的 assistant item",
     projection_identity: ItemProjectionIdentity | None = None,
     source_manifest: ItemSourceManifest | None = None,
 ) -> CanonicalItemRecord:
@@ -188,7 +191,7 @@ def _assistant_item(
             "producer_id": "provider-1",
             "invocation_id": "execution-user-1",
         },
-        payload="一个待写入的 assistant item",
+        payload=payload,
         projection_identity=projection_identity,
         source_manifest=source_manifest,
         turn_id="turn-user-1",
@@ -196,6 +199,77 @@ def _assistant_item(
         message_group_id="message-group-1",
         wire_role="assistant",
     )
+
+
+@pytest.mark.parametrize("history_size", [50_000, 100_000])
+def test_composer_prediction_reads_a_bounded_projection_inside_large_turn(
+    tmp_path: Path, session_bundle_factory, execution_scope, frozen_provider_activation, frozen_provider_wire,
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, history_size: int,
+) -> None:
+    sessions_dir = tmp_path / "sessions"
+    session_bundle_factory(sessions_dir, SESSION_ID)
+    saver = RolloutCheckpointSaver(sessions_dir)
+    accepted = _accept(saver, SESSION_ID)
+    _register_provider_model_call(saver, accepted, execution_scope, frozen_provider_activation, frozen_provider_wire,
+                                  key="prediction-large-turn")
+    storage = saver._storage.storage
+    thread = storage.main_thread_id(SESSION_ID)
+    with execution_scope(saver, accepted):
+        for start in range(0, history_size, 5000):
+            items = tuple(_assistant_item(f"prediction-unselected-{index}")
+                          for index in range(start, start + 5000))
+            saver.append_items(SESSION_ID, items, thread_id=thread)
+    # 不可压缩到短预览的正文会按 Item 定位回读 canonical 文件。
+    final_text = "".join(sha256(str(index).encode()).hexdigest() for index in range(120))
+    final_text = final_text[:6143] + "界" + final_text[6143:]
+    final = _assistant_item("prediction-authoritative-final", payload=final_text, projection_identity=ItemProjectionIdentity(
+        projection_message_id="prediction-final-output",
+    ))
+    saver.converge_execution(
+        SESSION_ID, thread_id=thread, turn_id="turn-user-1", execution_id=str(accepted["initial_execution_id"]),
+        outcome="completed", turn_status="completed", items=(final,), final_item_id=final.item_id,
+    )
+
+    queries: list[str] = []
+    vm_ticks = 0
+    reads: list[tuple[tuple[str, ...], int]] = []
+    original_connect, original_read_items = storage._connect, storage.read_items
+
+    def progress() -> int:
+        nonlocal vm_ticks
+        vm_ticks += 1
+        return int(vm_ticks > 100)
+
+    def measured_connect(*args, **kwargs):
+        connection = original_connect(*args, **kwargs)
+        connection.set_trace_callback(queries.append)
+        connection.set_progress_handler(progress, 1000)
+        return connection
+
+    def measured_read_items(*args, item_ids, max_item_bytes, **kwargs):
+        reads.append((tuple(item_ids), max_item_bytes))
+        return original_read_items(*args, item_ids=item_ids, max_item_bytes=max_item_bytes, **kwargs)
+
+    elapsed = perf_counter()
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_connect", measured_connect)
+        patch.setattr(storage, "read_items", measured_read_items)
+        source = saver.read_composer_prediction_source(SESSION_ID, thread, turn_id="turn-user-1", job_id="job-user-1")
+    elapsed = (perf_counter() - elapsed) * 1000
+    body_queries = [query for query in queries if "context_membership_items" in query]
+    artifacts = TestRunContext.from_test_file(Path(request.node.path)).prepare().artifacts_dir
+    (artifacts / f"prediction-seeks-{history_size}.json").write_text(json.dumps({
+        "items": history_size, "elapsed_ms": elapsed, "sqlite_trace_callbacks": len(queries),
+        "membership_queries": len(body_queries),
+        "sqlite_steps_lower_bound": vm_ticks * 1000, "canonical_reads": reads,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    assert source is not None
+    assert [(field.name, field.item_id) for field in source.fields] == [
+        ("question", "item-user-1"), ("final_reply", final.item_id),
+    ]
+    assert source.fields[-1].text == final_text[:6143]
+    assert len(body_queries) == 6
+    assert reads == [((final.item_id,), 32 * 1024)]
 
 
 @pytest.mark.parametrize(

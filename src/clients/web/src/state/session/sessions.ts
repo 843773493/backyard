@@ -149,6 +149,8 @@ export function replaceSessionMetadata(
 export function mergeThreadSelection(current: ThreadSelectionDTO | null, incoming: ThreadSelectionDTO): ThreadSelectionDTO {
   if (!current || current.thread_id !== incoming.thread_id || current.session_id !== incoming.session_id) return incoming;
   const newerSettings = incoming.revision > current.revision;
+  const idleTimingSource = current.idle_timing_source === "agent" ? "agent"
+    : incoming.idle_timing_source ?? current.idle_timing_source;
   const newerSession = (incoming.session_node_revision ?? -1) > (current.session_node_revision ?? -1);
   const newerThread = (incoming.thread_catalog_revision ?? -1) > (current.thread_catalog_revision ?? -1);
   const newerOperation = (a: ThreadSelectionDTO["thread_archive_operation"], b: ThreadSelectionDTO["thread_archive_operation"]) =>
@@ -163,9 +165,11 @@ export function mergeThreadSelection(current: ThreadSelectionDTO | null, incomin
     && (!previousDelete || (previousDelete.operation_id === deleted.operation_id
       && previousDelete.committed_revision === deleted.committed_revision
       && previousDelete.receipt_revision < deleted.receipt_revision));
-  if (!newerSettings && !newerSession && !newerThread && !newerSessionOperation && !newerThreadOperation && !newerDelete) return current;
+  if (!newerSettings && !newerSession && !newerThread && !newerSessionOperation && !newerThreadOperation
+    && !newerDelete && idleTimingSource === current.idle_timing_source) return current;
   return {
     ...(newerSettings ? incoming : current),
+    idle_timing_source: idleTimingSource,
     session_node_revision: newerSession ? incoming.session_node_revision : current.session_node_revision,
     session_archived_at: newerSession ? incoming.session_archived_at : current.session_archived_at,
     thread_catalog_revision: newerThread ? incoming.thread_catalog_revision : current.thread_catalog_revision,

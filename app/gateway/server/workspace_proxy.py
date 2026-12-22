@@ -92,6 +92,7 @@ from app.protocol.realtime import (
     RealtimeLines,
     realtime_frame,
 )
+from app.protocol.request_lifetime import cancel_on_client_disconnect
 from app.schemas.canonical_params import (
     CanonicalSessionId,
     CanonicalThreadId,
@@ -392,6 +393,7 @@ async def _proxy_workspace_request(
     download_binding: NativeDownloadBinding | None = None,
     read_projection: Callable[[WorkspaceTarget], Response | None] | None = None,
     bind_navigation_actor: bool = False,
+    composer_prediction: bool = False,
 ) -> Response:
     if "X-Backyard-Backend-Workspace-Id" in request.headers:
         raise HTTPException(status_code=400, detail="旧 Backend 工作区身份头已失效，请使用同一工作区 UUID")
@@ -463,6 +465,8 @@ async def _proxy_workspace_request(
     entry_capabilities = ()
     if auth is not None and auth.kind == "federation":
         entry_capabilities = await workspace_browser_capabilities(request, segments)
+        if composer_prediction:
+            entry_capabilities = ("read", "send")
         if len(segments) == 6 and segments[0] == "sessions" and segments[2] == "threads" and segments[4] == "status-notices":
             entry_capabilities = ("read",)
         if history_evidence or request.method == "GET" and segments == ["sessions", "history", "evidence", "events"]:
@@ -649,6 +653,9 @@ async def _proxy_workspace_request(
                 require_federation_capability(request, auth, "configuration_write")
         if history_evidence and auth is not None:
             require_federation_capability(request, auth, "read")
+        if composer_prediction and auth is not None:
+            require_federation_capability(request, auth, "read")
+            require_federation_capability(request, auth, "send")
         if transfer is not None and auth is not None:
             for capability in transfer.capabilities:
                 require_federation_capability(request, auth, capability)
@@ -692,6 +699,22 @@ async def _proxy_workspace_request(
                 ),
             ) from error
         media_type = response.headers.get("content-type")
+        if composer_prediction:
+            try:
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > 16 * 1024:
+                        raise HTTPException(502, "输入预测响应超出大小上限")
+                    body.extend(chunk)
+            finally:
+                await response.aclose()
+            if route_lease.invalidated.is_set():
+                raise HTTPException(409, "输入预测的路由已失效")
+            if auth is not None:
+                require_federation_capability(request, auth, "read")
+                require_federation_capability(request, auth, "send")
+            return Response(content=bytes(body), status_code=response.status_code,
+                            headers=_response_headers(response), media_type=media_type)
         event_stream = bool(media_type and media_type.split(";", 1)[0] in {"text/event-stream", "application/x-ndjson"})
         if event_stream_route:
             checked = await budgeted_realtime_response(response)
@@ -955,6 +978,19 @@ async def proxy_workspace_api(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> Response:
+    segments = _workspace_path_segments(path)
+    if request.method == "POST" and len(segments) == 5 and segments[::2] == ["sessions", "threads", "composer-predictions"]:
+        if not path.startswith("workspaces/"):
+            raise HTTPException(400, "输入预测必须指定工作区路径")
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 1024:
+                raise HTTPException(413, "输入预测请求超出大小上限")
+            body.extend(chunk)
+        async with cancel_on_client_disconnect(request):
+            return await _proxy_workspace_request(
+                path, request, auth=auth, include_credentials=True, request_body=bytes(body), composer_prediction=True,
+            )
     return await _proxy_workspace_request(
         path,
         request,

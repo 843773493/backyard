@@ -12,7 +12,7 @@ import { createWorktree } from "../launch/worktree/lifecycle.mjs";
 import { git, repositoryContext } from "../launch/worktree/repository.mjs";
 import { serveUpdateMirror } from "./serve-update-mirror.mjs";
 
-test("Windows 桌面签发失败时保留两平台原始包，修复输入后可复用产物完成签发", async () => {
+test("Insiders 本地签发可重试，显式授权时可将相同产物发布为 GitHub 预发行", async () => {
   const workspace = path.resolve("out/tests/scripts/release/publish-insiders/workspace", randomUUID());
   const repository = path.join(workspace, "repository");
   const linuxFixture = path.join(workspace, "linux");
@@ -82,7 +82,6 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
   const npmLauncher = path.join(workspace, "launcher");
   await put(path.join(npmLauncher, "package.json"), JSON.stringify({ name: edition.npmPackage, version }));
   await packComponentNpmPackage(npmLauncher, path.join(linuxFixture, "tarballs"));
-  await components("windows-npm-x64", path.join(windows, "runtime/component-release"));
   const manifest = await components(desktopTarget, windowsComponents);
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const publicPem = publicKey.export({ format: "pem", type: "spki" });
@@ -103,11 +102,32 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
   const archive = path.join(windowsComponents, manifest.executor.archive);
   const original = await readFile(archive);
   await writeFile(archive, "corrupted");
+  const bin = path.join(workspace, "bin");
+  const githubReceipt = path.join(workspace, "github.json");
+  if (process.platform !== "win32") {
+    await mkdir(bin);
+    await writeFile(path.join(bin, "gh"), `#!/usr/bin/env bun
+      import { writeFile } from "node:fs/promises";
+      import { basename } from "node:path";
+      const args = process.argv.slice(2);
+      if (args[0] === "api") {
+        if (args[1] !== "repos/example/backyard/commits/refs%2Ftags%2Fv${version}-insiders") process.exit(1);
+        console.log(${JSON.stringify(commit)});
+      } else {
+        const assets = args.filter(arg => arg.startsWith("/"));
+        const files = Object.fromEntries(await Promise.all(assets.map(async file => [basename(file),
+          new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex")])));
+        await writeFile(${JSON.stringify(githubReceipt)}, JSON.stringify({ args: args.filter(arg => !assets.includes(arg)), files }));
+        console.log("https://github.com/example/backyard/releases/tag/v${version}-insiders");
+      }
+    `, { mode: 0o755 });
+  }
   const args = ["--no-env-file", entry, "--windows", windows, "--destination", destination,
     "--sequence", "1", "--expires-at", new Date(Date.now() + 300_000).toISOString()];
   const run = (...extra) => spawnSync(process.execPath, [...args, ...extra], {
     cwd: projectRoot, encoding: "utf8", timeout: 35_000,
-    env: { ...process.env, npm_config_registry: "http://127.0.0.1:1/", npm_config_fetch_retries: "0",
+    env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH,
+      npm_config_registry: "http://127.0.0.1:1/", npm_config_fetch_retries: "0",
       npm_config_cache: path.join(workspace, "npm-cache") },
   });
   const missingKey = run("--signing-key", path.join(workspace, "missing.pem"), ...(nativeLinux ? [] : ["--linux", linux]));
@@ -117,7 +137,12 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
   expect(await readFile(path.join(linux, "component-release/manifest.unsigned.json"), "utf8"))
     .toBe(await readFile(path.join(linuxFixture, "component-release/manifest.unsigned.json"), "utf8"));
 
-  const failed = run("--signing-key", signingKey, "--publish-npm", "--linux", linux);
+  const missingWindowsNpm = run("--signing-key", signingKey, "--publish-npm", "--linux", linux);
+  expect(missingWindowsNpm.status).not.toBe(0);
+  expect(missingWindowsNpm.stderr).toContain(path.join(windows, "runtime", "component-release", "manifest.unsigned.json"));
+  expect(await readdir(destination)).toEqual(["existing.txt"]);
+
+  const failed = run("--signing-key", signingKey, "--linux", linux);
   expect(failed.status).not.toBe(0);
   expect(failed.stderr).toContain("发行组件不符合清单");
   expect(await readdir(destination)).toEqual(["existing.txt"]);
@@ -130,19 +155,45 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
   expect(successful.status).toBe(0);
   expect(successful.stderr.trim().split("\n")).toEqual([
     expect.stringMatching(new RegExp(`^\\[package:npm\\] reused=${npmComponents.length} packed=0 ms=\\d+$`)),
-    expect.stringMatching(/^\[package:npm\] reused=0 packed=[1-9]\d* ms=\d+$/),
   ]);
   const result = JSON.parse(successful.stdout);
   expect(result.desktop.destination).toBe(destination);
-  expect(result.npm.every(record => record.platform_tarball.startsWith(destination + path.sep))).toBe(true);
+  expect(result.npm).toHaveLength(1);
+  expect(result.npm[0].platform_tarball.startsWith(path.join(destination, "npm", "linux-x64") + path.sep)).toBe(true);
+  expect((await readdir(path.join(destination, "npm"))).sort()).toEqual([`${version}.json`, "linux-x64"]);
   for (const target of ["linux-x64", desktopTarget]) {
     const index = await readFile(path.join(destination, componentChannelObject(target, edition.id)));
     expect(readComponentChannel(index, { target, publicKey: publicPem, channel: edition.id }).version).toBe(version);
   }
   expect(await readFile(path.join(destination, installerName), "utf8")).toBe("fixture-installer");
+  expect(result.githubRelease).toBeUndefined();
+  expect(await Bun.file(githubReceipt).exists()).toBe(false);
+  if (process.platform !== "win32") {
+    const published = run("--signing-key", signingKey, "--linux", linux, "--publish-github", "example/backyard");
+    expect(published.stderr).not.toContain("失败");
+    expect(published.status).toBe(0);
+    expect(JSON.parse(published.stdout).githubRelease).toBe(`https://github.com/example/backyard/releases/tag/v${version}-insiders`);
+    const { args: githubArgs, files } = JSON.parse(await readFile(githubReceipt, "utf8"));
+    expect(githubArgs.slice(0, 8)).toEqual(["release", "create", `v${version}-insiders`, "--repo", "example/backyard",
+      "--verify-tag", "--prerelease", "--latest=false"]);
+    expect(files).toEqual(Object.fromEntries(await Promise.all([
+      ...result.desktop.github_assets,
+      { object: installerName, name: installerName },
+      { object: installerName + ".sha256", name: installerName + ".sha256" },
+    ].map(async ({ object, name }) => [name, sha256(await readFile(path.join(destination, object)))]))));
+  }
   const mirror = await serveUpdateMirror({ root: path.join(workspace, "served"), publicKey: publicPem,
     host: "127.0.0.1", port: 0, channel: edition.id, localRelease: destination });
   try {
+    for (const [object, file] of [
+      [componentChannelObject(desktopTarget, edition.id), path.join(destination, componentChannelObject(desktopTarget, edition.id))],
+      [manifest.executor.archive, archive],
+      ["installers/latest.exe", installer],
+    ]) {
+      const response = await fetch(new URL(object, mirror.url));
+      expect(response.status).toBe(200);
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(await readFile(file));
+    }
     const response = await fetch(new URL(`npm/${edition.npmPackage}`, mirror.url));
     expect(response.status).toBe(200);
     const packument = await response.json();

@@ -4,15 +4,19 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
+import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
 const artifacts = process.env.BACKYARD_BROWSER_ARTIFACT_ROOT;
 if (!artifacts) throw new Error('必须设置浏览器产物目录');
 const stopSessionCdpPort = process.env.BACKYARD_BROWSER_STOP_SESSION_CDP_PORT;
+const questionsCdpPort = process.env.BACKYARD_BROWSER_QUESTIONS_CDP_PORT;
+const cdpPort = stopSessionCdpPort ?? questionsCdpPort;
 const result = { phase: 'bootstrap', pageErrors: [], receipts: [], reads: [], boundary: '真实 Workbench/Gateway/Backend；仅上游模型使用精确回放与响应 barrier' };
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage',
-    ...(stopSessionCdpPort ? [`--remote-debugging-port=${stopSessionCdpPort}`] : [])] });
+    ...(cdpPort ? [`--remote-debugging-port=${cdpPort}`] : [])] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+const realtime = observeRealtime(page);
 page.on('pageerror', error => result.pageErrors.push(String(error)));
 page.on('request', request => { if (request.method() === 'GET' && /\/questions$/.test(new URL(request.url()).pathname)) result.reads.push(request.url()); });
 let gate;
@@ -44,7 +48,11 @@ async function runScenario() {
   const thread = await api(`/api/v1/sessions/${session.session_id}/main-thread`, { headers });
   const base = `/api/v1/sessions/${session.session_id}`, questions = `${base}/threads/${thread.thread_id}/questions`;
   result.owner = { ...owner, session_id: session.session_id, thread_id: thread.thread_id };
-  await page.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`).click({ timeout: 30_000 });
+  const sessionButton = target => target.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`);
+  const sessionTab = target => target.locator('.tabs-container').getByRole('tab', { name: /异步留言与用户消息顺序/ });
+  const tabDot = target => sessionTab(target).locator('.session-status-unread');
+  const sidebarDot = target => sessionButton(target).locator('..').locator('.session-status-icon.session-status-unread');
+  await sessionButton(page).click({ timeout: 30_000 });
   const surface = page.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${thread.thread_id}"]`);
   const composer = surface.locator('[data-testid="composer-input"]');
   await expect(composer).toBeEnabled({ timeout: 30_000 });
@@ -150,20 +158,48 @@ async function runScenario() {
   await send('继续工作，有问题请留言');
   const trigger = surface.locator('[data-status-section="questions"]');
   await expect(trigger).toHaveText('留言 3', { timeout: 30_000 });
+  await expect(tabDot(page)).toBeVisible();
+  await expect(sidebarDot(page)).toBeVisible();
+  await expect(sessionTab(page)).toHaveAccessibleName(/留言 3/);
+  await expect.poll(() => [...realtime.active.keys()].filter(request => request.path === questions + '/events').length).toBe(1);
+  await sessionTab(page).click();
+  await expect(tabDot(page)).toBeVisible();
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   result.collapsedBodyReads = result.reads.length;
   expect(result.collapsedBodyReads).toBe(0);
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(3);
   await expect(surface.locator('.composer-question strong')).toHaveCount(3);
+  const question = surface.locator('.composer-question').filter({ hasText: '请确认测试或生产环境。' });
+  await expect(question.locator('.chat-markdown')).toHaveCSS('user-select', 'text');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await question.getByRole('button', { name: '复制', exact: true }).press('Enter');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('**部署环境**\n\n请确认测试或生产环境。');
+  await expect(tabDot(page)).toBeVisible();
   await page.screenshot({ path: join(artifacts, 'questions.png') });
+  if (questionsCdpPort) {
+    const initialTheme = await page.locator('.monaco-workbench.vs-dark').isVisible() ? 'vs-dark' : 'vs';
+    const toggleTheme = () => page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.toggleLightDarkThemes'));
+    for (const theme of [initialTheme, initialTheme === 'vs-dark' ? 'vs' : 'vs-dark']) {
+      if (theme !== initialTheme) await toggleTheme();
+      await expect(page.locator(`.monaco-workbench.${theme}`)).toBeVisible();
+      const scan = execFileSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+        `http://127.0.0.1:${questionsCdpPort}`, '--selector', '.backyard-thread > .backyard-react-surface >> .composer-question'], {
+        encoding: 'utf8', timeout: 25000,
+      });
+      await writeFile(join(artifacts, `questions-contrast-${theme}.log`), scan);
+    }
+    await toggleTheme();
+  }
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(trigger).toHaveText('留言 3', { timeout: 30_000 });
+  await expect(tabDot(page)).toBeVisible();
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(3);
-  await surface.locator('.composer-question button').first().click();
+  await surface.locator('.composer-question').first().getByRole('button', { name: '删除这条留言' }).click();
   await expect(surface.locator('.composer-question')).toHaveCount(2);
+  await expect(sessionTab(page)).toHaveAccessibleName(/留言 2/);
   result.questionsAfterDelete = (await api(questions, { headers })).count;
   await trigger.click();
   result.phase = 'queue';
@@ -175,6 +211,7 @@ async function runScenario() {
   await testControl({ action: 'arm', operation_id: gate, phase: 'model.response_ready' });
   await send('先完成当前执行');
   await testControl({ action: 'acknowledged', operation_id: gate, phase: 'model.response_ready' });
+  await expect(tabDot(page)).toBeVisible();
   const rows = surface.locator('.chat-pending-composer-item');
   const status = surface.locator('.thread-status');
   const menu = page.getByRole('menu', { name: '排队消息操作' });
@@ -381,12 +418,22 @@ async function runScenario() {
   };
   await (await openBulkDelete()).getByRole('button', { name: '取消', exact: true }).click();
   await expect(surface.locator('.composer-question')).toHaveCount(2);
+  const other = await browser.newPage();
+  await other.goto(apiRoot, { waitUntil: 'domcontentloaded' });
+  await sessionButton(other).click({ timeout: 30_000 });
+  await expect(tabDot(other)).toBeVisible();
+  await page.bringToFront();
   const dialog = await openBulkDelete();
   const cleared = page.waitForResponse(response => response.request().method() === 'DELETE'
     && new URL(response.url()).pathname === questions);
   await dialog.getByRole('button', { name: '删除全部留言', exact: true }).click();
   expect((await cleared).ok()).toBe(true);
   await expect(trigger).toHaveCount(0);
+  await expect(tabDot(page)).toHaveCount(0);
+  await expect(sidebarDot(page)).toHaveCount(0);
+  await expect(tabDot(other)).toHaveCount(0);
+  await expect(sidebarDot(other)).toHaveCount(0);
+  await other.context().close();
   // 留言入口消失时，焦点回到同一状态栏中仍可用的撤回反馈。
   await expect(queueTrigger).toBeFocused();
   result.questionsAfterClear = (await api(questions, { headers })).count;

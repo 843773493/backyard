@@ -16,7 +16,7 @@ describe("SessionActivityIndicator", () => {
 
     expect(html).toContain('aria-label="会话正在运行"');
     expect(html).toContain("codicon-modifier-spin");
-    expect(html).not.toContain("会话有未读结果");
+    expect(html).not.toContain("会话有待看内容");
   });
 
   test("任务结束后显示未读蓝标", () => {
@@ -24,7 +24,7 @@ describe("SessionActivityIndicator", () => {
       <SessionActivityIndicator running={false} unread />,
     );
 
-    expect(html).toContain('aria-label="会话有未读结果"');
+    expect(html).toContain('aria-label="会话有待看内容"');
     expect(html).toContain("session-activity-indicator unread");
     expect(html).not.toContain("codicon-modifier-spin");
   });
@@ -41,9 +41,9 @@ describe("SessionActivityIndicator", () => {
     setLocaleResources("en", english);
     const running = renderToStaticMarkup(<SessionActivityIndicator running unread />);
     expect(running).toContain('aria-label="Session is running"');
-    expect(running).not.toContain("Session has unread results");
+    expect(running).not.toContain("Session needs attention");
     const unread = renderToStaticMarkup(<SessionActivityIndicator running={false} unread />);
-    expect(unread).toContain('aria-label="Session has unread results"');
+    expect(unread).toContain('aria-label="Session needs attention"');
     expect(unread).not.toContain("codicon-modifier-spin");
   });
 });

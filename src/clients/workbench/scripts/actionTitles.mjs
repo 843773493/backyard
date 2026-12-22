@@ -9,7 +9,7 @@ export const actionTitleKeys = [
   'workbench.workspaceAction.activate', 'workbench.workspaceAction.reconnect',
   'workbench.workspaceAction.details',
   'gateway.control.connections', 'gateway.control.connectionsAndCredentials',
-  'navigation.sessions.suggestName', 'workbench.sessionAction.rename', 'workbench.sessionAction.fork', 'workbench.sessionAction.delete',
+  'workbench.sessionAction.rename', 'workbench.sessionAction.fork', 'workbench.sessionAction.delete',
   'workbench.settings.openPluginParameters', 'workbench.settings.openPluginParametersCategory',
   'workbench.settings.openDefaultAgentSource', 'workbench.settings.openSource',
   'workbench.settings.inspectSourceStatus', 'workbench.settings.rebaseSourceDraft', 'workbench.settings.openTarget',

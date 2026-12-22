@@ -709,15 +709,21 @@ async def test_thread_settled_follows_terminal_records_and_survives_resubscripti
         opened = await anext(records)
         assert isinstance(opened, dict) and opened["type"] == "stream.snapshot"
         await writer.commit("stream.completed", {"status": "completed"})
-        store.publish_thread_settled(session_id, thread_id, "job_first")
+        store.publish_thread_settled(session_id, thread_id, "job_first", "settle")
         terminal = await anext(records)
         assert isinstance(terminal, dict) and terminal["type"] == "stream.completed"
         assert terminal["payload"]["status"] == "completed" and terminal["job_id"] == "job_first"
         assert await anext(records) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
-        assert await anext(records) == TranscriptSettledDTO(job_id="job_first")
+        settlement = await anext(records)
+        assert isinstance(settlement, TranscriptSettledDTO) and settlement.job_id == "job_first"
+        assert settlement.prediction_event_id is not None
+        source = store.composer_prediction_event(session_id, thread_id, settlement.prediction_event_id)
+        assert source is not None and (source.job_id, source.turn_id) == ("job_first", "settle")
     async with asyncio.timeout(5), aclosing(observe()) as reconnected:
         assert await anext(reconnected) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
         assert await anext(reconnected) == TranscriptSettledDTO(job_id="job_first")
+        store.publish_history_changed(session_id, thread_id)
+        assert store.composer_prediction_event(session_id, thread_id, settlement.prediction_event_id) is None
         writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="settle-next", job_id="job_next")
         assert await anext(reconnected) == TranscriptPositionDTO(
             **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,

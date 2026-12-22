@@ -610,6 +610,11 @@ class WorkspaceLifespan:
                 operations.worker_state,
             )
             await container.agent_memory_service.observe_remote_history(self._maintenance_scope)
+            self._maintenance_scope.start_task(self._run_idle_compaction, label="thread-idle-compaction")
+            self._maintenance_scope.start_task(partial(
+                container.derived_execution_service.observe_prediction_authorization,
+                container.message_stream_store.invalidate_composer_prediction,
+            ), label="composer-prediction-authorization")
             interval_ms = 3_600_000
             start_maintenance(
                 [
@@ -668,6 +673,13 @@ class WorkspaceLifespan:
                 partial(_retry_pending_fork_exports_periodically, container),
                 label="fork-export-cleanup",
             )
+
+    async def _run_idle_compaction(self) -> None:
+        container = self.container
+        await container.workspace_config_committed.wait()
+        compactor = container.summarization_compactor
+        if compactor.idle is not None:
+            await compactor.idle.run(container.job_service.claim_idle_thread_derivation, compactor.prepare_idle_at_deadline)
 
     async def _activate_team(self) -> None:
         container = self.container

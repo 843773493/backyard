@@ -2570,6 +2570,11 @@ message SessionNameSuggestionDTO {
   string task_id = 2;
 }
 
+message SessionNameSuggestionPolicyDTO {
+  bool enabled = 1;
+  uint32 revision = 2;
+}
+
 message SessionForkRequest {
   optional string mode = 1;
   reserved 2, 4, 5;
@@ -2598,6 +2603,7 @@ message SessionForkRequest {
   optional SessionForkBranchContext branch_context = 19;
   optional bool reset_fork_number = 20;
   optional string naming_intent = 21;
+  optional bool use_target_idle_timing = 22;
 }
 
 message SessionForkBranchContext {
@@ -3369,6 +3375,7 @@ message ThreadSelectionDTO {
   optional string display_title = 12;
   optional string reasoning_effort = 13;
   ThreadDeleteResultDTO thread_delete_operation = 14;
+  optional string idle_timing_source = 15;
 }
 
 message ThreadDeleteRequest {
@@ -3418,6 +3425,7 @@ message ThreadSelectionUpdateRequest {
   optional bool use_agent_default = 4;
   optional string reasoning_effort = 5;
   optional bool clear_reasoning_effort = 6;
+  optional bool use_agent_idle_timing = 7;
 }
 
 message StaleTurnCursorErrorDTO {

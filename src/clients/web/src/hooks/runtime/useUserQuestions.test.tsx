@@ -4,11 +4,12 @@ import { afterEach, expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { useUserQuestions } from "./useUserQuestions";
-import type { UserQuestionOwner, UserQuestionSummaryDTO } from "../../api/userQuestions";
+import { subscribeUserQuestionSummary, type UserQuestionOwner, type UserQuestionSummaryDTO } from "../../api/userQuestions";
 
 const originalFetch = globalThis.fetch;
 let renderer: ReactTestRenderer;
-afterEach(() => { act(() => renderer?.unmount()); globalThis.fetch = originalFetch; });
+let stopAttention: (() => void) | undefined;
+afterEach(() => { stopAttention?.(); stopAttention = undefined; act(() => renderer?.unmount()); globalThis.fetch = originalFetch; });
 
 test("折叠只订阅摘要，展开分页与逐条删除，切换 Thread 废弃旧请求", async () => {
   const owner: UserQuestionOwner = { port: 49617, sessionId: "ses_questions", threadId: "thr_main",
@@ -51,6 +52,12 @@ test("折叠只订阅摘要，展开分页与逐条删除，切换 Thread 废弃
   await act(async () => firstStream(summary()));
   expect(value.count).toBe(2);
   expect(value.items).toEqual([]);
+  let attentionCount = -1;
+  stopAttention = subscribeUserQuestionSummary(owner, {
+    summary: value => { attentionCount = value.count; },
+    error: error => { errors.push(String(error)); },
+  });
+  expect(attentionCount).toBe(2);
   expect(requests).toEqual([`GET /api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/questions/events`]);
   await act(async () => { expanded = true; renderer.update(<Harness />); });
   expect(value.items.map(item => item.question_id)).toEqual(["newer"]);
@@ -94,5 +101,9 @@ test("折叠只订阅摘要，展开分页与逐条删除，切换 Thread 废弃
   await act(async () => { target = { ...owner, threadId: "thr_other" }; renderer.update(<Harness />); });
   expect(value.count).toBe(0);
   expect(value.items).toEqual([]);
+  await act(async () => firstStream({ ...summary(), revision: rev + 1, count: 1 }));
+  expect(attentionCount).toBe(1);
+  expect(value.count).toBe(0);
+  expect(requests.filter(path => path === `GET /api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/questions/events`)).toHaveLength(1);
   expect(errors).toEqual(["清空回执丢失"]);
 });

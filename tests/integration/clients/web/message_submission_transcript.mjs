@@ -9,7 +9,7 @@ import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 
 const artifact = name => join(process.env.BACKYARD_BROWSER_ARTIFACT_ROOT, name);
 const cdpPort = process.env.BACKYARD_BROWSER_CDP_PORT;
-const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_optimistic_transcript.py');
+const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_message_submission_transcript.py');
 const result = { phase: 'initialize', pageErrors: [], cases: [], boundary: '真实 Workbench、Gateway、工作区；模型 HTTP 回放；仅延迟真实请求或原始响应' };
 let page, failure;
 try {
@@ -20,7 +20,7 @@ try {
   const context = await browser.newContext({ viewport, recordVideo: { dir: artifact('recording'), size: viewport } });
   run.addCleanup('录屏', async () => {
     await context.close();
-    if (page) await rename(await page.video().path(), artifact('optimistic-transcript.webm'));
+    if (page) await rename(await page.video().path(), artifact('message-submission-transcript.webm'));
   });
   page = await context.newPage();
   page.on('pageerror', error => result.pageErrors.push(String(error)));
@@ -71,9 +71,8 @@ try {
       const box = bubble?.getBoundingClientRect();
       const bounds = bubble?.closest('.chat-transcript')?.getBoundingClientRect();
       state.frames.push({ phase: state.phase, count: matches.length, sameNode: bubble === first,
-        pending: Boolean(bubble?.dataset.submissionEcho), visible: Boolean(box && bounds && box.bottom > bounds.top && box.top < bounds.bottom),
-        y: box?.y, rowCount: root.querySelectorAll('.chat-transcript .chat-virtual-item').length,
-        queue: Boolean(root.querySelector('[data-status-section="queue"]')) });
+        composerShowsMessage: root.querySelector('[data-testid="composer-input"]')?.value === text,
+        visible: Boolean(box && bounds && box.bottom > bounds.top && box.top < bounds.bottom) });
       requestAnimationFrame(measure);
     };
     requestAnimationFrame(measure);
@@ -94,7 +93,7 @@ try {
     result.phase = order;
     await selectTheme(theme, scheme);
     if (order === 'receipt-first') await page.setViewportSize({ width: 840, height: 860 });
-    const session = await api('/api/v1/sessions', { title: `首发回显 · ${order}` }, headers);
+    const session = await api('/api/v1/sessions', { title: `消息受理 · ${order}` }, headers);
     const id = session.thread_id, base = `/api/v1/sessions/${session.session_id}/threads/${id}`;
     const [model] = await planChatCalls(session.session_id, id, [
       { label: 'first', text: '首轮已完成。' }, { label: 'next', text: '第二条已完成。' },
@@ -110,7 +109,9 @@ try {
     const message = '请检查第一条消息是否连续显示。';
     const queued = '这是运行中的第二条，先排队。';
     const bubble = surface.locator('.chat-user-bubble').filter({ hasText: message });
-    const holdRequest = Promise.withResolvers(), holdReceipt = Promise.withResolvers(), holdHistory = Promise.withResolvers();
+    const queue = surface.locator('[data-status-section="queue"]');
+    const holdRequest = Promise.withResolvers(), holdReceipt = Promise.withResolvers(),
+      holdHistory = Promise.withResolvers();
     run.addCleanup(`HTTP-${order}`, () => {
       holdRequest.resolve(); holdReceipt.resolve(); holdHistory.resolve();
     });
@@ -127,18 +128,26 @@ try {
     });
     await composer.fill(message);
     await sample(surface.locator('.backyard-react-surface'), message);
+    const reached = page.waitForRequest(request => request.method() === 'POST'
+      && new URL(request.url()).pathname === `${base}/messages`, { timeout: 15_000 });
     await surface.getByTestId('composer-send').click();
-    await expect(bubble).toHaveAttribute('data-submission-echo', /^op_/);
-    const operation = await bubble.getAttribute('data-submission-echo');
+    const operation = (await reached).postDataJSON().operation_id;
+    expect(operation).toMatch(/^op_/);
+    await expect(composer).toHaveValue('');
+    await expect(queue).toHaveCount(0);
     await ticks(12);
-    await checkContrast('.backyard-react-surface >> .chat-user-bubble', `contrast-${scheme}.log`);
+    await expect(bubble).toHaveCount(0);
     await page.screenshot({ path: artifact(`sending-${scheme}.png`) });
+    const nextDraft = '等待时开始写的下一条';
+    if (order === 'receipt-first') await composer.fill(nextDraft);
+    await expect(queue).toBeVisible();
     await phase('request-released');
     const responsePromise = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === `${base}/messages`);
     holdRequest.resolve();
     if (order === 'message-first') {
       await expect(bubble).toHaveAttribute('data-chat-item-id', /^msg_/, { timeout: 15_000 });
+      await expect(composer).toHaveValue('');
       await ticks(12);
       holdReceipt.resolve();
     }
@@ -147,12 +156,15 @@ try {
     expect(receipt.disposition).toBe('opened');
     await phase('receipt-delivered');
     if (order === 'receipt-first') {
-      await expect(bubble).toHaveAttribute('data-chat-item-id', operation);
       await ticks(12);
+      await expect(bubble).toHaveCount(0);
+      await expect(composer).toHaveValue(nextDraft);
       holdHistory.resolve();
-      await expect(bubble).toHaveAttribute('data-chat-item-id', receipt.message_id);
     }
-    await expect(bubble).not.toHaveAttribute('data-submission-echo');
+    await expect(bubble).toHaveAttribute('data-chat-item-id', receipt.message_id);
+    await expect(queue).toHaveCount(0);
+    await checkContrast('.backyard-react-surface >> .chat-user-bubble', `contrast-${scheme}.log`);
+    await page.screenshot({ path: artifact(`confirmed-${scheme}.png`) });
     await ticks(12);
     const frames = await page.evaluate(() => {
       globalThis.transcriptSample.done = true;
@@ -162,20 +174,40 @@ try {
     expect(firstFrame).toBeGreaterThanOrEqual(0);
     const painted = frames.slice(firstFrame);
     result.cases.push({ order, receipt, frames: painted });
-    expect(painted.filter(frame => frame.pending).length).toBeGreaterThanOrEqual(12);
-    expect(painted.some(frame => !frame.pending)).toBe(true);
-    expect(painted.filter(frame => frame.count !== 1 || frame.rowCount !== 1 || !frame.sameNode || !frame.visible || frame.queue)).toEqual([]);
-    expect(Math.max(...painted.map(frame => Math.abs(frame.y - painted[0].y)))).toBeLessThanOrEqual(1);
+    expect(frames.filter(frame => frame.phase === 'sending' && frame.count > 0)).toEqual([]);
+    expect(painted.filter(frame => frame.count !== 1 || !frame.sameNode || !frame.visible || frame.composerShowsMessage)).toEqual([]);
     if (order === 'message-first') {
+      const holdQueued = Promise.withResolvers();
+      run.addCleanup('queued-while-running', () => { holdQueued.resolve(); });
+      await page.route(`**${base}/messages`, async route => {
+        await holdQueued.promise;
+        await route.continue();
+      }, { times: 1 });
       await composer.fill(queued);
+      const queuedRequest = page.waitForRequest(request => request.method() === 'POST'
+        && new URL(request.url()).pathname === `${base}/messages`);
       await composer.press('Enter');
-      await expect(surface.locator('[data-status-section="queue"]')).toBeVisible();
+      const queuedOperation = (await queuedRequest).postDataJSON().operation_id;
+      await expect(queue).toBeVisible();
       await expect(surface.locator('.chat-user-bubble').filter({ hasText: queued })).toHaveCount(0);
-      // 同一个历史读取入口只暴露已进入对话的用户输入，当前排队项不能被取回。
+      await expect(composer).toHaveValue('');
+      await queue.click();
+      const queuedRow = surface.locator(`[data-status-panel="queue"] [data-operation-id="${queuedOperation}"]`);
+      await expect(queuedRow).toBeVisible();
+      await expect(queuedRow).toHaveClass(/composer-submission-row/);
+      await checkContrast('.backyard-react-surface >> [data-status-panel="queue"]', 'contrast-queue-vs-dark.log');
+      holdQueued.resolve();
+      await expect(queuedRow).not.toHaveClass(/composer-submission-row/);
+      await expect(queuedRow).toBeVisible();
+      await queue.click();
+      // 最近输入可以查看排队项；要编辑它，必须先从权威队列撤回。
+      await composer.press('ArrowUp');
+      await expect(composer).toHaveValue(queued);
+      await expect(composer).toHaveAttribute('readonly', '');
       await composer.press('ArrowUp');
       await expect(composer).toHaveValue(message);
-      await composer.press('ArrowUp');
-      await expect(composer).toHaveValue(message);
+      await composer.press('ArrowDown');
+      await expect(composer).toHaveValue(queued);
       await composer.press('ArrowDown');
       await expect(composer).toHaveValue('');
     }
@@ -186,7 +218,8 @@ try {
       await expect(surface.getByText('第二条已完成。', { exact: true })).toBeVisible({ timeout: 15_000 });
       await composer.press('ArrowUp');
       await expect(composer).toHaveValue(queued);
-      await composer.press('ArrowRight');
+      await expect(composer).toBeEditable();
+      await composer.evaluate(input => input.setSelectionRange(1, 1));
       await composer.press('ArrowUp');
       await expect(composer).toHaveValue(queued);
       await composer.press('Home');
@@ -225,6 +258,32 @@ try {
     await expect(composer).toHaveValue('我原来的草稿');
     result.cases.at(-1).composerInputHistory = true;
   }
+  result.phase = 'send-failed';
+  const session = await api('/api/v1/sessions', { title: '提交结果未知' }, headers);
+  const failedBase = `/api/v1/sessions/${session.session_id}/threads/${session.thread_id}`;
+  await command('_workbench.open', `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${session.thread_id}`);
+  const failedSurface = page.locator(`.backyard-thread[data-thread-id="${session.thread_id}"]`);
+  const failedComposer = failedSurface.getByTestId('composer-input');
+  await expect(failedComposer).toBeEnabled();
+  await expect.poll(() => controls.get(session.thread_id)?.state === 'idle'
+    && pending.get(session.thread_id)?.requests?.length === 0).toBe(true);
+  await expect(failedSurface.locator('.chat-stream-shell')).toHaveAttribute('aria-busy', 'false');
+  await page.route(`**${failedBase}/messages`, route => route.abort('failed'), { times: 1 });
+  const failedMessage = '连接失败时仍保留这条输入';
+  await failedComposer.fill(failedMessage);
+  const failedRequest = page.waitForRequest(request => request.method() === 'POST'
+    && new URL(request.url()).pathname === `${failedBase}/messages`);
+  await failedSurface.getByTestId('composer-send').click();
+  const failedOperation = (await failedRequest).postDataJSON().operation_id;
+  await expect(failedComposer).toHaveValue('');
+  const failedQueue = failedSurface.locator('[data-status-section="queue"]');
+  await expect(failedQueue).toBeVisible();
+  await failedQueue.click();
+  await expect(failedSurface.locator(`[data-status-panel="queue"] .composer-submission-row[data-operation-id="${failedOperation}"]`)
+    .filter({ hasText: failedMessage })).toBeVisible();
+  await checkContrast('.backyard-react-surface >> [data-status-panel="queue"]', 'contrast-queue-vs.log');
+  await expect(failedSurface.locator('.chat-user-bubble').filter({ hasText: failedMessage })).toHaveCount(0);
+  result.failedSubmissionRetained = true;
   expect(result.pageErrors).toEqual([]);
   result.phase = 'complete';
 } catch (error) {

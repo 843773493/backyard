@@ -119,6 +119,10 @@ class _RecordingRoute(httpx.AsyncBaseTransport):
         self._recorder, self._live = recorder, live
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        from app.agents.sealed_assembly_dispatch import current_composer_prediction_call
+
+        if current_composer_prediction_call() is not None:
+            return await self._live.handle_async_request(request)
         return await self._recorder.handle_async_request(request, live_transport=self._live)
 
     async def aclose(self) -> None:
@@ -130,6 +134,10 @@ class _SyncRecordingRoute(httpx.BaseTransport):
         self._recorder, self._live = recorder, live
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
+        from app.agents.sealed_assembly_dispatch import current_composer_prediction_call
+
+        if current_composer_prediction_call() is not None:
+            return self._live.handle_request(request)
         return self._recorder.handle_request(request, live_transport=self._live)
 
     def close(self) -> None:

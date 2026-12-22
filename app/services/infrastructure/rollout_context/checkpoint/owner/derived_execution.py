@@ -12,6 +12,7 @@ from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.compaction import FrozenSummaryResult, summary_output_text
 from app.domain.itemized.derived_execution import (
     BoundedDerivedText,
+    ComposerPredictionSource,
     DerivedUsage,
     FrozenDerivedInput,
 )
@@ -44,6 +45,11 @@ from app.services.infrastructure.rollout_context.storage.serialization import (
 
 
 class DerivedExecutionOwnerMixin:
+    def read_composer_prediction_source(
+        self, session_id: str, thread_id: str, *, turn_id: str, job_id: str,
+    ) -> ComposerPredictionSource | None:
+        return self._storage.storage.read_composer_prediction_source(session_id, thread_id, turn_id=turn_id, job_id=job_id)
+
     def derived_source_positions(
         self, read: RolloutReadSnapshot, assembly: ContextAssemblySnapshot, *, view_id: str, refs: Sequence[ContextRef],
     ) -> dict[str, int]:
@@ -99,7 +105,10 @@ class DerivedExecutionOwnerMixin:
     ) -> DetailRef:
         """同键只冻结一次；后续父 append、默认值及当前时间不改写已受理输入。"""
         retention_id = f"derived-input:{plan_id}"
-        if item_ids is None and (bounded_text is None or bounded_text.view_id is None):
+        shared_text = bounded_text is not None and self._storage.storage.fork_source_view_is_inherited(
+            session_id, thread_id, bounded_text.view_id,
+        )
+        if item_ids is None and (bounded_text is None or bounded_text.view_id is None or shared_text):
             self._storage.storage.initialize_empty_source(session_id, thread_id, checkpoint_ns)
         with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as read:
             existing = read.connection.execute(
@@ -108,7 +117,7 @@ class DerivedExecutionOwnerMixin:
             if existing is None and bounded_text is not None:
                 source_view_id = bounded_text.view_id or self._storage.checkpoints.active_view_id(read)
                 source_assembly_id, summary, refs = None, None, ()
-                if read.connection.execute(
+                if not shared_text and read.connection.execute(
                     "SELECT 1 FROM context_views WHERE view_id=?", (source_view_id,),
                 ).fetchone() is None:
                     raise ValueError("有界派生来源视图不可用")
@@ -117,7 +126,10 @@ class DerivedExecutionOwnerMixin:
                 source_assembly_id = self._storage.assemblies._latest_context_assembly_id_connection(
                     read.connection, session_id, thread_id, checkpoint_ns=checkpoint_ns,
                 )
-                items = self._storage.checkpoints.committed_context_items(read, predecessor=None, include_pending_notices=False)
+                shared_owners: dict[str, tuple[str, str]] = {}
+                items = self._storage.checkpoints.committed_context_items(
+                    read, predecessor=None, include_pending_notices=False, shared_owners=shared_owners,
+                )
                 if item_ids is not None:
                     wanted = tuple(item_ids)
                     wanted_ids = set(wanted)
@@ -141,8 +153,9 @@ class DerivedExecutionOwnerMixin:
                     "WHERE item.item_id IN (SELECT value FROM json_each(?))",
                     (session_id, thread_id, canonical_json_text([item.item_id for item in items])),
                 )}
+                owners.update(shared_owners)
                 refs = tuple(ContextRef.canonical_item(item, session_id=owners[item.item_id][0],
-                                                      thread_id=owners[item.item_id][1]) for item in items)
+                                                       thread_id=owners[item.item_id][1]) for item in items)
                 summary = self._storage.compactions.select_ready_for_refs(
                     read.connection, session_id, thread_id, refs, checkpoint_ns=checkpoint_ns,
                 ) if refs else None
@@ -188,7 +201,7 @@ class DerivedExecutionOwnerMixin:
                 connection.execute(
                     "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,owner_session_id,status,created_at) "
                     "VALUES (?,'derived_input',?,?,?,'active',?)",
-                    (retention_id, detail_ref_key(ref), source_view_id, session_id, utc_now_text()),
+                    (retention_id, detail_ref_key(ref), None if shared_text else source_view_id, session_id, utc_now_text()),
                 )
                 if frozen.summary_result_ref is not None:
                     connection.execute(

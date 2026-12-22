@@ -74,7 +74,7 @@ Windows 完整 EXE 安装和更新 SHALL 以当前用户权限运行，系统盘
 
 ### Requirement: 安装版仅携带渠道验签所需的公开信任
 
-支持在线更新的 Windows 安装包 SHALL 以 GitHub Latest Release 作为默认下载源，按安装信任记录请求对应渠道的附件。正式版携带 `stable` 渠道和 Ed25519 公钥，Insiders 携带 `insiders` 渠道和测试公钥。隔离验收包仍可显式指定渠道及公钥，测试地址通过本机设置选择。签名私钥仅供发布步骤签署渠道索引和固定版本清单，MUST NOT 进入安装包、安装目录或静态源。安装执行器 MUST 在请求旧版停止前，使用当前安装中的可信公钥认证目标清单及归档，核对签名清单与本机安装的发行类别，并查验对应的 Windows 安装登记。在线入口 MUST 核对实际安装目录与当前用户登记。桌面缺少按用户安装的 Home 登记时 SHALL 在联系渠道和下载前提示使用完整包按用户安装。首次离线安装依赖离线包的受信交付，Windows 发布者身份按 Authenticode 验证。
+支持在线更新的 Windows 正式版 SHALL 以 GitHub Latest Release 作为默认下载源，携带 `stable` 渠道和 Ed25519 公钥。Insiders 携带 `insiders` 渠道和测试公钥，SHALL 从本机设置选定的镜像或 GitHub Pre-release 附件目录检查更新。Insiders 未配置地址时，后台 SHALL 跳过检查，手动检查 SHALL 提示设置地址。隔离验收包仍可显式指定渠道及公钥，测试地址通过本机设置选择。签名私钥仅供发布步骤签署渠道索引和固定版本清单，MUST NOT 进入安装包、安装目录或静态源。安装执行器 MUST 在请求旧版停止前，使用当前安装中的可信公钥认证目标清单及归档，核对签名清单与本机安装的发行类别，并查验对应的 Windows 安装登记。在线入口 MUST 核对实际安装目录与当前用户登记。桌面缺少按用户安装的 Home 登记时 SHALL 在联系渠道和下载前提示使用完整包按用户安装。首次离线安装依赖离线包的受信交付，Windows 发布者身份按 Authenticode 验证。
 
 #### Scenario: 内网渠道验收
 
@@ -95,7 +95,13 @@ Windows 安装版 SHALL 在受信工作台的一级分类「软件更新」提�
 
 - **WHEN** 用户使用同一 Windows 安装更改下载源并再次检查
 - **THEN** 索引和组件从所选地址取得；同序号同字节可重试，较低序号、同序号异内容或其它签名均拒绝
-- **AND** 恢复默认后从 GitHub Latest Release 请求所装渠道的附件，继续使用原公钥和原记录
+- **AND** 普通版恢复默认后从 GitHub Latest Release 请求原渠道的附件，继续使用原公钥和原记录
+
+#### Scenario: Insiders 选择 GitHub 预发行
+
+- **WHEN** Insiders 安装版保存 `v<版本>-insiders` 的 GitHub Pre-release 附件目录并检查更新
+- **THEN** 更新器在该发行下读取签名索引、固定清单和组件，继续使用原 Insiders 渠道、公钥和记录
+- **AND** 清除地址后停止从该预发行检查，手动检查提示设置更新地址
 
 #### Scenario: 更新操作尚未结算
 

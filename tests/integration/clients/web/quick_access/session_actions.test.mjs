@@ -94,11 +94,11 @@ for (const mode of ['session-selection', 'session-rename', 'session-fork', 'sess
 for (const mode of ['fork-origin', 'fork-explicit']) test(`${mode} 分支命令保持精确child和显式展示快照`, async () => {
   const result = await exercise(mode);
   expect(result.errors).toEqual([]); expect(result.picks).toEqual([]);
-  expect(result.calls).toEqual([{ action: 'fork', sessionId: `ses_${'c'.repeat(32)}`, title: '权威会话标题',
+  expect(result.calls).toEqual([{ action: 'fork', sessionId: `ses_${'c'.repeat(32)}`,
     workspaceKey: key(mode === 'fork-origin' ? 'b' : 'a'),
     source: mode === 'fork-origin' ? { threadId: `thr_${'d'.repeat(32)}` }
       : { threadId: 'explicit-child', itemId: 'explicit-item', sourceViewId: 'explicit-view', sourceViewRevision: 7 } }]);
-  expect(result.requests.map(item => item.path)).toEqual(['/api/gateway/workspaces', `/api/v1/sessions/ses_${'c'.repeat(32)}`]);
+  expect(result.requests.map(item => item.path)).toEqual(['/api/gateway/workspaces']);
 });
 
 test('只选择未打开Thread保留精确child，确认不打开、不复制或创建分支', async () => {

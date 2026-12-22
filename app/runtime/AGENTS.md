@@ -76,4 +76,4 @@ app/runtime/
 - 队首冷却查询通过 `provider_model.py` 复用正式装配的连接和账户身份。OAuth 查询只读现有凭据，账户未知时交原执行准入处理。
 - 正式 Thread 装配在模型构造成功后、解析候选能力之前，将其 `aclose` 登记到既有 Thread generation 的 `LifetimeScope`，后续绑定失败也能释放；先排空该代 lease 再关闭池。不为模型另建常驻回收器；直接使用低层模型工厂的调用方仍持有并关闭自己创建的模型。
 - 工具管理目录及其缓存归 `business/agent_tool_settings/catalog.py`，纯转换归 `mapping/tool_catalog.py`；runtime 不导出目录 DTO。压缩请求冻结当前选中模型的 recipe 与真实历史范围；后台 handler 独立构造模型，预算模拟不构造额外模型或图。
-- `context_compaction.py` 只编排原候选 owner 与 BackgroundTaskRegistry，不持有第二份任务状态。冻结 detail 后释放 Session gate，再提交原注册器；等待不持写事务。
+- `context_compaction.py` 只编排原候选 owner 与 BackgroundTaskRegistry。常规摘要冻结 Thread／原执行方案，静默摘要使用 Workspace 授权的首选方案。冻结 detail 后释放 Session gate，再提交原注册器。手动或必要压缩遇到占槽的独立静默任务时，退出派生准入后再取消并接手；可选等待和原任务结算不持写事务。

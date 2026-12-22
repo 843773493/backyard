@@ -151,8 +151,8 @@ export function transcriptConversationsForDisplay(
   conversations: readonly ConversationView[],
 ): ConversationView[] {
   return conversations.filter((conversation) =>
-    conversation.pendingSubmissionId && !conversation.jobId
-      ? conversation.localTranscriptEcho : !conversation.pending || conversation.activeJobOverlay,
+    (!conversation.pendingSubmissionId || Boolean(conversation.jobId))
+      && (!conversation.pending || conversation.activeJobOverlay),
   );
 }
 

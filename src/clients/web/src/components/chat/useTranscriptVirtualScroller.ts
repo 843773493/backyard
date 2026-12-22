@@ -10,6 +10,7 @@ import {
 import { persistentTranscriptAnchor, type ChatTranscriptItem } from "./transcriptItems";
 import { errorMessage } from "../../utils/errorMessage";
 import { useTranscriptNavigation, type TranscriptViewportPosition, type TranscriptViewportChangeReason } from "./useTranscriptNavigation";
+import { readEarlierProcessPage } from "./transcriptHistoryReading";
 
 const SCROLL_POSITION_CHANGE_TOLERANCE_PX = 0.5;
 const NATIVE_SCROLLBAR_HIT_WIDTH_PX = 24;
@@ -266,8 +267,16 @@ export function useTranscriptVirtualScroller({
         onViewStateRestoreStatus?.(t("chat.history.loadNewerFailed", errorMessage(error)));
       });
     };
-    const pageBackwardAtEdge = () => {
-      if (!userRequestedOlderRef.current || anchorRef.current || scroller.scrollTop > 2) return;
+    const pageBackwardAtEdge = (distance = 0) => {
+      if (!userRequestedOlderRef.current || anchorRef.current) return;
+      if (readEarlierProcessPage(scroller, distance, edge => {
+        if (scrollerRef.current === scroller && virtualIndexRef.current?.scopeKey === scopeKey &&
+          !nativeScrollbarDragRef.current) preserveViewport(edge);
+      })) {
+        userRequestedOlderRef.current = false;
+        return;
+      }
+      if (scroller.scrollTop > 2) return;
       void loadOlderMessagesRef.current().catch((error: unknown) => {
         onViewStateRestoreStatus?.(t("chat.history.loadOlderFailed", errorMessage(error)));
       });
@@ -316,7 +325,7 @@ export function useTranscriptVirtualScroller({
         if (top > previousTop && userRequestedNewerRef.current && atPageEnd()) {
           if (!nativeScrollbarDragRef.current && !viewportState.current.hasNewerMessages) followsLatestRef.current = true;
           pageForwardAtEdge();
-        } else if (top < previousTop) pageBackwardAtEdge();
+        } else if (top < previousTop) pageBackwardAtEdge(previousTop - top);
       }
       previousTop = top;
       if (

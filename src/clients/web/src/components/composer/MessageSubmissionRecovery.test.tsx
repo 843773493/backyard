@@ -6,6 +6,7 @@ import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../../api/ses
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backend";
 import { pendingSnapshotToConversations } from "../../state/conversations/pendingQueue";
+import { observedSubmissions } from "../../state/messageSubmissions/projection";
 import { TooltipText } from "../overlays/TooltipButton";
 import { installComposerTestGlobals } from "./composerTestFixtures";
 import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
@@ -190,7 +191,7 @@ test("队列快照先于 HTTP 回执到达时只交接同一操作，同文输�
       position: 0, reorderable: true, snapshot_version: 1, enqueue_sequence: 1, execution_binding: {},
       created_at: now, updated_at: now, message_created_at: now, message_metadata: { updated_at: now } }],
   });
-  const draw = (received: typeof conversations) => <MessageSubmissionRecovery owner={OWNER_A} conversations={received}
+  const draw = (items: typeof conversations) => <MessageSubmissionRecovery owner={OWNER_A} received={observedSubmissions(items, session_id, thread_id)}
     port={PORT} onAccepted={() => {}} render={({ rows }) => <div role="list">{rows}</div>} />;
   let renderer!: ReactTestRenderer;
   await act(async () => { renderer = create(draw([])); await settle(); await settle(); });

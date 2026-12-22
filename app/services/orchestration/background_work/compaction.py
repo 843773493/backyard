@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Literal, cast
 
@@ -58,7 +59,8 @@ class CompactionTaskHandler:
                  model_logs: LLMLoggingMiddleware | None = None,
                  generation_completed: Callable[[BackgroundTaskHandle], None] | None = None,
                  summary_dispatch: Callable[[BackgroundTaskHandle, EndpointIdentity], None] | None = None,
-                 observe_output: Callable[[BackgroundTaskHandle, OutputObservation], None] | None = None) -> None:
+                 observe_output: Callable[[BackgroundTaskHandle, OutputObservation], None] | None = None,
+                 authorize_idle: Callable[[str, str, str, str, Mapping[str, object]], None] | None = None) -> None:
         self._saver, self._config, self._activation, self._registry = saver, config, activation, registry
         self._workspace_id, self._workspace_root, self._session_catalog = workspace_id, workspace_root, session_catalog
         self._trace_sink = trace_sink
@@ -66,6 +68,7 @@ class CompactionTaskHandler:
         self._summary_dispatch = summary_dispatch
         self._model_logs = model_logs
         self._observe_output = observe_output
+        self._authorize_idle = authorize_idle
 
     @staticmethod
     def descriptor_input(descriptor: BackgroundTaskDescriptor) -> tuple[DetailRef, str, datetime]:
@@ -142,6 +145,16 @@ class CompactionTaskHandler:
     async def step(self, handle: BackgroundTaskHandle) -> BackgroundTaskStep:
         with workspace_context(self._workspace_id, self._workspace_root, session_catalog=self._session_catalog):
             value = await run_sync_shielded(self.read_input, handle)
+            idle_boundary = (value.target_constraint or {}).get("idle_boundary_id")
+            authorize_idle = None
+            if idle_boundary is not None:
+                if (not isinstance(idle_boundary, str) or self._authorize_idle is None
+                        or len(value.model_plan["models"]) != 1 or value.initial_sources or value.initial_tool_set is not None):
+                    raise ValueError("idle-compaction-contract-invalid: 静默摘要必须绑定单一首选模型和独立来源")
+                authorize_idle = partial(
+                    self._authorize_idle, handle.session_id, handle.thread_id, idle_boundary, handle.agent_id, value.model_plan,
+                )
+                await run_sync_shielded(authorize_idle)
             calls, failures, retryable = await run_sync_shielded(self._saver._storage.compactions.call_usage, value.frozen)
             budget = SummaryCallBudget(self.deadline(handle).timestamp(), calls_used=calls, failure_retries_used=min(max(failures - 1, 0), 1))
             previous = await run_sync_shielded(self._saver._storage.compactions.predecessor_result, value.frozen)
@@ -170,16 +183,17 @@ class CompactionTaskHandler:
 
                 await CompactionGenerator(saver=self._saver, candidates=candidates, activation=self._activation, trace_sink=self._trace_sink,
                     target_constraint=value.target_constraint, model_logs=self._model_logs,
-                    output_policies=policies, observe_output=None if self._observe_output is None else lambda observation: self._observe_output(handle, observation),
-                    observe_dispatch=observe_dispatch,
+                    output_policies=policies, observe_output=None if idle_boundary is not None or self._observe_output is None else lambda observation: self._observe_output(handle, observation),
+                    observe_dispatch=None if idle_boundary is not None else observe_dispatch,
+                    authorize_idle=authorize_idle,
                     initial_sources=value.initial_sources, initial_tool_set=value.initial_tool_set).generate(
                     value.frozen, budget=budget, derived_summaries=() if previous is None else (previous,),
-                    allow_external_retry=retryable,
+                    allow_external_retry=idle_boundary is None and retryable,
                     publication_gate=self._registry().derived_publication(handle),
                 )
             result = await run_sync_shielded(self.result, handle)
             if result is None:
                 raise RuntimeError("compaction-result-unavailable: 生成返回后没有完整 ready 结果")
-            if self._generation_completed is not None:
+            if idle_boundary is None and self._generation_completed is not None:
                 self._generation_completed(handle)
             return result

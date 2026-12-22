@@ -51,11 +51,13 @@ Windows 渠道签发只需要候选、渠道、序号和有效期。客户端对
 
 渠道索引及其签名作为一个可原子切换的发布对象提供，避免客户端读到跨代的组合。检查更新只读安装方保存的渠道记录。决定应用后，由本机执行器在安装互斥内验证签名、时效、序号和适用性，再在停机前接受索引并记录该安装和渠道的最高已接受序号及摘要。同一序号只能重试同一索引。记录保存在程序替换范围之外，恢复旧程序和同版修复时保留。隔离验收使用独立测试源、渠道和安装身份。签发者可配置共用公钥，客户端仍校验各自的渠道和发行类别。公开渠道只由正式发布推进。更新运行只需要静态文件源，下载遵循执行机器的 TLS 与代理策略。
 
-Windows 桌面打包在 EXE 中写入发行类别对应的渠道及 Ed25519 SPKI 公钥。正式版使用 `stable`，Insiders 使用 `insiders` 和测试公钥。更新器默认从 GitHub Latest Release 发现所装渠道，隔离测试地址在本机设置保存。两者复用 `release:components`，通过显式参数或签发端环境变量读取独立保管的 Ed25519 私钥，签署渠道索引与版本清单，归档大小和摘要由已签名清单绑定。首次离线安装从经受信方式交付的 EXE 引入后续在线更新的公钥。EXE 自身的 Windows 发布者身份由 Authenticode 独立验证。在线安装始终以旧安装登记的公钥核验目标及受保护副本，渠道响应不能替换信任根。
+Windows 桌面打包在 EXE 中写入发行类别对应的渠道及 Ed25519 SPKI 公钥。正式版用 `stable`，默认从 GitHub Latest Release 发现；Insiders 用 `insiders` 和测试公钥，从本机设置中指定的镜像或 GitHub Pre-release 附件目录读取。两者复用 `release:components`，通过显式参数或签发端环境变量读取独立保管的 Ed25519 私钥，签署渠道索引与版本清单，归档大小和摘要由已签名清单绑定。首次离线安装从经受信方式交付的 EXE 引入后续在线更新的公钥。EXE 自身的 Windows 发布者身份由 Authenticode 独立验证。在线安装始终以旧安装登记的公钥核验目标及受保护副本，渠道响应不能替换信任根。
 
 Insiders 沿同一原生构建和发布入口组装，包名为 `backyard-ai-insiders` 和 `@backyard/insiders-runtime-*`，版本仍取根 `package.json` 的三段数字。默认 Home 为 `~/.backyard-insiders/`，Gateway 和默认 Backend 分别使用 8114 和 8110。Windows 默认程序目录、卸载登记和快捷方式采用 `Backyard Insiders`，可与正式版并存。首次安装使用各自的默认工作区。同一工作区的业务数据仍归该工作区，跨发行类别共用同一个工作区须遵守原持久化格式约束。
 
 正式内网镜像从 GitHub 或本地签名产物目录读取 Windows 桌面版附件，校验后原样提供原签名索引、清单、组件及执行器。`release:insiders` 可在当前平台原生打包并验收，另一平台提供同一候选的产物。Windows 桌面构建从本地环境加载公钥，私钥由构建后的签发步骤读取。入口核对两平台构建、桌面信任和完整包摘要，在临时目录完成全部签发后再公布。签发失败保留原生产物及旧渠道；测试 npm 包通过显式 `--publish-npm` 发布，Windows 签名索引在完整包和校验文件就绪后切换。镜像收齐并验证产物后切换索引和完整包入口，清理上一份镜像完整包并继续提供已公布的摘要对象。固定 release 通过 `release:mirror` 加载各镜像的环境配置，监听 `0.0.0.0`。Insiders 使用独立的镜像缓存和签名来源目录。
+
+普通版默认由 GitHub Actions 原生构建和发布。Insiders 的 `--publish-github` 核对 `v<版本>-insiders` 标签与候选的提交，将本地镜像使用的 Windows 签名附件及完整包发布为固定 GitHub Pre-release。GitHub Latest 保留给普通版。Insiders 的 GitHub 附件目录固定到选定版本，镜像可以继续随渠道更新。
 
 本机安装 owner 以 Home 中受管的 `installations/update-source.json` 保存单独的下载地址。Windows 桌面版通过原生工作台设置修改。npm 发行使用用户的 npm registry 和缓存。使用显式 HTTP 内网地址时仍进行原公钥验签及防降级，HTTP 可原地址重定向，HTTPS 传输只能重定向到 HTTPS。工作区配置与 Gateway 的目标选择不参与本机下载。自动更新沿原调度，切换后的检查使用新地址，正在下载或提交时先结算原操作。
 

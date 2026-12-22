@@ -7,7 +7,7 @@ import {
   DEFAULT_SESSION_TITLE,
 } from "../../api";
 import { fetchSessionCatalogSnapshot } from "../../api/session/sessionCatalogOperations";
-import { getSessionCatalogBreadcrumb, suggestSessionName } from "../../api/session/sessionCatalog";
+import { readSessionNameSuggestionPolicy, suggestSessionName } from "../../api/session/sessionCatalog";
 import { errorMessage, isErrorReported } from "../../utils/errorMessage";
 import { listGatewayWorkspaces } from "../../gatewayApi";
 import { HttpRequestError } from "../../api/http";
@@ -97,7 +97,7 @@ export function useSessionCatalogActions({
   const [nameDialogSubmitting, setNameDialogSubmitting] = useState(false);
   const [nameDialogError, setNameDialogError] = useState<string | null>(null);
   // 命令的身份检查覆盖整个原对话框；取消或 owner 接受后结束临时调用，不另存业务状态。
-  const nameDialogAction = useRef<{ assertAccess?: () => void; complete: () => void }>();
+  const nameDialogAction = useRef<{ assertAccess?: () => void; complete: () => void; policyRequest: AbortController }>();
   useEffect(() => () => nameDialogAction.current?.complete(), []);
   const [sessionCatalogRefreshVersions, setSessionCatalogRefreshVersions] =
     useState<ReadonlyMap<string, number>>(new Map());
@@ -290,31 +290,41 @@ export function useSessionCatalogActions({
     currentTitle: string,
     workspaceId: string,
     assertAccess?: () => void,
-    generate = false,
   ): Promise<void> => {
     if (nameDialogSubmitting) return Promise.reject(new Error(t('navigation.sessions.renameSubmitting')));
     assertAccess?.();
     nameDialogAction.current?.complete();
-    const closed = new Promise<void>((complete) => { nameDialogAction.current = { assertAccess, complete }; });
+    const policyRequest = new AbortController();
+    const closed = new Promise<void>((resolve) => {
+      nameDialogAction.current = { assertAccess, policyRequest, complete: () => { policyRequest.abort(); resolve(); } };
+    });
     setNameDialog({
       sessionId,
       workspaceId,
       initialTitle: currentTitle || t('navigation.sessions.newDefaultTitle'),
-      suggest: generate ? async signal => {
-        assertAccess?.();
-        const target = requireGatewayWorkspaceRequestTarget(gatewayWorkspaces, workspaceId);
-        const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, target, sessionId, { signal });
-        const node = breadcrumb.items.find(item => item.node_id === sessionId && item.kind === 'session');
-        if (!node) throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
-        assertAccess?.();
-        const suggestion = await suggestSessionName(apiPort, target, sessionId, {
-          operation_id: `op_${browserUuid().replaceAll('-', '')}`, expected_revision: node.node_revision,
-        }, signal);
-        assertAccess?.();
-        return { title: suggestion.title, revision: node.node_revision };
-      } : undefined,
     });
     setNameDialogError(null);
+    void Promise.resolve().then(async () => {
+      if (policyRequest.signal.aborted) return;
+      assertAccess?.();
+      const target = requireGatewayWorkspaceRequestTarget(gatewayWorkspaces, workspaceId);
+      const policy = await readSessionNameSuggestionPolicy(apiPort, target, sessionId, policyRequest.signal);
+      if (policyRequest.signal.aborted || !policy.enabled) return;
+      assertAccess?.();
+      setNameDialog(current => current && {
+        ...current,
+        suggest: async signal => {
+          assertAccess?.();
+          const suggestion = await suggestSessionName(apiPort, target, sessionId, {
+            operation_id: `op_${browserUuid().replaceAll('-', '')}`, expected_revision: policy.revision,
+          }, signal);
+          assertAccess?.();
+          return { title: suggestion.title, revision: policy.revision };
+        },
+      });
+    }).catch(error => {
+      if (!policyRequest.signal.aborted) setNameDialogError(errorMessage(error));
+    });
     return closed;
   };
   const removeSession = async (
@@ -367,6 +377,7 @@ export function useSessionCatalogActions({
     setNameDialogSubmitting(true);
     setNameDialogError(null);
     const dialogAction = nameDialogAction.current;
+    dialogAction?.policyRequest.abort();
     const action = Promise.resolve().then(() => {
       dialogAction?.assertAccess?.();
       return expectedRevision === undefined

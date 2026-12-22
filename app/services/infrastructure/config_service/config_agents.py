@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from app.domain.model_plan import (
     AgentBehavior,
@@ -15,41 +15,159 @@ from app.domain.model_plan import (
 )
 from app.services.infrastructure.config.llm_resolution import LlmResolution
 from app.services.infrastructure.config.snapshot import ConfigSnapshot
-from app.services.infrastructure.config.state import new_config_id
+from app.services.infrastructure.config.state import (
+    ConfigEventCursorGoneError,
+    new_config_id,
+)
 from configs.inheritance import ConfigGraph
+from configs.inheritance.values import ResolvedNode, json_pointer
 
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
 
 
 @dataclass(frozen=True, slots=True)
-class SessionNamingSettings:
-    mode: str
+class DerivedTaskModelSettings:
+    enabled: bool
     model_plan_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class AgentNamingSettings:
+    suggestion: DerivedTaskModelSettings
+    automatic: DerivedTaskModelSettings
     instruction: str
-    input_scope: str
+    input_scope: Literal["latest_user_message", "recent_context"]
+
+
+@dataclass(frozen=True, slots=True)
+class IdleCompactionSettings:
+    model: DerivedTaskModelSettings
+    quiet_seconds: int
+    trigger: Literal["at_deadline", "next_activity"]
+
+
+@dataclass(frozen=True, slots=True)
+class AgentDerivedTasks:
+    session_naming: AgentNamingSettings
+    idle_compaction: IdleCompactionSettings
+    composer_predictions: DerivedTaskModelSettings
+
+
+def _derived_task_model(settings: Mapping[str, Any]) -> DerivedTaskModelSettings:
+    return DerivedTaskModelSettings(settings.get("enabled", False), settings.get("model_plan_id"))
+
+
+def _derived_task_config_error(
+    tasks: Mapping[str, Any], plans: Mapping[str, Any],
+) -> tuple[tuple[str, ...], str] | None:
+    naming = tasks.get("session_naming", {})
+    if len(naming.get("instruction", "").encode("utf-8")) > 2048:
+        return ("session_naming", "instruction"), "会话命名提示词超过 2048 字节"
+    for path, settings, requires_plan in (
+        (("session_naming", "suggestion"), naming.get("suggestion", {}), False),
+        (("session_naming", "automatic"), naming.get("automatic", {}), True),
+        (("context_compaction", "idle"), tasks.get("context_compaction", {}).get("idle", {}), True),
+        (("composer_predictions",), tasks.get("composer_predictions", {}), False),
+    ):
+        plan_id = settings.get("model_plan_id")
+        if plan_id is not None and plan_id not in plans:
+            return (*path, "model_plan_id"), f"派生任务引用了不可用的模型方案: model_plan_id={plan_id}"
+        if requires_plan and settings.get("enabled", False) and plan_id is None:
+            return (*path, "enabled"), "启用派生任务前必须选择模型方案"
+    return None
+
+
+def _validate_derived_task_references(graph: ConfigGraph, scope: ResolvedNode, agent_id: str) -> None:
+    workspace = scope.settings["workspace"]
+    tasks = workspace["agents"][agent_id].get("derived_tasks", {})
+    error = _derived_task_config_error(tasks, workspace.get("llm", {}).get("model_plans", {}))
+    if error is not None:
+        relative, message = error
+        path = ("workspace", "agents", agent_id, "derived_tasks", *relative)
+        origin = scope.origins.locate(path)
+        raise ValueError(f"{message}: source={graph.source_keys[origin.source_uri]}, field={json_pointer(path[1:])}")
 
 
 class ConfigAgentsMixin:
-    @staticmethod
-    def _validate_session_naming(config: Mapping[str, Any], *, source: str | None) -> None:
-        llm = config.get("llm", {})
-        naming = llm.get("tasks", {}).get("session_naming", {})
-        field = f"source={source}, field=/llm/tasks/session_naming"
-        if len(naming.get("instruction", "").encode("utf-8")) > 2048:
-            raise ValueError(f"会话命名提示词超过 2048 字节: {field}/instruction")
-        if naming.get("mode", "off") != "off" and naming.get("model_plan_id") not in llm.get("model_plans", {}):
-            raise ValueError(f"会话命名必须选择在当前来源可用的模型方案: {field}/model_plan_id")
-
-    def get_session_naming_settings(self) -> SessionNamingSettings:
+    def idle_compaction_authorization(self, agent_id: str) -> tuple[IdleCompactionSettings, int] | None:
         service = cast("ConfigService", self)
-        naming = service._require_snapshot().read_only["llm"].get("tasks", {}).get("session_naming", {})
-        defaults = service._load_schema()["$defs"]["sessionNaming"]["properties"]
-        return SessionNamingSettings(
-            mode=naming.get("mode", defaults["mode"]["default"]),
-            model_plan_id=naming.get("model_plan_id"),
-            instruction=naming.get("instruction", defaults["instruction"]["default"]),
-            input_scope=naming.get("input_scope", defaults["input_scope"]["default"]),
+        with service.publication_lock:
+            snapshot = service.get_active_snapshot()
+            agent = snapshot.read_only["agents"].get(agent_id, {})
+            if not agent.get("derived_tasks", {}).get("context_compaction", {}).get("idle", {}).get("enabled"):
+                return None
+            store = service._workspace_state_store
+            if store is None:
+                raise RuntimeError("静默摘要需要原工作区配置事件库")
+            # 授权与配置游标必须属于同一次发布，不能读现有 Job 的冻结配置。
+            with service.use_snapshot(snapshot):
+                return self.get_agent_derived_tasks(agent_id).idle_compaction, store.config_event_high_water()
+
+    def derived_authorization_cursor(self) -> int:
+        store = cast("ConfigService", self)._workspace_state_store
+        if store is None:
+            raise RuntimeError("派生授权需要原工作区配置事件库")
+        return store.config_event_high_water()
+
+    def derived_authorization_continuous(self, cursor: int, paths: tuple[tuple[str, ...], ...]) -> bool:
+        """用有界原应用事件证明授权连续，草稿和 staged 配置不会废弃机会。"""
+        service = cast("ConfigService", self)
+        store = service._workspace_state_store
+        if store is None:
+            return False
+        high_water = store.config_event_high_water()
+        if high_water == cursor:
+            return True
+        if not 0 < high_water - cursor <= 64:
+            return False
+        try:
+            following = store.list_config_events(config_domain="workspace", after=cursor, limit=65)
+        except ConfigEventCursorGoneError:
+            return False
+        # 订阅可用 0 从现存最早事件开始，授权证明必须保有完整连续的区间。
+        if (len(following) != high_water - cursor or following[0].event_seq != cursor + 1
+                or following[-1].event_seq != high_water):
+            return False
+        pointers = tuple(json_pointer(path) for path in paths)
+        return not any(
+            change == pointer or change == "/" or change.startswith(pointer + "/") or pointer.startswith(change + "/")
+            for event in following if event.result == "applied"
+            for change in event.applied_paths
+            for pointer in pointers
+        )
+
+    def composer_predictions_enabled(self, agent_id: str) -> bool:
+        snapshot = cast("ConfigService", self)._require_snapshot()
+        agent = snapshot.read_only["agents"].get(agent_id, {})
+        return _derived_task_model(agent.get("derived_tasks", {}).get("composer_predictions", {})).enabled
+
+    def get_agent_derived_tasks(self, agent_id: str) -> AgentDerivedTasks:
+        service = cast("ConfigService", self)
+        snapshot = service._require_snapshot()
+        agent = snapshot.read_only["agents"].get(agent_id)
+        if agent is None:
+            raise ValueError(f"agent {agent_id} 不存在")
+        tasks = agent.get("derived_tasks", {})
+        naming = tasks.get("session_naming", {})
+        idle = tasks.get("context_compaction", {}).get("idle", {})
+        schema = service._load_schema(snapshot.schema_path)["$defs"]["agentDerivedTasks"]["properties"]
+        naming_defaults = schema["session_naming"]["properties"]
+        idle_defaults = schema["context_compaction"]["properties"]["idle"]["properties"]
+        days, hours, minutes = map(int, idle.get("quiet_after", idle_defaults["quiet_after"]["default"]).split(":"))
+        return AgentDerivedTasks(
+            session_naming=AgentNamingSettings(
+                suggestion=_derived_task_model(naming.get("suggestion", {})),
+                automatic=_derived_task_model(naming.get("automatic", {})),
+                instruction=naming.get("instruction", naming_defaults["instruction"]["default"]),
+                input_scope=naming.get("input_scope", naming_defaults["input_scope"]["default"]),
+            ),
+            idle_compaction=IdleCompactionSettings(
+                model=_derived_task_model(idle),
+                quiet_seconds=days * 86400 + hours * 3600 + minutes * 60,
+                trigger=idle.get("trigger", idle_defaults["trigger"]["default"]),
+            ),
+            composer_predictions=_derived_task_model(tasks.get("composer_predictions", {})),
         )
 
     def _resolve_source_declarations(self, graph: ConfigGraph, *, validate: bool) -> None:
@@ -60,12 +178,13 @@ class ConfigAgentsMixin:
             llm = local.get("llm", {})
             source = graph.source_keys[node.origins.locate(("workspace",)).source_uri] if local else None
             if validate:
-                if "tasks" in llm or "model_plans" in llm:
-                    self._validate_session_naming(workspace, source=source)
                 for agent_id, agent in local.get("agents", {}).items():
+                    plans = workspace.get("llm", {}).get("model_plans", {})
                     plan_id = agent.get("model_plan_id")
-                    if plan_id is not None and plan_id not in workspace.get("llm", {}).get("model_plans", {}):
+                    if plan_id is not None and plan_id not in plans:
                         raise ValueError(f"Agent 引用了在声明来源不可用的模型方案: source={source}, field=/agents/{agent_id}/model_plan_id, model_plan_id={plan_id}")
+                    if "derived_tasks" in agent:
+                        _validate_derived_task_references(graph, node, agent_id)
             providers = workspace.get("llm", {}).get("providers", {})
             source_graph = None
             for plan_id, plan in llm.get("model_plans", {}).items():
@@ -107,6 +226,7 @@ class ConfigAgentsMixin:
             if plan_id is not None and plan_id not in config["llm"]["model_plans"]:
                 origin = scope.origins.locate(("workspace", "agents", agent_id, "model_plan_id"))
                 raise ValueError(f"Agent 引用了不存在的模型方案: source={graph.source_keys[origin.source_uri]}, field=/agents/{agent_id}/model_plan_id, model_plan_id={plan_id}")
+            _validate_derived_task_references(graph, scope, agent_id)
         recipes = {(model["provider_id"], model["model_id"]): model for model in models}
         for plan_id in config["llm"]["model_plans"]:
             for index, (reference, parameters) in enumerate(LlmResolution.plan_members(config, plan_id)):
@@ -160,7 +280,7 @@ class ConfigAgentsMixin:
     def set_workspace_default_model_plan(self, agent_id: str, model_plan_id: str | None) -> None:
         with cast("ConfigService", self).publication_lock:
             self._session_defaults.set_workspace_default_model_plan(agent_id, model_plan_id)
-            self._publish_session_default_change("/session_defaults/model_plan_by_agent")
+            self._publish_session_default_change(json_pointer(("session_defaults", "model_plan_by_agent", agent_id)))
 
     def _publish_session_default_change(self, path: str) -> None:
         service = cast("ConfigService", self)
@@ -247,7 +367,7 @@ class ConfigAgentsMixin:
         return plan_id
 
     def get_model_plan(
-        self, agent_id: str | None = None, model_plan_id: str | None = None,
+        self, agent_id: str | None = None, model_plan_id: str | None = None, *, preferred_only: bool = False,
     ) -> ModelPlan:
         service = cast("ConfigService", self)
         snapshot = service._require_snapshot()
@@ -256,6 +376,8 @@ class ConfigAgentsMixin:
             plan_id = (self.get_workspace_default_model_plan_id(agent_id) if model_plan_id is None
                        else self.resolve_agent_model_plan_id(agent_id, model_plan_id))
             members = LlmResolution.plan_members(snapshot.read_only, plan_id)
+            if preferred_only:
+                members = members[:1]
             return {
                 "model_plan_id": plan_id,
                 "config_revision": snapshot.revision,

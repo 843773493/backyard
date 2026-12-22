@@ -86,7 +86,8 @@ class ThreadAttentionContribution extends Disposable {
           const document = getActiveDocument();
           return document.visibilityState === 'visible' && document.hasFocus()
             && active instanceof ThreadInput && active.resource.toString() === key;
-        }, message => log.warn('[Thread 正文提醒]', key, message));
+        }, message => log.warn('[Thread 正文提醒]', key, message),
+        message => log.warn('[Thread 留言摘要]', key, message));
         observations.set(key, { editor, route: workspaceRequestKey(editor.owner), stop });
       }
       threadAttention.setCatalogTargets([...open.values()].filter(editor =>

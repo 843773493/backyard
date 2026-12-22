@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
@@ -11,6 +12,25 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SessionKind = Literal["normal", "context_fork"]
 NavigationDeleteSettlement = Literal["pending", "repair_required", "settled"]
+SESSION_TITLE_MAX_COLUMNS = 40
+
+
+class SessionTitleWidthError(ValueError):
+    """会话名超过产品固定显示列上限。"""
+
+
+def validate_session_title_width(title: str) -> str:
+    """统一计算 Unicode 宽度，返回校验后的去首尾空白标题。"""
+    title = title.strip()
+    columns = 0
+    for character in title:
+        category = unicodedata.category(character)
+        if category not in {"Mn", "Me"}:
+            wide = category != "Cn" and unicodedata.east_asian_width(character) in {"W", "F"}
+            columns += 2 if wide else 1
+        if columns > SESSION_TITLE_MAX_COLUMNS:
+            raise SessionTitleWidthError(f"会话名称不能超过 {SESSION_TITLE_MAX_COLUMNS} 显示列")
+    return title
 
 
 def fork_source_capture_relative_locator(snapshot_id: str) -> str:

@@ -35,6 +35,15 @@ class DerivedTextField(BaseModel):
     text: str = Field(min_length=1, max_length=256 * 1024)
 
 
+@dataclass(frozen=True, slots=True)
+class ComposerPredictionSource:
+    """当前选集中的有界预测资料，只在受理请求内存中使用。"""
+
+    view_id: str
+    last_included_ordinal: int
+    fields: tuple[DerivedTextField, ...]
+
+
 class BoundedDerivedText(BaseModel):
     """原历史 owner 已经取出的正文；引用仅用于标明来源，不授权再次读正文。"""
 

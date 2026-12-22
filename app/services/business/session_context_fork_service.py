@@ -87,6 +87,7 @@ from app.services.business.session_navigation.copy_target import (
     WorkspaceSessionCopyOwner,
 )
 from app.services.business.session_service import SessionService
+from app.services.business.thread_idle_compaction import ForkIdleTiming
 from app.services.business.workspace_resources.owner import (
     WorkspaceResourceOwner,
 )
@@ -120,6 +121,7 @@ from app.services.orchestration.owner_thread_creation_factory import (
 
 if TYPE_CHECKING:
     from app.services.business.persistent_task_service import PersistentTaskService
+    from app.services.business.thread_idle_compaction import ThreadIdleCompaction
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +135,8 @@ class SessionContextForkService:
         resource_owners: Mapping[str, WorkspaceResourceOwner],
         transport: SessionForkTransportProtocol | None = None,
         persistent_tasks: Callable[[], PersistentTaskService] | None = None,
-        offer_published_name: Callable[[str, str, str, str], Awaitable[None]] | None = None,
+        offer_published_name: Callable[[str, str, str, str, str], Awaitable[None]] | None = None,
+        idle: ThreadIdleCompaction | None = None,
     ) -> None:
         self._session_service = session_service
         self._checkpointer = checkpointer
@@ -142,6 +145,7 @@ class SessionContextForkService:
         self._transport = transport
         self._persistent_tasks = persistent_tasks
         self._offer_published_name = offer_published_name
+        self._idle = idle
         self._startup_task_copies: list[tuple[str, str, dict]] = []
         self._resource_owners = resource_owners
         self._key_locks = KeyLockPool()
@@ -539,6 +543,8 @@ class SessionContextForkService:
             raise RuntimeError("fork source owner 未返回同一冻结请求的真实来源意图")
         try:
             intent = dict(reply.intent)
+            if "idle_fork" in intent:
+                raise ValueError("来源导出不得携带 Thread 静默策略")
             owner_instance_id = TypeAdapter(str).validate_python(intent.pop("source_owner_instance_id"), strict=True)
             storage_domain_id = TypeAdapter(str).validate_python(intent.pop("source_storage_domain_id"), strict=True)
             target_preimage = TypeAdapter(str | None).validate_python(intent.pop("source_target_creation_preimage_hash"), strict=True)
@@ -583,7 +589,8 @@ class SessionContextForkService:
         return intent, owner_instance_id, storage_domain_id, target_preimage
 
     async def _new_intent(
-        self, request: SessionForkRequest, source_session_id: str, source_thread_id: str | None,
+        self, request: SessionForkRequest, source_session_id: str, source_thread_id: str | None, *,
+        freeze_idle: bool = False,
     ) -> dict[str, object]:
         await self._preflight_live_choices(request)
         source = parse_resource_uri(request.source_uri, local_gateway_id=get_current_gateway_id())
@@ -610,6 +617,16 @@ class SessionContextForkService:
                 "capture_owner": "local" if same_owner else "source_export",
             }
             intent["target_gateway_id"] = get_current_gateway_id()
+            if freeze_idle and self._idle is not None:
+                # 远端意图不会提供策略。只有原 owner 握手证明同一实际 Workspace 时才本地解析。
+                local_source = None
+                if same_owner:
+                    local_session, local_thread = str(intent["source_session_id"]), str(intent["source_thread_id"])
+                    selected = await self._session_service.thread_selection(local_session, local_thread)
+                    local_source = (local_session, local_thread, selected.agent_id)
+                intent["idle_fork"] = self._idle.freeze_fork_timing(
+                    local_source, use_agent_default=request.use_target_idle_timing,
+                ).model_dump(mode="json")
             return intent
         session = await self._session_service.get(source_session_id)
         if source_thread_id is None:
@@ -642,6 +659,11 @@ class SessionContextForkService:
                 self._threads.branch_labels, source_session_id, source_thread_id,
                 operation_key=request.idempotency_key, reset=request.reset_fork_number,
             )
+            idle_fork = {}
+            if freeze_idle and self._idle is not None:
+                idle_fork["idle_fork"] = self._idle.freeze_fork_timing(
+                    (source_session_id, source_thread_id, source_agent_id), use_agent_default=request.use_target_idle_timing,
+                ).model_dump(mode="json")
         return {
             "request": request.model_dump(mode="json"),
             "source_uri": source_uri,
@@ -658,6 +680,7 @@ class SessionContextForkService:
             "source_agent_id": source_agent_id, "goal_snapshot": goal_snapshot,
             "source_title": source_title,
             **task_definitions,
+            **idle_fork,
         }
 
     async def _materialize(
@@ -782,7 +805,7 @@ class SessionContextForkService:
             record = None
         resuming = record is not None
         if record is None:
-            intent = await self._new_intent(request, source_session_id, source_thread_id)
+            intent = await self._new_intent(request, source_session_id, source_thread_id, freeze_idle=True)
             record = await self._session_service.prepare_context_fork(
                 idempotency_key=key, title=intent["display_title"],
                 agent_id=request.target_agent_id or intent["source_agent_id"],
@@ -835,7 +858,7 @@ class SessionContextForkService:
             except KeyError:
                 record = None
             if record is None:
-                intent = await self._new_intent(request, source_session_id, source_thread_id)
+                intent = await self._new_intent(request, source_session_id, source_thread_id, freeze_idle=True)
                 if (request.relationship is None
                         and source_session_id == target_session_id
                         and intent["capture_decision"]["capture_owner"] == "local"
@@ -963,9 +986,12 @@ class SessionContextForkService:
                 await self._checkpointer.forks.register_materialized_history(target_session_id, record.child_thread_id)
 
         async def confirm(record: ThreadCreationRecord, first_publication: bool) -> None:
+            await self._register_fork_idle(target_session_id, record, live=first_publication)
             await self._checkpointer.forks.mark_published_child_fork(target_session_id, record)
             if first_publication and request.naming_intent is not None and self._offer_published_name is not None:
-                await self._offer_published_name(target_session_id, record.child_thread_id, key, intent["display_title"])
+                await self._offer_published_name(
+                    target_session_id, record.child_thread_id, record.initial_agent_id, key, intent["display_title"],
+                )
 
         with fork_delivery_context(intent, delivery_request_id):
             try:
@@ -1231,11 +1257,36 @@ class SessionContextForkService:
             return False
         return True
 
+    async def _register_fork_idle(
+        self, session_id: str, record: SessionCreationRecord | ThreadCreationRecord, *, live: bool,
+    ) -> None:
+        if self._idle is None or record.request_intent_json is None:
+            return
+        frozen = json.loads(record.request_intent_json).get("idle_fork")
+        if frozen is None:
+            return
+        if isinstance(record, SessionCreationRecord):
+            thread_id, key = record.main_thread_id, record.session_creation_idempotency_key
+            agent_id = json.loads(record.session_metadata_json)["current_agent_id"]
+        else:
+            thread_id, key, agent_id = record.child_thread_id, record.thread_creation_idempotency_key, record.initial_agent_id
+        if not live:
+            if await run_sync_shielded(self._idle.has_fork_receipt, session_id, thread_id, key):
+                return
+            selected = await self._session_service.thread_selection(session_id, thread_id)
+            if selected.archived_at or selected.session_archived_at or selected.thread_delete_operation:
+                return
+        await run_sync_shielded(
+            self._idle.fork_published, session_id, thread_id, key, agent_id, record.record_updated_at,
+            ForkIdleTiming.model_validate(frozen), live=live,
+        )
+
     async def recover_prepared_forks(self) -> int:
         recovered = 0
         for record in self._session_service.list_preparing_creation_records(purpose="context_fork"):
             recovered += await self._recover_prepared_fork(record, target_session_id=record.session_id)
         for record in self._session_service.path_resolver.catalog_store.list_published_fork_creation_records():
+            await self._register_fork_idle(record.session_id, record, live=False)
             await self._checkpointer.forks.finalize_published_fork(record)
             intent = json.loads(record.request_intent_json)
             self._queue_startup_task_copies(intent, record.session_creation_idempotency_key, record.session_id, record.main_thread_id)
@@ -1264,6 +1315,7 @@ class SessionContextForkService:
                             self._queue_startup_task_copies(json.loads(record.request_intent_json),
                                                             record.thread_creation_idempotency_key, node.node_id, record.child_thread_id)
                     elif record.state == "published":
+                        await self._register_fork_idle(node.node_id, record, live=False)
                         await self._checkpointer.forks.finalize_published_child_fork(node.node_id, record)
                         intent = json.loads(record.request_intent_json)
                         self._queue_startup_task_copies(intent, record.thread_creation_idempotency_key, node.node_id, record.child_thread_id)
@@ -1280,11 +1332,17 @@ class SessionContextForkService:
             await self._checkpointer.forks.register_materialized_history(current.session_id, current.main_thread_id)
 
         async def confirm(current: SessionCreationRecord) -> None:
+            published = await run_sync_shielded(
+                self._session_service.path_resolver.catalog_store.get_creation_record, current.session_creation_idempotency_key,
+            )
+            await self._register_fork_idle(current.session_id, published, live=current.state == "preparing")
             await self._checkpointer.forks.mark_published_fork(current)
             if (current.state == "preparing" and self._offer_published_name is not None
                 and json.loads(current.request_intent_json)["request"].get("naming_intent") == "after_publish"):
                 await self._offer_published_name(
-                    current.session_id, current.main_thread_id, current.session_creation_idempotency_key, current.display_name,
+                    current.session_id, current.main_thread_id,
+                    json.loads(current.session_metadata_json)["current_agent_id"],
+                    current.session_creation_idempotency_key, current.display_name,
                 )
         session = await self._session_service.publish_prepared_context_fork(
             record, fork_completion=proof, before_catalog_publish=register_history, on_published=confirm,

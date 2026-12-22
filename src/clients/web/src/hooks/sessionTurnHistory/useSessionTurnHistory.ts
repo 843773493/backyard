@@ -1,4 +1,3 @@
-import type { ProcessDetailSelection } from "../../api/session/sessionTurnHistory";
 import {
   useCallback,
   useEffect,
@@ -7,8 +6,7 @@ import {
   useState,
 } from "react";
 import type { SetAppState } from "../contentViewLoaderTypes";
-import type { TurnHistoryInclude } from "../../api/session/sessionTurnHistory";
-import { loadSessionHistory } from "../../api/session/sessionTurnHistory";
+import { loadSessionHistory, type LoadTurnDetails } from "../../api/session/sessionTurnHistory";
 import type { SessionTurnBootstrap } from "../../types/backend";
 import type { TranscriptHistoryVersion } from "../../api/stream/sessionMessageStream";
 import {
@@ -169,14 +167,9 @@ export function useSessionTurnHistory({
     onMissingTurn: refreshTurnHistory,
     refreshExecution,
   });
-  const loadTurnDetails = useCallback(async (
-    turnIds: string[],
-    requestIdentity: string | null = null,
-    refreshAfterInFlight = false,
-    include?: TurnHistoryInclude[],
-    toolCallIds?: string[],
-    selection?: ProcessDetailSelection,
-  ): Promise<void> => {
+  const loadTurnDetails = useCallback<LoadTurnDetails>(async (
+    turnIds, requestIdentity, refreshAfterInFlight, include, toolCallIds, selection, beforeApply,
+  ) => {
     const loadableTurnIds = turnIds.filter(
       (turnId) => !invalidatedTurnIdsRef.current.has(turnId),
     );
@@ -188,6 +181,7 @@ export function useSessionTurnHistory({
       include,
       toolCallIds,
       selection,
+      beforeApply,
     );
   }, [loadTurnDetailsRaw]);
   const executionBodyWindow = useRef<readonly string[]>([]);

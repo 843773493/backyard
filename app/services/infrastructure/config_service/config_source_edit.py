@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator, Mapping
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -224,6 +225,13 @@ class ConfigSourceEditMixin:
             **({"network": inherited["network"]} if "network" in inherited else {})}
         inherited_origins = []
         if selected is not None and selected.parent is not None:
+            def task_leaf_paths(value: object, path: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
+                if not isinstance(value, Mapping) or not value:
+                    yield path
+                else:
+                    for name, child in value.items():
+                        yield from task_leaf_paths(child, (*path, name))
+
             workspace = cast(dict[str, object], inherited.get("workspace", {}))
             llm = cast(dict[str, object], workspace.get("llm", {}))
             for prefix, definitions in (
@@ -236,6 +244,12 @@ class ConfigSourceEditMixin:
                     fields = [path]
                     if prefix == ("llm", "model_plans"):
                         fields.extend((*path, field) for field in ("primary", "fallbacks") if field in definitions[identity])
+                    if prefix == ("agents",):
+                        if "model_plan_id" in definitions[identity]:
+                            fields.append((*path, "model_plan_id"))
+                        if "derived_tasks" in definitions[identity]:
+                            tasks_path = (*path, "derived_tasks")
+                            fields.extend(task_leaf_paths(definitions[identity]["derived_tasks"], tasks_path))
                     for field_path in fields:
                         origin = selected.parent.origins.locate(("workspace", *field_path))
                         inherited_origins.append(ConfigSourceOriginDTO(

@@ -219,7 +219,8 @@ ${text}` : text;
     selected: owner.inputs.find(entry => entry.id === owner.selected),
     ready: owner.ready,
     navigate, saveCaret, edit, append, changeEntries,
-    hasPendingDraft: (revision: string) => owner.inputs.some(item => item.draftRevision === revision && item.state === "submitting"),
+    submissionForDraft: (revision: string) => revision
+      ? owner.inputs.findLast(item => item.draftRevision === revision && item.state !== "editing") : undefined,
     leave: (id: string) => { if (owner.selected === id) select(null); },
     recallRecent: enabled && owner.ready ? recall : undefined,
     takeInOrder: (take: () => Promise<ComposerInputEntry>) => {

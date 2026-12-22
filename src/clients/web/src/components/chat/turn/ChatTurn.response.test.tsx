@@ -5,9 +5,32 @@ import { act, create } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatHoverContext } from "../itemContextMenu";
 import { OpenHistoricalNoticeContext } from "../TranscriptViewContext";
+import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { formatDateTime } from "../../../utils/format";
 import OriginalChatTurn from "./ChatTurn";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
+
+function mockVisibility() {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
+  const observations = new Map<Element, (ratio: number) => void>();
+  class Observer {
+    private target?: Element;
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      this.target = target;
+      observations.set(target, ratio => this.callback(
+        [{target, isIntersecting: ratio > 0, intersectionRatio: ratio} as IntersectionObserverEntry],
+        this as unknown as IntersectionObserver,
+      ));
+    }
+    disconnect() { if (this.target) observations.delete(this.target); }
+  }
+  Object.defineProperty(globalThis, "IntersectionObserver", {configurable: true, value: Observer});
+  return {
+    show: (target: Element, ratio = 1) => observations.get(target)?.(ratio),
+    restore: () => restoreGlobalDescriptor("IntersectionObserver", original),
+  };
+}
 
 describe("ChatTurn response 展示", () => {
   test("气泡悬停使用发送、执行开始和最终输出的独立时间", async () => {
@@ -60,21 +83,57 @@ describe("ChatTurn response 展示", () => {
       source: {item_id: "image", message_sequence: 2, item_sequence: 2}}];
     const calls: Parameters<NonNullable<ReturnType<typeof chatTurnProps>["onLoadTurnDetails"]>>[] = [];
     const props = () => ({...chatTurnProps(value), onLoadTurnDetails: async (...args: typeof calls[number]) => {calls.push(args);}});
-    const renderer = create(<ChatTurn {...props()} />);
-    const section = renderer.root.findByProps({className: "chat-response-bubble chat-output-content"});
-    const node = section.props["data-transcript-node"];
-    expect(JSON.parse(node)).toEqual({source_ref: {kind: "item", id: "image"}, slot: "body"});
-    await act(async () => section.findByType("button").props.onClick());
-    expect(calls).toHaveLength(1);
-    expect(calls[0]![3]).toContain("final_response");
-    expect(calls[0]![5]).toMatchObject({sourceViewId: "view_fixture", sourceViewRevision: 1, itemIds: ["image"]});
-    value.responseItems = [{...value.responseItems[0]!, projection: "detail",
-      content: {type: "image_url", image_url: {url: "https://example.test/image.png"}}}];
-    await act(async () => renderer.update(<ChatTurn {...props()} />));
-    expect(renderer.root.findByType("img").props.src).toBe("https://example.test/image.png");
-    expect(renderer.root.findByProps({className: "chat-response-bubble chat-output-content"}).props["data-transcript-node"]).toBe(node);
-    expect(renderer.root.findAllByProps({className: "chat-thinking-body"})).toHaveLength(0);
-    renderer.unmount();
+    const visibility = mockVisibility();
+    const body = {} as Element;
+    const className = "chat-response-bubble chat-output-content";
+    const renderer = create(<ChatTurn {...props()} />, {
+      createNodeMock: ({props}) => props.className === className ? body : null,
+    });
+    try {
+      const section = renderer.root.findByProps({className});
+      const node = section.props["data-transcript-node"];
+      expect(JSON.parse(node)).toEqual({source_ref: {kind: "item", id: "image"}, slot: "body"});
+      expect(section.findAllByType("button")).toHaveLength(0);
+      await act(async () => visibility.show(body, 0));
+      expect(calls).toHaveLength(0);
+      await act(async () => visibility.show(body));
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![3]).toContain("final_response");
+      expect(calls[0]![5]).toMatchObject({sourceViewId: "view_fixture", sourceViewRevision: 1, itemIds: ["image"]});
+      value.responseItems = [{...value.responseItems[0]!, projection: "detail",
+        content: {type: "image_url", image_url: {url: "https://example.test/image.png"}}}];
+      await act(async () => renderer.update(<ChatTurn {...props()} />));
+      expect(renderer.root.findByType("img").props.src).toBe("https://example.test/image.png");
+      expect(renderer.root.findByProps({className}).props["data-transcript-node"]).toBe(node);
+      expect(renderer.root.findAllByProps({className: "chat-thinking-body"})).toHaveLength(0);
+    } finally {
+      renderer.unmount();
+      visibility.restore();
+    }
+  });
+
+  test("只有最终文本且过程页标记截断时，进入视区只补一次末页", async () => {
+    const value = {...conversation("done"), activityStats: {duration_ms: 100, item_count: 0},
+      activityOutline: undefined, historyTruncated: true};
+    const calls: Parameters<NonNullable<ReturnType<typeof chatTurnProps>["onLoadTurnDetails"]>>[] = [];
+    const visibility = mockVisibility();
+    const body = {} as Element;
+    const renderer = create(<ChatTurn {...chatTurnProps(value)} onLoadTurnDetails={async (...args) => {calls.push(args);}} />, {
+      createNodeMock: ({props}) => props.className === "chat-final-responses" ? body : null,
+    });
+    try {
+      await act(async () => {});
+      expect(calls).toHaveLength(0);
+      await act(async () => visibility.show(body));
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![3]).toEqual(["activity_outline", "assistant_text"]);
+      await act(async () => visibility.show(body));
+      expect(calls).toHaveLength(1);
+      expect(JSON.stringify(renderer.toJSON())).toContain("原始回答");
+    } finally {
+      renderer.unmount();
+      visibility.restore();
+    }
   });
 
   test("只有权威 final 独立展示，长中间消息不会被猜作最终回答", () => {

@@ -18,4 +18,5 @@ active view 与已提交 item anchor 的持久化。它只负责提交/恢复，
 
 - durable 操作必须绑定已提交 anchor；history-only 变化不得隐式物化 source overlay。
 - 提交边界必须遵守 JSONL fsync 后 SQLite terminal convergence，失败必须显式抛出。
+- 摘要范围与结果由候选 owner 管理。在途状态和取消从后台任务注册器读取。静默 ready 按活动身份定位，普通采用先查手动标记和容量 ready 的各自索引，再按原优先级验证适用性。
 

@@ -11,10 +11,9 @@ import ModelReferencePicker, { type ModelReferenceChoice } from '../../../../web
 import { ModelRequestParameterFields } from '../../../../web/src/components/settings/ModelOptionFields.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
 import { modelReferenceKey } from '../../../../web/src/utils/modelReference.js';
-import { SearchDropdownField, type PrepareSearchDropdownSelection } from '../../../../web/src/components/overlays/SearchDropdownField.js';
+import type { PrepareSearchDropdownSelection } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 
 export const modelPlansPath = ['llm', 'model_plans'];
-export const sessionNamingPath = ['llm', 'tasks', 'session_naming'];
 const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
 
 export function sourcePlanChoices(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
@@ -69,60 +68,6 @@ export function sourcePlanOptions(draft: DefinitionObject | undefined, document:
     new Map(sourceModelChoices(draft, document).map(model => [modelReferenceKey(model.reference), model])));
 }
 
-function SessionNamingSettings({ document, draft, plans, onEdit, prepareSelection }: {
-  document: ConfigSourceDocumentDTO;
-  draft?: DefinitionObject;
-  plans: ReturnType<typeof planOptions>;
-  onEdit(key: string, value: unknown): void;
-  prepareSelection: PrepareSearchDropdownSelection;
-}) {
-  const local = definitionObject(definitionValue(draft, ['settings', 'workspace', ...sessionNamingPath]));
-  const inherited = definitionObject(definitionValue(document.source_inherited, sessionNamingPath));
-  const defaults = definitionObject(definitionValue(document.json_schema, ['$defs', 'sessionNaming', 'properties']));
-  const disabled = !document.writable || !draft;
-  const builtin = (field: string) => definitionValue(defaults, [field, 'default']);
-  const read = (field: string) => string(local[field] ?? inherited[field] ?? builtin(field));
-  const choice = (field: string, label: string, choices: { id: string; label: string; description?: string }[]) => (
-    <div className="configuration-entity-field">
-      <span>{label}</span>
-      <div className="configuration-field-control">
-        <SearchDropdownField className="configuration-setting-dropdown" label={label} selected={read(field)} focusSelected
-          caption={choices.find(value => value.id === read(field))?.label ?? t(read(field) ? 'configuration.modelPicker.missingPlan' : 'configuration.naming.choosePlan')}
-          items={choices} disabled={disabled} prepareSelection={prepareSelection} onSelect={value => onEdit(field, value.id)} />
-        {restore(field)}
-      </div>
-    </div>
-  );
-  const restore = (field: string) => <small>
-    {t(Object.hasOwn(local, field) ? 'configuration.naming.local' : Object.hasOwn(inherited, field)
-      ? 'configuration.naming.inherited' : 'configuration.naming.builtin')}
-    {Object.hasOwn(local, field) && <button type="button" disabled={disabled}
-      onClick={() => onEdit(field, undefined)}>{t(Object.hasOwn(inherited, field) ? 'configuration.entities.restoreField' : 'configuration.entities.restoreBuiltin')}</button>}
-  </small>;
-  return <details className="configuration-entity-field">
-    <summary>{t('configuration.naming.title')}</summary>
-    {choice('mode', t('configuration.naming.mode'), [
-      { id: 'off', label: t('configuration.naming.off') },
-      { id: 'manual', label: t('configuration.naming.manual') },
-      { id: 'automatic', label: t('configuration.naming.automatic') },
-    ])}
-    {choice('model_plan_id', t('workbench.settings.modelPlans'), plans)}
-    {choice('input_scope', t('configuration.naming.inputScope'), [
-      { id: 'latest_user_message', label: t('configuration.naming.latest') },
-      { id: 'recent_context', label: t('configuration.naming.recent') },
-    ])}
-    <small>{t('configuration.naming.providerNotice')}</small>
-    <details>
-      <summary>{t('configuration.naming.instruction')}</summary>
-      <textarea aria-label={t('configuration.naming.instruction')} disabled={disabled}
-        placeholder={string(inherited.instruction ?? builtin('instruction'))}
-        value={string(local.instruction) ?? ''} maxLength={2048}
-        onChange={event => onEdit('instruction', event.target.value || undefined)} />
-      {restore('instruction')}
-    </details>
-  </details>;
-}
-
 const requestParametersPath = ['request_options', 'parameters'];
 
 function PlanMemberParameters({ document, member, source, disabled, override, model, error, open, onOpen, onEdit }: {
@@ -156,10 +101,9 @@ function PlanMemberParameters({ document, member, source, disabled, override, mo
   </details>;
 }
 
-export function ModelPlanSettings({ document, draft, draftKey, selectedId, error, onSelect, onEdit, onEditNaming, prepareSelection, prepareModelChoice, inspectPlanModels, onRemove, onMore }: {
+export function ModelPlanSettings({ document, draft, draftKey, selectedId, error, onSelect, onEdit, prepareSelection, prepareModelChoice, inspectPlanModels, onRemove, onMore }: {
   document: ConfigSourceDocumentDTO; draft?: DefinitionObject; draftKey: string; selectedId?: string; error?: string;
   onSelect(id: string): void; onEdit(id: string, path: (string | number)[], value: unknown): void;
-  onEditNaming(key: string, value: unknown): void;
   prepareSelection: PrepareSearchDropdownSelection;
   prepareModelChoice(apply: (reference: ModelReference) => void): (reference: ModelReference) => void;
   inspectPlanModels(planId: string, signal: AbortSignal): Promise<ConfigPlanModelOptionsDTO[]>;
@@ -276,7 +220,6 @@ export function ModelPlanSettings({ document, draft, draftKey, selectedId, error
     });
   };
   return <section className={`configuration-entity-content configuration-plans${selected && detail ? ' configuration-plans-detail' : ''}`}>
-    <SessionNamingSettings document={document} draft={draft} plans={planOptions(entries, modelsByKey)} onEdit={onEditNaming} prepareSelection={prepareSelection} />
     <div className="configuration-entity-columns">
       <div className="configuration-agent-sidebar">
         <div className="configuration-directory-heading">{t('workbench.settings.modelPlans')} · {entries.length}

@@ -766,8 +766,8 @@ export default function SessionResourceExplorer({
               className="session-resource-row-action row-end-action"
               data-session-id={node.session_id ?? undefined}
               aria-label={t('navigation.sessions.view', node.name)}
-              aria-description={unread ? t('thread.attention.newReply') : undefined}
-              data-bkyd-tooltip-text={unread ? `${t('navigation.sessions.view', node.name)} · ${t('thread.attention.newReply')}` : t('navigation.sessions.view', node.name)}
+              aria-description={unread ? t('navigation.activity.unread') : undefined}
+              data-bkyd-tooltip-text={unread ? `${t('navigation.sessions.view', node.name)} · ${t('navigation.activity.unread')}` : t('navigation.sessions.view', node.name)}
               aria-busy={opening || undefined}
               onClick={openNode}
               onDoubleClick={pinNode}

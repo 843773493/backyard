@@ -26,6 +26,9 @@ test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => 
   expect(componentAssetUrl(latest, "channels/stable.json").href)
     .toBe(DEFAULT_COMPONENT_ORIGIN + "channels--stable.json");
   const version = pinnedComponentOrigin(latest, "0.0.81");
+  const prerelease = new URL("https://github.com/example/backyard/releases/download/v0.0.81-insiders/");
+  expect(pinnedComponentOrigin(prerelease, "0.0.81")).toBe(prerelease);
+  expect(componentAssetUrl(prerelease, "channels/insiders.json").href).toBe(prerelease.href + "channels--insiders.json");
   expect(componentAssetUrl(version, `manifests/windows-x64/0.0.81/${"a".repeat(64)}.json`).href)
     .toBe(`https://github.com/843773493/backyard/releases/download/v0.0.81/manifests--windows-x64--0.0.81--${"a".repeat(64)}.json`);
   expect(componentAssetUrl(version, componentObject("b".repeat(64))).pathname)
@@ -787,13 +790,20 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     expect(updates.state).toMatchObject({ phase: 'idle', error: expect.stringContaining('只读升级预检失败'), backgroundError: true });
     await writeFile(trustFile, JSON.stringify({ protocol: 1, edition: "insiders", channel: "insiders",
       base_url: server.url.href, public_key: published.publicKey }));
-    expect(await updates.setSource(null)).toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: null });
+    expect(await updates.setSource(null)).toEqual({ defaultUrl: null, sourceUrl: null });
     const beforeDefault = requests.length;
     const download = spyOn(https, "get").mockImplementation(() => { throw new Error("隔离测试停止外部请求"); });
     try {
       await updates.check();
+      expect(updates.state).toMatchObject({ phase: "idle", error: expect.stringContaining("Insiders 镜像或 GitHub 预发行地址") });
+      await updates.check(true);
+      expect(updates.state).toEqual({ phase: "idle" });
+      expect(download).not.toHaveBeenCalled();
+      await updates.setSource("https://github.com/example/backyard/releases/download/v0.1.2-insiders/");
+      await updates.check();
       expect(download).toHaveBeenCalledTimes(1);
-      expect(download.mock.calls[0][0].href).toBe(DEFAULT_COMPONENT_ORIGIN + "channels--insiders.json");
+      expect(download.mock.calls[0][0].href).toBe(
+        "https://github.com/example/backyard/releases/download/v0.1.2-insiders/channels--insiders.json");
       expect(requests).toHaveLength(beforeDefault);
     } finally {
       download.mockRestore();

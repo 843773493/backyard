@@ -23,6 +23,7 @@ import {
 import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { getAttachmentTransfer, newFileOperationId, sendAttachmentTransfer, transferWorkspaceFileToDraft } from "../workspaceFileTransfers";
 import { truncateDisplayText } from "../../utils/displayText";
+import { errorMessage } from "../../utils/errorMessage";
 type MessageSubmissionResult = Omit<GeneratedSubmissionResult, "accepted"> & { accepted?: ComposerInputAccepted | null };
 import {
   DEFAULT_API_REQUEST_TIMEOUT_MS,
@@ -409,7 +410,10 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
       else if (error instanceof HttpRequestError && error.status === 409
         && error.detail && typeof error.detail === "object" && "code" in error.detail
         && error.detail.code === "thread_selection_changed") {
-        try { await releaseMessageSubmission(record); }
+        try {
+          if (record.composerScope) await rejectMessageSubmission(record, error.message);
+          else await releaseMessageSubmission(record);
+        }
         catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
         throw new ThreadSelectionChangedError(error.message, { cause: error });
       }
@@ -464,6 +468,7 @@ export async function sendUserMessage(
   skillRefs: string[] = [],
   beforeWrite?: () => void,
   composerScope?: string,
+  onFrozen?: () => void,
 ): Promise<ComposerInputAccepted> {
   if (!workspaceId || !threadId) throw new Error("可靠消息提交缺少固定工作区或 Thread 身份");
   // 消息提交只冻结稳定引用；本机粘贴内容和可变文件先走同一原始字节上传入口。
@@ -478,11 +483,13 @@ export async function sendUserMessage(
   };
   beforeWrite?.();
   const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload, composerScope);
+  onFrozen?.();
   try {
     beforeWrite?.();
   } catch (error) {
-    // 尚未发请求：不能留下结果未知记录或让重连对账把它当成已提交。
-    await releaseMessageSubmission(frozen);
+    // 尚未发请求；已移交的草稿仍可从明确失败的提交取回。
+    if (composerScope) await rejectMessageSubmission(frozen, errorMessage(error));
+    else await releaseMessageSubmission(frozen);
     throw error;
   }
   return submitFrozenMessage(port, frozen);

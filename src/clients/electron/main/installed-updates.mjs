@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { scheduleComponentUpdate } from "../../../../packages/launcher/src/configuration/component-update-schedule.mjs";
 import { readComponentUpdateSource, writeComponentUpdateSource } from "../../../../packages/launcher/src/configuration/component-installation.mjs";
-import { checkWindowsUpdate, DEFAULT_COMPONENT_ORIGIN, stageWindowsUpdate } from "../../../../packages/launcher/src/configuration/windows-component-plan.mjs";
+import { checkWindowsUpdate, readWindowsComponentInstallation, stageWindowsUpdate, windowsUpdateDefaultOrigin } from "../../../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { readWindowsTrial, waitForWindowsUpdateExecutor, windowsTrialPath } from "../../../../packages/launcher/src/configuration/windows-trial.mjs";
 
 const execute = promisify(execFile);
@@ -35,8 +35,10 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
   let changingSource = false;
 
   async function readSource() {
-    const source = await readComponentUpdateSource(backyardHome);
-    return { defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: source?.href ?? null };
+    const [source, installation] = await Promise.all([
+      readComponentUpdateSource(backyardHome), readWindowsComponentInstallation(installRoot),
+    ]);
+    return { defaultUrl: windowsUpdateDefaultOrigin(installation?.trust.channel)?.href ?? null, sourceUrl: source?.href ?? null };
   }
 
   /** @param {string | null} value */
@@ -100,7 +102,9 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
       } else {
         plan = undefined;
         staged = undefined;
-        publish(result.status === "current" ? { phase: "idle" } :
+        publish(result.status === "source-required" && !automatic
+          ? { phase: "idle", error: "请在「设置 → 软件更新」填写 Insiders 镜像或 GitHub 预发行地址。" }
+          : result.status !== "offline-required" ? { phase: "idle" } :
           { phase: "idle", error: "当前安装需要先用完整离线安装包建立在线更新基线。", backgroundError: automatic });
       }
       return result.status === "current";

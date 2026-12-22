@@ -94,6 +94,7 @@ from app.schemas.internal_v2.session import (
     SessionInterruptResultDTO,
     SessionMainThreadDTO,
     SessionNameSuggestionDTO,
+    SessionNameSuggestionPolicyDTO,
     SessionNameSuggestionRequest,
     SessionSkillUntrackRequest,
     SessionSkillUntrackResultDTO,
@@ -192,6 +193,20 @@ from app.services.orchestration.session_title_service import SessionTitleService
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
+
+
+@router.get("/{session_id}/name-suggestion", response_model=APIResponse[SessionNameSuggestionPolicyDTO])
+async def get_session_name_suggestion_policy(
+    session_id: CanonicalSessionId,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionTitleService, Depends(get_session_title_service)],
+):
+    try:
+        result = await service.suggestion_policy(session_id)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
 
 
 @router.post("/{session_id}/name-suggestion", response_model=APIResponse[SessionNameSuggestionDTO])

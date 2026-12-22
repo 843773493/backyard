@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 import subprocess
 from collections.abc import Callable
@@ -73,14 +74,17 @@ def provider_compaction_config(e2e_workspace_config_path: str) -> None:
     settings = config["settings"]["workspace"]
     settings.setdefault("context", {})["compaction"] = {}
     settings.setdefault("ui", {})["auto_summarize"] = False
-    # 使用明确模型，避免免费路由每次切换模型令摘要语义验收不可复核。
-    settings["llm"]["providers"]["backup_1"]["models"]["default"]["model"] = "inclusionai/ling-3.2-flash:free"
-    # KILO 实际模型目录声明的输入容量；只用于本地预算，不增加请求输出上限。
-    options = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
-    options["api_mode"]["model_info"]["max_input_tokens"] = 1048576
-    settings["llm"]["model_plans"]["default"].update({
-        "primary": {"provider_id": "backup_1", "model_id": "default"}, "fallbacks": [],
-    })
+    llm = settings["llm"]
+    selected_plan = os.environ.get("BACKYARD_TEST_COMPACTION_PROVIDER_PLAN")
+    if selected_plan is not None:
+        primary = llm["model_plans"][selected_plan]["primary"]
+    else:
+        # 使用固定模型，避免免费路由改变摘要语义。容量只用于本地预算。
+        llm["providers"]["backup_1"]["models"]["default"]["model"] = "inclusionai/ling-3.2-flash:free"
+        options = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
+        options["api_mode"]["model_info"]["max_input_tokens"] = 1048576
+        primary = {"provider_id": "backup_1", "model_id": "default"}
+    llm["model_plans"]["default"].update({"primary": primary, "fallbacks": []})
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -292,17 +296,37 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     }), artifacts / "continued-history.json")["data"]["items"]
     assert len(continued) == 1 and continued[0]["final_response"].strip() == marker
     continued_logs = await _audit_log_api(client, session_node, session_id, artifacts, phase="continued")
-    assert [log for log in continued_logs if log["job_id"] != continued_job_id] == logs
+    retained_logs = [log for log in continued_logs if log["job_id"] != continued_job_id]
+    # 新调用允许触发默认诊断额度的 FIFO；重启本身已在上面核验全部记录。
+    assert retained_logs and [log["file_name"] for log in retained_logs] == [
+        log["file_name"] for log in logs[-len(retained_logs):]
+    ]
+    for live_record, cold_record in zip(logs[-len(retained_logs):], retained_logs, strict=True):
+        assert live_record == cold_record, cold_record["file_name"]
     all_snapshots = _sealed_calls(thread_node, continued_logs, owner)
-    assert all_snapshots[:len(snapshots)] == snapshots
+    by_assembly = {snapshot["assembly_id"]: snapshot for snapshot in snapshots}
+    continued_assemblies = {attempt["sealed_dispatch"]["assembly_id"] for log in continued_logs
+                            if log["job_id"] == continued_job_id for attempt in log["upstream"]["attempts"]}
+    for snapshot in all_snapshots:
+        identity = snapshot["assembly_id"]
+        if identity not in continued_assemblies:
+            assert snapshot == by_assembly[identity], identity
     continued_calls = [log for log in continued_logs if log["job_id"] == continued_job_id]
     assert len(continued_calls) == 1
     assert sum(message["content"] == summary.content for message in continued_calls[0]["request"]["messages"]) == 1
     assert _history(cold_saver, owner) == archive and not history_file.exists()
+    usage_samples = []
+    for log in continued_logs:
+        usage = log["upstream"]["attempts"][-1]["response"].get("usage") or {}
+        details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
+        usage_samples.append({"job_id": log["job_id"], "purpose": log["request"]["purpose"],
+                              "input_tokens": usage.get("input_tokens", usage.get("prompt_tokens")),
+                              "cached_input_tokens": details.get("cached_tokens")})
     _save(artifacts / "compaction-audit.json", {
         "status": "passed", "session_id": session_id, "thread_id": thread_id, "turn_ids": turn_ids,
         "compact_job_id": compact_job_id, "continued_job_id": continued_job_id,
         "candidate_id": frozen.candidate_id, "coverage": [ref.to_dict() for ref in frozen.refs],
         "assemblies": all_snapshots,
+        "reported_usage": usage_samples,
         "boundary": "real_gateway_backend_external_provider_async_execution_safe_restart",
     })

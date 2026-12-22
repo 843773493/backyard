@@ -8,7 +8,7 @@ import { installWindowWithTimers, restoreGlobalDescriptor } from "../../tests/te
 import { openBrowserViewDatabase, readBrowserView, updateBrowserView } from "../browserViewStore";
 import { attachmentsFromMessage, composerAttachmentInput } from "../composerDrafts/attachments";
 import { readComposerDraft, readComposerInputs, updateComposerDraft, updateComposerInputs } from "../composerDrafts/storage";
-import { freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission,
+import { acceptMessageSubmission, freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission,
   releaseMessageSubmission, resubmitRejectedMessage, type MessageSubmissionOwner } from "./storage";
 
 async function writeComposerDraft(key: string | null, content: string): Promise<void> {
@@ -120,7 +120,7 @@ test("响应丢失按原身份查询并交接，不产生第二个POST", async (
   expect(await loadMessageSubmissions(owner)).toEqual([]);
 });
 
-test("重新打开时原提交确认接纳，按前端身份更新列表且保留新草稿", async () => {
+test("冻结时清空原草稿，重新打开按前端身份确认提交且保留新草稿", async () => {
   const scope = `composer-list-${owner.threadId}`;
   const request = input();
   await writeComposerDraft(scope, request.message.content);
@@ -129,8 +129,9 @@ test("重新打开时原提交确认接纳，按前端身份更新列表且保�
     id: "front-A", operationId: request.operation_id, state: "editing", content: draft.content,
     draftRevision: draft.revision, attachments: [], skills: [],
   }]);
-  await freezeMessageSubmission(owner, request, scope);
+  const frozen = await freezeMessageSubmission(owner, request, scope);
   expect((await readComposerInputs(scope)).entries[0]?.state).toBe("submitting");
+  expect((await readComposerDraft(scope)).content).toBe("");
   await writeComposerDraft(scope, "新写的默认草稿");
   installSessionApiFetchMock(({ method, path }) => {
     expect(method).toBe("GET");
@@ -139,11 +140,36 @@ test("重新打开时原提交确认接纳，按前端身份更新列表且保�
       status: "accepted", accepted: receipt(request.operation_id) });
   });
   await reconcileMessageSubmissions(PORT, owner);
-  expect(await loadMessageSubmissions(owner)).toEqual([]);
+  expect(await loadMessageSubmissions(owner)).toEqual([frozen]);
   expect((await readComposerInputs(scope)).entries).toMatchObject([
     { id: "front-A", operationId: request.operation_id, state: "queued", messageId: "msg_canonical" },
   ]);
+  await acceptMessageSubmission(frozen, receipt(request.operation_id), "observed");
+  expect(await loadMessageSubmissions(owner)).toEqual([]);
   expect((await readComposerDraft(scope)).content).toBe("新写的默认草稿");
+});
+
+test("冻结后发送准入变化，原输入留在队列供重提且保留新草稿", async () => {
+  const scope = `composer-list-${owner.threadId}`;
+  const { operation_id: operationId } = input();
+  await writeComposerDraft(scope, "A");
+  const { revision } = await readComposerDraft(scope);
+  await updateComposerInputs(scope, () => [{
+    id: "front-A", operationId, state: "editing", content: "A", draftRevision: revision, attachments: [], skills: [],
+  }]);
+  let frozen = false;
+  await expect(sendUserMessage(PORT, owner.sessionId, "A", undefined, [], owner.workspaceKey, "after_execution",
+    owner.threadId, operationId, 4, [], () => {
+      if (frozen) throw new Error("Thread 状态变化");
+    }, scope, () => { frozen = true; })).rejects.toThrow("Thread 状态变化");
+  expect((await readComposerDraft(scope)).content).toBe("");
+  const [record] = await loadMessageSubmissions(owner);
+  expect(record).toMatchObject({ request: { operation_id: operationId, message: { content: "A" } }, state: "rejected" });
+  await writeComposerDraft(scope, "B");
+  const retry = await resubmitRejectedMessage(record!, "A 已编辑", false, 5);
+  expect(retry.request.selection_revision).toBe(5);
+  expect(retry.request.operation_id).not.toBe(operationId);
+  expect((await readComposerDraft(scope)).content).toBe("B");
 });
 
 test("重发历史 H 只提交留在 H 的附件，已取回的 A、B 和默认草稿 D 仍可继续编辑", async () => {

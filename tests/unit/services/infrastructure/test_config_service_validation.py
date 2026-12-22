@@ -9,6 +9,7 @@ import pytest
 import app.services.infrastructure.config_service.config_source_layers as source_layers
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from configs.inheritance.resolver import ConfigNodeValidationError
 from configs.installer import (
     install_user_configuration,
     install_workspace_configuration,
@@ -104,40 +105,136 @@ def test_missing_schema_reports_resolution_failure_without_native_paths(validati
     assert str(schema) in str(failure.value.__cause__)
 
 
-def test_session_naming_inherits_model_and_overrides_mode_without_persisting_prompt(validation_files) -> None:
+@pytest.fixture
+def derived_task_config(validation_files):
     inline, _schema, directory = validation_files
-    defaults = read_jsonc_object(inline)
-    defaults["settings"]["workspace"]["llm"]["tasks"]["session_naming"] = {
-        "mode": "automatic", "model_plan_id": "default",
-    }
-    inline.write_text(json.dumps(defaults))
     user = directory / "workspace.jsonc"
-    source = read_jsonc_object(user)
-    source["settings"]["workspace"] = {"llm": {"tasks": {"session_naming": {"mode": "off"}}}}
-    user.write_text(json.dumps(source))
-    service = ConfigService(config_dir=directory, inline_config_path=inline, config_path=user)
+
+    def configure(tasks, *, user_override=None):
+        defaults = read_jsonc_object(inline)
+        defaults["settings"]["workspace"]["agents"]["default"]["derived_tasks"] = tasks
+        inline.write_text(json.dumps(defaults))
+        if user_override is not None:
+            source = read_jsonc_object(user)
+            source["settings"]["workspace"] = user_override
+            user.write_text(json.dumps(source))
+        return ConfigService(config_dir=directory, inline_config_path=inline, config_path=user)
+
+    return configure
+
+
+def test_derived_authorization_requires_unbroken_retained_events_after_reopen(validation_files) -> None:
+    inline, _, directory = validation_files
+    root = directory / "workspace"
+    root.mkdir()
+    install_workspace_configuration(workspace_root=root)
+    path = (("agents", "default", "derived_tasks", "composer_predictions"),)
+    store = WorkspaceStateStore(workspace_root=root)
+    try:
+        service = ConfigService(config_dir=directory, inline_config_path=inline, config_path=directory / "workspace.jsonc",
+                                workspace_root=root, workspace_state_store=store)
+        cursor = service.derived_authorization_cursor()
+        assert cursor == 0
+        for event_id, pointer in (("revoke", "/agents/default/derived_tasks/composer_predictions/enabled"),
+                                  ("unrelated", "/ui/ignored_paths")):
+            store.append_config_event(
+                event_id=event_id, config_domain="workspace", candidate_id=None, attempt_id=None, apply_id=None,
+                idempotency_key=None, commit_revision=None, active_revision=None, pending_revision=None, source="test",
+                result="applied", changed_paths=(pointer,), applied_paths=(pointer,),
+            )
+        assert not service.derived_authorization_continuous(cursor, path)
+        assert service.derived_authorization_continuous(cursor + 1, path)
+        with store.connection() as connection:
+            connection.execute("UPDATE config_events SET occurred_at='2000-01-01' WHERE event_id='revoke'")
+        assert store.prune_config_events(config_domain="workspace") == 1
+    finally:
+        store.close()
+
+    store = WorkspaceStateStore(workspace_root=root)
+    try:
+        restarted = ConfigService(config_dir=directory, inline_config_path=inline, config_path=directory / "workspace.jsonc",
+                                  workspace_root=root, workspace_state_store=store)
+        assert store.config_event_high_water() == 2
+        assert not restarted.derived_authorization_continuous(cursor, path)
+        assert restarted.derived_authorization_continuous(cursor + 1, path)
+    finally:
+        store.close()
+
+
+def test_agent_derived_tasks_inherit_each_field_and_keep_agent_identity(derived_task_config) -> None:
+    service = derived_task_config({
+        "session_naming": {
+            "suggestion": {"enabled": True},
+            "automatic": {"enabled": True, "model_plan_id": "default"},
+        },
+        "context_compaction": {
+            "idle": {
+                "enabled": True,
+                "model_plan_id": "default",
+                "quiet_after": "01:02:03",
+                "trigger": "at_deadline",
+            },
+        },
+    }, user_override={
+        "agents": {"default": {"derived_tasks": {"session_naming": {"automatic": {"enabled": False}}}}},
+    })
     service.validate_workspace_config()
-    settings = service.get_session_naming_settings()
-    assert settings.mode == "off"
-    assert settings.model_plan_id == "default"
-    assert settings.input_scope == "latest_user_message"
-    assert settings.instruction
-    assert "instruction" not in service.get_snapshot().to_dict()["llm"]["tasks"]["session_naming"]
+    tasks = service.get_agent_derived_tasks("default")
+    assert tasks.session_naming.suggestion.enabled
+    assert tasks.session_naming.suggestion.model_plan_id is None
+    assert not tasks.session_naming.automatic.enabled
+    assert tasks.session_naming.automatic.model_plan_id == "default"
+    assert tasks.session_naming.input_scope == "latest_user_message"
+    assert tasks.session_naming.instruction
+    assert tasks.idle_compaction.quiet_seconds == 93780
+    assert tasks.idle_compaction.trigger == "at_deadline"
+    other_agent = next(agent for agent in service.list_agents() if agent != "default")
+    other_tasks = service.get_agent_derived_tasks(other_agent)
+    assert not other_tasks.session_naming.suggestion.enabled
+    assert not other_tasks.session_naming.automatic.enabled
+    assert not other_tasks.idle_compaction.model.enabled
+    assert other_tasks.idle_compaction.quiet_seconds == 3600
+    assert not other_tasks.composer_predictions.enabled
+    assert "instruction" not in service.get_snapshot().to_dict()["agents"]["default"]["derived_tasks"]["session_naming"]
 
 
-def test_session_naming_validates_enabled_reference_at_its_declaring_scope(validation_files) -> None:
-    inline, _schema, directory = validation_files
-    defaults = read_jsonc_object(inline)
-    llm = defaults["settings"]["workspace"]["llm"]
-    llm["tasks"]["session_naming"] = {"mode": "automatic", "model_plan_id": "workspace-only"}
-    inline.write_text(json.dumps(defaults))
-    user = directory / "workspace.jsonc"
-    source = read_jsonc_object(user)
-    source["settings"]["workspace"] = {"llm": {"model_plans": {"workspace-only": llm["model_plans"]["default"]}}}
-    user.write_text(json.dumps(source))
-    service = ConfigService(config_dir=directory, inline_config_path=inline, config_path=user)
-    with pytest.raises(ValueError, match="会话命名必须选择在当前来源可用的模型方案"):
+@pytest.mark.parametrize(("tasks", "field"), [
+    ({"composer_predictions": {"enabled": False, "model_plan_id": "unavailable"}}, r"composer_predictions/model_plan_id"),
+    ({"session_naming": {"automatic": {"enabled": True}}}, r"session_naming/automatic/enabled"),
+    ({"context_compaction": {"idle": {"enabled": True}}}, r"context_compaction/idle/enabled"),
+    ({"session_naming": {"instruction": "界" * 683}}, r"session_naming/instruction"),
+])
+def test_agent_derived_tasks_validate_declaring_scope(derived_task_config, tasks, field) -> None:
+    service = derived_task_config(tasks)
+    with pytest.raises(ValueError, match=f"field=/agents/default/derived_tasks/{field}"):
         service.validate_workspace_config()
+
+
+@pytest.mark.parametrize("duration", ["00:00:00", "00:24:00", "00:00:60", "0:01:00", "００:０１:００", "00:01:00\n"])
+def test_agent_derived_tasks_reject_invalid_idle_duration(derived_task_config, duration) -> None:
+    service = derived_task_config({"context_compaction": {"idle": {"quiet_after": duration}}})
+    with pytest.raises(ValueError, match="配置节点校验失败") as failure:
+        service.validate_workspace_config()
+    assert isinstance(failure.value.__cause__, jsonschema.ValidationError)
+    assert failure.value.__cause__.path[-1] == "quiet_after"
+
+
+@pytest.mark.parametrize("mode", ["off", "manual", "automatic"])
+def test_workspace_config_rejects_retired_naming_policy_without_rewriting(derived_task_config, validation_files, mode) -> None:
+    _, _, directory = validation_files
+    service = derived_task_config({}, user_override={"llm": {"tasks": {"session_naming": {"mode": mode}}}})
+    source = directory / "workspace.jsonc"
+    original = source.read_bytes()
+    with pytest.raises(ConfigNodeValidationError) as failure:
+        service.validate_workspace_config()
+    issue, = failure.value.issues
+    assert failure.value.source_uri.endswith("/workspace_local_mutable_override")
+    assert issue["code"] == "additionalProperties"
+    assert issue["path"] == ["workspace", "llm", "<extra>"]
+    assert isinstance(failure.value.__cause__, jsonschema.ValidationError)
+    assert list(failure.value.__cause__.path)[-1] == "llm"
+    assert "tasks" in failure.value.__cause__.message
+    assert source.read_bytes() == original
 
 
 def test_workspace_startup_rejects_invalid_schema_without_echoing_source(validation_files) -> None:

@@ -4415,8 +4415,16 @@ class SessionNameSuggestionDTO(_message.Message):
     task_id: str
     def __init__(self, title: _Optional[str] = ..., task_id: _Optional[str] = ...) -> None: ...
 
+class SessionNameSuggestionPolicyDTO(_message.Message):
+    __slots__ = ("enabled", "revision")
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    enabled: bool
+    revision: int
+    def __init__(self, enabled: _Optional[bool] = ..., revision: _Optional[int] = ...) -> None: ...
+
 class SessionForkRequest(_message.Message):
-    __slots__ = ("mode", "anchor_mode", "source_uri", "idempotency_key", "source_view_id", "source_view_revision", "anchor_item_id", "target_container_uri", "creation_kind", "title", "relationship", "resources", "goal", "target_agent_id", "persistent_task_ids", "branch_context", "reset_fork_number", "naming_intent")
+    __slots__ = ("mode", "anchor_mode", "source_uri", "idempotency_key", "source_view_id", "source_view_revision", "anchor_item_id", "target_container_uri", "creation_kind", "title", "relationship", "resources", "goal", "target_agent_id", "persistent_task_ids", "branch_context", "reset_fork_number", "naming_intent", "use_target_idle_timing")
     MODE_FIELD_NUMBER: _ClassVar[int]
     ANCHOR_MODE_FIELD_NUMBER: _ClassVar[int]
     SOURCE_URI_FIELD_NUMBER: _ClassVar[int]
@@ -4435,6 +4443,7 @@ class SessionForkRequest(_message.Message):
     BRANCH_CONTEXT_FIELD_NUMBER: _ClassVar[int]
     RESET_FORK_NUMBER_FIELD_NUMBER: _ClassVar[int]
     NAMING_INTENT_FIELD_NUMBER: _ClassVar[int]
+    USE_TARGET_IDLE_TIMING_FIELD_NUMBER: _ClassVar[int]
     mode: str
     anchor_mode: str
     source_uri: str
@@ -4453,7 +4462,8 @@ class SessionForkRequest(_message.Message):
     branch_context: SessionForkBranchContext
     reset_fork_number: bool
     naming_intent: str
-    def __init__(self, mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., source_uri: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., target_container_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., title: _Optional[str] = ..., relationship: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceChoice, _Mapping]]] = ..., goal: _Optional[_Union[SessionForkGoalSelection, _Mapping]] = ..., target_agent_id: _Optional[str] = ..., persistent_task_ids: _Optional[_Iterable[str]] = ..., branch_context: _Optional[_Union[SessionForkBranchContext, _Mapping]] = ..., reset_fork_number: _Optional[bool] = ..., naming_intent: _Optional[str] = ...) -> None: ...
+    use_target_idle_timing: bool
+    def __init__(self, mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., source_uri: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., target_container_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., title: _Optional[str] = ..., relationship: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceChoice, _Mapping]]] = ..., goal: _Optional[_Union[SessionForkGoalSelection, _Mapping]] = ..., target_agent_id: _Optional[str] = ..., persistent_task_ids: _Optional[_Iterable[str]] = ..., branch_context: _Optional[_Union[SessionForkBranchContext, _Mapping]] = ..., reset_fork_number: _Optional[bool] = ..., naming_intent: _Optional[str] = ..., use_target_idle_timing: _Optional[bool] = ...) -> None: ...
 
 class SessionForkBranchContext(_message.Message):
     __slots__ = ("instructions",)
@@ -5678,7 +5688,7 @@ class ArchiveOperationDTO(_message.Message):
     def __init__(self, operation_id: _Optional[str] = ..., sequence: _Optional[int] = ..., state: _Optional[str] = ..., receipt_revision: _Optional[int] = ..., error_detail: _Optional[str] = ...) -> None: ...
 
 class ThreadSelectionDTO(_message.Message):
-    __slots__ = ("session_id", "thread_id", "agent_id", "model_plan_id", "revision", "session_node_revision", "thread_catalog_revision", "session_archived_at", "archived_at", "session_archive_operation", "thread_archive_operation", "display_title", "reasoning_effort", "thread_delete_operation")
+    __slots__ = ("session_id", "thread_id", "agent_id", "model_plan_id", "revision", "session_node_revision", "thread_catalog_revision", "session_archived_at", "archived_at", "session_archive_operation", "thread_archive_operation", "display_title", "reasoning_effort", "thread_delete_operation", "idle_timing_source")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -5693,6 +5703,7 @@ class ThreadSelectionDTO(_message.Message):
     DISPLAY_TITLE_FIELD_NUMBER: _ClassVar[int]
     REASONING_EFFORT_FIELD_NUMBER: _ClassVar[int]
     THREAD_DELETE_OPERATION_FIELD_NUMBER: _ClassVar[int]
+    IDLE_TIMING_SOURCE_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     thread_id: str
     agent_id: str
@@ -5707,7 +5718,8 @@ class ThreadSelectionDTO(_message.Message):
     display_title: str
     reasoning_effort: str
     thread_delete_operation: ThreadDeleteResultDTO
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., revision: _Optional[int] = ..., session_node_revision: _Optional[int] = ..., thread_catalog_revision: _Optional[int] = ..., session_archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., thread_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., display_title: _Optional[str] = ..., reasoning_effort: _Optional[str] = ..., thread_delete_operation: _Optional[_Union[ThreadDeleteResultDTO, _Mapping]] = ...) -> None: ...
+    idle_timing_source: str
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., revision: _Optional[int] = ..., session_node_revision: _Optional[int] = ..., thread_catalog_revision: _Optional[int] = ..., session_archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., thread_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., display_title: _Optional[str] = ..., reasoning_effort: _Optional[str] = ..., thread_delete_operation: _Optional[_Union[ThreadDeleteResultDTO, _Mapping]] = ..., idle_timing_source: _Optional[str] = ...) -> None: ...
 
 class ThreadDeleteRequest(_message.Message):
     __slots__ = ("operation_id", "expected_session_node_revision", "expected_thread_catalog_revision", "preview_operation_id")
@@ -5780,20 +5792,22 @@ class ThreadArchiveResultDTO(_message.Message):
     def __init__(self, selection: _Optional[_Union[ThreadSelectionDTO, _Mapping]] = ..., operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ...) -> None: ...
 
 class ThreadSelectionUpdateRequest(_message.Message):
-    __slots__ = ("expected_revision", "agent_id", "model_plan_id", "use_agent_default", "reasoning_effort", "clear_reasoning_effort")
+    __slots__ = ("expected_revision", "agent_id", "model_plan_id", "use_agent_default", "reasoning_effort", "clear_reasoning_effort", "use_agent_idle_timing")
     EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
     MODEL_PLAN_ID_FIELD_NUMBER: _ClassVar[int]
     USE_AGENT_DEFAULT_FIELD_NUMBER: _ClassVar[int]
     REASONING_EFFORT_FIELD_NUMBER: _ClassVar[int]
     CLEAR_REASONING_EFFORT_FIELD_NUMBER: _ClassVar[int]
+    USE_AGENT_IDLE_TIMING_FIELD_NUMBER: _ClassVar[int]
     expected_revision: int
     agent_id: str
     model_plan_id: str
     use_agent_default: bool
     reasoning_effort: str
     clear_reasoning_effort: bool
-    def __init__(self, expected_revision: _Optional[int] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., use_agent_default: _Optional[bool] = ..., reasoning_effort: _Optional[str] = ..., clear_reasoning_effort: _Optional[bool] = ...) -> None: ...
+    use_agent_idle_timing: bool
+    def __init__(self, expected_revision: _Optional[int] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., use_agent_default: _Optional[bool] = ..., reasoning_effort: _Optional[str] = ..., clear_reasoning_effort: _Optional[bool] = ..., use_agent_idle_timing: _Optional[bool] = ...) -> None: ...
 
 class StaleTurnCursorErrorDTO(_message.Message):
     __slots__ = ("code", "session_id", "cursor_epoch", "current_epoch", "message")

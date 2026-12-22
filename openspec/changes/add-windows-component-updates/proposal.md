@@ -16,7 +16,7 @@ Linux 的 npm 平台包目前也下载并解压整个运行时归档，运行时
 - Windows 完整 EXE 仅按当前用户安装，默认使用 `%LOCALAPPDATA%\Programs\Backyard`，系统盘只允许使用当前用户目录，也可选择其他可写的本机固定磁盘目录。高级设置可选独立 Home。安装和更新免 UAC，升级沿当前用户登记的原位置。旧系统级安装须先卸载旧程序，保留 Home 和工作区，再按用户安装。
 - Windows 与 Linux npm 通过 registry 取得精确版本和摘要寻址组件。Linux npm 包提供渠道信任，Launcher 使用 npm registry 发现新版。常驻 Launcher 准备并在可安全停止时自动切换运行时代，验证就绪后记录当前启用版本供下次启动使用。显式版本和重启仍可用，npm 全局入口继续由 npm 管理。Windows npm 后台版通过 npm 更新、显式重启启用。
 - 正式构建按目标平台原生执行，本地与 CI 共用打包入口。操作者从 `main` 手动触发 GitHub Actions，指定已验收提交。工作流冻结 `release/v<版本>`，Windows 和 Linux 原生构建并发布同一候选。
-- 固定本地 release 可生成 Backyard Insiders，用独立 Windows 安装登记、Home、端口、测试信任和 npm 包名分发。Windows 在本机设置选择测试镜像，npm 版通过同一 registry 机制读取独立包。
+- 固定本地 release 可生成 Backyard Insiders，用独立 Windows 安装登记、Home、端口、测试信任和 npm 包名分发。Windows 在本机设置选择镜像或显式发布的 GitHub Pre-release，npm 版通过同一 registry 机制读取独立包。
 - macOS arm64 / x64 的原生打包、npm 发布及验收延后，首批公开候选只声明 Windows x64 和 Linux x64 GNU。Linux 独立桌面安装器作为后续直接下载项，待建立实际安装和卸载入口后发布。现有桌面归档按其实际交付方式标注。
 
 ## Capabilities

@@ -149,7 +149,7 @@ export function responseItemsToTimelineItems(
   for (const part of parts) {
     const text = part.text ?? "";
     if (part.kind === "text" || part.kind === "final_text" || part.kind === "content") {
-      if (!text && part.kind !== "content") continue;
+      if (!text && part.kind !== "content" && !(part.projection === "summary" && (part.final || part.kind === "final_text"))) continue;
       items.push({
         kind: "aggregated_text",
         id: part.id,

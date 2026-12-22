@@ -49,7 +49,7 @@ function hasDraft(draft: ComposerDefaultDraft): boolean {
 
 export async function readComposerDraft(scope: string | null): Promise<ComposerDefaultDraft> {
   if (!scope) return EMPTY_COMPOSER_DRAFT;
-  const key = `draft:${scope}`;
+  const key = composerDraftKey(scope);
   // 同一事务消费旧版分开保存的正文、附件和技能，空草稿仍可删除。
   const draft = await updateBrowserView<unknown>(key, (current, [attachments, skills]) => {
     if (current !== undefined && typeof current !== "string") return parseComposerDraft(current);
@@ -75,7 +75,7 @@ export function composerDraftExceedsLimit(content: string): boolean {
 export async function updateComposerDraft(scope: string | null,
   update: (current: ComposerDefaultDraft) => ComposerDefaultDraft): Promise<ComposerDefaultDraft> {
   if (!scope) return EMPTY_COMPOSER_DRAFT;
-  const value = await updateBrowserView<unknown>(`draft:${scope}`, raw => {
+  const value = await updateBrowserView<unknown>(composerDraftKey(scope), raw => {
     const draft = parseComposerDraft(raw);
     const next = update(draft);
     if (next === draft) return raw;
@@ -120,8 +120,22 @@ export interface ComposerInputList {
   selected: string | null;
 }
 
+export function composerDraftKey(scope: string): string {
+  return `draft:${scope}`;
+}
+
 export function composerInputsKey(scope: string): string {
   return `composer-inputs:${scope}`;
+}
+
+export function freezeComposerInput(list: ComposerInputList | undefined, rawDraft: unknown, operationId: string) {
+  const entry = list?.entries.find(item => item.operationId === operationId && item.state === "editing");
+  if (!list || !entry) return [list, rawDraft] as const;
+  const frozen = changeComposerSubmissionState(list, operationId, "submitting")!;
+  return [
+    list.selected === entry.id ? { ...frozen, selected: null } : frozen,
+    entry.draftRevision && parseComposerDraft(rawDraft).revision === entry.draftRevision ? undefined : rawDraft,
+  ] as const;
 }
 
 export function changeComposerSubmissionState(list: ComposerInputList | undefined, operationId: string,
@@ -183,11 +197,13 @@ export async function selectComposerInput(scope: string | null, selected: string
 export async function acceptComposerInput(
   scope: string, operationId: string, messageId: string, queued: boolean,
 ): Promise<void> {
-  await updateBrowserViews([composerInputsKey(scope), `draft:${scope}`], ([rawList, rawDraft]) => {
+  await updateBrowserViews([composerInputsKey(scope), composerDraftKey(scope)], ([rawList, rawDraft]) => {
     const list = rawList as ComposerInputList | undefined;
-    const entry = list?.entries.find(item => item.operationId === operationId && item.state === "submitting");
+    const entry = list?.entries.find(item => item.operationId === operationId
+      && (item.state === "submitting" || !queued && item.state === "queued"));
     if (!list || !entry) return [rawList, rawDraft];
-    const settled: ComposerInputEntry = { ...entry, messageId, state: queued ? "queued" : "recent", draftRevision: undefined };
+    // 两个界面订阅读回可能先后到达，已结算的输入仍可识别旧的草稿版本。
+    const settled: ComposerInputEntry = { ...entry, messageId, state: queued ? "queued" : "recent" };
     return [
       { ...list, entries: compactComposerInputs(list.entries.map(item => item === entry ? settled : item)) },
       entry.draftRevision && parseComposerDraft(rawDraft).revision === entry.draftRevision ? undefined : rawDraft,

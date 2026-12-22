@@ -267,9 +267,12 @@ class JobService:
         self._dispatch_waiting_reason = dispatch_waiting_reason
         self._deferred_dispatches: set[tuple[str, str]] = set()
         self._model_retry_delay = model_retry_delay
-        self._thread_settlements: dict[tuple[str, str], tuple[str, bool]] = {}
+        self._thread_settlements: dict[tuple[str, str], tuple[str, bool, str | None]] = {}
         self._wake_continuations: Callable[[], bool] | None = None
-        self._publish_thread_settled: Callable[[str, str, str], None] | None = None
+        self._publish_thread_settled: Callable[[str, str, str, str | None], None] | None = None
+        self._composer_prediction_enabled: Callable[[str], bool] | None = None
+        self._publish_thread_idle: Callable[[str, str, str, str], None] | None = None
+        self._enter_thread_activity: Callable[[str, str, str], None] | None = None
         self._queue_retry_handles: dict[tuple[str, str], asyncio.TimerHandle] = {}
         self._pending_requests = JobPendingRequestService(
             pending_queue=self._pending_queue,
@@ -1445,14 +1448,20 @@ class JobService:
         return persisted
 
     def bind_thread_settlement(
-        self, *, wake_continuations: Callable[[], bool], publish: Callable[[str, str, str], None],
+        self, *, wake_continuations: Callable[[], bool], publish: Callable[[str, str, str, str | None], None],
+        composer_prediction_enabled: Callable[[str], bool] | None = None,
+        publish_idle: Callable[[str, str, str, str], None] | None = None,
+        enter_activity: Callable[[str, str, str], None] | None = None,
     ) -> None:
         self._wake_continuations = wake_continuations
         self._publish_thread_settled = publish
+        self._composer_prediction_enabled = composer_prediction_enabled
+        self._publish_thread_idle = publish_idle
+        self._enter_thread_activity = enter_activity
 
     def pending_thread_settlements(self) -> dict[tuple[str, str], str]:
         """返回原队列已经确认没有直接派发后继的调度边界。"""
-        return {key: job_id for key, (job_id, ready) in self._thread_settlements.items() if ready}
+        return {key: job_id for key, (job_id, ready, _) in self._thread_settlements.items() if ready}
 
     def settle_threads_without_continuation(
         self, candidates: Mapping[tuple[str, str], str], deciding: AbstractSet[tuple[str, str]],
@@ -1461,14 +1470,44 @@ class JobService:
         if publish is None:
             return
         for key, job_id in candidates.items():
-            if key in deciding or self._thread_settlements.get(key) != (job_id, True):
+            settlement = self._thread_settlements.get(key)
+            if key in deciding or settlement is None or settlement[:2] != (job_id, True):
                 continue
-            if not self.thread_has_execution_slot(*key):
-                publish(*key, job_id)
             del self._thread_settlements[key]
+            if not self.thread_has_execution_slot(*key):
+                idle = self.can_start_thread_derivation(*key)
+                turn_id = settlement[2] if idle else None
+                publish(*key, job_id, turn_id)
+                if idle and self._publish_thread_idle is not None and (job := self._jobs.get(job_id)) is not None:
+                    self._publish_thread_idle(*key, job_id, job.agent_id)
 
     def thread_has_execution_slot(self, session_id: str, thread_id: str) -> bool:
         return (session_id, thread_id) in self._thread_current_job
+
+    def can_start_thread_derivation(self, session_id: str, thread_id: str) -> bool:
+        """即时检查已有调度门，排队或正在登记的普通工作优先。"""
+        key = (session_id, thread_id)
+        return (
+            not self.thread_has_execution_slot(*key)
+            and not self._preparations.get(key)
+            and self._pending_queue.peek_head(*key) is None
+            and not self.advancement_paused(*key)
+            and self._execution_open(*key)
+        )
+
+    async def claim_idle_thread_derivation(
+        self, session_id: str, thread_id: str, claim: Callable[[], bool],
+    ) -> bool:
+        # 和原调度短门共同裁决，后续候选冻结与网络不持此锁。
+        async with self._dispatch_lock:
+            if not self.accepting_jobs:
+                return False
+            try:
+                eligible = self.can_start_thread_derivation(session_id, thread_id)
+            except (KeyError, NotFoundError):
+                # 工作区到期索引允许读到刚删除的 Thread，不能重新打开它。
+                return False
+            return eligible and claim()
 
     def _start_job_task(self, job: JobState) -> None:
         self._thread_settlements.pop((job.session_id, job.thread_id), None)
@@ -1591,7 +1630,7 @@ class JobService:
             finished_job.queue_claim = None
         key = (finished_job.session_id, finished_job.thread_id)
         job_id = finished_job.job_id
-        dispatching = (job_id, False)
+        dispatching = (job_id, False, None)
         async with self._dispatch_lock:
             if self._thread_current_job.get(key) != job_id:
                 return
@@ -1602,17 +1641,23 @@ class JobService:
             if self._publish_thread_settled is not None:
                 self._thread_settlements[key] = dispatching
         started = False
+        turn_id = None
         try:
             started = await self._dispatch_next_queued_execution(
                 finished_job.session_id,
                 thread_id=finished_job.thread_id,
                 completed_execution_id=finished_job.queue_record.cursor.admission.execution_id,
             )
+            if (finished_job.status in {JobStatus.completed, JobStatus.succeeded}
+                    and isinstance(finished_job.execution_binding, TurnExecutionIdentity)
+                    and self._composer_prediction_enabled is not None
+                    and self._composer_prediction_enabled(finished_job.agent_id)):
+                turn_id = finished_job.execution_binding.turn_id
         finally:
             if self._thread_settlements.get(key) == dispatching:
                 del self._thread_settlements[key]
                 if not started:
-                    self._thread_settlements[key] = (job_id, True)
+                    self._thread_settlements[key] = (job_id, True, turn_id)
                     if self._wake_continuations is not None and not self._wake_continuations():
                         self.settle_threads_without_continuation({key: job_id}, set())
 
@@ -1661,6 +1706,10 @@ class JobService:
                     raise asyncio.CancelledError
             if job.status == JobStatus.cancelling:
                 raise asyncio.CancelledError
+            if self._enter_thread_activity is not None and job.queue_record is not None:
+                await run_sync_shielded(
+                    self._enter_thread_activity, session_id, job.thread_id, job.queue_record.cursor.admission.execution_id,
+                )
             idle_timeout_seconds = self._resolve_job_idle_timeout_seconds()
             finalization_grace_seconds = self._resolve_finalization_grace_seconds(
                 idle_timeout_seconds

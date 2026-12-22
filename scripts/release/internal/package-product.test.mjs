@@ -176,6 +176,24 @@ test("正式构建可显式同时生成独立 Windows 后台产物", () => {
   expect(calls.at(-1).script).toBe("packaging/electron/assemble-distribution.mjs");
 });
 
+test("Windows 联合打包优先使用显式来源的桌面组件和同级后台组件", () => {
+  const probe = releaseFixture("windows-explicit-reuse-over-local");
+  const outputName = "out/packaging/current";
+  const previous = path.join(probe.workspace, "out/packaging/previous");
+  const desktop = path.join(previous, "component-release");
+  const runtime = path.join(previous, "runtime/component-release");
+  for (const directory of [desktop, runtime, path.join(probe.workspace, outputName, "runtime/component-release")]) {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(directory, "manifest.unsigned.json"), "{}");
+  }
+  const { result, calls } = runEntry(probe, { product: "desktop", platform: "win32", outputName, mockVersion: "0.0.2",
+    args: ["--with-standalone-runtime-packages", "--reuse-components-from", desktop],
+  });
+  expect(result.status).toBe(0);
+  expect(calls[0].args.slice(-2)).toEqual(["--reuse-components-from", runtime]);
+  expect(calls.at(-1).args.slice(-2)).toEqual(["--reuse-components-from", desktop]);
+});
+
 test("Windows 正式联合打包默认跨目录复用桌面和后台，失败保留缓存且成功只保留一代", () => {
   const probe = releaseFixture("windows-cross-candidate-reuse");
   const options = { product: "desktop", platform: "win32", args: ["--with-standalone-runtime-packages"] };

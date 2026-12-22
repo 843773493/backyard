@@ -7,8 +7,6 @@ import {
 } from "./component-manifest.mjs";
 import { fetchComponent, fetchReleaseDocument, verifyComponentArchive } from "./component-files.mjs";
 
-export { DEFAULT_COMPONENT_ORIGIN };
-
 const uuid = /^\{[a-f\d-]{36}\}$/i;
 const sha = /^[a-f\d]{64}$/;
 
@@ -49,6 +47,10 @@ export async function readWindowsComponentInstallation(root) {
   return { root, installed, trust, accepted: accepted && JSON.parse(accepted) };
 }
 
+export function windowsUpdateDefaultOrigin(channel) {
+  return channel === "insiders" ? null : componentOrigin(DEFAULT_COMPONENT_ORIGIN);
+}
+
 export async function validateWindowsUpdate(installation, indexBytes, manifestBytes) {
   const { installed, trust, accepted, root } = installation;
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
@@ -85,7 +87,8 @@ export async function checkWindowsUpdate(root, { signal, source } = {}) {
   const installation = await readWindowsComponentInstallation(root);
   if (!installation) return { status: "offline-required" };
   const { installed, trust, accepted } = installation;
-  const origin = source ?? componentOrigin(DEFAULT_COMPONENT_ORIGIN);
+  const origin = source ?? windowsUpdateDefaultOrigin(trust.channel);
+  if (!origin) return { status: "source-required" };
   const indexBytes = await fetchReleaseDocument(origin, componentChannelObject(installed.target, trust.channel), signal);
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
   if (compareReleaseVersions(index.version, installed.version) < 0) {

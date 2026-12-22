@@ -11,7 +11,8 @@ import { executionStatusLabel } from "./executionStatusLabel";
 import type { InternalExecutionRecord } from "../../../state/session/internalExecutionHistory";
 import type { ChatTranscriptItem } from "../transcriptItems";
 import { nodeKey, nodeAttributes, itemPresentationNode, activityGroupNode, responseNodeMembers, contextNode, processHeading, type ProcessRef, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
-import { OpenHistoricalNoticeContext, useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
+import { OpenHistoricalNoticeContext, TranscriptVisibilityContext, useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
+import { useProcessHistoryEdge, useVisibleHistoryRead } from "../transcriptHistoryReading";
 import MarkdownContent from "../MarkdownContent";
 import ContextNotice from "../ContextNotice";
 import ToolRow from "../ToolRow";
@@ -29,6 +30,7 @@ import type { AttachmentRef } from "../../../types/backend";
 import MessageSkillSnapshots from "./MessageSkillSnapshots";
 import { threadExecutionNotice, type ThreadSystemNotice } from "../../../state/threadStatus";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
+import PanelFeedback from "../../feedback/PanelFeedback";
 
 type SupplementalMedia = {
   apiPort: number;
@@ -251,6 +253,9 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   const focus = useDisclosureFocus(open);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const requestActive = React.useRef(false);
+  const lastRead = React.useRef<string>();
+  const visible = React.useContext(TranscriptVisibilityContext);
   const { item, tool, message, close } = React.useContext(MessageSearchLocationContext);
   const navigationTarget = item ?? tool ?? message;
   const target = item?.item_id ?? tool?.item_id ?? message?.reference?.item_id;
@@ -273,20 +278,24 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   React.useEffect(() => {
     if (containsTarget) setOpen(true);
   }, [navigationTarget, containsTarget, setOpen]);
-  const fetchOutline = async (cursor?: string | null) => {
-    if (!loadDetails || !binding || loading || process.kind === "stream") return;
+  const fetchOutline = async (cursor?: string, beforeApply?: () => void) => {
+    if (!loadDetails || !binding || requestActive.current || process.kind === "stream") return;
+    const readKey = JSON.stringify([binding.sourceViewId, binding.sourceViewRevision, process.id, cursor]);
+    if (lastRead.current === readKey) return;
+    requestActive.current = true;
     setLoading(true); setError(null);
     try {
       await loadDetails(process.kind === "turn" ? [process.id] : [], `outline:${process.id}:${cursor ?? "tail"}`, false,
         process.kind === "execution" ? ["internal", "activity_outline", "assistant_text"] : ["activity_outline", "assistant_text"], undefined,
-        { ...binding, executionId: process.kind === "execution" ? process.id : undefined, beforeCursor: cursor ?? undefined });
+        { ...binding, executionId: process.kind === "execution" ? process.id : undefined, beforeCursor: cursor }, beforeApply);
+      lastRead.current = readKey;
     } catch (cause) { setError(errorMessage(cause)); }
-    finally { setLoading(false); }
+    finally { requestActive.current = false; setLoading(false); }
   };
   React.useEffect(() => {
-    if (open && settled && !outline && !loading && !error && !target
+    if (visible && open && settled && !outline && !error && !target
       && (process.kind !== "execution" || showTiming && groups.length > 0)) void fetchOutline();
-  }, [open, settled, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
+  }, [visible, open, settled, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
   const load = React.useCallback(async (entry: WorkItem, itemId?: string) => {
     if (!loadDetails || !binding) return;
     const ids = itemId ? [itemId] : [...new Set(entry.responseSources?.flatMap(part => part.source.item_id ? [part.source.item_id] : []) ?? [])];
@@ -324,10 +333,21 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
     ...(usage ? [{label:t("chat.process.usage"),value:responseUsageDetails(usage)}] : []),
   ], undefined, requestAction);
   const bindHeader = React.useCallback((element: HTMLButtonElement | null) => { focus.header.current = element; hover(element); }, [hover]);
+  const canRead = Boolean(loadDetails && binding && process.kind !== "stream");
+  const cursor = outline?.beforeCursor;
+  const edgeRef = useProcessHistoryEdge(canRead && cursor
+    ? beforeApply => { void fetchOutline(cursor, beforeApply); } : undefined);
+  const finalGroups = groups.slice(finalStart);
+  // 有来源的正文占位由 ResponsePart 定点补读。只有缺少过程页且标记了截断时才读末页。
+  const needsTail = canRead && settled && !hasContents && !outline && truncated && !target
+    && finalGroups.length > 0 && !finalGroups.some(group =>
+      group.kind === "response" && group.item.responseSources?.some(part => part.projection === "summary"));
+  const finalRef = useVisibleHistoryRead<HTMLDivElement>(
+    needsTail ? JSON.stringify([binding, process.id]) : undefined, Boolean(needsTail), () => void fetchOutline());
+  const historyError = error ? <div role="alert" className="chat-inline-error bkyd-error-notice">{failureSummary(error)}</div> : null;
+  const finalResponses = finalGroups.map(group => group.kind === "response"
+    ? <ResponsePart key={group.id} item={group.item} onForkItem={onForkItem} load={load} /> : null);
   return <>
-    {loadDetails && binding && process.kind !== "stream" && (outline?.beforeCursor || settled && truncated && !outline)
-      ? <button type="button" disabled={loading} aria-busy={loading} onClick={() => void fetchOutline(outline?.beforeCursor)}>{t("chat.process.loadEarlier")}</button> : null}
-    {error ? <div role="alert" className="chat-inline-error bkyd-error-notice">{failureSummary(error)}</div> : null}
     {hasContents || status || duration || usage || sourceLabel ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={itemCount} data-duration-ms={stats?.duration_ms ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
       <div className="chat-process-header">
         {showFailure ? <TooltipButton type="button" className="chat-process-notice-link"
@@ -359,7 +379,8 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
         </summary>
         <div className="chat-process-failure-detail" {...statusMenu}>{errorMessage(detail)}</div>
       </details> : null}
-      {open && hasContents ? <div className="chat-thinking-body">
+      {open && hasContents ? <div className="chat-thinking-body" ref={edgeRef} data-process-history-edge={canRead && cursor ? "" : undefined}>
+        {historyError}
         {processGroups.map(group => {
           if (group.kind === "supplemental") return <React.Fragment key={group.id}>{renderSupplemental?.(group.input, header)}</React.Fragment>;
           if (group.kind === "response") return <ResponsePart key={group.id} item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />;
@@ -372,7 +393,13 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
         {terminalActivities.length > 0 && <ActivityHistory activities={terminalActivities} />}
       </div> : null}
     </section> : null}
-    {groups.slice(finalStart).map(group => group.kind === "response" ? <ResponsePart key={group.id} item={group.item} onForkItem={onForkItem} load={load} /> : null)}
+    {finalResponses.length ? <div className="chat-final-responses" ref={element => {
+      finalRef.current = element;
+      if (!hasContents) edgeRef(element);
+    }} data-process-history-edge={!hasContents && canRead && cursor ? "" : undefined} aria-busy={!hasContents && loading || undefined}>
+      {!hasContents && error ? <PanelFeedback message={error} summary={failureSummary(error)} retry={() => fetchOutline(cursor ?? undefined)} /> : null}
+      {finalResponses}
+    </div> : hasContents ? null : historyError}
   </>;
 }
 

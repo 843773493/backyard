@@ -7,6 +7,7 @@ import { TurnActivitySummary } from "./TurnActivitySummary";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
 import type { TurnResponseItem } from "../../../types/backend";
+import { readEarlierProcessPage } from "../transcriptHistoryReading";
 import { MessageSearchLocationContext } from "../messageSearchLocation";
 import type { ThreadItemLocationDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public";
 
@@ -78,28 +79,45 @@ describe("ChatTurn 历史的三层过程", () => {
     renderer.unmount();
   });
 
-  test("只有final且过程计数为零时，也能在折叠之外续读更早Item", async () => {
-    let value: ReturnType<typeof conversation> = {...conversation("done"), activityStats:{duration_ms:100,item_count:0},
-      activityOutline:undefined, historyTruncated:true};
+  test("长 Turn 展开只读末页，主动读到过程顶部时按游标补一页", async () => {
+    let value = conversation("done");
+    value.activityStats = {duration_ms: 100, item_count: 261};
+    value.responseItems = [reasoning("item_reasoning", 2), ...value.responseItems!];
+    value.historyTruncated = true;
+    value.activityOutline = undefined;
     const calls: Parameters<NonNullable<ReturnType<typeof chatTurnProps>["onLoadTurnDetails"]>>[] = [];
-    const render = () => <TranscriptTestView><ChatTurn {...chatTurnProps(value)}
-      onLoadTurnDetails={async (...args) => { calls.push(args); }} /></TranscriptTestView>;
-    const renderer = create(render());
-    const more = () => renderer.root.findAllByType("button").find(button =>
-      button.children.includes("加载更早内容"));
-    expect(processButton(renderer).props.disabled).toBe(true);
-    expect(more()).toBeDefined();
-    await click(more()!);
-    expect(calls[0]![5]).toEqual({sourceViewId:"view_fixture",sourceViewRevision:1,executionId:undefined,beforeCursor:undefined});
-    expect(calls[0]![3]).toEqual(["activity_outline","assistant_text"]);
-    value = {...value,activityOutline:{beforeCursor:"older-final"}};
+    const loadDetails: NonNullable<ReturnType<typeof chatTurnProps>["onLoadTurnDetails"]> = async (...args) => {
+      calls.push(args);
+      args[6]?.();
+    };
+    const render = () => <TranscriptTestView><ChatTurn {...chatTurnProps(value)} onLoadTurnDetails={loadDetails} /></TranscriptTestView>;
+    let edgeTop = 300;
+    const scroller = {scrollTop: 200, getBoundingClientRect: () => ({top: 0, bottom: 400}),
+      querySelectorAll: () => [edge]} as unknown as HTMLElement;
+    const edge = {closest: () => scroller, getBoundingClientRect: () => ({top: edgeTop, bottom: 500})};
+    const renderer = create(render(), {
+      createNodeMock: ({props}) => props.className === "chat-thinking-body" ? edge : null,
+    });
+    const preserve = () => { preserved++; };
+    let preserved = 0;
+    const label = {"aria-label": "加载更早内容"};
+    expect(renderer.root.findAllByProps(label)).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+    await click(processButton(renderer));
+    expect(calls[0]![5]?.beforeCursor).toBeUndefined();
+    value = {...value, activityOutline: {beforeCursor: "earlier-items"}};
     await act(async () => renderer.update(render()));
-    await click(more()!);
-    expect(calls[1]![5]?.beforeCursor).toBe("older-final");
-    value = {...value,activityOutline:{beforeCursor:null}};
-    await act(async () => renderer.update(render()));
-    expect(more()).toBeUndefined();
-    expect(JSON.stringify(renderer.toJSON())).toContain("原始回答");
+    expect(calls).toHaveLength(1);
+    expect(readEarlierProcessPage(scroller, 0, preserve)).toBe(false);
+    edgeTop = 8;
+    await act(async () => { expect(readEarlierProcessPage(scroller, 0, preserve)).toBe(true); });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![5]?.beforeCursor).toBe("earlier-items");
+    expect(preserved).toBe(1);
+    await click(processButton(renderer));
+    expect(readEarlierProcessPage(scroller, 0, preserve)).toBe(false);
+    expect(renderer.root.findAllByProps(label)).toHaveLength(0);
+    expect(calls).toHaveLength(2);
     renderer.unmount();
   });
 

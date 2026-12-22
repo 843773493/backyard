@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { deleteUserQuestions, listUserQuestions, watchUserQuestions,
+import { deleteUserQuestions, listUserQuestions, subscribeUserQuestionSummary,
   type UserQuestionOwner, type UserQuestionPageDTO, type UserQuestionSummaryDTO } from "../../api/userQuestions";
 import { errorMessage } from "../../utils/errorMessage";
 
@@ -50,10 +50,11 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
     if (port === undefined || !workspaceKey || !sessionId || !threadId) return;
     const target = { port, workspaceKey, sessionId, threadId };
     const controller = new AbortController(); lifetime.current = controller;
-    void watchUserQuestions(target, controller.signal, value => {
-      if (!controller.signal.aborted) accept(value);
-    }).catch(error => { if (!controller.signal.aborted) report(errorMessage(error)); });
-    return () => { controller.abort(); pageRequest.current?.abort(); };
+    const unsubscribe = subscribeUserQuestionSummary(target, {
+      summary: accept,
+      error: error => report(errorMessage(error)),
+    });
+    return () => { unsubscribe(); controller.abort(); pageRequest.current?.abort(); };
   }, [port, workspaceKey, sessionId, threadId, accept, report, storePage]);
 
   useEffect(() => {

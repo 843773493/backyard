@@ -335,10 +335,11 @@ class E2ETestControlHarness:
 
             model = cast(str, request.get("model", "big-pickle"))
             interactions = [build_cassette(
-                asset_id="planned-chat", model=model,
+                asset_id="planned-chat", model=cast(str, response.get("model", model)),
                 url=cast(str, request.get("url", "https://opencode.ai/zen/v1/chat/completions")),
+                status=cast(int, response.get("status", 200)),
                 frames=chat_completion_frames(
-                    response_id=cast(str, response["response_id"]), model=model,
+                    response_id=cast(str, response["response_id"]), model=cast(str, response.get("model", model)),
                     deltas=cast(list[dict[str, object]], response["deltas"]),
                     finish_reason=cast(str, response["finish_reason"]),
                     usage=cast(dict[str, object] | None, response.get("usage")),

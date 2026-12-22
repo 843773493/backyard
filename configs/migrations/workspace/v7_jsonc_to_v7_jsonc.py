@@ -38,8 +38,14 @@ def retain_removed_inline_models(
     plans = llm.get("model_plans", {})
     providers = llm.get("providers", {})
     selected_plans = set(plans)
-    selected_plans.update(agent.get("model_plan_id") for agent in workspace.get("agents", {}).values())
-    selected_plans.add(llm.get("tasks", {}).get("session_naming", {}).get("model_plan_id"))
+    for agent in workspace.get("agents", {}).values():
+        selected_plans.add(agent.get("model_plan_id"))
+        tasks = agent.get("derived_tasks", {})
+        naming = tasks.get("session_naming", {})
+        selected_plans.update(option.get("model_plan_id") for option in (
+            naming.get("suggestion", {}), naming.get("automatic", {}),
+            tasks.get("context_compaction", {}).get("idle", {}), tasks.get("composer_predictions", {}),
+        ))
 
     added_plans = {
         key: merge_json_objects(retired["model_plans"][key], plans.get(key, {}),

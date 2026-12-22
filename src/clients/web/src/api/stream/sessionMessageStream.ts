@@ -31,7 +31,7 @@ export async function streamThreadTranscript(
     signal: AbortSignal;
     cursor: () => { turnStreamId: string; afterSeq: number } | null;
     onHistoryVersion: (version: TranscriptHistoryVersion) => void;
-    onSettled: (jobId: string) => void;
+    onSettled: (jobId: string, predictionEventId?: string) => void;
     onEvent: (event: MessageStreamEvent, notices?: TranscriptContextNotices) => void;
     onDisconnected: (error: unknown) => void;
   },
@@ -66,8 +66,10 @@ export async function streamThreadTranscript(
       }, notices => { pendingNotices = notices; }),
       "transcript.settled": defineRealtimeEvent(data => {
         if (!validateTranscriptSettledDTO(data)) throw new Error("Thread 调度收敛记录无效");
-        return (data as { job_id: string }).job_id;
-      }, options.onSettled),
+        return data as { job_id: string; prediction_event_id?: string | null };
+      }, data => data.prediction_event_id
+        ? options.onSettled(data.job_id, data.prediction_event_id)
+        : options.onSettled(data.job_id)),
       "*": defineRealtimeEvent((data, frame) => {
         const event = validateMessageStreamEvent(data);
         if (event.session_id !== owner.sessionId || event.thread_id !== owner.threadId

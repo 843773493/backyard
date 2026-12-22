@@ -100,14 +100,7 @@ export function useTurnDetailLoader({
   setState,
   onMissingTurn,
   refreshExecution,
-}: TurnScopeLoaderProps & { refreshExecution: (executionId: string) => Promise<void> }): (
-  turnIds: string[],
-  requestIdentity?: string | null,
-  refreshAfterInFlight?: boolean,
-  include?: TurnHistoryInclude[],
-  toolCallIds?: string[],
-    selection?: ProcessDetailSelection,
-) => Promise<void> {
+}: TurnScopeLoaderProps & { refreshExecution: (executionId: string) => Promise<void> }): LoadTurnDetails {
   const inFlightByTurnId = useRef(new Map<string, {
     requestIdentity: string | null;
     request: Promise<void>;
@@ -290,6 +283,7 @@ export function useTurnDetailLoader({
     include?: TurnHistoryInclude[],
     toolCallIds?: string[],
     selection?: ProcessDetailSelection,
+    beforeApply?: () => void,
   ) => {
     if (apiPort === null || !sessionId || !sessionCacheKey) return;
     if (selection) {
@@ -313,6 +307,7 @@ export function useTurnDetailLoader({
           return;
         }
         if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
+        beforeApply?.();
         setState(previous => {
           const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;

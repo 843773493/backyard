@@ -17,11 +17,6 @@
         }
       },
       "llm": {
-        "tasks": {
-          "session_naming": {
-            "mode": "off"
-          }
-        },
         "model_plans": {},
         "providers": {}
       },

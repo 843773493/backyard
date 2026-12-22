@@ -81,6 +81,31 @@ def chat_backend(
     )
     provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
     workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
+    options = getattr(request, "param", None)
+    if isinstance(options, dict) and options.get("composer_predictions"):
+        workspace["agents"]["default"].setdefault("derived_tasks", {})["composer_predictions"] = {
+            "enabled": True,
+        }
+        workspace["llm"]["model_plans"]["prediction-test-secondary"] = {
+            **workspace["llm"]["model_plans"]["default"], "name": "预测测试次选方案",
+        }
+    if isinstance(options, dict) and options.get("naming_suggestion"):
+        provider["models"]["naming-test"] = {**provider["models"]["default"], "model": "browser-naming-test-stub"}
+        workspace["llm"]["model_plans"]["naming-test"] = {
+            "name": "命名测试方案", "primary": {"provider_id": "primary", "model_id": "naming-test"}, "fallbacks": [],
+        }
+        workspace["agents"]["default"].setdefault("derived_tasks", {})["session_naming"] = {
+            "suggestion": {"enabled": True, "model_plan_id": "naming-test"},
+        }
+        workspace["agents"]["coder"].setdefault("derived_tasks", {})["session_naming"] = {
+            "automatic": {"enabled": True, "model_plan_id": "naming-test"},
+        }
+    if isinstance(options, dict) and options.get("idle_compaction"):
+        workspace["agents"]["coder"].setdefault("derived_tasks", {})["context_compaction"] = {"idle": {
+            "enabled": True, "model_plan_id": "default", "quiet_after": "00:00:01", "trigger": "next_activity",
+        }}
+        workspace.setdefault("ui", {})["auto_summarize"] = False
+        config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]["max_input_tokens"] = 240_000
     gateway_connection = workspace.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})
     if gateway_connection.get("url") in {None, "http://127.0.0.1:8014"}:
         gateway_connection["url"] = f"http://127.0.0.1:{port_block.port(20)}"
@@ -101,7 +126,7 @@ def chat_backend(
                 workspace_root=str(workspace_root),
                 port=port_block.port(0),
                 log_name="basic-chat-tool-loop-browser-backend",
-                asgi_app=getattr(request, "param", "tests.support.e2e_control.backend_app:app"),
+                asgi_app=options if isinstance(options, str) else "tests.support.e2e_control.backend_app:app",
                 backyard_home=chat_backend_backyard_home,
                 env_overrides={
                     "BACKYARD_TEST_MODEL_API_KEY": "e2e-local-model-key",

@@ -42,7 +42,7 @@ Workspace SHALL（必须）为有效配置路径声明可观察的生效范围�
 - **WHEN** API/UI 修改一个明确属于 Workspace runtime override 的配置字段
 - **THEN** 请求携带 active/layer expected revision，更新 Workspace 配置 SQLite 层并产生配置事件，按该路径策略决定后续 Job/会话或重启生效
 
-#### Scenario: Thread 级 Agent 设置
+#### Scenario: 会话级 Agent 设置
 - **WHEN** 用户只修改某个既有 Thread 的 Agent 或模型方案
 - **THEN** 系统使用 Thread 选择的权威存储和 revision 更新该 Thread，不修改 Workspace `default_agent`，也不产生 Workspace 配置事件
 

@@ -239,11 +239,16 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     const source=item?.item_id??tool?.item_id;
     start({node_key:source?nodeKey({kind:"item",id:source}):nodeKey({kind:"turn",id:turnId},"header"),content_position:{block:0,offset_px:0},viewport_offset_px:0},restoring, message||tool||item?{turnId,message,tool,item}:undefined);
   }, [start]);
-  const preserveViewport = React.useCallback(() => {
-    if (followsLatestRef.current || anchorRef.current) return;
-    const scroller=scrollerRef.current;
-    const anchor=scroller&&captureReadingAnchor(scroller);
-    if(!anchor)return;
+  const preserveViewport = React.useCallback((preferredRoot?: HTMLElement) => {
+    const existing = anchorRef.current;
+    if (followsLatestRef.current || existing && (!preferredRoot || !existing.preservingViewport)) return;
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    // 向上进入过程标题时，仍可见的旧过程内容优先于即将新增内容上方的标题。
+    const preferred = preferredRoot && scroller.contains(preferredRoot) ? captureReadingAnchor(scroller, preferredRoot) : null;
+    const anchor = preferred ?? (!existing ? captureReadingAnchor(scroller) : null);
+    if (!anchor) return;
+    existing?.controller.abort();
     const task:AnchorTask={scopeKey:current.current.scopeKey,anchor,controller:new AbortController(),restoring:true,loading:false,located:true,preservingViewport:true,
       fallback:persistentTranscriptAnchor(current.current.items,anchor,transcriptNodeAncestors(scroller,anchor.node_key))};
     anchorRef.current=task;setViewportAnchored(true);

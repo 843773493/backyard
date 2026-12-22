@@ -29,13 +29,14 @@
   translate: -50% -50%;
   z-index: 1;
   pointer-events: none;
-  color: var(--bkyd-progress-background, var(--vscode-progressBar-background));
+  color: var(--bkyd-session-status-color, var(--bkyd-progress-background, var(--vscode-progressBar-background)));
+  box-shadow: 0 0 0 var(--bkyd-session-status-outline-width, 0px) var(--bkyd-session-status-outline, transparent);
 }
 
 :is(.session-status-icon.session-status-unread, .monaco-icon-label.session-status-unread .monaco-icon-name-container)::before {
   --session-status-corner-y: .125;
-  width: 5px;
-  height: 5px;
+  width: var(--bkyd-session-unread-size, 5px);
+  aspect-ratio: 1;
   border-radius: 50%;
   background: currentColor;
   content: "";
@@ -49,6 +50,7 @@
   border: 2px solid currentColor;
   border-inline-end-color: transparent;
   border-radius: 50%;
+  background: var(--bkyd-session-status-outline, transparent) padding-box;
   content: "";
   animation: codicon-spin 1.5s steps(30) infinite;
 }
@@ -64,5 +66,9 @@
   :is(.session-status-icon.session-status-running, .monaco-icon-label.session-status-running .monaco-icon-name-container)::after {
     forced-color-adjust: none;
     color: Highlight;
+    box-shadow: none;
+  }
+  :is(.session-status-icon.session-status-running, .monaco-icon-label.session-status-running .monaco-icon-name-container)::after {
+    background: transparent;
   }
 }

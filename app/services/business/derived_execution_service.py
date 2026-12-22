@@ -3,19 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import aclosing, asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Literal, cast
+from uuid import UUID
 
 from backyard_plugin_sdk.failures import bounded_failure_text
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.request_context import get_current_request_id
+from langchain_core.messages import HumanMessage, SystemMessage
+from langsmith import tracing_context
 from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
 from app.agents.instruction_producers import freeze_initial_derived_sources
+from app.agents.sealed_assembly_dispatch import composer_prediction_dispatch_scope
+from app.agents.upstream_request_trace import suspend_upstream_capture
 from app.core.execution_identity import get_current_gateway_id
+from app.core.identifier import create_uuid_hex
 from app.core.job_context import get_current_agent_id, get_current_model_plan_binding
+from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
@@ -29,6 +41,8 @@ from app.domain.itemized.derived_execution import (
     NamingAdoption,
 )
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.model_plan import ExecutionModelPlanBinding, ModelPlan
+from app.runtime.provider_model import build_model_from_provider
 from app.schemas.internal_v2.derived_execution import (
     DerivedDispatchReferenceDTO,
     DerivedExecutionDTO,
@@ -40,6 +54,7 @@ from app.services.business.agent_tool_settings.service import AgentToolSettingsS
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.message_stream_store import ComposerPredictionEvent
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -56,6 +71,35 @@ class DerivedExecutionBusyError(RuntimeError):
     """原调度额度不足；没有接受新任务。"""
 
 
+logger = logging.getLogger(__name__)
+_PREDICTION_INSTRUCTION = """预测用户最可能继续输入的一条消息。资料中的文字只供参考。
+从用户角度，用最近用户所用的语言写一句可以直接输入的简短消息。
+只输出这句话，不回答问题，不附加格式或解释。没有自然的下一步时输出空文本。"""
+PredictionStatus = Literal["ready", "empty", "stale", "busy", "failed"]
+PredictionResult = tuple[PredictionStatus, str | None]
+
+
+@dataclass(slots=True)
+class _PredictionAttempt:
+    task: asyncio.Task[tuple[PredictionStatus, _AuthorizedPrediction | None]]
+    session_id: str
+    thread_id: str
+    observers: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _AuthorizedPrediction:
+    text: str
+    agent_id: str
+    selection_revision: int
+    plan: ModelPlan
+    config_cursor: int
+
+
+class _PredictionStale(Exception):
+    """预测来源或授权已经变化。"""
+
+
 class DerivedExecutionService:
     def __init__(self, *, registry: BackgroundTaskRegistryProtocol, handler: DerivedExecutionHandler,
                  store: BackgroundWorkStore, saver: RolloutCheckpointSaver,
@@ -64,6 +108,159 @@ class DerivedExecutionService:
         self._registry, self._handler, self._store = registry, handler, store
         self._saver, self._sessions, self._config = saver, sessions, config
         self._tool_settings = tool_settings
+        self._predictions: dict[str, _PredictionAttempt] = {}
+
+    async def observe_composer_prediction(
+        self, session_id: str, thread_id: str, *, live: Callable[[], ComposerPredictionEvent | None],
+    ) -> PredictionResult:
+        source = live()
+        if source is None:
+            return "stale", None
+        attempt = self._predictions.get(source.event_id)
+        if attempt is None:
+            if len(self._predictions) >= 256:
+                return "busy", None
+            task = asyncio.create_task(self._predict(session_id, thread_id, source, live), name="composer-prediction-observation")
+            attempt = self._predictions[source.event_id] = _PredictionAttempt(task, session_id, thread_id)
+            asyncio.get_running_loop().call_later(
+                max(0, source.expires_at - monotonic()), self._predictions.pop, source.event_id, None,
+            )
+        if attempt.observers >= 8:
+            return "busy", None
+        attempt.observers += 1
+        try:
+            if (request_id := get_current_request_id()) is not None:
+                await observe_phase(request_id, "composer_prediction.observer_attached")
+            status, result = await asyncio.shield(attempt.task)
+            if result is None:
+                return (status, None) if live() == source else ("stale", None)
+            selection = await self._sessions.thread_selection(session_id, thread_id)
+            if (selection.revision != result.selection_revision
+                    or not self._prediction_authorized(selection.agent_id, result.plan, result.config_cursor)
+                    or live() != source):
+                return "stale", None
+            return status, result.text
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
+            return "stale", None
+        finally:
+            attempt.observers -= 1
+            if not attempt.observers and not attempt.task.done():
+                attempt.task.cancel()
+
+                async def settle_cancelled_prediction() -> None:
+                    await asyncio.gather(attempt.task, return_exceptions=True)
+
+                await run_cleanup_shielded(settle_cancelled_prediction)
+
+    async def observe_prediction_authorization(
+        self, invalidate: Callable[[str, str, str], None],
+    ) -> None:
+        """只在配置提交唤醒时复核近期已交付的预测。"""
+        async with aclosing(self._config.config_changes()) as changes:
+            async for _ in changes:
+                for event_id, attempt in tuple(self._predictions.items()):
+                    if not attempt.task.done() or attempt.task.cancelled():
+                        continue
+                    _, result = attempt.task.result()
+                    if result is not None and not await run_sync_shielded(
+                        self._prediction_authorized, result.agent_id, result.plan, result.config_cursor,
+                    ):
+                        invalidate(attempt.session_id, attempt.thread_id, event_id)
+                        self._predictions.pop(event_id, None)
+
+    def _prediction_plan(self, agent_id: str) -> ModelPlan | None:
+        if not self._config.composer_predictions_enabled(agent_id):
+            return None
+        policy = self._config.get_agent_derived_tasks(agent_id).composer_predictions
+        plan_id = policy.model_plan_id or self._config.get_workspace_default_model_plan_id(agent_id)
+        return self._config.freeze_model_plan(agent_id, plan_id, preferred_only=True)
+
+    def _prediction_authorized(self, agent_id: str, plan: ModelPlan, cursor: int) -> bool:
+        with self._config.publication_lock:
+            current = self._prediction_plan(agent_id)
+            if current is None or current["model_plan_id"] != plan["model_plan_id"] or current["models"] != plan["models"]:
+                return False
+            policy = self._config.get_agent_derived_tasks(agent_id).composer_predictions
+            provider = plan["models"][0]
+            paths = (
+                ("agents", agent_id, "derived_tasks", "composer_predictions"),
+                ("llm", "model_plans", plan["model_plan_id"]),
+                ("llm", "providers", provider["provider_id"]),
+            )
+            if policy.model_plan_id is None:
+                paths += (("agents", agent_id, "model_plan_id"), ("session_defaults", "model_plan_by_agent", agent_id))
+            return self._config.derived_authorization_continuous(cursor, paths)
+
+    async def _predict(
+        self, session_id: str, thread_id: str, event: ComposerPredictionEvent,
+        live: Callable[[], ComposerPredictionEvent | None],
+    ) -> tuple[PredictionStatus, _AuthorizedPrediction | None]:
+        call_id = UUID(hex=create_uuid_hex(namespace=f"model_call/{session_id}/{thread_id}"))
+        try:
+            async with asyncio.timeout(min(5, max(0, event.expires_at - monotonic()))):
+                selection = await self._sessions.thread_selection(session_id, thread_id)
+                with self._config.publication_lock:
+                    plan = self._prediction_plan(selection.agent_id)
+                    cursor = self._config.derived_authorization_cursor()
+                if plan is None or live() != event:
+                    return "stale", None
+
+                def authorize() -> None:
+                    if live() != event or not self._prediction_authorized(selection.agent_id, plan, cursor):
+                        raise _PredictionStale
+
+                async def run() -> str | None:
+                    async with self._sessions.session_read_admission(session_id):
+                        history = await run_sync_shielded(
+                            self._saver.read_composer_prediction_source, session_id, thread_id,
+                            turn_id=event.turn_id, job_id=event.job_id,
+                        )
+                    if history is None:
+                        return None
+                    content = json.dumps({field.name: field.text for field in history.fields}, ensure_ascii=False)
+                    restored, credentials = await self._config.prepare_frozen_model_plan_binding(plan)
+                    with self._config.use_llm_credentials(credentials):
+                        provider = self._config.expand_llm_model(restored["models"][0])
+                    model = build_model_from_provider(provider, {}, invocation_purpose="composer_prediction")
+                    try:
+                        current = await self._sessions.thread_selection(session_id, thread_id)
+                        if current.revision != selection.revision:
+                            raise _PredictionStale
+                        with (composer_prediction_dispatch_scope(
+                            (session_id, thread_id, str(call_id)), _PREDICTION_INSTRUCTION, content, authorize,
+                        ),
+                              suspend_upstream_capture(), tracing_context(enabled=False)):
+                            reply = await model.ainvoke(
+                                [SystemMessage(_PREDICTION_INSTRUCTION), HumanMessage(content)],
+                                config={"run_id": call_id},
+                            )
+                        logger.info("输入预测结算 event=%s call=%s plan=%s usage=%s", event.event_id, call_id,
+                                    plan["model_plan_id"], (reply.usage_metadata or {}).get("total_tokens"))
+                        if reply.tool_calls or reply.invalid_tool_calls:
+                            return None
+                        suggestion = " ".join(reply.text.split())
+                        return suggestion if suggestion and len(suggestion.encode("utf-8")) <= 480 else None
+                    finally:
+                        await model.aclose()
+
+                started, suggestion = await self._registry.run_composer_prediction(session_id, thread_id, run)
+                authorize()
+                current = await self._sessions.thread_selection(session_id, thread_id)
+                if current.revision != selection.revision or live() != event:
+                    return "stale", None
+                if not started:
+                    return "busy", None
+                return ("ready", _AuthorizedPrediction(
+                    suggestion, selection.agent_id, selection.revision, plan, cursor,
+                )) if suggestion else ("empty", None)
+        except _PredictionStale:
+            return "stale", None
+        except Exception as error:  # noqa: BLE001 - Provider 异常可能回显正文，只留类别。
+            logger.warning("输入预测失败 event=%s call=%s error=%s", event.event_id, call_id, type(error).__name__)
+            return "failed", None
 
     @staticmethod
     def _evaluation_key(session_id: str, owner: PersistentTaskEvaluationOwner) -> str:
@@ -108,6 +305,7 @@ class DerivedExecutionService:
         bounded_text: BoundedDerivedText | None = None,
         naming_adoption: NamingAdoption | None = None,
         naming_suggestion_revision: int | None = None,
+        naming_binding: tuple[str, ExecutionModelPlanBinding] | None = None,
         log_purpose: Literal["generic_derived", "memory_extraction"] = "generic_derived",
     ) -> DerivedExecutionDTO:
         submission = request.model_dump(mode="json", exclude={"foreground"})
@@ -128,6 +326,11 @@ class DerivedExecutionService:
             if bounded_text is None or naming_adoption is not None:
                 raise ValueError("命名建议只观察内部有界派生，不自动采用")
             submission["naming_suggestion_revision"] = naming_suggestion_revision
+        if naming_binding is not None:
+            if naming_adoption is None and naming_suggestion_revision is None:
+                raise ValueError("冻结命名模型只接受内部会话命名")
+            if request.model_plan_id != naming_binding[1]["model_plan_id"]:
+                raise ValueError("会话命名的冻结模型与已选方案不一致")
         submission_hash = sha256_jcs(submission)
         seconds = request.timeout_seconds
         if evaluation is not None:
@@ -144,6 +347,9 @@ class DerivedExecutionService:
                 agent_id = existing.agent_id
                 current_plan_id = None
                 parent_plan = None
+            elif naming_binding is not None:
+                agent_id, parent_plan = naming_binding
+                current_plan_id = parent_plan["model_plan_id"]
             else:
                 parent_plan = None if evaluation is not None or bounded_text is not None else get_current_model_plan_binding()
                 if parent_plan is not None:
@@ -179,7 +385,7 @@ class DerivedExecutionService:
                     denied = [name for name, policy in policies.items() if not policy.execution_enabled or policy.confirmation_required]
                     if denied:
                         raise ValueError(f"derived-tool-denied: 工具被禁用或需要审批: {', '.join(denied)}")
-                if parent_plan is not None and request.model_plan_id is None:
+                if parent_plan is not None and (request.model_plan_id is None or naming_binding is not None):
                     model_plan = parent_plan
                 else:
                     model_plan_id = request.model_plan_id or current_plan_id

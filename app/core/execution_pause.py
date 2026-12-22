@@ -1,4 +1,4 @@
-"""原协程的进程内执行准入与扣除静止暂停时间的时钟。"""
+"""原协程的进程内执行准入与扣除静止等待时间的时钟。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ class ExecutionPause:
     def __init__(self) -> None:
         self.requested = False
         self.active_count = 0
+        self._external_waits = 0
         self._paused_at: float | None = None
         self._paused_seconds = 0.0
         self._changed = asyncio.Event()
@@ -40,17 +41,32 @@ class ExecutionPause:
     def request(self) -> None:
         if not self.requested:
             self.requested = True
-            if not self.active_count:
-                self._paused_at = monotonic()
-            self._notify()
+            self._update_clock()
 
     def resume(self) -> None:
         if self.requested:
-            if self._paused_at is not None:
-                self._paused_seconds += monotonic() - self._paused_at
-                self._paused_at = None
             self.requested = False
-            self._notify()
+            self._update_clock()
+
+    def _update_clock(self) -> None:
+        if not self.active_count and (self.requested or self._external_waits):
+            if self._paused_at is None:
+                self._paused_at = monotonic()
+        elif self._paused_at is not None:
+            self._paused_seconds += monotonic() - self._paused_at
+            self._paused_at = None
+        self._notify()
+
+    @contextmanager
+    def wait_for_external_input(self) -> Iterator[None]:
+        """没有在途操作时扣除等待外部输入的时间，执行准入仍由显式暂停控制。"""
+        self._external_waits += 1
+        self._update_clock()
+        try:
+            yield
+        finally:
+            self._external_waits -= 1
+            self._update_clock()
 
     def clock(self) -> float:
         now = self._paused_at if self._paused_at is not None else monotonic()
@@ -102,13 +118,14 @@ class ExecutionPause:
         while self.requested:
             await self._changed.wait()
         self.active_count += 1
+        if self._paused_at is not None:
+            self._update_clock()
         try:
             yield
         finally:
             self.active_count -= 1
-            if self.requested and not self.active_count:
-                self._paused_at = monotonic()
-                self._notify()
+            if not self.active_count and (self.requested or self._external_waits):
+                self._update_clock()
 
 
 _CURRENT_PAUSE: ContextVar[ExecutionPause | None] = ContextVar(

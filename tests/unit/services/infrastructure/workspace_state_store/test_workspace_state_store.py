@@ -166,7 +166,7 @@ def test_model_evaluation_reference_is_immutable_and_does_not_publish_a_decision
         assert recorded.decision is None and recorded.delivery is None and tasks.get(task.task_id).revision == 1
 
 
-@pytest.mark.parametrize("old_version", [16, 17, 18, 19, 20, 21, 30, 31])
+@pytest.mark.parametrize("old_version", [16, 17, 18, 19, 20, 21, 30, 31, 32])
 def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspace_root, monkeypatch, old_version):
     original = {
         "idempotency_key": "old-create", "enabled": True, "configuration": {
@@ -203,12 +203,14 @@ def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspac
     try:
         assert store.collaboration_maintenance.bootstrap_after() == ""
         assert store.collaboration_maintenance.due(8) == ()
-        if old_version == 30:
-            backup, = store.path.parent.glob("workspace.sqlite.v30-*.bak")
+        assert store.thread_idle_periods.next_deadline() is None
+        if old_version in {30, 32}:
+            backup, = store.path.parent.glob(f"workspace.sqlite.v{old_version}-*.bak")
             with closing(sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)) as connection:
-                assert connection.execute("SELECT max(version) FROM schema_migrations").fetchone() == (30,)
+                assert connection.execute("SELECT max(version) FROM schema_migrations").fetchone() == (old_version,)
                 assert connection.execute("SELECT run_id FROM persistent_task_runs").fetchone() == ("ptrun_old",)
-                assert connection.execute("SELECT name FROM sqlite_master WHERE name='persistent_task_history_runs'").fetchone() is None
+                new_table = "persistent_task_history_runs" if old_version == 30 else "thread_idle_periods"
+                assert connection.execute("SELECT name FROM sqlite_master WHERE name=?", (new_table,)).fetchone() is None
         assert store.diagnostics().schema_version == WORKSPACE_SCHEMA_VERSION
         tasks = PersistentTaskStore(store, workspace_id="ws_old")
         request = PersistentTaskCreateRequest.model_validate(original)

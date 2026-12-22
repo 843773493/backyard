@@ -47,6 +47,7 @@ class SessionStopService:
         advancement_changed: Callable[[], None],
         pause_persistent_tasks: Callable[[str, str | None], Awaitable[None]],
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]],
+        clear_idle: Callable[[str, str | None, bool], None] | None = None,
     ) -> None:
         self._sessions = sessions
         self._jobs = jobs
@@ -60,6 +61,7 @@ class SessionStopService:
         self._advancement_changed = advancement_changed
         self._pause_persistent_tasks = pause_persistent_tasks
         self._resume_execution = resume_execution
+        self._clear_idle = clear_idle
 
     async def execution_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
         async with self._sessions.session_read_admission(session_id):
@@ -150,6 +152,8 @@ class SessionStopService:
                 self._sessions.assert_stop_scope_open(session_id, target_thread)
             await self._pause_persistent_tasks(session_id, target_thread)
             await self._settle_work(session_id, target_thread, policy)
+            if self._clear_idle is not None:
+                self._clear_idle(session_id, target_thread, False)
             return SessionControlResultDTO(session_id=session_id, action="stop", status="stopped")
 
         return await self._run_control(session_id, target_thread, run)
@@ -161,6 +165,8 @@ class SessionStopService:
             await self._pause_persistent_tasks(session_id, thread_id)
             # 归档范围由目录操作指定，全部参与者按这个精确范围结算。
             await self._settle_work(session_id, thread_id, ARCHIVE_SESSION_POLICY, archiving=True)
+            if self._clear_idle is not None:
+                self._clear_idle(session_id, thread_id, False)
 
         await self._jobs.run_session_control_operation(session_id, stop, thread_id=thread_id, deadline=None)
 
@@ -188,6 +194,8 @@ class SessionStopService:
         """删除 owner 已关闭准入并取得原 holder/gate；不重复取锁或删除历史。"""
         await self._sessions.get(session_id)
         await self._jobs.stop_session_jobs(session_id)
+        if self._clear_idle is not None:
+            self._clear_idle(session_id, None, True)
         await self._drain_resources(session_id, DELETE_SESSION_POLICY, None)
 
     async def drain_thread_for_deletion(self, session_id: str, thread_id: str) -> None:
@@ -199,6 +207,8 @@ class SessionStopService:
                 control.cancel_pending_initial_executions(thread_id)
         await self._pause_persistent_tasks(session_id, thread_id)
         await self._jobs.stop_session_jobs(session_id, thread_id=thread_id, thread_deletion=True)
+        if self._clear_idle is not None:
+            self._clear_idle(session_id, thread_id, True)
         await self._drain_active_resources(session_id, DELETE_SESSION_POLICY, thread_id)
         await self._sessions.settle_thread_creations(session_id, thread_id, reason="thread_deleted")
 

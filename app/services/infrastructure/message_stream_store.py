@@ -27,7 +27,9 @@ from contextlib import (
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any, Generic, TypeVar
+from uuid import uuid4
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from backyard_plugin_sdk.tool_ui import ToolUi
@@ -163,6 +165,7 @@ MESSAGE_STREAM_MAINTENANCE_SESSIONS = 32
 MESSAGE_STREAM_MAINTENANCE_STREAMS = 64
 MESSAGE_STREAM_MAINTENANCE_SECONDS = 1.0
 TRANSCRIPT_SETTLED_CACHE_MAX_THREADS = 256
+COMPOSER_PREDICTION_EVENT_SECONDS = 30
 RECOVERED_TOOL_RESULT_UNKNOWN = "工作区后端重启，工具执行结果未知；未确认执行完成，不会自动重放。"
 INTERRUPTING_ALLOWED_EVENT_TYPES = frozenset(
     {
@@ -256,6 +259,7 @@ class MessageStreamRetirementBatch:
 @dataclass(slots=True)
 class _ThreadObservation:
     listeners: set[asyncio.Event] = field(default_factory=set)
+    live_listeners: int = 0
     generation: int = 0
     internal_execution_id: str | None = None
     history_read: asyncio.Task[TranscriptHistoryVersionDTO | None] | None = None
@@ -404,6 +408,20 @@ class MessageStreamWriter:
             raise RuntimeError("消息流收尾缺少已提交 terminal convergence")
         return await self._store.mirror_terminal_result(self.turn_stream_id, admission, terminal)
 
+@dataclass(frozen=True, slots=True)
+class ComposerPredictionEvent:
+    event_id: str
+    job_id: str
+    turn_id: str
+    expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class _RecentThreadSettlement:
+    job_id: str
+    prediction: ComposerPredictionEvent | None
+
+
 class MessageStreamStore:
     """工作区内的消息流事件日志、checkpoint 和临时订阅。"""
 
@@ -435,7 +453,7 @@ class MessageStreamStore:
         self._active_thread_streams: dict[tuple[str, str], str] = {}
         self._thread_observers: dict[tuple[str, str], _ThreadObservation] = {}
         # 只为短暂断线保留每个近期 Thread 的最后一次实时收敛，不是历史或未读存储。
-        self._settled_threads: OrderedDict[tuple[str, str], TranscriptSettledDTO] = OrderedDict()
+        self._settled_threads: OrderedDict[tuple[str, str], _RecentThreadSettlement] = OrderedDict()
         self._event_ids: dict[str, dict[str, dict[str, Any]]] = {}
         self._event_ids_loaded: set[str] = set()
         # 仅索引仍在保留窗口内的事件，正文与幂等缓存共享；归档幂等事实不能用于续播。
@@ -2625,18 +2643,49 @@ class MessageStreamStore:
     def publish_history_changed(
         self, session_id: str, thread_id: str, *, internal_execution_id: str | None = None,
     ) -> None:
-        if observation := self._thread_observers.get((session_id, thread_id)):
+        key = (session_id, thread_id)
+        if (settled := self._settled_threads.get(key)) is not None and settled.prediction is not None:
+            self._settled_threads[key] = replace(settled, prediction=None)
+        if observation := self._thread_observers.get(key):
             observation.internal_execution_id = internal_execution_id
             observation.generation += 1
             for observer in observation.listeners:
                 observer.set()
 
-    def publish_thread_settled(self, session_id: str, thread_id: str, job_id: str) -> None:
+    def publish_thread_settled(self, session_id: str, thread_id: str, job_id: str, turn_id: str | None = None) -> None:
         key = (session_id, thread_id)
-        self._settled_threads[key] = TranscriptSettledDTO(job_id=job_id)
+        observation = self._thread_observers.get(key)
+        prediction = None
+        if turn_id is not None and observation is not None and observation.live_listeners and key not in self._active_thread_streams:
+            prediction = ComposerPredictionEvent(
+                event_id=uuid4().hex, job_id=job_id, turn_id=turn_id,
+                expires_at=monotonic() + COMPOSER_PREDICTION_EVENT_SECONDS,
+            )
+        self._settled_threads[key] = _RecentThreadSettlement(job_id, prediction)
         self._settled_threads.move_to_end(key)
         if len(self._settled_threads) > TRANSCRIPT_SETTLED_CACHE_MAX_THREADS:
             self._settled_threads.popitem(last=False)
+        if observation is not None:
+            for observer in observation.listeners:
+                observer.set()
+
+    def composer_prediction_event(self, session_id: str, thread_id: str, event_id: str) -> ComposerPredictionEvent | None:
+        key = (session_id, thread_id)
+        settled = self._settled_threads.get(key)
+        observation = self._thread_observers.get(key)
+        if settled is None or observation is None or not observation.live_listeners:
+            return None
+        source = settled.prediction
+        if source is not None and source.event_id == event_id and monotonic() < source.expires_at:
+            return source
+        return None
+
+    def invalidate_composer_prediction(self, session_id: str, thread_id: str, event_id: str) -> None:
+        key = (session_id, thread_id)
+        settled = self._settled_threads.get(key)
+        if settled is None or settled.prediction is None or settled.prediction.event_id != event_id:
+            return
+        self._settled_threads[key] = replace(settled, prediction=None)
         if observation := self._thread_observers.get(key):
             for observer in observation.listeners:
                 observer.set()
@@ -2653,8 +2702,11 @@ class MessageStreamStore:
         changed = asyncio.Event()
         observation = self._thread_observers.setdefault(key, _ThreadObservation())
         observation.listeners.add(changed)
+        if not history_only:
+            observation.live_listeners += 1
         previous_position: TranscriptPositionDTO | None = None
-        previous_settled: TranscriptSettledDTO | None = None
+        settled_at_attach = self._settled_threads.get(key)
+        previous_settlement: TranscriptSettledDTO | None = None
         initial = True
 
         async def frame_notices(event: dict[str, Any]) -> TranscriptContextNoticesDTO | None:
@@ -2687,9 +2739,16 @@ class MessageStreamStore:
                     continue
                 if current is None:
                     settled = self._settled_threads.get(key)
-                    if settled is not None and settled != previous_settled:
-                        previous_settled = settled
-                        yield settled
+                    if settled is not None:
+                        source = settled.prediction
+                        live = (source is not None and monotonic() < source.expires_at
+                                and (settled_at_attach is None or settled_at_attach.job_id != settled.job_id))
+                        settlement = TranscriptSettledDTO(
+                            job_id=settled.job_id, prediction_event_id=source.event_id if live else None,
+                        )
+                        if settlement != previous_settlement:
+                            previous_settlement = settlement
+                            yield settlement
                     await changed.wait()
                     continue
                 if current != turn_stream_id:
@@ -2717,6 +2776,8 @@ class MessageStreamStore:
                         yield snapshot
         finally:
             observation.listeners.remove(changed)
+            if not history_only:
+                observation.live_listeners -= 1
             if not observation.listeners:
                 del self._thread_observers[key]
                 if observation.pending_reads:
